@@ -50,8 +50,7 @@ defmodule Shifu.Tape.File.Log do
              do: {:ok, entries(bytes, marker, from)}
 
       {:error, :enoent} ->
-        # Without its directory the storage is missing, not empty.
-        if path |> Path.dirname() |> File.dir?(), do: {:ok, []}, else: {:error, :enoent}
+        if Disk.directory?(path), do: {:ok, []}, else: {:error, :enoent}
 
       error ->
         error

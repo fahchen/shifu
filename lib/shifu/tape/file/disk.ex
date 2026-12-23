@@ -47,6 +47,14 @@ defmodule Shifu.Tape.File.Disk do
   end
 
   @doc """
+  Whether a file may just not have been written yet.
+
+  Without its directory the storage is missing, not empty.
+  """
+  @spec directory?(Path.t()) :: boolean()
+  def directory?(path), do: path |> Path.dirname() |> File.dir?()
+
+  @doc """
   Opens a file for the duration of `fun` and returns what that returns.
 
   An error to open the file is returned the same way as one from `fun`.

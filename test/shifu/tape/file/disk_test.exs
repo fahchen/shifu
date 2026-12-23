@@ -51,5 +51,6 @@ defmodule Shifu.Tape.File.DiskTest do
     assert Disk.create(path, "content") == {:error, :enoent}
     assert Disk.replace(path, "content") == {:error, :enoent}
     assert Disk.sync_directory(path) == {:error, :enoent}
+    refute Disk.directory?(path)
   end
 end
