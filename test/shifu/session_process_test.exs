@@ -1,5 +1,5 @@
 defmodule Shifu.SessionProcessTest do
-  use ExUnit.Case, async: true
+  use Shifu.SessionCase, async: true
 
   import ExUnit.CaptureLog
   import Shifu.Plugin, only: [custom: 2, custom: 3]
@@ -7,11 +7,10 @@ defmodule Shifu.SessionProcessTest do
   alias Shifu.Entry
   alias Shifu.FaultyTape
   alias Shifu.Kernel.Names
+  alias Shifu.Kernel.Runtime
   alias Shifu.Kernel.Subscribers
   alias Shifu.PluginCrash
   alias Shifu.Tape
-
-  @moduletag :capture_log
 
   defmodule First do
     use Shifu.Scripted
@@ -39,50 +38,6 @@ defmodule Shifu.SessionProcessTest do
     use Shifu.Plugin
 
     def child_specs(_agent, _opts), do: raise("no processes today")
-  end
-
-  setup context do
-    faults = start_supervised!(FaultyTape)
-    server = start_supervised!(Tape.Memory)
-    id = "#{context.module}.#{context.test}"
-    storage = {FaultyTape, server: server, faults: faults}
-
-    on_exit(fn -> Shifu.close_session(id) end)
-    %{id: id, faults: faults, storage: storage, tape: Tape.new(id, storage)}
-  end
-
-  defp start(context, opts \\ []) do
-    assert {:ok, agent} = Shifu.start_session([id: context.id, tape: context.storage] ++ opts)
-
-    agent
-  end
-
-  defp pid(context), do: Names.whereis({:agent, context.id})
-
-  # Kills the agent and waits for the next one.
-  defp crash(context) do
-    pid = pid(context)
-    monitor = Process.monitor(pid)
-    Process.exit(pid, :kill)
-    assert_receive {:DOWN, ^monitor, :process, ^pid, :killed}
-    await(fn -> pid(context) not in [nil, pid] end)
-  end
-
-  defp await(fun, left \\ 200)
-  defp await(_fun, 0), do: flunk("waited for too long")
-
-  defp await(fun, left) do
-    if fun.() do
-      :ok
-    else
-      Process.sleep(5)
-      await(fun, left - 1)
-    end
-  end
-
-  defp types(context) do
-    {:ok, entries} = Tape.read(context.tape)
-    Enum.map(entries, & &1.type)
   end
 
   describe "starting" do
@@ -263,10 +218,10 @@ defmodule Shifu.SessionProcessTest do
       assert Task.await(task) == :ok
 
       await(fn ->
-        match?(
-          %Shifu.Kernel.Agent{subscribers: %Subscribers{next: next}} when next == %{},
+        %Shifu.Kernel.Agent{runtime: %Runtime{subscribers: %Subscribers{next: next}}} =
           :sys.get_state(agent)
-        )
+
+        next == %{}
       end)
     end
 
