@@ -1,0 +1,70 @@
+defmodule Shifu.FaultyTape do
+  @moduledoc """
+  A Tape in memory that breaks on demand.
+
+  Its options are those of `Shifu.Tape.Memory` and `:faults`, a process started
+  with `start_link/1`. Each fault is used once, by the next call of the callback
+  it names:
+
+    * `:error` - answers with an error and does nothing
+    * `:exit` - exits like a timeout and does nothing
+    * `:lost_answer` - does its work, then exits like a timeout
+    * a function - gets the arguments and runs before the work is done
+  """
+
+  @behaviour Shifu.Tape
+
+  use Agent
+
+  alias Shifu.Tape.Memory
+
+  @spec start_link(keyword()) :: Agent.on_start()
+  def start_link(_opts), do: Agent.start_link(fn -> [] end)
+
+  @doc "Adds a fault for the next call of `callback`."
+  @spec break(pid(), atom(), term()) :: :ok
+  def break(faults, callback, fault),
+    do: Agent.update(faults, &Enum.concat(&1, [{callback, fault}]))
+
+  @impl Shifu.Tape
+  def append(id, expected, entries, opts), do: run(:append, [id, expected, entries, opts])
+
+  @impl Shifu.Tape
+  def read(id, from, opts), do: run(:read, [id, from, opts])
+
+  @impl Shifu.Tape
+  def save_snapshot(id, snapshot, opts), do: run(:save_snapshot, [id, snapshot, opts])
+
+  @impl Shifu.Tape
+  def load_snapshot(id, opts), do: run(:load_snapshot, [id, opts])
+
+  defp run(callback, args) do
+    case args |> List.last() |> Keyword.fetch!(:faults) |> take(callback) do
+      nil ->
+        apply(Memory, callback, args)
+
+      :error ->
+        {:error, :broken}
+
+      :exit ->
+        exit(:timeout)
+
+      :lost_answer ->
+        apply(Memory, callback, args)
+        exit(:timeout)
+
+      fun ->
+        apply(fun, args)
+        apply(Memory, callback, args)
+    end
+  end
+
+  defp take(faults, callback) do
+    Agent.get_and_update(faults, fn faults ->
+      case List.keytake(faults, callback, 0) do
+        nil -> {nil, faults}
+        {{_callback, fault}, faults} -> {fault, faults}
+      end
+    end)
+  end
+end
