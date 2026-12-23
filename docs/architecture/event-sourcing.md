@@ -1,41 +1,47 @@
 # 事件溯源框架设计
 
-Agent 持有一等 Session，Tape 保存可恢复的历史，插件决定何时发起模型请求。本文记录运行时的所有权、提交边界、恢复语义和 Run / Turn 调度提案。
+Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它只提供应用自己很难做对的能力：写进 Tape 的数据都正确，崩溃后能接着跑。暂停、审批、排队这类功能由应用实现。
 
-## 已确认的约束
+每条规则带一个标记。（已定）是讨论里已经确认的，（提案）是建议，还没有确认。没有标记的句子只是解释。代码先按提案写，确认时可能会改。
 
-- **Entry-first。** 每条未确认的已提交 Entry 独立运行一次完整 Agent Loop。先应用 Entry，再执行业务逻辑和插件 Hook，故本轮读取的 Session 已包含该 Entry。
-- **Session 是 Agent 的一等状态。** 跨 Agent 重启需要保留的业务状态，必须能从 Tape Entries 确定性重建。任何持久化状态变更都必须留下足以恢复该变更的 Tape 记录。
-- **Run 跨重启恢复。** Session、Run 和 Turn 都从 Tape 恢复到同一个持久 cursor。Agent 重启后恢复同一个未结束的 Run，从中断的 Turn 继续。一个 Turn 包含多次 Agent Loop 处理，具体接续点取决于已提交的记录和 Task 恢复规则。
-- **Session 通过 Event 写入。** 插件提出业务 Event。Event 提交为 Tape Entry 后，消费该 Entry 时才更新 `session.data`。本轮后续 Hook 读取当前已应用的 Session，也可显式读取本轮拟提交的 Events。
-- **衍生 Events 与消费进度原子提交。** 一轮对 Entry 的处理将衍生 Events 追加至 Tape，并在同一事务内 Ack 当前 Entry。
-- **业务能力由插件提供。** LLM 插件在 Loop 完成后的阶段决定是否发起请求。调用策略由插件掌握，Loop 完成仅提供调度时机。
-- **用户消息路由由应用层决定。** 新消息是作为 `steering` 注入当前 Run，还是排队等待后续处理，由应用实现决定。运行时按应用给出的操作推进。
+## 框架保证什么
 
-## 运行时分层提案
+- **没有错误的数据。** 一轮处理产生的 Entries 要么全部写入，要么都不写。（已定）
+- **崩溃后能恢复。** 状态都从 Tape 重建，没跑完的 Run 接着跑。（已定）
+- **不擅自重试。** 结果说不准时，只标成“结果不明”并通知应用。（已定）
+- **能停止。** 用户或应用发的停止，任何插件都拦不住。（已定）
+- **不保证记录每个输入。** 写进 Tape 才算收到，在那之前崩溃，由发送方重发。（已定）
+- **不保证外部副作用只发生一次。** 这取决于执行器和应用。（已定）
 
-| 组件 | 职责 |
-| --- | --- |
-| Agent GenServer | 持有 Session，串行处理 Mailbox，协调插件生命周期与提交 |
-| Agent Loop 插件 | 决定如何处理 Message 或 Entry、调用哪些能力，以及何时继续 |
-| 能力插件 | 通过插件 Context 提供服务并声明依赖，例如 LLM、Tool、Memory、Policy |
-| Session | 提供当前业务状态与访问其 Tape 历史的入口 |
-| Tape Store | 追加及按位置读取 Entries，提供消费进度与追加的原子提交，可选用 Snapshot 加速恢复 |
+## 三层
 
-该分层借鉴 Cordis 的共享 Context、服务依赖及随插件生命周期清理注册的方式。具体业务能力和存储实现可替换，顺序执行、状态所有权和提交边界由最小 OTP Kernel 协调。[DeepSeek Harness Cordis 教程](https://deepseek-harness.github.io/deepseek-harness/develop/cordis-tutorial/)
+| 层 | 负责什么 | 能否替换 |
+| --- | --- | --- |
+| 内核 | 整组写入 Tape，重建状态，调用的启动、取消、结果和崩溃恢复，停止一个 Run 或一个调用 | 不能 |
+| 默认 Loop 插件 | 什么时候请求模型，什么时候结束 Run，失败重试几次 | 能 |
+| 应用 | 暂停、审批、权限、新消息插队还是排队，以及结果不明时怎么办 | 由应用自己写 |
 
-### 状态与术语
+这个分层已定。内核里没有“暂停”，也不区分模型和工具，它们都是调用。默认 Loop 是内核之外的独立实现（已定），它只用公开接口，内核不引用它，也不认识模型和 Turn（提案）。
 
-| 名称 | 语义 |
-| --- | --- |
-| `session.tape_id` | 当前 Session 对应的 Tape 标识 |
-| `session.data` | Agent 业务逻辑读取的当前状态，可从 Tape 重建 |
-| `session.position` | 当前 Session 已应用的 Entry 位置，由框架维护 |
-| `assigns` / `plugin_assigns` | Agent 运行期状态和插件私有运行期状态，无跨重启恢复要求 |
-| Tape head | Tape 最新已提交 Entry 的位置，可能领先于已消费位置 |
-| Subscription cursor | 已持久化的消费进度，在 Ack 提交成功后推进 |
+没有 Loop 时，内核照样接收输入、写 Tape、停止和恢复。只是没有人提议新的调用，输入开始的 Run 会一直开着，直到停止。
 
-Message 是进入 Loop 的输入，例如用户输入或异步 Task 的完成通知。Event 表示要记录的事实，经提交后成为 Tape Entry。Effect 指外部操作，例如调用模型 API 或启动 Task。持久化请求意图与实际发出请求发生在各自的边界上。
+真正请求模型或运行工具的代码叫执行器，在 Agent 之外运行。
+
+### 概念
+
+| 概念 | 是什么 | 标记 |
+| --- | --- | --- |
+| Tape | 只追加的事实日志。每个 Session 一条，只有它的 Agent 能写 | 已定 |
+| Entry | 一条记录，写进 Tape 才是事实。位置从 1 递增，写入前是 `nil` | 已定 |
+| Session | 从 Tape 算出来的当前状态。相同的 Tape、代码和插件配置得到相同的 Session | 已定 |
+| Agent | 持有 Session 的 GenServer，一次处理一条消息 | 已定 |
+| 调用 | 交给执行器做的一件事。前台的属于当前 Run，转到后台的属于 Session | 提案 |
+| Run | 从第一条输入或调用意图到 `run_finished`。一个 Session 同时只有一个 Run | 提案 |
+| Turn | 一次模型请求加上它触发的工具调用。只是 Loop 插件的说法，内核不认识 | 提案 |
+| 插件 | 一组纯函数，把状态放在 Session 上，决定下一步、放行或否决 | 回调已定，细节是提案 |
+| 执行器 | 真正请求模型或运行工具的代码 | 提案 |
+
+Run 和 Turn 的说法沿用 [Pi](../research/pi-state-hooks-lifecycle.md)。
 
 ## Loop 与恢复
 
