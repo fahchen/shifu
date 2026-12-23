@@ -178,7 +178,7 @@ defmodule Shifu.Kernel.Gate do
 
     case ask(draft.state, extra, later) do
       {:ok, extra, []} -> Draft.put(draft, extra)
-      {:ok, _extra, [{more, _later} | _]} -> extra_of_extra(draft, more)
+      {:ok, _extra, [{more, _later} | _others]} -> extra_of_extra(draft, more)
       {{:deny, _reason}, _extra, _extras} -> {:ok, draft}
       {:crash, crash} -> {:crash, crash, Draft.crashed(draft, crash)}
     end

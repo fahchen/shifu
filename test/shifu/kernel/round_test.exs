@@ -188,7 +188,10 @@ defmodule Shifu.Kernel.RoundTest do
         plugins = [{First, before(fn _session, entry -> answer.(entry) end)}]
 
         assert {{:crash, crash}, draft} = Round.take(state(plugins), @input, @at)
-        assert %PluginCrash{plugin: First, callback: :before_append, reason: {^reason, _}} = crash
+
+        assert %PluginCrash{plugin: First, callback: :before_append, reason: {^reason, _value}} =
+                 crash
+
         assert crashes(draft) == [crash]
         assert draft.entries == []
       end
@@ -465,7 +468,7 @@ defmodule Shifu.Kernel.RoundTest do
                  %PluginCrash{
                    plugin: First,
                    callback: :next_step,
-                   reason: {:invalid_proposal, ^reason, _}
+                   reason: {:invalid_proposal, ^reason, _value}
                  }
                ] = crashes(draft)
 
@@ -493,14 +496,14 @@ defmodule Shifu.Kernel.RoundTest do
   end
 
   describe "a Run that is being stopped" do
-    @stopping @open ++ [Entry.stop_requested(:run, "s1")]
+    @stopping Enum.concat(@open, [Entry.stop_requested(:run, "s1")])
 
     test "ends once its foreground calls are finished, and asks nobody" do
       plugins = [{First, propose([call("lint")])}]
 
       assert {:idle, _idle, _draft} = Round.next(state(plugins, @stopping), @at)
 
-      done = @stopping ++ [Entry.call_finished(2, :cancelled, nil)]
+      done = Enum.concat(@stopping, [Entry.call_finished(2, :cancelled, nil)])
       assert {:write, draft} = Round.next(state(plugins, done), @at)
       assert written(draft) == [{5, :run_finished, %{reason: :stopped}}]
       assert draft.state.session.run == nil
@@ -575,7 +578,7 @@ defmodule Shifu.Kernel.RoundTest do
       break = [apply_entry: fn _session, _entry -> raise "oops" end]
 
       assert {:ok, draft} = Round.take(state([{First, note("a")}, skippable(break)]), @input, @at)
-      assert [{1, :input_received, _}, {2, :custom, _}] = written(draft)
+      assert [{1, :input_received, _input}, {2, :custom, _note}] = written(draft)
       assert [%PluginCrash{plugin: Watcher}] = crashes(draft)
     end
   end
@@ -583,7 +586,7 @@ defmodule Shifu.Kernel.RoundTest do
   describe "running a call again" do
     @retried Entry.put_position(Entry.call_requested("deploy", %{to: "prod"}), 2, @at)
 
-    defp ask(plugins), do: Gate.ask_retry(Draft.new(state(plugins, @open), @at), @retried)
+    defp ask(plugins), do: plugins |> state(@open) |> Draft.new(@at) |> Gate.ask_retry(@retried)
 
     test "asks the plugins, who know the call by its position" do
       test = self()
