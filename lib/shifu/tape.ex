@@ -72,7 +72,7 @@ defmodule Shifu.Tape do
   Raises if the entries don't carry the positions that follow it.
   """
   @spec append(t(), non_neg_integer(), [Entry.t(), ...]) :: :ok | {:error, :conflict | term()}
-  def append(%__MODULE__{} = tape, expected, [_ | _] = entries) do
+  def append(%__MODULE__{} = tape, expected, [_first | _rest] = entries) do
     case misplaced(entries, expected + 1) do
       nil ->
         tape.adapter.append(tape.session_id, expected, entries, tape.opts)
