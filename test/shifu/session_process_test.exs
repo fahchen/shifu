@@ -172,7 +172,14 @@ defmodule Shifu.SessionProcessTest do
       agent = start(context, plugins: [Finisher])
       :sys.suspend(agent)
       tasks = for id <- 1..3, do: Task.async(fn -> Shifu.send_input(agent, id, "hi") end)
-      await(fn -> match?({:messages, [_, _, _ | _]}, Process.info(pid(context), :messages)) end)
+
+      await(fn ->
+        match?(
+          {:messages, [_first, _second, _third | _rest]},
+          Process.info(pid(context), :messages)
+        )
+      end)
+
       :sys.resume(agent)
 
       assert Task.await_many(tasks) == [:ok, :ok, :ok]
@@ -224,7 +231,9 @@ defmodule Shifu.SessionProcessTest do
       call = Shifu.Plugin.call("deploy", %{to: "prod"})
 
       agent =
-        start(context, plugins: [{First, [next_step: fn _ -> {:propose, [call]} end] ++ hold}])
+        start(context,
+          plugins: [{First, [next_step: fn _session -> {:propose, [call]} end] ++ hold}]
+        )
 
       await(fn -> Shifu.status(agent).held != [] end)
 
@@ -242,7 +251,10 @@ defmodule Shifu.SessionProcessTest do
       assert Shifu.send_input(agent, 4, "hi") == :ok
 
       positions =
-        for _ <- 1..3, do: assert_receive({:shifu, _id, {:entry, entry}}) && entry.position
+        for _time <- 1..3 do
+          assert_receive {:shifu, _id, {:entry, entry}}
+          entry.position
+        end
 
       assert positions == [2, 3, 4]
       refute_received {:shifu, _id, {:entry, _entry}}
@@ -321,7 +333,7 @@ defmodule Shifu.SessionProcessTest do
     end
 
     test "that is down for a while doesn't end the Session", context do
-      for _ <- 1..4, do: FaultyTape.break(context.faults, :read, :error)
+      for _time <- 1..4, do: FaultyTape.break(context.faults, :read, :error)
 
       agent = start(context)
       pid = pid(context)
@@ -350,7 +362,7 @@ defmodule Shifu.SessionProcessTest do
 
     test "that fails on what a plugin proposes gets it again", context do
       agent = start(context, plugins: [Finisher])
-      FaultyTape.break(context.faults, :append, fn _, _, _, _ -> :ok end)
+      FaultyTape.break(context.faults, :append, fn _id, _position, _entries, _opts -> :ok end)
       FaultyTape.break(context.faults, :append, :error)
 
       assert Shifu.send_input(agent, "m1", "hi") == :ok
@@ -436,7 +448,7 @@ defmodule Shifu.SessionProcessTest do
       assert Shifu.subscribe(agent) == :ok
       pid = pid(context)
 
-      for _ <- 1..4 do
+      for _time <- 1..4 do
         with child when is_pid(child) <- child(context) do
           monitor = Process.monitor(child)
           Process.exit(child, :kill)
