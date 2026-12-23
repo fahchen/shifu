@@ -307,6 +307,58 @@ SessionSupervisor            one_for_one
 - **撤回输入。** 应用写一条 `custom`。模型还没看过的才撤得回来。（提案）
 - **对话放在 `assigns.messages`。** 别的插件能读，也能压缩。工具消息存数据，由请求模型的执行器写成文字。（提案）
 
+## 执行器
+
+执行器由应用或库的作者写。应用在启动 Session 时按名字登记，插件也能用 `executors/1` 自带。重名时用应用的。两个插件重名，应用又没登记，就启动失败。（已定）Tape 上只存名字，参数留在 `ctx.opts`，密钥放那里。（提案）
+
+接口是提案：
+
+```elixir
+# 执行。:running 表示转到后台，之后用 Shifu.finish 给结果
+@callback run(args, Context.t()) ::
+            {:ok, value} | {:error, reason} | {:running, ref, meta}
+
+# 可选：结果丢了，这次调用怎么样了？
+@callback recover(args, ref | nil, Context.t()) ::
+            {:ok, value} | {:error, reason} | {:running, ref} | :retry | :unknown
+
+# 可选：取消
+@callback cancel(ref | nil, Context.t()) :: :cancelled | :unknown
+```
+
+- **`recover`。** 只读工具返回 `:retry`，能查询的返回查到的结果，查不到就返回 `:unknown`。可能拖垮整个节点的工具不要返回 `:retry`。不实现就当作 `:unknown`。
+- **`cancel`。** 确定没有东西还在跑，才返回 `:cancelled`。强行结束本地任务不等于没有副作用，所以默认记 `unknown`。
+- **本地任务自己崩溃。** 也问 `recover`。返回 `:retry` 时只重试一次，再崩就记 `error`。
+- **时限。** `recover` 默认 15 秒，`cancel` 默认 5 秒，到时当作 `:unknown`。`run` 没有时限。
+- **幂等键。** `Context.idempotency_key/1` 由 Session ID 和 `call_id` 合成，交给外部服务，用来识别重复的请求。
+- **引用不一定在 Tape 上。** 已经在后台的调用又返回引用，或 `recover` 说前台调用还在跑，引用都只留在内存里。重启后 `recover` 拿到 `nil`，要用幂等键去查。
+
+## 应用接口
+
+写入 Tape 之后才回复 `:ok`。`{:rejected, reason}` 表示重发也没用。`{:error, reason}` 表示不确定写没写，用同一个 ID 重发，不会写两次。应用能从外部写入自定义 Entry 这一点已定，具体接口是提案：
+
+```elixir
+Shifu.start_session(options)               # 启动，或接着 Tape 上的继续
+Shifu.close_session(id)                    # 结束进程，不是停止，Run 下次接着跑
+Shifu.send_input(agent, input_id, content) # 发送输入
+Shifu.append(agent, entry_id, custom)      # 写入自定义 Entry
+Shifu.stop(agent, stop_id, :run | call_id) # 停当前 Run，或只停一个调用
+Shifu.background(agent, call_id, meta)     # 把一个前台调用转到后台
+Shifu.finish(agent, call_id, outcome)      # 给出一个调用的结果
+Shifu.retry(agent, call_id)                # 结果不明时，允许重试
+Shifu.ask_again(agent)                     # 让 Agent 再问一次插件
+Shifu.status(agent)                        # 在等什么，为什么，有哪些没结束的调用
+Shifu.subscribe(agent, from_position)      # 接收新 Entry 和临时通知
+```
+
+`subscribe` 收到的 Entry 带位置，断开后从上次的位置接着读，不会漏。“结果不明”、迟到的结果和流式输出是临时通知，会漏，其中“结果不明”可以用 `status` 再查。（提案）
+
+这些能力够应用做出下面的功能：
+
+- **暂停。** 应用写一条 `custom`，插件对新的调用返回 `{:hold, :paused}`。已有意图的照常跑完。
+- **审批。** 插件返回 `{:hold, :needs_approval}`，应用从 `status` 看到它在等，批准后写一条 `custom`，注明来源和当时的参数。
+- **插队和排队。** 直接 `send_input` 就加入当前 Run。要排队就先存成 `custom`，没有 Run 时由插件提议成输入。
+
 ## 讨论交接
 
 ### 下次先确认 Hook 派发
