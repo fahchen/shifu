@@ -198,4 +198,61 @@ defmodule Shifu.Plugin do
     Code.ensure_loaded!(plugin)
     not function_exported?(plugin, :__passes_every_entry__, 0)
   end
+
+  @doc "Stores a value all plugins can read."
+  @spec assign(Session.t(), term(), term()) :: Session.t()
+  def assign(%Session{} = session, key, value),
+    do: %{session | assigns: Map.put(session.assigns, key, value)}
+
+  @doc "Stores a value only this plugin can read."
+  @spec put_private(Session.t(), term(), term()) :: Session.t()
+  def put_private(%Session{} = session, key, value),
+    do: %{session | private: Map.put(session.private, key, value)}
+
+  @doc """
+  Whether a call of this executor is not finished yet, in the background too.
+  """
+  @spec running?(Session.t(), String.t()) :: boolean()
+  def running?(%Session{calls: calls}, executor) do
+    Enum.any?(calls, fn {_id, call} -> call.executor == executor and call.outcome == nil end)
+  end
+
+  @doc "Whether the Run still waits for a call."
+  @spec busy?(Session.t()) :: boolean()
+  def busy?(%Session{calls: calls}) do
+    Enum.any?(calls, fn {_id, call} -> call.mode == :foreground and call.outcome == nil end)
+  end
+
+  @doc """
+  Proposes a call.
+
+  Without a `:source` the kernel fills in the plugin that proposed it. See
+  `Shifu.Entry.call_requested/3` for the options.
+  """
+  @spec call(String.t(), term(), keyword()) :: Entry.t()
+  def call(executor, args \\ %{}, opts \\ []), do: Entry.call_requested(executor, args, opts)
+
+  @doc "Proposes to stop one call. Other plugins can deny it."
+  @spec stop_call(Entry.call_id()) :: Entry.t()
+  def stop_call(call_id) when is_integer(call_id), do: Entry.stop_requested(call_id)
+
+  @doc "Proposes to move a call to the background."
+  @spec defer(Entry.call_id(), map()) :: Entry.t()
+  def defer(call_id, meta \\ %{}), do: Entry.call_deferred(call_id, nil, meta)
+
+  @doc "Proposes an input, for instance one that was kept waiting."
+  @spec input(term()) :: Entry.t()
+  def input(content), do: Entry.input_received(nil, content)
+
+  @doc """
+  Builds a custom entry, to propose it or to write it next to another one.
+
+  `:version` says which format the data has, 1 by default.
+  """
+  @spec custom(String.t(), term(), [{:version, pos_integer()}]) :: Entry.t()
+  def custom(name, data, opts \\ []), do: Entry.custom(name, data, Keyword.take(opts, [:version]))
+
+  @doc "Proposes to finish the Run."
+  @spec run_finished(term()) :: Entry.t()
+  def run_finished(reason \\ :done), do: Entry.run_finished(reason)
 end

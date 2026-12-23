@@ -4,6 +4,7 @@ defmodule Shifu.PluginTest do
   alias Shifu.Entry
   alias Shifu.Plugin
   alias Shifu.Session
+  alias Shifu.Session.Call
 
   defmodule Empty do
     use Shifu.Plugin
@@ -81,5 +82,58 @@ defmodule Shifu.PluginTest do
 
   test "a plugin that doesn't exist is an error" do
     assert_raise ArgumentError, fn -> Plugin.checks_entries?(Shifu.NoSuchPlugin) end
+  end
+
+  describe "state" do
+    test "goes to assigns or private", %{session: session} do
+      session =
+        session
+        |> Plugin.assign(:lint, :stale)
+        |> Plugin.put_private(:dirty, true)
+
+      assert session.assigns == %{lint: :stale}
+      assert session.private == %{dirty: true}
+    end
+
+    test "says what is still running", %{session: session} do
+      foreground = %Call{executor: "lint"}
+      background = %Call{executor: "tests", mode: :background}
+      finished = %Call{executor: "edit_file", outcome: :ok}
+      session = %{session | calls: %{2 => foreground, 3 => background, 4 => finished}}
+
+      assert Plugin.running?(session, "lint")
+      assert Plugin.running?(session, "tests")
+      refute Plugin.running?(session, "edit_file")
+
+      assert Plugin.busy?(session)
+      refute Plugin.busy?(%{session | calls: %{3 => background, 4 => finished}})
+    end
+  end
+
+  describe "proposals" do
+    test "for calls" do
+      assert Plugin.call("lint") == Entry.call_requested("lint", %{})
+
+      assert Plugin.call("post", %{text: "hi"}, source: {3, 1}, wake: false) ==
+               Entry.call_requested("post", %{text: "hi"}, source: {3, 1}, wake: false)
+
+      assert Plugin.stop_call(4) == Entry.stop_requested(4)
+      assert Plugin.defer(4) == Entry.call_deferred(4, nil)
+      assert Plugin.defer(4, %{note: "n"}) == Entry.call_deferred(4, nil, %{note: "n"})
+    end
+
+    test "a plugin can only stop a single call" do
+      assert_raise FunctionClauseError, fn -> Plugin.stop_call(:run) end
+    end
+
+    test "for everything else" do
+      assert Plugin.input("hi") == Entry.input_received(nil, "hi")
+      assert Plugin.run_finished() == Entry.run_finished(:done)
+      assert Plugin.run_finished(:gave_up) == Entry.run_finished(:gave_up)
+      assert Plugin.custom("paused", nil) == Entry.custom("paused", nil)
+
+      assert Plugin.custom("paused", 1, version: 2, entry_id: "x") ==
+               Entry.custom("paused", 1, version: 2)
+    end
   end
 end
