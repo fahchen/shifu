@@ -1,0 +1,492 @@
+defmodule Shifu.DefaultLoopTest do
+  use ExUnit.Case, async: true
+
+  alias Shifu.DefaultLoop
+  alias Shifu.Entry
+  alias Shifu.Fold
+  alias Shifu.Session
+
+  setup do
+    %{session: Fold.new([DefaultLoop])}
+  end
+
+  describe "asking the model" do
+    test "happens for an input, and its answer finishes the Run", %{session: s} do
+      assert next(s) == :pass
+
+      s = fold(s, [Entry.input_received("m1", "hi")])
+      assert {:propose, [request]} = next(s)
+      assert request.data == %{executor: "model", args: %{}, source: DefaultLoop, meta: %{}}
+
+      s = fold(s, [request])
+      assert next(s) == {:wait, :calls}
+
+      s = fold(s, [answer(2, "hello")])
+      assert next(s) == {:propose, [Entry.run_finished(:done)]}
+
+      s = fold(s, [Entry.run_finished(:done)])
+      assert next(s) == :pass
+
+      assert s.assigns.messages == [
+               %{role: :user, position: 1, content: "hi"},
+               %{role: :assistant, position: 3, content: %{text: "hello", tools: []}}
+             ]
+    end
+
+    test "uses the arguments from the options" do
+      plugins = [{DefaultLoop, request: %{model: "large"}}]
+
+      s =
+        plugins
+        |> Fold.new()
+        |> Fold.apply_entries(plugins, [Entry.input_received("m1", "hi")])
+
+      assert {:propose, [%{data: %{args: %{model: "large"}}}]} = next(s)
+    end
+
+    test "refuses options it doesn't know" do
+      assert_raise ArgumentError, fn -> Fold.new([{DefaultLoop, modell: "large"}]) end
+    end
+
+    test "goes on when an input arrived after the request", %{session: s} do
+      s =
+        s
+        |> fold([Entry.input_received("m1", "hi")])
+        |> ask()
+        |> fold([Entry.input_received("m2", "and another thing"), answer(2, "hello")])
+        |> ask()
+
+      assert next(s) == {:wait, :calls}
+
+      s = fold(s, [answer(5, "sure")])
+      assert next(s) == {:propose, [Entry.run_finished(:done)]}
+    end
+
+    test "waits for the foreground calls of other plugins", %{session: s} do
+      s =
+        fold(s, [
+          Entry.input_received("m1", "hi"),
+          Entry.call_requested("lint", %{}, source: SomePlugin)
+        ])
+
+      assert next(s) == {:wait, :calls}
+    end
+
+    test "leaves a Run that is being stopped to the kernel", %{session: s} do
+      s =
+        fold(s, [
+          Entry.input_received("m1", "hi"),
+          Entry.stop_requested(:run, "s1"),
+          Entry.input_received("m2", "wait")
+        ])
+
+      assert next(s) == :pass
+      assert {:propose, [_request]} = s |> fold([Entry.run_finished(:stopped)]) |> next()
+    end
+
+    test "ignores entries that are not for it", %{session: s} do
+      assert fold(s, [Entry.custom("paused", nil)]).assigns == s.assigns
+    end
+  end
+
+  describe "a request that fails" do
+    test "is sent again, up to three times in a row", %{session: s} do
+      s = s |> fold([Entry.input_received("m1", "hi")]) |> fail() |> fail()
+      assert {:propose, [_request]} = next(s)
+
+      s = fail(s)
+      assert next(s) == {:wait, :model_failed}
+
+      s = fold(s, [Entry.input_received("m2", "are you there?")])
+      assert next(s) == {:wait, :model_failed}
+      assert Enum.map(s.assigns.messages, & &1.role) == [:user, :user]
+    end
+
+    test "is counted from zero after an answer", %{session: s} do
+      s = s |> fold([Entry.input_received("m1", "hi")]) |> fail() |> fail() |> ask()
+
+      s =
+        s
+        |> fold([answer(s.position, "hello"), Entry.input_received("m2", "thanks")])
+        |> fail()
+        |> fail()
+
+      assert {:propose, [_request]} = next(s)
+    end
+
+    test "is counted from zero in the next Run", %{session: s} do
+      s = s |> fold([Entry.input_received("m1", "hi")]) |> fail() |> fail() |> fail()
+
+      s =
+        fold(s, [
+          Entry.stop_requested(:run, "s1"),
+          Entry.run_finished(:stopped),
+          Entry.input_received("m2", "try again")
+        ])
+
+      assert {:propose, [_request]} = next(s)
+    end
+
+    test "is counted from zero when the application says so", %{session: s} do
+      s = s |> fold([Entry.input_received("m1", "hi")]) |> fail() |> fail() |> fail()
+      assert {:propose, [_request]} = s |> fold([DefaultLoop.retry_model()]) |> next()
+    end
+
+    test "may fail as often as configured" do
+      s = Fold.new([{DefaultLoop, max_failures: 1}])
+
+      assert s |> fold([Entry.input_received("m1", "hi")]) |> fail() |> next() ==
+               {:wait, :model_failed}
+    end
+  end
+
+  describe "the delay after a failure" do
+    setup do
+      s = Fold.new([{DefaultLoop, retry_delay: 60_000}])
+      %{session: s |> fold([Entry.input_received("m1", "hi")]) |> ask()}
+    end
+
+    test "is counted from the time of the failure", %{session: s} do
+      now = DateTime.utc_now()
+
+      assert {:wait, :retry_delay, [after: wait]} = s |> fail_at(DateTime.add(now, -20)) |> next()
+      assert wait in 1..40_000
+
+      assert {:propose, [_request]} = s |> fail_at(DateTime.add(now, -60)) |> next()
+    end
+
+    test "is skipped when the clock was set back", %{session: s} do
+      an_hour_ahead = DateTime.add(DateTime.utc_now(), 3600)
+      assert {:propose, [_request]} = s |> fail_at(an_hour_ahead) |> next()
+    end
+
+    test "ends when the application asks for it", %{session: s} do
+      s = fail_at(s, DateTime.utc_now())
+      assert {:wait, :retry_delay, _opts} = next(s)
+      assert {:propose, [_request]} = s |> fold([DefaultLoop.retry_model()]) |> next()
+    end
+  end
+
+  describe "tools" do
+    setup %{session: s} do
+      %{session: s |> fold([Entry.input_received("m1", "fix it")]) |> ask()}
+    end
+
+    test "are created as the model asked for them, and their results go back", %{session: s} do
+      s = fold(s, [answer(2, nil, [{"read", %{path: "a"}}, {"read", %{path: "b"}}])])
+
+      assert {:propose, [first, second]} = next(s)
+      assert first == Entry.call_requested("read", %{path: "a"}, source: {3, 1})
+      assert second == Entry.call_requested("read", %{path: "b"}, source: {3, 2})
+
+      s = fold(s, [first, second, Entry.call_finished(5, :ok, "B")])
+      assert next(s) == {:wait, :calls}
+
+      s = fold(s, [Entry.call_finished(4, :error, :enoent)])
+      assert {:propose, [%{data: %{executor: "model"}}]} = next(s)
+
+      assert Enum.drop(s.assigns.messages, 2) == [
+               %{role: :tool, position: 6, source: {3, 2}, name: "read", content: {:ok, "B"}},
+               %{
+                 role: :tool,
+                 position: 7,
+                 source: {3, 1},
+                 name: "read",
+                 content: {:error, :enoent}
+               }
+             ]
+    end
+
+    test "that are held back are proposed again", %{session: s} do
+      s = fold(s, [answer(2, nil, [{"edit", %{}}, {"deploy", %{}}])])
+      assert {:propose, [edit, deploy]} = next(s)
+
+      s = fold(s, [edit])
+      assert next(s) == {:propose, [deploy]}
+
+      s = fold(s, [Entry.call_finished(4, :ok, "done"), Entry.input_received("m2", "hurry")])
+      assert next(s) == {:propose, [deploy]}
+    end
+
+    test "that are denied give the model the reason", %{session: s} do
+      s = fold(s, [answer(2, nil, [{"deploy", %{}}])])
+      assert {:propose, [deploy]} = next(s)
+
+      s = fold(s, [deploy, Entry.call_finished(4, :error, {:denied, :not_today})])
+
+      assert {:propose, [%{data: %{executor: "model"}}]} = next(s)
+      assert List.last(s.assigns.messages).content == {:error, {:denied, :not_today}}
+    end
+
+    test "may be called like the model", %{session: s} do
+      s = fold(s, [answer(2, nil, [{"model", %{}}])])
+      assert {:propose, [tool]} = next(s)
+
+      s = fold(s, [tool, Entry.call_finished(4, :ok, "not an answer")])
+
+      assert {:propose, [%{data: %{source: DefaultLoop}}]} = next(s)
+      assert %{role: :tool, source: {3, 1}, name: "model"} = List.last(s.assigns.messages)
+    end
+
+    test "of other plugins are news as well", %{session: s} do
+      lint = Entry.call_requested("lint", %{}, source: SomePlugin)
+      s = fold(s, [answer(2, "done"), lint, Entry.call_finished(4, :ok, ["unused variable"])])
+
+      assert {:propose, [%{data: %{executor: "model"}}]} = next(s)
+      assert %{source: SomePlugin, name: "lint"} = List.last(s.assigns.messages)
+    end
+  end
+
+  describe "background calls" do
+    setup %{session: s} do
+      s =
+        s
+        |> fold([Entry.input_received("m1", "run the tests")])
+        |> ask()
+        |> fold([answer(2, nil, [{"tests", %{}}])])
+
+      {:propose, tools} = next(s)
+      %{session: fold(s, tools)}
+    end
+
+    test "show the model a note first, and their result opens a new Run", %{session: s} do
+      s = s |> fold([Entry.call_deferred(4, "job-7", %{note: "job 7"})]) |> ask()
+      assert %{source: {3, 1}, content: {:running, "job 7"}} = List.last(s.assigns.messages)
+
+      s = fold(s, [answer(6, "they are running")])
+      assert next(s) == {:propose, [Entry.run_finished(:done)]}
+
+      s = fold(s, [Entry.run_finished(:done)])
+      assert next(s) == :pass
+
+      s = fold(s, [Entry.call_finished(4, :ok, "2 failures")])
+      assert s.run == nil
+      assert {:propose, [%{data: %{executor: "model"}}]} = next(s)
+      assert %{source: {3, 1}, content: {:ok, "2 failures"}} = List.last(s.assigns.messages)
+    end
+
+    test "with wake: false don't wake the model", %{session: s} do
+      s = s |> fold([Entry.call_deferred(4, "job-7", %{wake: false})]) |> ask()
+
+      s =
+        fold(s, [
+          answer(6, "they are running"),
+          Entry.run_finished(:done),
+          Entry.call_finished(4, :ok, "2 failures")
+        ])
+
+      assert next(s) == :pass
+      assert List.last(s.assigns.messages).content == {:ok, "2 failures"}
+    end
+
+    test "can't be model requests", %{session: s} do
+      tests = Entry.call_deferred(4, "job-7")
+      assert before_append(s, tests) == {:ok, tests}
+
+      assert before_append(s, Entry.input_received("m2", "hi")) ==
+               {:ok, Entry.input_received("m2", "hi")}
+
+      s = s |> fold([Entry.call_finished(4, :ok, "passed")]) |> ask()
+      deferred = Entry.call_deferred(s.position, "request-1")
+      assert before_append(s, deferred) == {:deny, :model_in_background}
+    end
+  end
+
+  describe "a stop" do
+    setup %{session: s} do
+      %{session: s |> fold([Entry.input_received("m1", "fix it")]) |> ask()}
+    end
+
+    test "of the Run cancels tools that were not created", %{session: s} do
+      s =
+        fold(s, [
+          answer(2, nil, [{"edit", %{}}, {"deploy", %{}}]),
+          Entry.call_requested("edit", %{}, source: {3, 1}),
+          Entry.stop_requested(:run, "s1"),
+          Entry.call_finished(4, :cancelled, nil),
+          Entry.run_finished(:stopped)
+        ])
+
+      assert next(s) == :pass
+
+      assert Enum.drop(s.assigns.messages, 2) == [
+               %{
+                 role: :tool,
+                 position: 5,
+                 source: {3, 2},
+                 name: "deploy",
+                 content: {:cancelled, nil}
+               },
+               %{
+                 role: :tool,
+                 position: 6,
+                 source: {3, 1},
+                 name: "edit",
+                 content: {:cancelled, nil}
+               }
+             ]
+    end
+
+    test "that an answer overtakes doesn't start its tools", %{session: s} do
+      s =
+        fold(s, [
+          Entry.stop_requested(:run, "s1"),
+          answer(2, nil, [{"edit", %{}}]),
+          Entry.run_finished(:stopped)
+        ])
+
+      assert next(s) == :pass
+      assert %{source: {4, 1}, content: {:cancelled, nil}} = List.last(s.assigns.messages)
+    end
+
+    test "of the request alone finishes the Run and is not a failure", %{session: s} do
+      s = s |> fold([Entry.call_finished(2, :error, :overloaded)]) |> fail() |> ask()
+      id = s.position
+      s = fold(s, [Entry.stop_requested(id, "s1"), Entry.call_finished(id, :cancelled, nil)])
+
+      assert next(s) == {:propose, [Entry.run_finished(:done)]}
+      assert {:propose, [_request]} = s |> fold([Entry.input_received("m2", "go on")]) |> next()
+    end
+
+    test "of one tool lets the Run go on", %{session: s} do
+      s =
+        fold(s, [
+          answer(2, nil, [{"edit", %{}}]),
+          Entry.call_requested("edit", %{}, source: {3, 1}),
+          Entry.stop_requested(4, "s1"),
+          Entry.call_finished(4, :cancelled, nil)
+        ])
+
+      assert {:propose, [%{data: %{executor: "model"}}]} = next(s)
+    end
+
+    test "of a background call doesn't wake the model", %{session: s} do
+      s =
+        s
+        |> fold([
+          answer(2, nil, [{"server", %{}}]),
+          Entry.call_requested("server", %{}, source: {3, 1}),
+          Entry.call_deferred(4, "port-4000")
+        ])
+        |> ask()
+
+      s =
+        fold(s, [
+          answer(6, "it is up"),
+          Entry.run_finished(:done),
+          Entry.stop_requested(4, "s1"),
+          Entry.call_finished(4, :cancelled, nil)
+        ])
+
+      assert next(s) == :pass
+      assert %{source: {3, 1}, content: {:cancelled, nil}} = List.last(s.assigns.messages)
+    end
+  end
+
+  describe "retracting an input" do
+    setup %{session: s} do
+      %{session: fold(s, [Entry.input_received("m1", "delete everything")])}
+    end
+
+    test "that the model has not seen makes it as if it never came", %{session: s} do
+      s = fold(s, [DefaultLoop.retract_input("m1")])
+
+      assert s.assigns.messages == []
+      assert next(s) == {:propose, [Entry.run_finished(:done)]}
+    end
+
+    test "leaves the others alone", %{session: s} do
+      s = fold(s, [Entry.input_received("m2", "hi"), DefaultLoop.retract_input("m1")])
+
+      assert [%{content: "hi"}] = s.assigns.messages
+      assert {:propose, [_request]} = next(s)
+    end
+
+    test "that the model has seen changes nothing", %{session: s} do
+      s = s |> ask() |> fold([answer(2, "done")])
+      retracted = fold(s, [DefaultLoop.retract_input("m1")])
+
+      assert retracted.assigns == s.assigns
+      assert retracted.private == s.private
+    end
+
+    test "that is not on the Tape changes nothing", %{session: s} do
+      retracted = fold(s, [DefaultLoop.retract_input("m2")])
+
+      assert retracted.assigns == s.assigns
+      assert retracted.private == s.private
+    end
+
+    test "waits for the outcome of a request that contains it", %{session: s} do
+      s = s |> ask() |> fold([DefaultLoop.retract_input("m1")])
+      assert [%{position: 1}] = s.assigns.messages
+
+      answered = fold(s, [answer(2, "done")])
+      assert [%{role: :user}, %{role: :assistant}] = answered.assigns.messages
+
+      failed = fold(s, [Entry.call_finished(2, :error, :overloaded)])
+      assert failed.assigns.messages == []
+      assert next(failed) == {:propose, [Entry.run_finished(:done)]}
+    end
+
+    test "works for one that arrived while the model was busy", %{session: s} do
+      s =
+        s
+        |> ask()
+        |> fold([
+          Entry.input_received("m2", "wait"),
+          DefaultLoop.retract_input("m2"),
+          answer(2, "done")
+        ])
+
+      assert [%{position: 1}, %{role: :assistant}] = s.assigns.messages
+      assert next(s) == {:propose, [Entry.run_finished(:done)]}
+    end
+
+    test "works for one that a stop left behind", %{session: s} do
+      s =
+        fold(s, [
+          Entry.stop_requested(:run, "s1"),
+          Entry.run_finished(:stopped),
+          DefaultLoop.retract_input("m1")
+        ])
+
+      assert s.assigns.messages == []
+      assert next(s) == :pass
+    end
+  end
+
+  defp fold(session, entries), do: Fold.apply_entries(session, [DefaultLoop], entries)
+  defp next(session), do: session |> Session.view(DefaultLoop) |> DefaultLoop.next_step()
+
+  defp before_append(session, entry),
+    do: session |> Session.view(DefaultLoop) |> DefaultLoop.before_append(entry)
+
+  # Writes the model request the loop asks for.
+  defp ask(session) do
+    assert {:propose, [%{data: %{executor: "model"}} = request]} = next(session)
+    fold(session, [request])
+  end
+
+  defp fail(session) do
+    session = ask(session)
+    fold(session, [Entry.call_finished(session.position, :error, :overloaded)])
+  end
+
+  # Shifu.Fold gives every entry the same time, so the kernel's steps are here.
+  defp fail_at(session, at) do
+    entry =
+      session.position
+      |> Entry.call_finished(:error, :overloaded)
+      |> Entry.put_position(session.position + 1, at)
+
+    session = Session.record(session, entry)
+    view = session |> Session.view(DefaultLoop) |> DefaultLoop.apply_entry(entry)
+    Session.merge(session, DefaultLoop, view)
+  end
+
+  defp answer(call_id, text, tools \\ []) do
+    tools = for {name, args} <- tools, do: %{name: name, args: args}
+    Entry.call_finished(call_id, :ok, %{text: text, tools: tools})
+  end
+end
