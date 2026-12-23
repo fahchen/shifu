@@ -212,17 +212,16 @@ defmodule Shifu.SessionProcessTest do
     test "is not asked for ever", context do
       endless = [next_step: fn _session -> {:propose, [custom("again", nil)]} end]
       agent = start(context, plugins: [{First, endless}])
+      await(fn -> match?(%{wait: {:too_many_steps, 100}}, Shifu.status(agent)) end)
+      assert %{position: 100} = Shifu.status(agent)
       assert Shifu.subscribe(agent) == :ok
       id = context.id
-
-      assert_receive {:shifu, ^id, {:notice, {:too_many_steps, 100}}}, 1_000
-      assert %{position: 100, wait: {:too_many_steps, 100}} = Shifu.status(agent)
 
       # Refused messages don't write anything, and so don't start it again.
       Process.sleep(20)
       assert length(types(context)) == 100
       assert Shifu.ask_again(agent) == :ok
-      assert_receive {:shifu, ^id, {:notice, {:too_many_steps, 100}}}, 1_000
+      assert_receive {:shifu, ^id, {:notice, {:too_many_steps, 100}}}
       assert length(types(context)) == 200
     end
 
@@ -356,7 +355,7 @@ defmodule Shifu.SessionProcessTest do
       FaultyTape.break(context.faults, :read, :error)
 
       assert {:error, {:exit, :timeout}} = Shifu.send_input(agent, "m1", "hi")
-      assert_receive {:shifu, _id, {:entry, %Entry{position: 1}}}, 1_000
+      assert_receive {:shifu, _id, {:entry, %Entry{position: 1}}}
       refute_receive {:shifu, _id, {:entry, _entry}}, 20
     end
 
@@ -457,7 +456,7 @@ defmodule Shifu.SessionProcessTest do
         end
       end
 
-      assert_receive {:shifu, _id, {:notice, {:plugin_processes_stopped, Echo}}}, 1_000
+      assert_receive {:shifu, _id, {:notice, {:plugin_processes_stopped, Echo}}}
       assert pid(context) == pid
       assert Shifu.send_input(agent, "m1", "hi") == :ok
     end
