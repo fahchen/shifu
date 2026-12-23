@@ -26,12 +26,14 @@ defmodule Shifu.EntryTest do
   end
 
   test "a call can only end in a known outcome" do
-    assert_raise FunctionClauseError, fn -> Entry.call_finished(2, :interrupted, nil) end
+    assert_raise FunctionClauseError, fn ->
+      Enum.map([:interrupted], &Entry.call_finished(2, &1, nil))
+    end
   end
 
   test "a stop without an ID, for a single call" do
     assert Entry.stop_requested(4).data == %{stop_id: nil, target: 4}
-    assert_raise FunctionClauseError, fn -> Entry.stop_requested(:session) end
+    assert_raise FunctionClauseError, fn -> Enum.map([:session], &Entry.stop_requested/1) end
   end
 
   test "a custom entry carries its own ID and format version, but not who wrote it" do
