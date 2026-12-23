@@ -292,6 +292,97 @@ defmodule Shifu.DefaultLoopTest do
     end
   end
 
+  describe "a stop" do
+    setup %{session: s} do
+      %{session: s |> fold([Entry.input_received("m1", "fix it")]) |> ask()}
+    end
+
+    test "of the Run cancels tools that were not created", %{session: s} do
+      s =
+        fold(s, [
+          answer(2, nil, [{"edit", %{}}, {"deploy", %{}}]),
+          Entry.call_requested("edit", %{}, source: {3, 1}),
+          Entry.stop_requested(:run, "s1"),
+          Entry.call_finished(4, :cancelled, nil),
+          Entry.run_finished(:stopped)
+        ])
+
+      assert next(s) == :pass
+
+      assert Enum.drop(s.assigns.messages, 2) == [
+               %{
+                 role: :tool,
+                 position: 5,
+                 source: {3, 2},
+                 name: "deploy",
+                 content: {:cancelled, nil}
+               },
+               %{
+                 role: :tool,
+                 position: 6,
+                 source: {3, 1},
+                 name: "edit",
+                 content: {:cancelled, nil}
+               }
+             ]
+    end
+
+    test "that an answer overtakes doesn't start its tools", %{session: s} do
+      s =
+        fold(s, [
+          Entry.stop_requested(:run, "s1"),
+          answer(2, nil, [{"edit", %{}}]),
+          Entry.run_finished(:stopped)
+        ])
+
+      assert next(s) == :pass
+      assert %{source: {4, 1}, content: {:cancelled, nil}} = List.last(s.assigns.messages)
+    end
+
+    test "of the request alone finishes the Run and is not a failure", %{session: s} do
+      s = s |> fold([Entry.call_finished(2, :error, :overloaded)]) |> fail() |> ask()
+      id = s.position
+      s = fold(s, [Entry.stop_requested(id, "s1"), Entry.call_finished(id, :cancelled, nil)])
+
+      assert next(s) == {:propose, [Entry.run_finished(:done)]}
+      assert {:propose, [_request]} = s |> fold([Entry.input_received("m2", "go on")]) |> next()
+    end
+
+    test "of one tool lets the Run go on", %{session: s} do
+      s =
+        fold(s, [
+          answer(2, nil, [{"edit", %{}}]),
+          Entry.call_requested("edit", %{}, source: {3, 1}),
+          Entry.stop_requested(4, "s1"),
+          Entry.call_finished(4, :cancelled, nil)
+        ])
+
+      assert {:propose, [%{data: %{executor: "model"}}]} = next(s)
+    end
+
+    test "of a background call doesn't wake the model", %{session: s} do
+      s =
+        s
+        |> fold([
+          answer(2, nil, [{"server", %{}}]),
+          Entry.call_requested("server", %{}, source: {3, 1}),
+          Entry.call_deferred(4, "port-4000")
+        ])
+        |> ask()
+
+      s =
+        fold(s, [
+          answer(6, "it is up"),
+          Entry.run_finished(:done),
+          Entry.stop_requested(4, "s1"),
+          Entry.call_finished(4, :cancelled, nil)
+        ])
+
+      assert next(s) == :pass
+      assert %{source: {3, 1}, content: {:cancelled, nil}} = List.last(s.assigns.messages)
+    end
+  end
+
   defp fold(session, entries), do: Fold.apply_entries(session, [DefaultLoop], entries)
   defp next(session), do: session |> Session.view(DefaultLoop) |> DefaultLoop.next_step()
 

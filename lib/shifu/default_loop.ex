@@ -47,13 +47,20 @@ defmodule Shifu.DefaultLoop do
   A call that moves to the background has two messages with the same source: a
   note that it is running, and later its result.
 
-  The result of a call with `wake: false` in its metadata is added to the
-  conversation, but the model is not asked because of it.
+  ## Results that don't wake the model
+
+  These are added to the conversation, but the model is not asked because of
+  them:
+
+    * calls with `wake: false` in their metadata
+    * foreground calls that end while their Run is being stopped
+    * background calls that were stopped
   """
 
   use Shifu.Plugin
 
   alias Shifu.Entry
+  alias Shifu.Session
   alias Shifu.Session.Call
 
   @model "model"
@@ -149,6 +156,18 @@ defmodule Shifu.DefaultLoop do
     end
   end
 
+  # Whatever came before a stop is no longer a reason to ask the model. That also
+  # goes for a stop of the request alone.
+  def apply_entry(session, %{type: :stop_requested, data: %{target: target}} = entry) do
+    if target == :run or model_request?(session.calls[target]) do
+      session
+      |> cancel_todo(entry)
+      |> put_private(:news, [])
+    else
+      session
+    end
+  end
+
   def apply_entry(session, %{type: :run_finished}), do: put_private(session, :failures, 0)
 
   def apply_entry(session, %{type: :custom, data: %{name: @retry_model}}),
@@ -205,13 +224,19 @@ defmodule Shifu.DefaultLoop do
   defp model_request?(%Call{executor: executor, source: source}),
     do: executor == @model and source == __MODULE__
 
-  defp finish_request(session, _call, %{data: %{outcome: :ok} = data} = entry) do
-    session
-    |> say(entry, %{role: :assistant, content: data.value})
-    |> put_private(:news, Enum.filter(session.private.news, &(&1 > data.call_id)))
-    |> put_private(:failures, 0)
-    |> put_private(:todo, tool_calls(entry))
+  defp finish_request(session, call, %{data: %{outcome: :ok} = data} = entry) do
+    session =
+      session
+      |> say(entry, %{role: :assistant, content: data.value})
+      |> put_private(:news, Enum.filter(session.private.news, &(&1 > data.call_id)))
+      |> put_private(:failures, 0)
+      |> put_private(:todo, tool_calls(entry))
+
+    if call.stopping, do: cancel_todo(session, entry), else: session
   end
+
+  # Stopping a request is not a failure of the model.
+  defp finish_request(session, %Call{stopping: true}, _entry), do: session
 
   defp finish_request(session, _call, entry) do
     session
@@ -224,8 +249,18 @@ defmodule Shifu.DefaultLoop do
         do: call(tool.name, tool.args, source: {position, index})
   end
 
-  # Results that don't wake the model.
-  defp quiet?(_session, %Call{meta: meta}), do: meta[:wake] == false
+  # Models expect a result for every tool they asked for, also for one that never
+  # started.
+  defp cancel_todo(session, entry) do
+    session.private.todo
+    |> Enum.reduce(session, &reply(&2, entry, &1.data, {:cancelled, nil}))
+    |> put_private(:todo, [])
+  end
+
+  # Results that don't wake the model. A foreground call always has a Run.
+  defp quiet?(_session, %Call{meta: %{wake: false}}), do: true
+  defp quiet?(_session, %Call{mode: :background, stopping: stopping}), do: stopping
+  defp quiet?(%Session{run: run}, _call), do: run.stopping
 
   defp reply(session, entry, %{executor: name, source: source}, content),
     do: say(session, entry, %{role: :tool, source: source, name: name, content: content})
