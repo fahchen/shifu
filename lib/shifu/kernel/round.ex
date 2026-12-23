@@ -114,7 +114,7 @@ defmodule Shifu.Kernel.Round do
       {:ok, {:wait, reason, [after: ms]}} when is_integer(ms) and ms > 0 ->
         {:idle, %{@idle | wait: reason, after: ms}, draft}
 
-      {:ok, {:propose, [_ | _] = entries}} ->
+      {:ok, {:propose, [_first | _rest] = entries}} ->
         propose(draft, plugin, later, entries)
 
       {:ok, other} ->
@@ -137,7 +137,7 @@ defmodule Shifu.Kernel.Round do
       end)
 
     case result do
-      {%Draft{entries: [_ | _]} = written, _held} -> {:write, written}
+      {%Draft{entries: [_first | _rest]} = written, _held} -> {:write, written}
       {%Draft{} = empty, held} -> {:idle, %{@idle | held: Enum.reverse(held)}, empty}
       {:deny, _reason} -> ask(draft, later)
       {:crash, crash, crashed} -> give_up(crashed, draft.state, crash, later)

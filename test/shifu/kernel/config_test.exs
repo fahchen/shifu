@@ -99,7 +99,7 @@ defmodule Shifu.Kernel.ConfigTest do
 
   test "a throw and an exit count as a crash too" do
     for {kind, function} <- [throw: fn -> throw(:up) end, exit: fn -> exit(:up) end] do
-      assert {:crash, %PluginCrash{reason: {^kind, :up}, stacktrace: [_call | _]}} =
+      assert {:crash, %PluginCrash{reason: {^kind, :up}, stacktrace: [_call | _callers]}} =
                PluginConfig.call(%PluginConfig{module: Enum}, :map, [
                  [1],
                  fn _one -> function.() end
