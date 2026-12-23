@@ -35,7 +35,7 @@ defmodule Shifu.Tape.File.Format do
   @type marker :: <<_::128>>
 
   @typedoc "A record as it is in the file. `offset` is where it was meant to be."
-  @type record :: %{
+  @type group_record :: %{
           offset: non_neg_integer(),
           first: Entry.position(),
           last: Entry.position(),
@@ -60,7 +60,7 @@ defmodule Shifu.Tape.File.Format do
 
   @doc "The record of a group that is meant to start at `offset`."
   @spec encode(marker(), non_neg_integer(), [Entry.t(), ...]) :: binary()
-  def encode(marker, offset, [%Entry{position: first} | _] = entries) do
+  def encode(marker, offset, [%Entry{position: first} | _rest] = entries) do
     payload = :erlang.term_to_binary(entries)
     size = byte_size(payload)
     last = first + length(entries) - 1
@@ -71,11 +71,11 @@ defmodule Shifu.Tape.File.Format do
   end
 
   @doc "The entries of a record."
-  @spec entries(record()) :: [Entry.t()]
+  @spec entries(group_record()) :: [Entry.t()]
   def entries(record), do: :erlang.binary_to_term(record.payload)
 
   @doc "Reads the record that `bytes` start with."
-  @spec decode(binary(), marker()) :: {:ok, record()} | :error
+  @spec decode(binary(), marker()) :: {:ok, group_record()} | :error
   def decode(bytes, marker) do
     with <<^marker::binary-size(@marker_size), offset::64, first::64, last::64, size::64,
            payload::binary-size(size), checksum::32, size::64, _rest::binary>> <- bytes,
@@ -106,7 +106,7 @@ defmodule Shifu.Tape.File.Format do
   that was damaged later is skipped as well, which leaves a gap in the positions
   if there is anything after it.
   """
-  @spec records(binary(), marker()) :: [record()]
+  @spec records(binary(), marker()) :: [group_record()]
   def records(file, marker), do: records(file, marker, @header_size, [])
 
   defp records(file, marker, offset, found) do
