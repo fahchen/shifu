@@ -2,7 +2,8 @@ defmodule Shifu.Kernel.Runtime do
   @moduledoc """
   What the agent of a Session holds, and the steps every message has in common.
 
-  Entries go to the Tape first and to the state and the subscribers after that. When the Tape can't be written, whether the group is there is
+  Entries go to the Tape first and to the state, the calls and the subscribers
+  after that. When the Tape can't be written, whether the group is there is
   unknown, or somebody else is writing. Either way everything here is forgotten
   and computed again from the Tape.
   """
@@ -10,6 +11,7 @@ defmodule Shifu.Kernel.Runtime do
   require Logger
 
   alias Shifu.Entry
+  alias Shifu.Kernel.Calls
   alias Shifu.Kernel.Draft
   alias Shifu.Kernel.Round
   alias Shifu.Kernel.State
@@ -21,12 +23,13 @@ defmodule Shifu.Kernel.Runtime do
   @max_delay 5_000
   @idle %{held: [], wait: nil, after: nil}
 
-  @enforce_keys [:initial, :tape, :subscribers, :snapshot_every]
+  @enforce_keys [:initial, :tape, :subscribers, :calls, :snapshot_every]
   defstruct [
     :initial,
     :kernel,
     :tape,
     :subscribers,
+    :calls,
     :snapshot_every,
     snapshot_position: 0,
     idle: @idle,
@@ -48,6 +51,7 @@ defmodule Shifu.Kernel.Runtime do
           kernel: State.t() | nil,
           tape: Tape.t(),
           subscribers: Subscribers.t(),
+          calls: Calls.t(),
           snapshot_every: pos_integer(),
           snapshot_position: non_neg_integer(),
           idle: Round.idle(),
@@ -77,8 +81,12 @@ defmodule Shifu.Kernel.Runtime do
     %{runtime | advancing?: true}
   end
 
-  @doc "Computes the state from the Tape, now or as soon as it can be read."
-  @spec rebuild(t()) :: t()
+  @doc """
+  Computes the state from the Tape. Also returns the Session right after the
+  request of each call that is open, as far as they came by.
+  """
+  @spec rebuild(t()) ::
+          {:ok, t(), %{optional(Entry.call_id()) => Shifu.Session.t()}} | {:error, t()}
   def rebuild(%__MODULE__{} = runtime) do
     case Storage.rebuild(runtime.tape, runtime.initial, now()) do
       {:ok, draft} ->
@@ -86,23 +94,29 @@ defmodule Shifu.Kernel.Runtime do
         runtime = %{runtime | snapshot_position: position(runtime)}
         runtime = runtime |> notify_all(draft.notices) |> catch_up()
 
-        if runtime.kernel, do: advance(runtime), else: runtime
+        if runtime.kernel, do: {:ok, advance(runtime), draft.requests}, else: {:error, runtime}
 
       {:error, reason} ->
-        storage_failed(runtime, "read the Tape", reason)
+        {:error, storage_failed(runtime, "read the Tape", reason)}
     end
   end
 
   @doc "Takes an entry from outside, see `Shifu.Kernel.Round.take/3`."
-  @spec take(t(), Entry.t()) :: {Shifu.reply(), t()}
+  @spec take(t(), Entry.t()) :: {Shifu.reply() | {:refused, term()}, t()}
   def take(%__MODULE__{} = runtime, entry) do
     case Round.take(runtime.kernel, entry, now()) do
       {:ok, draft} -> write(runtime, draft)
       {{:error, {:duplicate, _position}}, _draft} -> {:ok, runtime}
+      {{:error, violation}, _draft} -> {{:refused, violation}, runtime}
       {{:rejected, reason}, draft} -> {{:rejected, reason}, keep(runtime, draft)}
       {{:crash, crash}, draft} -> {{:error, crash}, keep(runtime, draft)}
     end
   end
+
+  @doc "Writes entries that no plugin can prevent."
+  @spec force(t(), [Entry.t(), ...]) :: {:ok | {:error, term()}, t()}
+  def force(%__MODULE__{} = runtime, entries),
+    do: write(runtime, Round.force(runtime.kernel, entries, now()))
 
   @doc "Writes the group of a draft and takes over its state."
   @spec write(t(), Draft.t()) :: {:ok | {:error, term()}, t()}
@@ -113,7 +127,11 @@ defmodule Shifu.Kernel.Runtime do
       :ok ->
         runtime = keep(%{runtime | failures: 0}, draft)
 
-        runtime = %{runtime | subscribers: Subscribers.send_entries(runtime.subscribers, entries)}
+        runtime = %{
+          runtime
+          | calls: Calls.written(runtime.calls, entries, draft.requests),
+            subscribers: Subscribers.send_entries(runtime.subscribers, entries)
+        }
 
         {:ok, runtime |> snapshot() |> advance()}
 
@@ -151,7 +169,12 @@ defmodule Shifu.Kernel.Runtime do
     warn(runtime, "can't #{what}", reason)
     Process.send_after(self(), :rebuild, delay(runtime.failures))
 
-    %{runtime | kernel: nil, failures: runtime.failures + 1}
+    %{
+      runtime
+      | kernel: nil,
+        calls: Calls.forget(runtime.calls),
+        failures: runtime.failures + 1
+    }
   end
 
   defp delay(0), do: 0
@@ -190,6 +213,9 @@ defmodule Shifu.Kernel.Runtime do
 
   defp notify_all(runtime, notices),
     do: notices |> Enum.reverse() |> Enum.reduce(runtime, &notify(&2, &1))
+
+  # Output is for whoever listens, and too much for a log.
+  defp log(_runtime, {:output, _call_id, _chunk}), do: :ok
 
   defp log(runtime, {:plugin_crashed, %PluginCrash{} = crash}) do
     Logger.error(fn ->

@@ -12,6 +12,7 @@ defmodule Shifu.Kernel.Storage do
   alias Shifu.Kernel.Draft
   alias Shifu.Kernel.Snapshot
   alias Shifu.Kernel.State
+  alias Shifu.Session
   alias Shifu.Tape
 
   @doc """
@@ -29,6 +30,14 @@ defmodule Shifu.Kernel.Storage do
       {:ok, state, entries} -> {:ok, replay(state, entries, at)}
       {:error, reason} -> {:error, reason}
     end
+  end
+
+  @doc "Computes the Session as it was at `position`, from the start of the Tape."
+  @spec session_at(Tape.t(), State.t(), Entry.position(), DateTime.t()) ::
+          {:ok, Session.t()} | {:error, term()}
+  def session_at(%Tape{} = tape, %State{} = initial, position, at) do
+    with {:ok, entries} <- read(tape, 1),
+         do: {:ok, replay(initial, Enum.take(entries, position), at).state.session}
   end
 
   @doc "Writes the group of a draft."

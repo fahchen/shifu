@@ -51,6 +51,8 @@ defmodule Shifu do
           | {:plugins, [Shifu.Plugin.spec()]}
           | {:executors, %{optional(String.t()) => Shifu.Executor.spec()}}
           | {:snapshot_every, pos_integer()}
+          | {:recover_timeout, timeout()}
+          | {:cancel_timeout, timeout()}
 
   @doc """
   Starts a Session, or continues the one that is on the Tape.
@@ -65,6 +67,9 @@ defmodule Shifu do
     * `:executors` - by the name that calls use. They win over the ones that
       plugins bring.
     * `:snapshot_every` - number of entries between two snapshots, 100 by default
+    * `:recover_timeout`, `:cancel_timeout` - how long an executor may take for
+      these callbacks, in milliseconds. 15 and 5 seconds by default. After that
+      the answer counts as `:unknown`. `run` has no limit.
 
   The Session runs under a supervisor of Shifu and isn't linked to the caller.
   If it keeps crashing it is given up, and has to be started again. To have it
@@ -113,6 +118,44 @@ defmodule Shifu do
   def append(agent, entry_id, %Entry{type: :custom} = entry),
     do: call(agent, {:take, put_in(entry.data.entry_id, entry_id)})
 
+  @doc """
+  Stops the open Run, or one call.
+
+  Answers once the stop is on the Tape. From then on no new call starts, and the
+  ones it covers are cancelled one by one. No plugin can prevent it. Stopping the
+  Run leaves calls in the background alone.
+  """
+  @spec stop(agent(), stop_id :: term(), Entry.target()) :: reply()
+  def stop(agent, stop_id, target),
+    do: call(agent, {:stop, Entry.stop_requested(target, stop_id)})
+
+  @doc """
+  Moves a foreground call to the background. The call itself just goes on.
+
+  The metadata is merged with that of the call.
+  """
+  @spec background(agent(), Entry.call_id(), map()) :: reply()
+  def background(agent, call_id, meta \\ %{}) when is_map(meta),
+    do: call(agent, {:background, call_id, meta})
+
+  @doc """
+  Reports the outcome of a call.
+
+  For work that goes on outside of this node, or when the application found out
+  what became of a call whose outcome is unknown. The first outcome counts.
+  """
+  @spec finish(agent(), Entry.call_id(), outcome) :: reply()
+        when outcome: {:ok, term()} | {:error, term()} | :cancelled | :unknown
+  def finish(agent, call_id, outcome), do: call(agent, {:finish, call_id, outcome})
+
+  @doc """
+  Has a call run again whose outcome is unknown.
+
+  Plugins are asked first and may hold it.
+  """
+  @spec retry(agent(), Entry.call_id()) :: reply()
+  def retry(agent, call_id), do: call(agent, {:retry, call_id})
+
   @doc "Has the plugins asked again what to do next."
   @spec ask_again(agent()) :: :ok | {:error, term()}
   def ask_again(agent), do: call(agent, :ask_again)
@@ -126,6 +169,10 @@ defmodule Shifu do
     * `run` - the open Run, or `nil`
     * `calls` - what is not finished, in the background too
     * `held` - calls that a plugin holds, with the reason
+    * `unknown` - calls whose outcome nobody can tell. The Run waits until
+      `finish/3`, `retry/2` or `stop/3` settles them.
+    * `retrying` - calls that would run again if a plugin didn't hold them, with
+      the reason
     * `wait` - what the plugins wait for
     * `broken` - plugins that broke, as `t:Shifu.PluginCrash.t/0`
     * `assigns` - what the plugins share
@@ -148,6 +195,11 @@ defmodule Shifu do
   ## Notices
 
     * `{:plugin_crashed, crash}` - see `Shifu.PluginCrash`
+    * `{:unknown_outcome, call_id}` - the application has to decide, see
+      `status/1`
+    * `{:late_result, call_id, result}` - it came after the call had its outcome,
+      and is not on the Tape
+    * `{:output, call_id, chunk}` - what an executor streams
     * `{:plugin_processes_stopped, plugin}` - they crashed too often
     * `{:too_many_steps, number}` - plugins keep proposing entries without
       anything else happening. They are asked again after the next message.

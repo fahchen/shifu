@@ -28,6 +28,10 @@ defmodule Shifu.Kernel.Subscribers do
     %{subscribers | next: Map.put(subscribers.next, pid, from), monitors: monitors}
   end
 
+  @doc "Whether the process follows the Session."
+  @spec member?(t(), pid()) :: boolean()
+  def member?(%__MODULE__{next: next}, pid), do: is_map_key(next, pid)
+
   @doc "Forgets a process that is gone."
   @spec remove(t(), pid()) :: t()
   def remove(%__MODULE__{} = subscribers, pid) do

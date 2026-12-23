@@ -4,8 +4,11 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
       SessionSupervisor        one_for_one
       ├─ CoreSupervisor        rest_for_one
+      │   ├─ DynamicSupervisor     the workers that run calls
       │   └─ Agent
       └─ PluginSupervisor      temporary, one for each plugin that has processes
+
+  Workers come before the agent, so they go on when it restarts.
 
   Plugins stand beside the core and not behind it. A plugin whose processes
   keep crashing can't take the Session down, and they live on when the agent
@@ -22,7 +25,13 @@ defmodule Shifu.Kernel.SessionSupervisor do
   alias Shifu.Kernel.State
   alias Shifu.Tape
 
-  @defaults [plugins: [], executors: %{}, snapshot_every: 100]
+  @defaults [
+    plugins: [],
+    executors: %{},
+    snapshot_every: 100,
+    recover_timeout: 15_000,
+    cancel_timeout: 5_000
+  ]
   @required [:id, :tape]
 
   @doc "Starts a Session. See `Shifu.start_session/1` for the options."
@@ -37,7 +46,8 @@ defmodule Shifu.Kernel.SessionSupervisor do
       agent = [
         state: state,
         tape: Tape.new(id, Keyword.fetch!(opts, :tape)),
-        snapshot_every: opts[:snapshot_every]
+        snapshot_every: opts[:snapshot_every],
+        timeouts: %{recover: opts[:recover_timeout], cancel: opts[:cancel_timeout]}
       ]
 
       Supervisor.start_link(__MODULE__, {agent, plugins}, name: Names.via({:session, id}))
@@ -46,10 +56,12 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
   @impl Supervisor
   def init({agent, plugins}) do
+    workers = {DynamicSupervisor, name: Names.via({:workers, agent[:state].session.id})}
+
     core = %{
       id: :core,
       type: :supervisor,
-      start: {Supervisor, :start_link, [[{Agent, agent}], [strategy: :rest_for_one]]}
+      start: {Supervisor, :start_link, [[workers, {Agent, agent}], [strategy: :rest_for_one]]}
     }
 
     Supervisor.init([core | plugins], strategy: :one_for_one)
