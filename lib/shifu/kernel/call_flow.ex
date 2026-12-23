@@ -26,13 +26,14 @@ defmodule Shifu.Kernel.CallFlow do
   Takes up the calls that are open after the state was computed from the Tape.
 
   One that a worker on this node still runs goes on. Any other may have been
-  running, so it is not started again.
+  running, so it is not started again. Workers of calls that are over are ended.
   """
   @spec resume(Runtime.t(), %{optional(Entry.call_id()) => Shifu.Session.t()}) :: Runtime.t()
   def resume(%Runtime{} = runtime, requests) do
-    runtime
-    |> open_ids()
-    |> Enum.reduce(runtime, fn id, runtime ->
+    ids = open_ids(runtime)
+    :ok = Calls.sweep(runtime.calls, ids)
+
+    Enum.reduce(ids, runtime, fn id, runtime ->
       open = %OpenCall{
         id: id,
         status: :elsewhere,

@@ -568,6 +568,51 @@ defmodule Shifu.CallsTest do
       assert %{unknown: [], calls: calls} = Shifu.status(agent)
       assert calls == %{}
     end
+
+    test "nothing goes on for a call that has its outcome", context do
+      agent =
+        run(context, [{"a", []}, {"b", []}], %{
+          "a" => {Tool, run: waits()},
+          "b" => {Tool, run: waits()}
+        })
+
+      [done, stopped] = for id <- 2..3, do: running(id)
+      old = pid(context)
+
+      # Written, but the worker isn't told.
+      FaultyTape.break(context.faults, :append, &__MODULE__.write_and_kill/4)
+      send(done, {:return, {:ok, "a"}})
+      await(fn -> pid(context) not in [nil, old] end)
+      await(fn -> not Process.alive?(done) end)
+
+      # Written, but the worker isn't killed.
+      FaultyTape.break(context.faults, :append, &__MODULE__.write_and_kill/4)
+      assert {:error, {:no_reply, _reason}} = Shifu.finish(agent, 3, :cancelled)
+      await(fn -> not Process.alive?(stopped) end)
+
+      await(fn -> List.last(types(context)) == :run_finished end)
+
+      assert [_, _, _, %{data: %{outcome: :ok}}, %{data: %{outcome: :cancelled}}, _] =
+               entries(context)
+    end
+
+    test "only the new agent's question to the executor counts", context do
+      test = self()
+
+      cancel = fn _ref, _context ->
+        send(test, {:cancelling, self()})
+        Process.sleep(:infinity)
+      end
+
+      agent = run(context, [{"a", []}], %{"a" => {Tool, run: waits(), cancel: cancel}})
+      running(2)
+      assert Shifu.stop(agent, "s1", 2) == :ok
+      assert_receive {:cancelling, first}
+      crash(context)
+      assert_receive {:cancelling, second}
+      await(fn -> not Process.alive?(first) end)
+      assert Process.alive?(second)
+    end
   end
 
   describe "after a restart of the whole Session" do
