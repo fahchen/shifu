@@ -58,12 +58,7 @@ defmodule Shifu.Kernel.CallFlow do
   def work(%Runtime{} = runtime) do
     case never_started(runtime) do
       [] ->
-        runtime
-        |> open_ids()
-        |> Enum.reduce(runtime, fn id, runtime ->
-          open = runtime.calls.open[id]
-          if runtime.kernel && open, do: work(runtime, open, call(runtime, id)), else: runtime
-        end)
+        runtime |> open_ids() |> Enum.reduce(runtime, &work_on(&2, &1))
 
       ids ->
         {_reply, runtime} =
@@ -77,6 +72,12 @@ defmodule Shifu.Kernel.CallFlow do
     for id <- open_ids(runtime),
         call(runtime, id).stopping and runtime.calls.open[id].status == :requested,
         do: id
+  end
+
+  # What was done for the calls before may have ended this one.
+  defp work_on(runtime, id) do
+    open = runtime.calls.open[id]
+    if runtime.kernel && open, do: work(runtime, open, call(runtime, id)), else: runtime
   end
 
   defp work(runtime, %{status: :cancelling}, _call), do: runtime

@@ -123,7 +123,7 @@ defmodule Shifu.PluginTest do
     end
 
     test "a plugin can only stop a single call" do
-      assert_raise FunctionClauseError, fn -> Plugin.stop_call(:run) end
+      assert_raise FunctionClauseError, fn -> Enum.map([:run], &Plugin.stop_call/1) end
     end
 
     test "for everything else" do

@@ -50,7 +50,7 @@ defmodule Shifu.SessionCase do
 
   Fails with a `FunctionClauseError` once it has waited for too long.
   """
-  @spec await((() -> term()), non_neg_integer()) :: term()
+  @spec await((-> term()), non_neg_integer()) :: term()
   def await(fun, left \\ 400) when left > 0 do
     with nothing when nothing in [nil, false] <- fun.() do
       Process.sleep(5)
