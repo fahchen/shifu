@@ -21,7 +21,7 @@ defmodule Shifu.Tape.File.FormatTest do
   end
 
   defp flip(file, offset) do
-    <<before::binary-size(offset), byte, rest::binary>> = file
+    <<before::binary-size(^offset), byte, rest::binary>> = file
     <<before::binary, Bitwise.bxor(byte, 1), rest::binary>>
   end
 
