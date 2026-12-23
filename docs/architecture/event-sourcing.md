@@ -204,24 +204,108 @@ SessionSupervisor            one_for_one
 - **所有 Session 共用一个 `Registry`。** 它的名字必须是 atom，每个 Session 建一个，这些 atom 永远不会释放。代价是它一崩溃，这个节点上的 Session 和本地任务全停，要由应用重新启动。（提案）
 - **反复崩溃的 Session 会被放弃。** 免得拖垮别的 Session。应用想让它自动重启，就放在自己的 Supervisor 下。（提案）
 
-## Run / Turn 调度与生命周期
+## 插件
 
-沿用 Pi 的 Run 和 Turn。一次 Run 可以包含多个 Turn。一个 Turn 从准备并发起一次模型请求开始，按下表的 `turn_end` 条件结束。它触发的工具调用可以在后续 Turn 返回。Agent Loop 的单次处理仍对应一条 Message 或一条 Tape Entry。
+没有按 Turn 或 Run 触发的 Hook。插件看 Session 上的状态来决定，状态像 Plug 那样分 `assigns` 和 `private`。（已定）6 个回调、名字和参数都已定，最后两个可选：
 
-待处理 Entries 唤醒调度。Agent 先按 Tape 顺序应用并 Ack 当前可处理的 Entries，插件再根据更新后的 Session 和 Run 决定是否请求模型。开启下一 Turn 时，先提交该 Turn 的模型请求意图，再在事务外发出请求。当前 Turn 结束后，插件可以继续请求、等待新 Entry 或结束 Run。
+```elixir
+# 启动时：给 assigns 和 private 初值
+@callback init_session(Session.t(), opts :: keyword()) :: Session.t()
 
-| 边界 | 当前设计 |
+# 决定下一步：只提议，不改状态
+@callback next_step(Session.t()) ::
+            :pass
+            | {:propose, [Entry.t(), ...]}
+            | {:wait, reason :: term()}
+            | {:wait, reason :: term(), after: pos_integer()}
+
+# 写入前：放行（可以改内容）、先等、拒绝
+@callback before_append(Session.t(), Entry.t()) ::
+            {:ok, Entry.t() | [Entry.t(), ...]}
+            | {:hold, reason :: term()}
+            | {:deny, reason :: term()}
+
+# 更新 assigns 和自己的 private，重建时也走这里
+@callback apply_entry(Session.t(), Entry.t()) :: Session.t()
+
+# 可选：插件自带的进程
+@callback child_specs(Shifu.agent(), opts :: keyword()) :: [Supervisor.child_spec()]
+
+# 可选：插件自带的执行器，按名字
+@callback executors(opts :: keyword()) :: %{String.t() => module() | {module(), keyword()}}
+```
+
+三个回调都按配置的顺序问插件，办法不同：（已定）
+
+- **`next_step`。** 第一个不是 `:pass` 的回答生效，后面的不问。提议被别的插件拒绝、什么都没写时，接着问下一个。（后一句是提案）没有 Run 时也问，正在停止时不问。
+- **`before_append`。** 每个都问一次，后一个拿到的是前一个改完的 Entry。
+- **`apply_entry`。** 每条写入的 Entry，每个插件都执行。
+
+### 状态
+
+- **`assigns` 共享，`private` 只有自己的插件能读写。**（已定）`assigns` 谁都能写，后写的生效。（提案）
+- **只有 `init_session` 和 `apply_entry` 能改状态。** 它们必须是纯函数，只放数据，不发消息，不取时间和随机数。否则重建出来的状态不一样。（提案）
+- **`run`、`calls` 等字段归内核。** 插件改了不会生效。`calls` 里有没结束的调用，以及当前 Run 里已经结束的。（提案）
+
+### 写入前问一次
+
+输入、应用的 Entry、调用、转到后台、结果，以及插件的提议，写入前都经过 `before_append`。用户或应用的停止，以及内核自己写的 Entry 不问。（已定）
+
+必须在写入意图之前问。这样 Tape 上有意图就代表已经放行，没有意图就肯定没启动过。等审批的调用遇到重启，不会被当成启动过。（已定）
+
+- **只走一遍。** 有人说等或拒绝，后面的也照样问，免得没去掉的密钥写进 Tape。结果以最严的为准：拒绝、等、放行。（已定）
+- **改内容的排在把关的前面。** 排在审批后面的插件还能改参数，内核不会拦。（已定）
+- **附加 `custom`。** 可以返回列表：原来那条必须在，而且只有一次，另外可以加任意多条 `custom`，一起写或一起不写，只问排在后面的插件。不能返回空列表。启动工具只能走 `next_step`。（已定）附加的能不能放在原来那条前面，见[待决问题](#待决问题)。
+- **只能改内容。** 参数、输入的内容、结果的内容、`custom` 的数据和附加信息可以改，其余不能改。（提案）
+- **来源由内核填。** 每条 `custom` 都注明是应用还是哪个插件写的，插件不能冒充应用。（提案）
+
+等和拒绝的后果按类型不同：（除注明的以外是提案）
+
+| 哪种 Entry | `{:hold, reason}` | `{:deny, reason}` |
+| --- | --- | --- |
+| 新的调用 | 不写入，以后再问 | 写 `call_requested` 和结局为 `error` 的 `call_finished`，不启动 |
+| 输入、应用的 Entry | 不允许 | 不写，把原因回给发送方 |
+| 转到后台 | 不允许 | 不写，调用留在前台 |
+| 调用结果 | 不允许 | 结局写成 `error`，注明已经执行过（已定） |
+| 其他提议 | 不允许 | 这组提议都不写，接着问下一个插件 |
+
+重启后要重试的调用，执行前也会再问一次，这时 `position` 是真实的。只看等和拒绝，改写不算。拒绝时按“结果不明”处理。（提案）
+
+### 插件出错时
+
+默认情况下，一个插件坏了，新的调用都不启动，新的输入也不收，内核通知应用。已经在跑的继续，停止始终可用。应用可以给插件注明 `on_crash: :skip`，坏了就跳过它。（已定）哪些插件能这样标，见[待决问题](#待决问题)。
+
+下面的细节是提案：
+
+| 哪里出错 | 内核怎么做 |
 | --- | --- |
-| `turn_start` | 先按 Tape 顺序消费当前可处理的 Entries，再由插件基于更新后的 Session 开启 Turn 并发起模型请求 |
-| `turn_end` | 应用模型响应，且本 Turn 的工具调用均已处理结果、记录跨 Turn 继续或明确停止等待后结束 Turn。插件可以决定继续下一 Turn |
-| `agent_before_settle` | 待确认是否需要这个 Hook。提案允许插件在 Run 结束前追加 Event 或请求继续 |
-| `agent_settled` | Run 结束记录提交后的进程内通知 |
+| 处理输入或应用的 Entry 时 | 什么都不写，把原因回给发送方 |
+| 处理调用结果时 | 先不写，结果留在内存里，通知应用。这时停止它，结果就丢掉，按取消的结局记 |
+| 问新的调用时 `before_append` 崩溃 | 当作“等”，有别的插件拒绝时也一样。被拒绝的调用也要写进 Tape，而崩溃的可能正是去密钥的插件 |
+| `next_step` 崩溃，或它提议的其他 Entry 让插件崩溃 | 什么都不写，通知应用。有新消息或应用调用 `ask_again` 才再问 |
+| `apply_entry` 处理必须写入的 Entry 或重建时崩溃 | 标记这个插件失效，直到从头重建。这期间不存 Snapshot |
+| 连续提议 100 次，中间没有新消息 | 停止追问，通知应用 |
 
-调度使用 Mailbox 和 Tape。应用层选定的输入操作、模型及工具的完成通知通过 Mailbox 进入 Agent。待消费 Entries 由 Tape 和持久 cursor 确定。逐条消费期间若又追加新的 Entries，也先处理它们，再判断是否发起下一次模型请求。
+跳过一个插件后，不再调用它的回调，它启动的调用和自带的进程继续。修好后从 Tape 开头重建，状态和没坏过一样。（提案）
 
-例如，Turn 2 发起工具调用 B，随后提交 B 的跨 Turn Entry。若插件需要 B 的结果才能继续，Run 等待新的 Entry。B 返回后，Agent 应用并 Ack 结果 Entry，再根据更新后的 Session 决定是否开启 Turn 3。若重启时 B 的结果已提交、尚未 Ack，Agent 从 cursor 后读到它并继续处理。
+## 默认 Loop
 
-[Pi v1.6.0 Agent Loop](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/agent/src/agent-loop.ts#L184-L329) · [Pi v1.6.0 Agent Session](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/coding-agent/src/core/agent-session.ts#L1984-L2001)
+它是普通插件，应用可以换掉。每次被问到，按顺序做第一件符合的事：（提案）
+
+1. 模型响应里有还没创建的工具调用：创建它们。
+2. 还有前台调用没结束：等。
+3. 有模型没看过的输入、工具结果或后台结果：请求模型。没有 Run 时，这就开始一个新的 Run。
+4. 都没有：结束 Run，不等后台调用。
+
+一次成功的模型请求，看过它的意图之前的全部内容。请求期间来的输入位置在意图之后，响应处理完会再请求一次。（已定）
+
+- **一次一个请求。** 模型请求没结束时不会再发。（已定）所以模型请求不能转到后台。（提案）
+- **意图里只存模型和参数。** 不存整份内容。（已定）执行器按写下意图那一刻的 Session 生成内容，重发时内容一样。代价是改了生成内容的代码后，重发的内容可能不同。（提案）
+- **后台调用跑完，没有 Run 时，自动开始新的 Run。** 被单独停掉的、注明 `wake: false` 的除外。（已定）停止 Run 时结束的前台调用也不推动模型。（提案）
+- **请求失败。** 连续失败 3 次就等应用，次数可配。被停掉的不算失败。（提案）
+- **崩溃后重发请求。** 代价是可能多付一次费用。（提案）
+- **撤回输入。** 应用写一条 `custom`。模型还没看过的才撤得回来。（提案）
+- **对话放在 `assigns.messages`。** 别的插件能读，也能压缩。工具消息存数据，由请求模型的执行器写成文字。（提案）
 
 ## 讨论交接
 
