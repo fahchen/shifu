@@ -89,7 +89,7 @@ defmodule Shifu.Tape.FileTest do
       content = File.read!(path)
 
       for offset <- first..(second - 1) do
-        <<before::binary-size(offset), byte, rest::binary>> = content
+        <<before::binary-size(^offset), byte, rest::binary>> = content
         File.write!(path, <<before::binary, Bitwise.bxor(byte, 1), rest::binary>>)
 
         assert Tape.read(tape) == {:error, {:corrupt, 3}}
