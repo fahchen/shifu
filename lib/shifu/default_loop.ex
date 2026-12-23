@@ -11,10 +11,11 @@ defmodule Shifu.DefaultLoop do
   Whenever it is asked for the next step, it does the first of these that
   applies:
 
-    1. wait for the foreground calls of the Run
-    2. ask the model, if there is an input it has not seen. This opens a Run if
-       none is open.
-    3. finish the Run
+    1. create the tool calls the model asked for
+    2. wait for the foreground calls of the Run
+    3. ask the model, if there is an input or a result it has not seen. This
+       opens a Run if none is open.
+    4. finish the Run
 
   ## Options
 
@@ -65,11 +66,23 @@ defmodule Shifu.DefaultLoop do
         }
 
   @typedoc """
-  One message of the conversation. `position` is the entry it comes from.
+  One message of the conversation.
+
+  `position` is the entry it comes from. `source` says who asked for a call:
+  `{position, index}` is a tool of the answer at that position, counted from 1,
+  and a module is a plugin. The model knows nothing of a call it did not ask
+  for, so the executor has to describe such a result in words.
   """
   @type message ::
           %{role: :user, position: Entry.position(), content: term()}
           | %{role: :assistant, position: Entry.position(), content: answer()}
+          | %{
+              role: :tool,
+              position: Entry.position(),
+              source: term(),
+              name: String.t(),
+              content: {Entry.outcome(), value :: term()}
+            }
 
   @doc """
   An entry that makes the loop ask the model again after too many failures.
@@ -81,6 +94,7 @@ defmodule Shifu.DefaultLoop do
 
   # Private state:
   #
+  #   todo       calls the model asked for that are not created yet
   #   news       positions of the entries the model has not seen
   #   failures   how many requests failed in a row
   #   failed_at  when the last one did
@@ -91,6 +105,7 @@ defmodule Shifu.DefaultLoop do
     session
     |> assign(:messages, [])
     |> put_private(:opts, Map.new(opts))
+    |> put_private(:todo, [])
     |> put_private(:news, [])
     |> put_private(:failures, 0)
     |> put_private(:failed_at, nil)
@@ -103,10 +118,22 @@ defmodule Shifu.DefaultLoop do
     |> add_news(entry)
   end
 
+  # A denied call gets here too: its request is written along with its outcome.
+  def apply_entry(session, %{type: :call_requested, data: %{source: source}}) do
+    todo = Enum.reject(session.private.todo, &(&1.data.source == source))
+    put_private(session, :todo, todo)
+  end
+
   def apply_entry(session, %{type: :call_finished, data: data} = entry) do
     call = session.calls[data.call_id]
 
-    if model_request?(call), do: finish_request(session, call, entry), else: session
+    if model_request?(call) do
+      finish_request(session, call, entry)
+    else
+      session
+      |> reply(entry, call, {data.outcome, data.value})
+      |> add_news(entry)
+    end
   end
 
   def apply_entry(session, %{type: :run_finished}), do: put_private(session, :failures, 0)
@@ -122,6 +149,7 @@ defmodule Shifu.DefaultLoop do
 
   def next_step(%{private: private} = session) do
     cond do
+      private.todo != [] -> {:propose, private.todo}
       busy?(session) -> {:wait, :calls}
       private.news != [] -> ask_model(private)
       session.run != nil -> {:propose, [run_finished()]}
@@ -158,6 +186,7 @@ defmodule Shifu.DefaultLoop do
     |> say(entry, %{role: :assistant, content: data.value})
     |> put_private(:news, Enum.filter(session.private.news, &(&1 > data.call_id)))
     |> put_private(:failures, 0)
+    |> put_private(:todo, tool_calls(entry))
   end
 
   defp finish_request(session, _call, entry) do
@@ -165,6 +194,14 @@ defmodule Shifu.DefaultLoop do
     |> put_private(:failures, session.private.failures + 1)
     |> put_private(:failed_at, entry.at)
   end
+
+  defp tool_calls(%{position: position, data: %{value: %{tools: tools}}}) do
+    for {tool, index} <- Enum.with_index(tools, 1),
+        do: call(tool.name, tool.args, source: {position, index})
+  end
+
+  defp reply(session, entry, %{executor: name, source: source}, content),
+    do: say(session, entry, %{role: :tool, source: source, name: name, content: content})
 
   defp say(%{assigns: %{messages: messages}} = session, entry, message) do
     message = Map.put(message, :position, entry.position)

@@ -167,6 +167,76 @@ defmodule Shifu.DefaultLoopTest do
     end
   end
 
+  describe "tools" do
+    setup %{session: s} do
+      %{session: s |> fold([Entry.input_received("m1", "fix it")]) |> ask()}
+    end
+
+    test "are created as the model asked for them, and their results go back", %{session: s} do
+      s = fold(s, [answer(2, nil, [{"read", %{path: "a"}}, {"read", %{path: "b"}}])])
+
+      assert {:propose, [first, second]} = next(s)
+      assert first == Entry.call_requested("read", %{path: "a"}, source: {3, 1})
+      assert second == Entry.call_requested("read", %{path: "b"}, source: {3, 2})
+
+      s = fold(s, [first, second, Entry.call_finished(5, :ok, "B")])
+      assert next(s) == {:wait, :calls}
+
+      s = fold(s, [Entry.call_finished(4, :error, :enoent)])
+      assert {:propose, [%{data: %{executor: "model"}}]} = next(s)
+
+      assert Enum.drop(s.assigns.messages, 2) == [
+               %{role: :tool, position: 6, source: {3, 2}, name: "read", content: {:ok, "B"}},
+               %{
+                 role: :tool,
+                 position: 7,
+                 source: {3, 1},
+                 name: "read",
+                 content: {:error, :enoent}
+               }
+             ]
+    end
+
+    test "that are held back are proposed again", %{session: s} do
+      s = fold(s, [answer(2, nil, [{"edit", %{}}, {"deploy", %{}}])])
+      assert {:propose, [edit, deploy]} = next(s)
+
+      s = fold(s, [edit])
+      assert next(s) == {:propose, [deploy]}
+
+      s = fold(s, [Entry.call_finished(4, :ok, "done"), Entry.input_received("m2", "hurry")])
+      assert next(s) == {:propose, [deploy]}
+    end
+
+    test "that are denied give the model the reason", %{session: s} do
+      s = fold(s, [answer(2, nil, [{"deploy", %{}}])])
+      assert {:propose, [deploy]} = next(s)
+
+      s = fold(s, [deploy, Entry.call_finished(4, :error, {:denied, :not_today})])
+
+      assert {:propose, [%{data: %{executor: "model"}}]} = next(s)
+      assert List.last(s.assigns.messages).content == {:error, {:denied, :not_today}}
+    end
+
+    test "may be called like the model", %{session: s} do
+      s = fold(s, [answer(2, nil, [{"model", %{}}])])
+      assert {:propose, [tool]} = next(s)
+
+      s = fold(s, [tool, Entry.call_finished(4, :ok, "not an answer")])
+
+      assert {:propose, [%{data: %{source: DefaultLoop}}]} = next(s)
+      assert %{role: :tool, source: {3, 1}, name: "model"} = List.last(s.assigns.messages)
+    end
+
+    test "of other plugins are news as well", %{session: s} do
+      lint = Entry.call_requested("lint", %{}, source: SomePlugin)
+      s = fold(s, [answer(2, "done"), lint, Entry.call_finished(4, :ok, ["unused variable"])])
+
+      assert {:propose, [%{data: %{executor: "model"}}]} = next(s)
+      assert %{source: SomePlugin, name: "lint"} = List.last(s.assigns.messages)
+    end
+  end
+
   defp fold(session, entries), do: Fold.apply_entries(session, [DefaultLoop], entries)
   defp next(session), do: session |> Session.view(DefaultLoop) |> DefaultLoop.next_step()
 
@@ -193,5 +263,8 @@ defmodule Shifu.DefaultLoopTest do
     Session.merge(session, DefaultLoop, view)
   end
 
-  defp answer(call_id, text), do: Entry.call_finished(call_id, :ok, %{text: text, tools: []})
+  defp answer(call_id, text, tools \\ []) do
+    tools = for {name, args} <- tools, do: %{name: name, args: args}
+    Entry.call_finished(call_id, :ok, %{text: text, tools: tools})
+  end
 end
