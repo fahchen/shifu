@@ -1,0 +1,25 @@
+defmodule Shifu.Kernel.Names do
+  @moduledoc """
+  The registered names of the processes of a Session.
+
+  They survive a restart of the process, which a pid doesn't.
+  """
+
+  @type key ::
+          {:session, String.t()}
+          | {:agent, String.t()}
+          | {:plugin, String.t(), module()}
+
+  @doc "The name to register a process under, and to call it by."
+  @spec via(key()) :: {:via, Registry, {Shifu.Registry, key()}}
+  def via(key), do: {:via, Registry, {Shifu.Registry, key}}
+
+  @doc "The process with that name right now."
+  @spec whereis(key()) :: pid() | nil
+  def whereis(key) do
+    case Registry.lookup(Shifu.Registry, key) do
+      [{pid, _value}] -> pid
+      [] -> nil
+    end
+  end
+end
