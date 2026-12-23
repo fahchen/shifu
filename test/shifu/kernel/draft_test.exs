@@ -120,6 +120,7 @@ defmodule Shifu.Kernel.DraftTest do
 
   test "an entry that is on the Tape keeps its position and time" do
     entry = Entry.put_position(@input, 1, ~U[2020-01-01 00:00:00Z])
-    assert Draft.entries(Draft.replay(draft([]), entry)) == [entry]
+    replayed = Draft.replay(draft([]), entry)
+    assert Draft.entries(replayed) == [entry]
   end
 end
