@@ -1,0 +1,426 @@
+defmodule Shifu.Invariants do
+  @moduledoc """
+  What has to hold for every Tape, whatever happened.
+
+  It only looks at the entries, never at the state of a plugin, so it doesn't
+  repeat a mistake a plugin makes. `check/2` returns what is wrong, one text for
+  each problem.
+  """
+
+  alias Shifu.DefaultLoop
+  alias Shifu.Entry
+  alias Shifu.Examples.Approval
+  alias Shifu.Examples.AutoLint
+  alias Shifu.Examples.BackgroundTests
+  alias Shifu.Examples.Backup
+  alias Shifu.Examples.SlackBridge
+
+  @unsafe ["edit_file", "deploy", "run_tests", "backup", "slack_post"]
+  @max_failures 3
+  @max_tries 3
+
+  @doc """
+  Checks a Session that has come to rest.
+
+  Takes what `Shifu.World.play/1` returns, and the plugins the Session had.
+  """
+  @spec check(%{entries: [Entry.t()], status: map(), runs: map()}, [module()]) :: [String.t()]
+  def check(%{entries: entries, status: status, runs: runs}, plugins) do
+    tape = read(entries)
+
+    rules =
+      [&kernel/1, &loop/1, &rest(&1, status), &executors(&1, runs)] ++
+        for {plugin, rule} <- [
+              {AutoLint, &lint/1},
+              {Approval, &approval/1},
+              {BackgroundTests, &tests/1},
+              {Backup, &backup/1},
+              {SlackBridge, &posts/1}
+            ],
+            plugin in plugins,
+            do: rule
+
+    for rule <- rules, {false, position, problem} <- rule.(tape), do: "#{problem} (#{position})"
+  end
+
+  # Every call with the positions of what happened to it.
+  defp read(entries) do
+    calls =
+      for %{type: :call_requested, position: id, data: data} <- entries do
+        ends = for %{type: :call_finished, data: %{call_id: ^id}} = entry <- entries, do: entry
+        moves = for %{type: :call_deferred, data: %{call_id: ^id}} = entry <- entries, do: entry
+        stops = for %{type: :stop_requested, data: %{target: ^id}} = entry <- entries, do: entry
+        ended = List.first(ends)
+
+        %{
+          id: id,
+          name: data.executor,
+          source: data.source,
+          args: data.args,
+          wake: Enum.all?([data | Enum.map(moves, & &1.data)], &(&1.meta[:wake] != false)),
+          ends: length(ends),
+          moves: length(moves),
+          # `nil` sorts after every number, so what never happened is last.
+          end: ended && ended.position,
+          moved: position(moves),
+          stopped: position(stops),
+          outcome: ended && ended.data.outcome,
+          value: ended && ended.data.value,
+          denied: ended != nil and match?({:denied, _reason}, ended.data.value)
+        }
+      end
+
+    %{entries: entries, calls: calls, runs: runs(entries)}
+  end
+
+  defp position([]), do: nil
+  defp position([entry | _rest]), do: entry.position
+
+  # When Runs were stopped and ended. An input that comes during a stop opens the
+  # next one.
+  defp runs(entries) do
+    entries
+    |> Enum.reduce([], fn
+      %{type: :run_finished} = entry, [run | runs] -> finish(%{run | end: entry.position}, runs)
+      %{type: :stop_requested, data: %{target: :run}} = entry, runs -> stop(runs, entry.position)
+      %{type: type}, runs when type in [:input_received, :call_requested] -> open(runs, type)
+      _entry, runs -> runs
+    end)
+    |> Enum.reverse()
+  end
+
+  defp finish(%{next?: true} = run, runs), do: open([run | runs], :input_received)
+  defp finish(run, runs), do: [run | runs]
+
+  defp open([%{end: nil, stop: stop} = run | runs], :input_received) when stop != nil,
+    do: [%{run | next?: true} | runs]
+
+  defp open([%{end: nil} | _rest] = runs, _type), do: runs
+  defp open(runs, _type), do: [%{stop: nil, end: nil, next?: false} | runs]
+
+  defp stop([%{end: nil} = run | runs], position),
+    do: [%{run | stop: run.stop || position, next?: false} | runs]
+
+  defp stop(runs, _position), do: runs
+
+  # The kernel
+
+  defp kernel(tape) do
+    positions = Enum.map(tape.entries, & &1.position)
+
+    [{positions == Enum.to_list(1..length(positions)), 0, "a position is missing"}] ++
+      for(call <- tape.calls, do: {call.ends <= 1, call.id, "a call has two outcomes"}) ++
+      for(call <- tape.calls, do: {call.moves <= 1, call.id, "a call is moved twice"}) ++
+      for run <- tape.runs, run.end != nil do
+        {foreground(tape, run.end) == [], run.end, "a Run ends before its calls"}
+      end ++
+      for run <- tape.runs,
+          run.stop != nil,
+          call <- tape.calls,
+          call.id > run.stop,
+          call.id < run.end do
+        {false, call.id, "a call starts in a Run that is being stopped"}
+      end
+  end
+
+  defp open_at(tape, position),
+    do: Enum.filter(tape.calls, &(&1.id < position and &1.end >= position))
+
+  defp foreground(tape, position),
+    do: tape |> open_at(position) |> Enum.filter(&(&1.moved > position))
+
+  defp open_at(tape, position, name),
+    do: tape |> open_at(position) |> Enum.filter(&(&1.name == name))
+
+  defp stopping_at?(tape, position),
+    do: Enum.any?(tape.runs, &(&1.stop < position and &1.end >= position))
+
+  # The outcome of a call that a stop covers.
+  defp stopped?(tape, call), do: call.stopped < call.end or stopped_with_run?(tape, call)
+
+  defp stopped_with_run?(tape, call),
+    do: call.moved > call.end and stopping_at?(tape, call.end)
+
+  defp executors(tape, runs) do
+    started = for {{_session, id}, count} <- runs, is_integer(id), into: %{}, do: {id, count}
+
+    for {{:unanswered, tools}, _count} <- runs do
+      {false, inspect(tools), "the model is asked without the results of its tools"}
+    end ++
+      for call <- tape.calls, count = started[call.id] do
+        {not call.denied and (count == 1 or call.name not in @unsafe), call.id,
+         "#{call.name} runs again"}
+      end
+  end
+
+  # The loop
+
+  defp loop(tape) do
+    requests = requests(tape)
+
+    for request <- requests do
+      {open_at(tape, request.id, "model") == [], request.id, "two model requests at once"}
+    end ++
+      for request <- requests do
+        {news(tape, request.id) != [], request.id, "the model is asked with nothing new"}
+      end ++
+      for request <- requests do
+        {failures(tape, request.id) < @max_failures, request.id,
+         "the model is asked after too many failures"}
+      end ++
+      for(
+        request <- requests,
+        do: {request.moved == nil, request.id, "a request in the background"}
+      ) ++
+      for run <- tape.runs, run.end != nil, run.stop > run.end do
+        {news(tape, run.end) == [], run.end, "a Run ends with news for the model"}
+      end ++ tools(tape)
+  end
+
+  defp requests(tape), do: Enum.filter(tape.calls, &(&1.source == DefaultLoop))
+
+  # What the model has not seen by then, and should.
+  defp news(tape, position) do
+    calls = Map.new(tape.calls, &{&1.id, &1})
+
+    covered =
+      for(%{outcome: :ok} = request <- requests(tape), request.end < position, do: request.id) ++
+        loop_stops(tape, position)
+
+    covered = Enum.max(covered, fn -> 0 end)
+
+    for %{position: at} = entry when at > covered and at < position <- tape.entries,
+        news?(tape, entry, calls[entry.data[:call_id]]),
+        do: at
+  end
+
+  defp news?(_tape, %{type: :input_received}, _call), do: true
+  defp news?(_tape, %{type: :call_deferred}, _call), do: true
+
+  defp news?(tape, %{type: :call_finished}, call),
+    do: call.source != DefaultLoop and call.wake and not quiet?(tape, call)
+
+  defp news?(_tape, _entry, _call), do: false
+
+  # A foreground call that was stopped by itself is news, the Run goes on.
+  defp quiet?(tape, call) do
+    if call.moved < call.end, do: call.stopped < call.end, else: stopped_with_run?(tape, call)
+  end
+
+  # Stops of the Run or of a request.
+  defp loop_stops(tape, position) do
+    ids = for request <- requests(tape), do: request.id
+
+    for %{type: :stop_requested, position: at, data: %{target: target}} when at < position <-
+          tape.entries,
+        target == :run or target in ids,
+        do: at
+  end
+
+  defp failures(tape, position) do
+    ended = for run <- tape.runs, run.end < position, do: run.end
+
+    answered =
+      for %{outcome: :ok} = request <- requests(tape), request.end < position, do: request.end
+
+    since = Enum.max(ended ++ answered, fn -> 0 end)
+
+    Enum.count(requests(tape), fn request ->
+      request.end > since and request.end < position and not stopped?(tape, request)
+    end)
+  end
+
+  defp tools(tape) do
+    tools = for %{source: {_answer, _index}} = call <- tape.calls, do: call
+
+    for {source, count} <- tools |> Enum.frequencies_by(& &1.source) do
+      {count == 1, inspect(source), "a tool starts twice"}
+    end ++
+      for %{source: {answer, _index}} = tool <- tools do
+        request = Enum.find(tape.calls, &(&1.end == answer))
+
+        {Enum.all?(loop_stops(tape, tool.id), &(&1 < request.id)), tool.id,
+         "a tool starts after a stop"}
+      end
+  end
+
+  # Nothing is left to do.
+  defp rest(tape, status) do
+    last = length(tape.entries) + 1
+    failed? = failures(tape, last) >= @max_failures
+
+    [
+      {status.held == [], last, "a call is held for ever"},
+      {map_size(status.calls) == 0, last, "a call never ends"},
+      {status.broken == [], last, "a plugin breaks"},
+      {failed? or status.run == nil, last, "the Run never ends"},
+      {failed? or news(tape, last) == [], last, "the model never sees something"}
+    ]
+  end
+
+  # The examples
+
+  defp edits(tape), do: Enum.filter(tape.calls, &(&1.name == "edit_file"))
+
+  # When the last change was over, `nil` if there is one going on.
+  defp last_edit(tape, position) do
+    tape
+    |> edits()
+    |> Enum.filter(&(&1.id < position))
+    |> Enum.map(& &1.end)
+    |> Enum.max(fn -> 0 end)
+  end
+
+  # Runs that end by themselves although none of the calls looked at the last
+  # change. One that was interrupted by a stop of the Run doesn't count, the next
+  # Run has to repeat it. Stopping just the call is a decision against it.
+  defp unchecked(tape, calls) do
+    for %{type: :run_finished, position: at, data: %{reason: :done}} <- tape.entries,
+        edit = last_edit(tape, at),
+        edit > 0 and edit < at,
+        not Enum.any?(calls, &(&1.id > edit and &1.id < at and not stopped_with_run?(tape, &1))),
+        do: at
+  end
+
+  defp lint(tape) do
+    lints = Enum.filter(tape.calls, &(&1.name == "lint"))
+
+    for %{name: "deploy", denied: false} = deploy <- tape.calls do
+      edit = last_edit(tape, deploy.id)
+
+      clean? =
+        Enum.any?(tape.calls, fn call ->
+          call.name == "lint" and call.id > edit and call.end < deploy.id and call.value == []
+        end)
+
+      {edit == 0 or clean?, deploy.id, "a change is deployed without a lint"}
+    end ++
+      for lint <- lints do
+        {foreground(tape, lint.id) == [], lint.id, "a lint starts while something else runs"}
+      end ++ for(at <- unchecked(tape, lints), do: {false, at, "a change is never linted"})
+  end
+
+  defp approval(tape) do
+    for %{name: "deploy", denied: false} = deploy <- tape.calls do
+      decisions =
+        for %{type: :custom, position: at, data: %{by: :app, name: name, data: data}}
+            when at < deploy.id <-
+              tape.entries,
+            data == Map.take(deploy, [:source, :args]),
+            do: name
+
+      {decisions == ["approved"], deploy.id, "nobody approved a deploy"}
+    end ++
+      for %{denied: false} = edit <- edits(tape) do
+        {open_at(tape, edit.id, "deploy") == [], edit.id, "a file changes while it is deployed"}
+      end
+  end
+
+  defp tests(tape) do
+    mine = Enum.filter(tape.calls, &(&1.source == BackgroundTests))
+    last = length(tape.entries) + 1
+
+    for tests <- mine do
+      others = tape |> open_at(tests.id) |> Enum.filter(&(&1.source == BackgroundTests))
+      {others == [], tests.id, "tests run twice at the same time"}
+    end ++
+      for tests <- mine do
+        {open_at(tape, tests.id, "edit_file") == [], tests.id, "tests start during a change"}
+      end ++
+      for(at <- unchecked(tape, mine), do: {false, at, "a change is never tested"}) ++
+      for %{type: :stop_requested, position: at, data: %{stop_id: nil, target: target}} <-
+            tape.entries do
+        {Enum.any?(mine, &(&1.id == target and &1.stopped == at)), at,
+         "a plugin stops a call of others"}
+      end ++
+      for(tests <- mine, do: {tests.end < last, tests.id, "tests never end"})
+  end
+
+  defp backup(tape) do
+    for %{source: {answer, _index}, denied: false} = edit <- edits(tape) do
+      saved? =
+        Enum.any?(tape.calls, fn call ->
+          call.name == "backup" and call.id > answer and call.end < edit.id and
+            call.outcome == :ok
+        end)
+
+      {saved?, edit.id, "a file changes without a backup"}
+    end ++
+      for %{source: Backup} = backup <- tape.calls do
+        {wanted?(tape, backup.id), backup.id, "a backup nobody needs"}
+      end
+  end
+
+  # The model asked for a change, and nothing was stopped since.
+  defp wanted?(tape, position) do
+    requests(tape)
+    |> Enum.filter(&(&1.end < position and &1.outcome == :ok))
+    |> Enum.any?(fn request ->
+      Enum.any?(request.value.tools, &(&1.name == "edit_file")) and
+        Enum.all?(loop_stops(tape, position), &(&1 < request.id))
+    end)
+  end
+
+  # Without a Run there is nothing to stop but the answers that are left.
+  defp run_stops(tape) do
+    for %{type: :stop_requested, position: at, data: %{target: :run}} <- tape.entries, do: at
+  end
+
+  defp posts(tape) do
+    posts = Enum.filter(tape.calls, &(&1.source == SlackBridge))
+    last = length(tape.entries) + 1
+
+    answers =
+      for %{outcome: :ok, value: %{tools: [], text: text}} = request <- requests(tape),
+          not stopped?(tape, request),
+          do: {request.end, text}
+
+    order = posts |> Enum.map(& &1.args.text) |> Enum.dedup()
+
+    [
+      {order == for({_at, text} <- answers, text in order, do: text), last,
+       "answers are out of order"}
+    ] ++
+      for post <- posts do
+        {open_at(tape, post.id, "slack_post") == [], post.id, "two answers are posted at once"}
+      end ++
+      for {at, text} <- answers,
+          problem = post_problem(tape, at, Enum.filter(posts, &(&1.args.text == text))) do
+        {false, at, problem}
+      end
+  end
+
+  defp post_problem(tape, answered, posts) do
+    run_stops = Enum.filter(run_stops(tape), &(&1 > answered))
+    {again, last} = Enum.split(posts, -1)
+
+    cond do
+      posts == [] and run_stops == [] ->
+        "an answer is never posted"
+
+      posts == [] ->
+        nil
+
+      Enum.any?(run_stops, &(&1 < hd(posts).id)) ->
+        "an answer is posted after a stop"
+
+      length(posts) > @max_tries ->
+        "an answer is tried too often"
+
+      Enum.any?(again, &(&1.outcome != :error or stopped?(tape, &1))) ->
+        "an answer may be posted twice"
+
+      length(posts) < @max_tries and given_up?(tape, hd(last)) ->
+        "an answer is given up too early"
+
+      true ->
+        nil
+    end
+  end
+
+  # It failed, and nobody stopped anything, then or since.
+  defp given_up?(tape, post) do
+    post.outcome == :error and not stopped?(tape, post) and not stopping_at?(tape, post.end) and
+      not Enum.any?(run_stops(tape), &(&1 > post.end))
+  end
+end
