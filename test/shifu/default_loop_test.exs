@@ -383,6 +383,79 @@ defmodule Shifu.DefaultLoopTest do
     end
   end
 
+  describe "retracting an input" do
+    setup %{session: s} do
+      %{session: fold(s, [Entry.input_received("m1", "delete everything")])}
+    end
+
+    test "that the model has not seen makes it as if it never came", %{session: s} do
+      s = fold(s, [DefaultLoop.retract_input("m1")])
+
+      assert s.assigns.messages == []
+      assert next(s) == {:propose, [Entry.run_finished(:done)]}
+    end
+
+    test "leaves the others alone", %{session: s} do
+      s = fold(s, [Entry.input_received("m2", "hi"), DefaultLoop.retract_input("m1")])
+
+      assert [%{content: "hi"}] = s.assigns.messages
+      assert {:propose, [_request]} = next(s)
+    end
+
+    test "that the model has seen changes nothing", %{session: s} do
+      s = s |> ask() |> fold([answer(2, "done")])
+      retracted = fold(s, [DefaultLoop.retract_input("m1")])
+
+      assert retracted.assigns == s.assigns
+      assert retracted.private == s.private
+    end
+
+    test "that is not on the Tape changes nothing", %{session: s} do
+      retracted = fold(s, [DefaultLoop.retract_input("m2")])
+
+      assert retracted.assigns == s.assigns
+      assert retracted.private == s.private
+    end
+
+    test "waits for the outcome of a request that contains it", %{session: s} do
+      s = s |> ask() |> fold([DefaultLoop.retract_input("m1")])
+      assert [%{position: 1}] = s.assigns.messages
+
+      answered = fold(s, [answer(2, "done")])
+      assert [%{role: :user}, %{role: :assistant}] = answered.assigns.messages
+
+      failed = fold(s, [Entry.call_finished(2, :error, :overloaded)])
+      assert failed.assigns.messages == []
+      assert next(failed) == {:propose, [Entry.run_finished(:done)]}
+    end
+
+    test "works for one that arrived while the model was busy", %{session: s} do
+      s =
+        s
+        |> ask()
+        |> fold([
+          Entry.input_received("m2", "wait"),
+          DefaultLoop.retract_input("m2"),
+          answer(2, "done")
+        ])
+
+      assert [%{position: 1}, %{role: :assistant}] = s.assigns.messages
+      assert next(s) == {:propose, [Entry.run_finished(:done)]}
+    end
+
+    test "works for one that a stop left behind", %{session: s} do
+      s =
+        fold(s, [
+          Entry.stop_requested(:run, "s1"),
+          Entry.run_finished(:stopped),
+          DefaultLoop.retract_input("m1")
+        ])
+
+      assert s.assigns.messages == []
+      assert next(s) == :pass
+    end
+  end
+
   defp fold(session, entries), do: Fold.apply_entries(session, [DefaultLoop], entries)
   defp next(session), do: session |> Session.view(DefaultLoop) |> DefaultLoop.next_step()
 

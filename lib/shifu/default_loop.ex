@@ -64,6 +64,7 @@ defmodule Shifu.DefaultLoop do
   alias Shifu.Session.Call
 
   @model "model"
+  @retract_input "retract_input"
   @retry_model "retry_model"
 
   @defaults [request: %{}, max_failures: 3, retry_delay: 0]
@@ -100,6 +101,20 @@ defmodule Shifu.DefaultLoop do
             }
 
   @doc """
+  An entry that takes back an input.
+
+  If the model has not seen the input yet, it is removed from the conversation
+  and no longer a reason to ask the model. While a request that contains it is
+  running, that request decides: the input stays if it succeeds. An input the
+  model has seen, or an ID that is not on the Tape, changes nothing.
+
+  The application appends the entry. An input proposed by a plugin has no ID and
+  can't be taken back.
+  """
+  @spec retract_input(term()) :: Entry.t()
+  def retract_input(input_id), do: custom(@retract_input, %{input_id: input_id})
+
+  @doc """
   An entry that makes the loop ask the model again after too many failures.
 
   It also ends the wait between two requests.
@@ -111,6 +126,8 @@ defmodule Shifu.DefaultLoop do
   #
   #   todo       calls the model asked for that are not created yet
   #   news       positions of the entries the model has not seen
+  #   seen       position of the last request that succeeded
+  #   retracted  positions of inputs to remove once no request is running
   #   failures   how many requests failed in a row
   #   failed_at  when the last one did
   @impl Shifu.Plugin
@@ -122,6 +139,8 @@ defmodule Shifu.DefaultLoop do
     |> put_private(:opts, Map.new(opts))
     |> put_private(:todo, [])
     |> put_private(:news, [])
+    |> put_private(:seen, 0)
+    |> put_private(:retracted, [])
     |> put_private(:failures, 0)
     |> put_private(:failed_at, nil)
   end
@@ -149,7 +168,9 @@ defmodule Shifu.DefaultLoop do
     call = session.calls[data.call_id]
 
     if model_request?(call) do
-      finish_request(session, call, entry)
+      session
+      |> finish_request(call, entry)
+      |> remove_retracted()
     else
       session = reply(session, entry, call, {data.outcome, data.value})
       if quiet?(session, call), do: session, else: add_news(session, entry)
@@ -172,6 +193,17 @@ defmodule Shifu.DefaultLoop do
 
   def apply_entry(session, %{type: :custom, data: %{name: @retry_model}}),
     do: put_private(session, :failures, 0)
+
+  def apply_entry(session, %{type: :custom, data: %{name: @retract_input, data: %{input_id: id}}}) do
+    case session.ids[{:input_received, id}] do
+      nil ->
+        session
+
+      position ->
+        session = put_private(session, :retracted, [position | session.private.retracted])
+        if request_running?(session), do: session, else: remove_retracted(session)
+    end
+  end
 
   def apply_entry(session, _entry), do: session
 
@@ -224,10 +256,15 @@ defmodule Shifu.DefaultLoop do
   defp model_request?(%Call{executor: executor, source: source}),
     do: executor == @model and source == __MODULE__
 
+  defp request_running?(%Session{calls: calls}) do
+    Enum.any?(calls, fn {_id, call} -> model_request?(call) and call.outcome == nil end)
+  end
+
   defp finish_request(session, call, %{data: %{outcome: :ok} = data} = entry) do
     session =
       session
       |> say(entry, %{role: :assistant, content: data.value})
+      |> put_private(:seen, data.call_id)
       |> put_private(:news, Enum.filter(session.private.news, &(&1 > data.call_id)))
       |> put_private(:failures, 0)
       |> put_private(:todo, tool_calls(entry))
@@ -256,6 +293,19 @@ defmodule Shifu.DefaultLoop do
     |> Enum.reduce(session, &reply(&2, entry, &1.data, {:cancelled, nil}))
     |> put_private(:todo, [])
   end
+
+  defp remove_retracted(%{private: private} = session) do
+    unseen = Enum.filter(private.retracted, &(&1 > private.seen))
+    messages = Enum.reject(session.assigns.messages, &input_at?(&1, unseen))
+
+    session
+    |> assign(:messages, messages)
+    |> put_private(:news, private.news -- unseen)
+    |> put_private(:retracted, [])
+  end
+
+  defp input_at?(message, positions),
+    do: message[:role] == :user and message[:position] in positions
 
   # Results that don't wake the model. A foreground call always has a Run.
   defp quiet?(_session, %Call{meta: %{wake: false}}), do: true
