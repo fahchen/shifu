@@ -15,7 +15,7 @@ Run `mix precommit` before every commit. It runs:
 
 Do not commit if `mix precommit` fails. Fix all issues first.
 
-CI runs the same checks on every pull request, with the versions in `.tool-versions`.
+If a check can't run in your environment, run the others and name the one that didn't run in the commit message and the PR.
 
 ## Conventions
 
