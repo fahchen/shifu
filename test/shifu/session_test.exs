@@ -183,6 +183,27 @@ defmodule Shifu.SessionTest do
     end
   end
 
+  describe "a plugin" do
+    test "sees its own private state and nobody else's" do
+      session = %{Session.new("s_1") | private: %{Lint => %{dirty: true}, Approval => %{}}}
+
+      assert Session.view(session, Lint).private == %{dirty: true}
+      assert Session.view(session, Unknown).private == %{}
+    end
+
+    test "changes assigns and its own private state, nothing else" do
+      session = %{Session.new("s_1") | private: %{Approval => %{open: 1}}}
+      view = Session.view(session, Lint)
+      changed = %{view | assigns: %{lint: :ok}, private: %{dirty: false}, position: 9, id: "x"}
+
+      assert Session.merge(session, Lint, changed) == %Session{
+               id: "s_1",
+               assigns: %{lint: :ok},
+               private: %{Approval => %{open: 1}, Lint => %{dirty: false}}
+             }
+    end
+  end
+
   test "an entry out of order is refused" do
     session = Session.new("s_1")
 

@@ -25,7 +25,8 @@ defmodule Shifu.Session do
   call can still be looked up while they handle its result:
 
     1. `record/2` updates the fields the kernel owns
-    2. each plugin updates `assigns` and its own `private`, see `Shifu.Plugin`
+    2. each plugin updates `assigns` and its own `private`, between `view/2`
+       and `merge/3`
     3. `prune/2` drops the calls nobody needs any more
   """
 
@@ -83,6 +84,27 @@ defmodule Shifu.Session do
   end
 
   def prune(%__MODULE__{} = session, %Entry{}), do: session
+
+  @doc """
+  The Session as `plugin` gets to see it.
+
+  `private` holds only what that plugin stored, so it can't read or change what
+  belongs to another one.
+  """
+  @spec view(t(), module()) :: t()
+  def view(%__MODULE__{} = session, plugin) when is_atom(plugin),
+    do: %{session | private: Map.get(session.private, plugin, %{})}
+
+  @doc """
+  Takes over what `plugin` changed in its view.
+
+  That is `assigns` and its own `private`. A change to any other field is
+  ignored, because only the kernel may change those.
+  """
+  @spec merge(t(), module(), t()) :: t()
+  def merge(%__MODULE__{} = session, plugin, %__MODULE__{assigns: assigns, private: private})
+      when is_atom(plugin),
+      do: %{session | assigns: assigns, private: Map.put(session.private, plugin, private)}
 
   @doc """
   The position at which the application already sent this entry, if it did.
