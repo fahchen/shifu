@@ -119,23 +119,31 @@ defmodule Shifu.Kernel.Calls do
   end
 
   @doc """
-  The worker that still runs a call or keeps its result, from before a restart.
+  Ends what an agent before this one left behind: helpers, and workers of calls
+  that have their outcome by now.
 
-  The first call of this function waits for whatever an agent before this one
-  may have asked the supervisor to start.
+  It also waits for whatever that agent may have asked the supervisor to start.
+  """
+  @spec sweep(t(), [Entry.call_id()]) :: :ok
+  def sweep(%__MODULE__{} = calls, open_ids) do
+    names = Enum.map(open_ids, &{:call, calls.session_id, &1})
+
+    for {_id, pid, _type, _modules} <- DynamicSupervisor.which_children(supervisor(calls)),
+        not Enum.any?(Registry.keys(Shifu.Registry, pid), &(&1 in names)),
+        do: Process.exit(pid, :kill)
+
+    :ok
+  end
+
+  @doc """
+  The worker that still runs a call or keeps its result, from before a restart.
   """
   @spec find_worker(t(), Entry.call_id()) :: OpenCall.process() | nil
   def find_worker(%__MODULE__{} = calls, id) do
-    _counts = DynamicSupervisor.count_children(supervisor(calls))
-
-    case Names.whereis({:call, calls.session_id, id}) do
-      nil ->
-        nil
-
-      pid ->
-        monitor = Process.monitor(pid)
-        :ok = Worker.attach(pid)
-        {pid, monitor}
+    with pid when pid != nil <- Names.whereis({:call, calls.session_id, id}) do
+      monitor = Process.monitor(pid)
+      :ok = Worker.attach(pid)
+      {pid, monitor}
     end
   end
 
