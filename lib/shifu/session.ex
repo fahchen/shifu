@@ -1,0 +1,163 @@
+defmodule Shifu.Session do
+  @moduledoc """
+  The current state of a Session, computed from its Tape.
+
+  The same entries, code and plugin configuration give the same Session. It
+  holds plain data only: a process, reference or function would mean nothing
+  after a restart.
+
+  ## Fields
+
+    * `id`
+    * `position` - position of the last entry applied, 0 for an empty Tape
+    * `run` - the open `Shifu.Session.Run`, or `nil`
+    * `calls` - by call ID, every `Shifu.Session.Call` that is not finished and
+      the finished ones of the open Run
+    * `ids` - which IDs sent by the application are on the Tape, and where
+    * `assigns` - state shared by the plugins, readable by the application
+    * `private` - state of each plugin, by module
+
+  The kernel owns every field except `assigns` and `private`.
+
+  ## Applying an entry
+
+  Plugins see each entry between two steps of the kernel, so that a finished
+  call can still be looked up while they handle its result:
+
+    1. `record/2` updates the fields the kernel owns
+    2. each plugin updates `assigns` and its own `private`, see `Shifu.Plugin`
+    3. `prune/2` drops the calls nobody needs any more
+  """
+
+  alias Shifu.Entry
+  alias Shifu.Session.Call
+  alias Shifu.Session.Run
+
+  @enforce_keys [:id]
+  defstruct [:id, :run, position: 0, calls: %{}, ids: %{}, assigns: %{}, private: %{}]
+
+  @type t :: %__MODULE__{
+          id: String.t(),
+          position: non_neg_integer(),
+          run: Run.t() | nil,
+          calls: %{optional(Entry.call_id()) => Call.t()},
+          ids: %{optional({Entry.type(), term()}) => Entry.position()},
+          assigns: map(),
+          private: map()
+        }
+
+  @doc "The Session of an empty Tape."
+  @spec new(String.t()) :: t()
+  def new(id) when is_binary(id), do: %__MODULE__{id: id}
+
+  @doc """
+  Updates the fields the kernel owns with the next entry.
+
+  The entry must have the position right after the Session's. It is not checked
+  against the rules for writing: that happens before an entry gets this far.
+  """
+  @spec record(t(), Entry.t()) :: t()
+  def record(%__MODULE__{position: last} = session, %Entry{position: position} = entry) do
+    if position != last + 1 do
+      raise ArgumentError,
+            "expected the entry at position #{last + 1}, got: #{inspect(position)}"
+    end
+
+    session = %{session | position: position}
+
+    session
+    |> remember_id(entry)
+    |> update(entry.type, entry.data)
+  end
+
+  @doc """
+  Drops finished calls once every plugin has seen the entry.
+
+  Those of the open Run stay until it is finished.
+  """
+  @spec prune(t(), Entry.t()) :: t()
+  def prune(%__MODULE__{run: run} = session, %Entry{type: type})
+      when is_nil(run) or type == :run_finished do
+    unfinished = Map.filter(session.calls, fn {_id, call} -> call.outcome == nil end)
+    %{session | calls: unfinished}
+  end
+
+  def prune(%__MODULE__{} = session, %Entry{}), do: session
+
+  @doc """
+  The position at which the application already sent this entry, if it did.
+
+  An input, a stop and a custom entry may use the same ID without clashing.
+  """
+  @spec find_duplicate(t(), Entry.t()) :: Entry.position() | nil
+  def find_duplicate(%__MODULE__{ids: ids}, %Entry{} = entry), do: Map.get(ids, id_key(entry))
+
+  defp remember_id(session, entry) do
+    case id_key(entry) do
+      nil -> session
+      key -> %{session | ids: Map.put_new(session.ids, key, entry.position)}
+    end
+  end
+
+  defp id_key(%Entry{data: %{input_id: id}}) when id != nil, do: {:input_received, id}
+  defp id_key(%Entry{data: %{stop_id: id}}) when id != nil, do: {:stop_requested, id}
+  defp id_key(%Entry{data: %{entry_id: id}}) when id != nil, do: {:custom, id}
+  defp id_key(%Entry{}), do: nil
+
+  # An input during a stop belongs to the next Run.
+  defp update(%{run: %Run{stopping: true} = run} = session, :input_received, _data),
+    do: %{session | run: %{run | next: run.next || session.position}}
+
+  defp update(session, :input_received, _data), do: open_run(session)
+
+  defp update(session, :call_requested, data) do
+    call = %Call{
+      executor: data.executor,
+      args: data.args,
+      source: data.source,
+      meta: data.meta
+    }
+
+    session = open_run(session)
+    %{session | calls: Map.put(session.calls, session.position, call)}
+  end
+
+  defp update(session, :call_deferred, data) do
+    update_call(session, data.call_id, fn call ->
+      %{call | mode: :background, ref: data.ref, meta: Map.merge(call.meta, data.meta)}
+    end)
+  end
+
+  defp update(session, :call_finished, data),
+    do: update_call(session, data.call_id, &%{&1 | outcome: data.outcome})
+
+  defp update(%{run: nil} = session, :stop_requested, %{target: :run}), do: session
+
+  # A stop covers every earlier input, also one that waits for the next Run.
+  defp update(session, :stop_requested, %{target: :run}) do
+    calls = Map.new(session.calls, fn {id, call} -> {id, stop_foreground(call)} end)
+    %{session | run: %{session.run | stopping: true, next: nil}, calls: calls}
+  end
+
+  defp update(session, :stop_requested, %{target: call_id}),
+    do: update_call(session, call_id, &%{&1 | stopping: true})
+
+  defp update(%{run: %Run{next: next}} = session, :run_finished, _data) when next != nil,
+    do: %{session | run: %Run{started_at: next}}
+
+  defp update(session, :run_finished, _data), do: %{session | run: nil}
+  defp update(session, :custom, _data), do: session
+
+  defp open_run(%{run: nil} = session),
+    do: %{session | run: %Run{started_at: session.position}}
+
+  defp open_run(session), do: session
+
+  defp stop_foreground(%Call{mode: :foreground, outcome: nil} = call),
+    do: %{call | stopping: true}
+
+  defp stop_foreground(call), do: call
+
+  defp update_call(session, call_id, fun),
+    do: %{session | calls: Map.update!(session.calls, call_id, fun)}
+end
