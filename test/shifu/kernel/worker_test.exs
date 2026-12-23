@@ -16,6 +16,7 @@ defmodule Shifu.Kernel.WorkerTest do
   test "reports the result and is done" do
     assert {:ok, pid} = start(nil, fn -> 1 + 1 end)
     monitor = Process.monitor(pid)
+    assert Worker.begin(pid) == :ok
     assert report(pid) == 2
     assert_receive {:DOWN, ^monitor, :process, ^pid, _reason}
   end
@@ -30,6 +31,7 @@ defmodule Shifu.Kernel.WorkerTest do
     end
 
     assert {:ok, pid} = start(name, run)
+    assert Worker.begin(pid) == :ok
     assert_receive {:found, ^pid}
     assert report(pid) == :done
 
@@ -40,5 +42,20 @@ defmodule Shifu.Kernel.WorkerTest do
     monitor = Process.monitor(pid)
     assert Worker.release(pid) == :ok
     assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+  end
+
+  test "begins once, for whichever agent comes first" do
+    test = self()
+    name = {:call, "#{__MODULE__}", 3}
+    assert {:ok, pid} = start(name, fn -> send(test, :ran) end)
+    refute_received :ran
+
+    # The agent that started it is gone, the next one finds it.
+    assert Worker.attach(pid) == :ok
+    assert Worker.begin(pid) == :ok
+    assert Worker.attach(pid) == :ok
+    assert_receive :ran
+    for _report <- 1..2, do: assert(report(pid) == :ran)
+    refute_received :ran
   end
 end

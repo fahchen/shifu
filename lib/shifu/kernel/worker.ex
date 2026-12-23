@@ -5,6 +5,9 @@ defmodule Shifu.Kernel.Worker do
   A worker that runs a call is registered under the ID of the call before
   anything happens, so that the agent finds it again after a restart. It keeps
   the result until the agent says that it is on the Tape.
+
+  A worker does nothing until `begin/1`. The agent monitors it first, so it
+  learns why a worker dies, however soon that is.
   """
 
   alias Shifu.Kernel.Names
@@ -27,11 +30,22 @@ defmodule Shifu.Kernel.Worker do
   def child_spec(job),
     do: %{id: __MODULE__, start: {__MODULE__, :start_link, [job]}, restart: :temporary}
 
-  @doc "Starts the work. Returns once the process is registered."
+  @doc "Starts the process. Returns once it is registered."
   @spec start_link(job()) :: {:ok, pid()}
   def start_link(job), do: :proc_lib.start_link(__MODULE__, :init, [job])
 
-  @doc "Has a worker report again, to an agent that may have missed the result."
+  @doc "Has a worker start its work."
+  @spec begin(pid()) :: :ok
+  def begin(pid) do
+    send(pid, {__MODULE__, :begin})
+    :ok
+  end
+
+  @doc """
+  Has a worker report again, to an agent that may have missed the result.
+
+  It begins now if the agent before this one didn't get to that.
+  """
   @spec attach(pid()) :: :ok
   def attach(pid) do
     send(pid, {__MODULE__, :report})
@@ -49,13 +63,19 @@ defmodule Shifu.Kernel.Worker do
   @spec init(job()) :: :ok
   def init(%{name: nil} = job) do
     :proc_lib.init_ack({:ok, self()})
-    report(job, job.run.())
+
+    receive do
+      {__MODULE__, :begin} -> report(job, job.run.())
+    end
   end
 
   def init(job) do
     {:ok, _registry} = Registry.register(Shifu.Registry, job.name, nil)
     :proc_lib.init_ack({:ok, self()})
-    keep(job, job.run.())
+
+    receive do
+      {__MODULE__, message} when message in [:begin, :report] -> keep(job, job.run.())
+    end
   end
 
   defp keep(job, result) do
