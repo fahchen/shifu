@@ -20,9 +20,11 @@ defmodule Shifu.DefaultLoop do
 
   ## Options
 
+    * `:model` - the options of `Shifu.Model`, which then runs the requests: the
+      service, the instructions and the tools. Without it the application
+      registers an executor `"model"` of its own.
     * `:request` - the arguments of every model request, such as the name of the
-      model. They are written to the Tape, so keep secrets in the options of the
-      executor. `%{}` by default.
+      model. They are written to the Tape, so keep secrets in `:model`. `%{}` by default.
     * `:max_failures` - how many requests in a row may fail before the loop
       waits for `retry_model/0`. 3 by default.
     * `:retry_delay` - how many milliseconds to wait after a failed request
@@ -60,6 +62,7 @@ defmodule Shifu.DefaultLoop do
   use Shifu.Plugin
 
   alias Shifu.Entry
+  alias Shifu.Model
   alias Shifu.Session
   alias Shifu.Session.Call
 
@@ -131,6 +134,14 @@ defmodule Shifu.DefaultLoop do
   @spec retry_model() :: Entry.t()
   def retry_model, do: custom(@retry_model, nil)
 
+  @impl Shifu.Plugin
+  def executors(opts) do
+    case opts[:model] do
+      nil -> %{}
+      model -> %{@model => {Model, model}}
+    end
+  end
+
   # Private state:
   #
   #   :todo       calls the model asked for that are not created yet
@@ -141,7 +152,8 @@ defmodule Shifu.DefaultLoop do
   #   :failed_at  when the last one did
   @impl Shifu.Plugin
   def init_session(session, opts) do
-    opts = Keyword.validate!(opts, @defaults)
+    # State ends up in snapshots, and the options of the model may be secret.
+    opts = opts |> Keyword.delete(:model) |> Keyword.validate!(@defaults)
 
     session
     |> assign(:messages, [])
