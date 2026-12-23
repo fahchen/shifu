@@ -21,6 +21,8 @@ defmodule Shifu.DefaultLoop do
     * `:request` - the arguments of every model request, such as the name of the
       model. They are written to the Tape, so keep secrets in the options of the
       executor. `%{}` by default.
+    * `:max_failures` - how many requests in a row may fail before the loop
+      waits for `retry_model/0`. 3 by default.
 
   ## The model
 
@@ -44,8 +46,9 @@ defmodule Shifu.DefaultLoop do
   alias Shifu.Session.Call
 
   @model "model"
+  @retry_model "retry_model"
 
-  @defaults [request: %{}]
+  @defaults [request: %{}, max_failures: 3]
 
   @typedoc """
   What the `"model"` executor returns for a request that succeeded.
@@ -66,9 +69,16 @@ defmodule Shifu.DefaultLoop do
           %{role: :user, position: Entry.position(), content: term()}
           | %{role: :assistant, position: Entry.position(), content: answer()}
 
+  @doc """
+  An entry that makes the loop ask the model again after too many failures.
+  """
+  @spec retry_model() :: Entry.t()
+  def retry_model, do: custom(@retry_model, nil)
+
   # Private state:
   #
   #   news       positions of the entries the model has not seen
+  #   failures   how many requests failed in a row
   @impl Shifu.Plugin
   def init_session(session, opts) do
     opts = Keyword.validate!(opts, @defaults)
@@ -77,6 +87,7 @@ defmodule Shifu.DefaultLoop do
     |> assign(:messages, [])
     |> put_private(:opts, Map.new(opts))
     |> put_private(:news, [])
+    |> put_private(:failures, 0)
   end
 
   @impl Shifu.Plugin
@@ -91,6 +102,11 @@ defmodule Shifu.DefaultLoop do
 
     if model_request?(call), do: finish_request(session, call, entry), else: session
   end
+
+  def apply_entry(session, %{type: :run_finished}), do: put_private(session, :failures, 0)
+
+  def apply_entry(session, %{type: :custom, data: %{name: @retry_model}}),
+    do: put_private(session, :failures, 0)
 
   def apply_entry(session, _entry), do: session
 
@@ -107,8 +123,11 @@ defmodule Shifu.DefaultLoop do
     end
   end
 
-  defp ask_model(%{opts: opts}),
-    do: {:propose, [call(@model, opts.request, source: __MODULE__)]}
+  defp ask_model(%{failures: failures, opts: opts}) do
+    if failures >= opts.max_failures,
+      do: {:wait, :model_failed},
+      else: {:propose, [call(@model, opts.request, source: __MODULE__)]}
+  end
 
   # The model may ask for a tool that is called "model", and other plugins may use
   # the executor too. Only the source tells whose request it is.
@@ -119,9 +138,11 @@ defmodule Shifu.DefaultLoop do
     session
     |> say(entry, %{role: :assistant, content: data.value})
     |> put_private(:news, Enum.filter(session.private.news, &(&1 > data.call_id)))
+    |> put_private(:failures, 0)
   end
 
-  defp finish_request(session, _call, _entry), do: session
+  defp finish_request(session, _call, _entry),
+    do: put_private(session, :failures, session.private.failures + 1)
 
   defp say(%{assigns: %{messages: messages}} = session, entry, message) do
     message = Map.put(message, :position, entry.position)
