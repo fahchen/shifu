@@ -53,6 +53,8 @@ defmodule Shifu.MixProject do
 
   defp dialyzer do
     [
+      # What test/support uses.
+      plt_add_apps: [:ex_unit],
       plt_local_path: "priv/plts/shifu.plt",
       plt_core_path: "priv/plts/core.plt"
     ]

@@ -21,8 +21,8 @@ defmodule Shifu.CallsTest do
     {plugins, opts} = Keyword.pop(opts, :plugins, [])
     calls = Enum.map(calls, fn {name, opts} -> {name, %{}, opts} end)
 
-    agent =
-      start(context, [plugins: plugins ++ [{Caller, calls: calls}], executors: executors] ++ opts)
+    plugins = Enum.concat(plugins, [{Caller, calls: calls}])
+    agent = start(context, [plugins: plugins, executors: executors] ++ opts)
 
     :ok = Shifu.subscribe(agent)
     :ok = Shifu.send_input(agent, "m1", "go")
@@ -130,10 +130,10 @@ defmodule Shifu.CallsTest do
       # The stop arrives while the request is being written.
       stop = fn _id, _expected, _entries, _opts ->
         Task.start(fn -> Shifu.stop(agent, "s1", :run) end)
-        await(fn -> match?({:messages, [_ | _]}, Process.info(self(), :messages)) end)
+        await(fn -> match?({:messages, [_first | _rest]}, Process.info(self(), :messages)) end)
       end
 
-      FaultyTape.break(context.faults, :append, fn _, _, _, _ -> :ok end)
+      FaultyTape.break(context.faults, :append, fn _id, _position, _entries, _opts -> :ok end)
       FaultyTape.break(context.faults, :append, stop)
       :ok = Shifu.send_input(agent, "m1", "go")
 
@@ -193,8 +193,8 @@ defmodule Shifu.CallsTest do
 
     test "is unknown if the executor breaks or takes too long to answer", context do
       for {recover, index} <- [
-            {fn _, _, _ -> raise "oops" end, 1},
-            {fn _, _, _ -> Process.sleep(:infinity) end, 2}
+            {fn _args, _ref, _context -> raise "oops" end, 1},
+            {fn _args, _ref, _context -> Process.sleep(:infinity) end, 2}
           ] do
         context = %{context | id: "#{context.id} #{index}"}
         on_exit(fn -> Shifu.close_session(context.id) end)
@@ -286,7 +286,7 @@ defmodule Shifu.CallsTest do
 
       await(fn -> Shifu.status(agent).retrying == %{2 => :paused} end)
       answer(agent, 2, :break)
-      await(fn -> match?(%{2 => {:plugin_crashed, _}}, Shifu.status(agent).retrying) end)
+      await(fn -> match?(%{2 => {:plugin_crashed, _crash}}, Shifu.status(agent).retrying) end)
       refute_received {:running, _id, _pid}
 
       answer(agent, 3, nil)
@@ -525,7 +525,7 @@ defmodule Shifu.CallsTest do
     test "a worker goes on, and there is only one", context do
       agent =
         run(context, [{"tests", []}], %{
-          "tests" => {Tool, run: waits(), recover: fn _, _, _ -> :retry end}
+          "tests" => {Tool, run: waits(), recover: fn _args, _ref, _context -> :retry end}
         })
 
       worker = running(2)
@@ -592,7 +592,7 @@ defmodule Shifu.CallsTest do
 
       await(fn -> List.last(types(context)) == :run_finished end)
 
-      assert [_, _, _, %{data: %{outcome: :ok}}, %{data: %{outcome: :cancelled}}, _] =
+      assert [_input, _a, _b, %{data: %{outcome: :ok}}, %{data: %{outcome: :cancelled}}, _end] =
                entries(context)
     end
 
@@ -658,7 +658,11 @@ defmodule Shifu.CallsTest do
         {:ok, 1}
       end
 
-      restart(context, %{"tool" => {Tool, run: again, recover: fn _, _, _ -> :retry end}}, from: 4)
+      restart(
+        context,
+        %{"tool" => {Tool, run: again, recover: fn _args, _ref, _context -> :retry end}},
+        from: 4
+      )
 
       assert_receive {:again, 2}
       assert outcome(4) == {2, :ok, 1}
@@ -683,7 +687,9 @@ defmodule Shifu.CallsTest do
 
       start(context,
         plugins: [{Caller, calls: [{"tool", %{}, []}]}],
-        executors: %{"tool" => {Tool, run: again, recover: fn _, _, _ -> :retry end}}
+        executors: %{
+          "tool" => {Tool, run: again, recover: fn _args, _ref, _context -> :retry end}
+        }
       )
 
       assert_receive {:again, 2}, 2_000
@@ -749,8 +755,11 @@ defmodule Shifu.CallsTest do
         calls = [{"a", %{}, []}, {"b", %{}, []}]
         executors = %{"a" => {Tool, run: run}, "b" => {Tool, run: run}}
 
-        for _ <- 2..unquote(turn)//1,
-            do: FaultyTape.break(context.faults, :append, fn _, _, _, _ -> :ok end)
+        for _time <- 2..unquote(turn)//1,
+            do:
+              FaultyTape.break(context.faults, :append, fn _id, _position, _entries, _opts ->
+                :ok
+              end)
 
         FaultyTape.break(context.faults, :append, @breaks[unquote(name)])
         agent = start(context, plugins: [{Caller, calls: calls}], executors: executors)
@@ -760,7 +769,7 @@ defmodule Shifu.CallsTest do
         # A request that is on the Tape without the agent knowing may have been
         # started. Nobody but the application can say that it wasn't.
         await(fn ->
-          with %{unknown: [_ | _] = unknown} <- Shifu.status(agent),
+          with %{unknown: [_first | _rest] = unknown} <- Shifu.status(agent),
                do: Enum.each(unknown, &Shifu.retry(agent, &1))
 
           List.last(types(context)) == :run_finished

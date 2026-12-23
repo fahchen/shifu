@@ -21,7 +21,7 @@ defmodule Shifu.Kernel.Worker do
   @type job :: %{
           agent: Shifu.agent(),
           tag: term(),
-          run: (() -> term()),
+          run: (-> term()),
           name: Names.key() | nil
         }
 
