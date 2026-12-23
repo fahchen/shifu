@@ -88,10 +88,19 @@ defmodule Shifu.DefaultLoop do
   `{position, index}` is a tool of the answer at that position, counted from 1,
   and a module is a plugin. The model knows nothing of a call it did not ask
   for, so the executor has to describe such a result in words.
+
+  `request` is the call that asked for the answer. Messages that arrived while
+  it was running stand before the answer, but the model has not seen them: their
+  position is higher than that of the request.
   """
   @type message ::
           %{role: :user, position: Entry.position(), content: term()}
-          | %{role: :assistant, position: Entry.position(), content: answer()}
+          | %{
+              role: :assistant,
+              position: Entry.position(),
+              request: Entry.call_id(),
+              content: answer()
+            }
           | %{
               role: :tool,
               position: Entry.position(),
@@ -263,7 +272,7 @@ defmodule Shifu.DefaultLoop do
   defp finish_request(session, call, %{data: %{outcome: :ok} = data} = entry) do
     session =
       session
-      |> say(entry, %{role: :assistant, content: data.value})
+      |> say(entry, %{role: :assistant, request: data.call_id, content: data.value})
       |> put_private(:seen, data.call_id)
       |> put_private(:news, Enum.filter(session.private.news, &(&1 > data.call_id)))
       |> put_private(:failures, 0)
