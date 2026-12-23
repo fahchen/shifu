@@ -328,6 +328,8 @@ defmodule Shifu.SessionProcessTest do
       assert Shifu.subscribe(agent) == :ok
       await(fn -> Shifu.status(agent) == %{state: :rebuilding} end)
       assert Shifu.send_input(agent, "m1", "hi") == {:error, :rebuilding}
+      # Left over from before the storage failed.
+      send(pid, :advance)
 
       await(fn -> Shifu.send_input(agent, "m1", "hi") == :ok end)
       assert pid(context) == pid
@@ -418,6 +420,7 @@ defmodule Shifu.SessionProcessTest do
 
     test "get the name of the agent and the options, and outlive the agent", context do
       agent = start(context, plugins: [First, {Echo, channel: "#dev"}])
+      assert %{state: :ready} = Shifu.status(agent)
       child = child(context)
       assert Agent.get(child, & &1) == {agent, [channel: "#dev"]}
 
@@ -427,6 +430,7 @@ defmodule Shifu.SessionProcessTest do
 
     test "are given up after too many crashes, and the Session goes on", context do
       agent = start(context, plugins: [Echo])
+      assert %{state: :ready} = Shifu.status(agent)
       # The one that is running now also looks for them after a restart.
       crash(context)
       assert Shifu.subscribe(agent) == :ok
