@@ -124,12 +124,12 @@ defmodule Shifu.DefaultLoop do
 
   # Private state:
   #
-  #   todo       calls the model asked for that are not created yet
-  #   news       positions of the entries the model has not seen
-  #   seen       position of the last request that succeeded
-  #   retracted  positions of inputs to remove once no request is running
-  #   failures   how many requests failed in a row
-  #   failed_at  when the last one did
+  #   :todo       calls the model asked for that are not created yet
+  #   :news       positions of the entries the model has not seen
+  #   :seen       position of the last request that succeeded
+  #   :retracted  positions of inputs to remove once no request is running
+  #   :failures   how many requests failed in a row
+  #   :failed_at  when the last one did
   @impl Shifu.Plugin
   def init_session(session, opts) do
     opts = Keyword.validate!(opts, @defaults)
