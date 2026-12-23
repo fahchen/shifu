@@ -17,8 +17,9 @@ defmodule Shifu.World do
     * `:plan` - the tools the model asks for in each answer. After the last one
       it asks for none.
     * `:inputs`, `:stops`, `:moves` - how many there may be
-    * `:model_errors`, `:findings` - how many requests fail and how many lints
-      find something
+    * `:model_errors`, `:post_errors`, `:post_unknowns`, `:findings` - how many
+      requests and posts fail, how many posts have an unknown outcome and how
+      many lints find something
     * `:answers` - what the user says to a call that needs approval
   """
 
@@ -33,13 +34,15 @@ defmodule Shifu.World do
     stops: 0,
     moves: 0,
     model_errors: 0,
+    post_errors: 0,
+    post_unknowns: 0,
     findings: 0,
     answers: ["approved", "denied"]
   ]
 
   # Safe to run again if the result is lost.
   @safe ["model", "lint", "search"]
-  @unsafe ["edit_file", "deploy", "run_tests", "backup"]
+  @unsafe ["edit_file", "deploy", "run_tests", "backup", "slack_post"]
 
   defmodule Tool do
     @moduledoc """
@@ -149,7 +152,7 @@ defmodule Shifu.World do
 
   defp results(scenario, status, entries) do
     for {id, call} <- status.calls, result <- results_of(call, scenario, entries) do
-      if id in status.unknown,
+      if id in status.unknown or result == :unknown,
         do: {:finish, id, result},
         else: {:return, id, result}
     end
@@ -168,6 +171,14 @@ defmodule Shifu.World do
     if count(entries, ["unused variable"]) < scenario.findings,
       do: [{:ok, []}, {:ok, ["unused variable"]}],
       else: [{:ok, []}]
+  end
+
+  defp results_of(%Call{executor: "slack_post"}, scenario, entries) do
+    unknowns = Enum.count(entries, &(&1.data[:outcome] == :unknown))
+
+    [{:ok, :posted}] ++
+      if(count(entries, :offline) < scenario.post_errors, do: [{:error, :offline}], else: []) ++
+      if(unknowns < scenario.post_unknowns, do: [:unknown], else: [])
   end
 
   defp results_of(%Call{}, _scenario, _entries), do: [{:ok, :done}]

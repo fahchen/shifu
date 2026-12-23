@@ -1,0 +1,83 @@
+defmodule Shifu.Examples.SlackBridgeTest do
+  use Shifu.ExampleCase, async: true
+
+  alias Shifu.DefaultLoop
+  alias Shifu.Entry
+  alias Shifu.Examples.SlackBridge
+  alias Shifu.Fold
+  alias Shifu.Session
+
+  defmodule Silent do
+    @moduledoc false
+    def listen(_channel), do: :ok
+  end
+
+  @scenarios %{
+    "one answer" => [],
+    "two inputs" => [inputs: 2],
+    "a tool and three inputs" => [plan: [["search"]], inputs: 3],
+    "two inputs and a stop" => [inputs: 2, stops: 1],
+    "posts that fail" => [inputs: 2, post_errors: 2],
+    "posts that fail three times" => [inputs: 2, post_errors: 3],
+    "posts that fail or that nobody knows of, and a stop" => [
+      inputs: 2,
+      post_errors: 1,
+      post_unknowns: 1,
+      stops: 1
+    ],
+    "posts in the background" => [inputs: 2, moves: 2],
+    "posts in the background, one that fails, and a stop" => [
+      inputs: 2,
+      moves: 1,
+      post_errors: 1,
+      stops: 1
+    ],
+    "a tool, another input and two stops" => [plan: [["search"]], inputs: 2, stops: 2]
+  }
+
+  for {name, scenario} <- @scenarios do
+    test name do
+      plugins = [{SlackBridge, channel: "#dev", slack: Silent}, DefaultLoop]
+      assert break_everywhere(plugins, unquote(Macro.escape(scenario))) == []
+    end
+  end
+
+  describe "a post that failed" do
+    setup do
+      plugins = [{SlackBridge, channel: "#dev", slack: Silent}, DefaultLoop]
+
+      session =
+        Fold.apply_entries(Fold.new(plugins), plugins, [
+          Entry.input_received("m1", "hello"),
+          Entry.call_requested("model", %{}, source: DefaultLoop),
+          Entry.call_finished(2, :ok, %{text: "hi", tools: []}),
+          Entry.call_requested("slack_post", %{text: "hi"}, source: SlackBridge, wake: false)
+        ])
+
+      %{session: session, plugins: plugins}
+    end
+
+    defp next_step(context, entries) do
+      context.session
+      |> Fold.apply_entries(context.plugins, entries)
+      |> Session.view(SlackBridge)
+      |> SlackBridge.next_step()
+    end
+
+    test "is tried again", context do
+      assert {:propose, [%Entry{data: %{args: %{text: "hi"}}}]} =
+               next_step(context, [Entry.call_finished(4, :error, :offline)])
+    end
+
+    test "is not tried again if it was stopped", context do
+      failed = Entry.call_finished(4, :error, :offline)
+      assert next_step(context, [Entry.stop_requested(4, "s1"), failed]) == :pass
+
+      assert next_step(context, [
+               Entry.stop_requested(:run, "s1"),
+               failed,
+               Entry.run_finished(:stopped)
+             ]) == :pass
+    end
+  end
+end
