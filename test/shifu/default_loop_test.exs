@@ -237,8 +237,66 @@ defmodule Shifu.DefaultLoopTest do
     end
   end
 
+  describe "background calls" do
+    setup %{session: s} do
+      s =
+        s
+        |> fold([Entry.input_received("m1", "run the tests")])
+        |> ask()
+        |> fold([answer(2, nil, [{"tests", %{}}])])
+
+      {:propose, tools} = next(s)
+      %{session: fold(s, tools)}
+    end
+
+    test "show the model a note first, and their result opens a new Run", %{session: s} do
+      s = s |> fold([Entry.call_deferred(4, "job-7", %{note: "job 7"})]) |> ask()
+      assert %{source: {3, 1}, content: {:running, "job 7"}} = List.last(s.assigns.messages)
+
+      s = fold(s, [answer(6, "they are running")])
+      assert next(s) == {:propose, [Entry.run_finished(:done)]}
+
+      s = fold(s, [Entry.run_finished(:done)])
+      assert next(s) == :pass
+
+      s = fold(s, [Entry.call_finished(4, :ok, "2 failures")])
+      assert s.run == nil
+      assert {:propose, [%{data: %{executor: "model"}}]} = next(s)
+      assert %{source: {3, 1}, content: {:ok, "2 failures"}} = List.last(s.assigns.messages)
+    end
+
+    test "with wake: false don't wake the model", %{session: s} do
+      s = s |> fold([Entry.call_deferred(4, "job-7", %{wake: false})]) |> ask()
+
+      s =
+        fold(s, [
+          answer(6, "they are running"),
+          Entry.run_finished(:done),
+          Entry.call_finished(4, :ok, "2 failures")
+        ])
+
+      assert next(s) == :pass
+      assert List.last(s.assigns.messages).content == {:ok, "2 failures"}
+    end
+
+    test "can't be model requests", %{session: s} do
+      tests = Entry.call_deferred(4, "job-7")
+      assert before_append(s, tests) == {:ok, tests}
+
+      assert before_append(s, Entry.input_received("m2", "hi")) ==
+               {:ok, Entry.input_received("m2", "hi")}
+
+      s = s |> fold([Entry.call_finished(4, :ok, "passed")]) |> ask()
+      deferred = Entry.call_deferred(s.position, "request-1")
+      assert before_append(s, deferred) == {:deny, :model_in_background}
+    end
+  end
+
   defp fold(session, entries), do: Fold.apply_entries(session, [DefaultLoop], entries)
   defp next(session), do: session |> Session.view(DefaultLoop) |> DefaultLoop.next_step()
+
+  defp before_append(session, entry),
+    do: session |> Session.view(DefaultLoop) |> DefaultLoop.before_append(entry)
 
   # Writes the model request the loop asks for.
   defp ask(session) do

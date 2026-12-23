@@ -13,9 +13,10 @@ defmodule Shifu.DefaultLoop do
 
     1. create the tool calls the model asked for
     2. wait for the foreground calls of the Run
-    3. ask the model, if there is an input or a result it has not seen. This
-       opens a Run if none is open.
-    4. finish the Run
+    3. ask the model, if there is something it has not seen: an input, a result
+       or a note that a call moved to the background. This opens a Run if none
+       is open.
+    4. finish the Run. Background calls go on.
 
   ## Options
 
@@ -35,12 +36,19 @@ defmodule Shifu.DefaultLoop do
   same request again therefore sends the same conversation.
 
   The executor returns an `t:answer/0`. A model has seen whatever came before a
-  request that succeeded.
+  request that succeeded. There is one request at a time: it can't be moved to
+  the background.
 
   ## Conversation
 
   `assigns.messages` holds every `t:message/0`, oldest first. Other plugins can
   read it, and change it, for instance to shorten a long conversation.
+
+  A call that moves to the background has two messages with the same source: a
+  note that it is running, and later its result.
+
+  The result of a call with `wake: false` in its metadata is added to the
+  conversation, but the model is not asked because of it.
   """
 
   use Shifu.Plugin
@@ -81,7 +89,7 @@ defmodule Shifu.DefaultLoop do
               position: Entry.position(),
               source: term(),
               name: String.t(),
-              content: {Entry.outcome(), value :: term()}
+              content: {:running, note :: term()} | {Entry.outcome(), value :: term()}
             }
 
   @doc """
@@ -124,15 +132,20 @@ defmodule Shifu.DefaultLoop do
     put_private(session, :todo, todo)
   end
 
+  def apply_entry(session, %{type: :call_deferred, data: data} = entry) do
+    session
+    |> reply(entry, session.calls[data.call_id], {:running, data.meta[:note]})
+    |> add_news(entry)
+  end
+
   def apply_entry(session, %{type: :call_finished, data: data} = entry) do
     call = session.calls[data.call_id]
 
     if model_request?(call) do
       finish_request(session, call, entry)
     else
-      session
-      |> reply(entry, call, {data.outcome, data.value})
-      |> add_news(entry)
+      session = reply(session, entry, call, {data.outcome, data.value})
+      if quiet?(session, call), do: session, else: add_news(session, entry)
     end
   end
 
@@ -156,6 +169,17 @@ defmodule Shifu.DefaultLoop do
       true -> :pass
     end
   end
+
+  # In the background a request would no longer keep the loop from sending the
+  # next one.
+  @impl Shifu.Plugin
+  def before_append(session, %{type: :call_deferred, data: %{call_id: call_id}} = entry) do
+    if model_request?(session.calls[call_id]),
+      do: {:deny, :model_in_background},
+      else: {:ok, entry}
+  end
+
+  def before_append(_session, entry), do: {:ok, entry}
 
   defp ask_model(%{failures: failures, opts: opts} = private) do
     delay = remaining_delay(private)
@@ -199,6 +223,9 @@ defmodule Shifu.DefaultLoop do
     for {tool, index} <- Enum.with_index(tools, 1),
         do: call(tool.name, tool.args, source: {position, index})
   end
+
+  # Results that don't wake the model.
+  defp quiet?(_session, %Call{meta: meta}), do: meta[:wake] == false
 
   defp reply(session, entry, %{executor: name, source: source}, content),
     do: say(session, entry, %{role: :tool, source: source, name: name, content: content})
