@@ -140,6 +140,33 @@ defmodule Shifu.DefaultLoopTest do
     end
   end
 
+  describe "the delay after a failure" do
+    setup do
+      s = Fold.new([{DefaultLoop, retry_delay: 60_000}])
+      %{session: s |> fold([Entry.input_received("m1", "hi")]) |> ask()}
+    end
+
+    test "is counted from the time of the failure", %{session: s} do
+      now = DateTime.utc_now()
+
+      assert {:wait, :retry_delay, [after: wait]} = s |> fail_at(DateTime.add(now, -20)) |> next()
+      assert wait in 1..40_000
+
+      assert {:propose, [_request]} = s |> fail_at(DateTime.add(now, -60)) |> next()
+    end
+
+    test "is skipped when the clock was set back", %{session: s} do
+      an_hour_ahead = DateTime.add(DateTime.utc_now(), 3600)
+      assert {:propose, [_request]} = s |> fail_at(an_hour_ahead) |> next()
+    end
+
+    test "ends when the application asks for it", %{session: s} do
+      s = fail_at(s, DateTime.utc_now())
+      assert {:wait, :retry_delay, _opts} = next(s)
+      assert {:propose, [_request]} = s |> fold([DefaultLoop.retry_model()]) |> next()
+    end
+  end
+
   defp fold(session, entries), do: Fold.apply_entries(session, [DefaultLoop], entries)
   defp next(session), do: session |> Session.view(DefaultLoop) |> DefaultLoop.next_step()
 
@@ -152,6 +179,18 @@ defmodule Shifu.DefaultLoopTest do
   defp fail(session) do
     session = ask(session)
     fold(session, [Entry.call_finished(session.position, :error, :overloaded)])
+  end
+
+  # Shifu.Fold gives every entry the same time, so the kernel's steps are here.
+  defp fail_at(session, at) do
+    entry =
+      session.position
+      |> Entry.call_finished(:error, :overloaded)
+      |> Entry.put_position(session.position + 1, at)
+
+    session = Session.record(session, entry)
+    view = session |> Session.view(DefaultLoop) |> DefaultLoop.apply_entry(entry)
+    Session.merge(session, DefaultLoop, view)
   end
 
   defp answer(call_id, text), do: Entry.call_finished(call_id, :ok, %{text: text, tools: []})

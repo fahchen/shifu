@@ -23,6 +23,8 @@ defmodule Shifu.DefaultLoop do
       executor. `%{}` by default.
     * `:max_failures` - how many requests in a row may fail before the loop
       waits for `retry_model/0`. 3 by default.
+    * `:retry_delay` - how many milliseconds to wait after a failed request
+      before the next one. 0 by default.
 
   ## The model
 
@@ -48,7 +50,7 @@ defmodule Shifu.DefaultLoop do
   @model "model"
   @retry_model "retry_model"
 
-  @defaults [request: %{}, max_failures: 3]
+  @defaults [request: %{}, max_failures: 3, retry_delay: 0]
 
   @typedoc """
   What the `"model"` executor returns for a request that succeeded.
@@ -71,6 +73,8 @@ defmodule Shifu.DefaultLoop do
 
   @doc """
   An entry that makes the loop ask the model again after too many failures.
+
+  It also ends the wait between two requests.
   """
   @spec retry_model() :: Entry.t()
   def retry_model, do: custom(@retry_model, nil)
@@ -79,6 +83,7 @@ defmodule Shifu.DefaultLoop do
   #
   #   news       positions of the entries the model has not seen
   #   failures   how many requests failed in a row
+  #   failed_at  when the last one did
   @impl Shifu.Plugin
   def init_session(session, opts) do
     opts = Keyword.validate!(opts, @defaults)
@@ -88,6 +93,7 @@ defmodule Shifu.DefaultLoop do
     |> put_private(:opts, Map.new(opts))
     |> put_private(:news, [])
     |> put_private(:failures, 0)
+    |> put_private(:failed_at, nil)
   end
 
   @impl Shifu.Plugin
@@ -123,10 +129,23 @@ defmodule Shifu.DefaultLoop do
     end
   end
 
-  defp ask_model(%{failures: failures, opts: opts}) do
-    if failures >= opts.max_failures,
-      do: {:wait, :model_failed},
-      else: {:propose, [call(@model, opts.request, source: __MODULE__)]}
+  defp ask_model(%{failures: failures, opts: opts} = private) do
+    delay = remaining_delay(private)
+
+    cond do
+      failures >= opts.max_failures -> {:wait, :model_failed}
+      delay > 0 -> {:wait, :retry_delay, after: delay}
+      true -> {:propose, [call(@model, opts.request, source: __MODULE__)]}
+    end
+  end
+
+  defp remaining_delay(%{failures: 0}), do: 0
+
+  # Counted from the entry, so a restart doesn't start the wait again. If the
+  # clock was set back, there is no telling how long it has been: don't wait.
+  defp remaining_delay(%{failed_at: failed_at, opts: opts}) do
+    waited = DateTime.diff(DateTime.utc_now(), failed_at, :millisecond)
+    if waited < 0, do: 0, else: opts.retry_delay - waited
   end
 
   # The model may ask for a tool that is called "model", and other plugins may use
@@ -141,8 +160,11 @@ defmodule Shifu.DefaultLoop do
     |> put_private(:failures, 0)
   end
 
-  defp finish_request(session, _call, _entry),
-    do: put_private(session, :failures, session.private.failures + 1)
+  defp finish_request(session, _call, entry) do
+    session
+    |> put_private(:failures, session.private.failures + 1)
+    |> put_private(:failed_at, entry.at)
+  end
 
   defp say(%{assigns: %{messages: messages}} = session, entry, message) do
     message = Map.put(message, :position, entry.position)
