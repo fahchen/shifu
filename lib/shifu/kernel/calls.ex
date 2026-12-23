@@ -222,7 +222,9 @@ defmodule Shifu.Kernel.Calls do
   defp start(calls, job) do
     job = Map.put(job, :agent, Names.via({:agent, calls.session_id}))
     {:ok, pid} = DynamicSupervisor.start_child(supervisor(calls), {Worker, job})
-    {pid, Process.monitor(pid)}
+    monitor = Process.monitor(pid)
+    :ok = Worker.begin(pid)
+    {pid, monitor}
   end
 
   defp kill(pid, monitor) do
