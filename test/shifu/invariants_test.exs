@@ -115,7 +115,7 @@ defmodule Shifu.InvariantsTest do
 
     fails = [input(), ask(), failed(2), ask(), failed(4), ask(), failed(6)]
     assert check(fails, [], status: [run: %{}]) == []
-    assert "the model is asked after too many failures (8)" in check(fails ++ [ask()])
+    assert "the model is asked after too many failures (8)" in check(Enum.concat(fails, [ask()]))
 
     asked = [input(), ask(), answer(2, ["a"])]
     assert "a tool starts twice ({3, 1})" in check(asked ++ [tool("a", 3), tool("a", 3)])
@@ -146,7 +146,7 @@ defmodule Shifu.InvariantsTest do
     assert "a file changes while it is deployed (7)" in result
 
     assert "a lint starts while something else runs (7)" in check(edit ++ [ask(), lint], plugins)
-    assert "a change is never linted (6)" in check(edit ++ [done()], plugins)
+    assert "a change is never linted (6)" in check(Enum.concat(edit, [done()]), plugins)
 
     fine = [decision("approved", {3, 2}), lint, call_finished(7, :ok, []), deploy]
     assert check(edit ++ fine, plugins) -- check(edit ++ fine) == []
@@ -208,7 +208,7 @@ defmodule Shifu.InvariantsTest do
       assert "an answer is tried too often (3)" in posted(tries.(4))
       assert "an answer is given up too early (3)" in posted(tries.(2))
       refute "an answer is given up too early (3)" in posted(tries.(3))
-      refute "an answer is given up too early (3)" in posted(tries.(2) ++ [stop(:run)])
+      refute "an answer is given up too early (3)" in posted(Enum.concat(tries.(2), [stop(:run)]))
 
       twice = [post("answer 2"), ok(4), post("answer 2")]
       assert "an answer may be posted twice (3)" in posted(twice)

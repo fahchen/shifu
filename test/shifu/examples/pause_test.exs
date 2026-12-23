@@ -17,7 +17,11 @@ defmodule Shifu.Examples.PauseTest do
       end
     end
 
-    executors = %{"model" => {Tool, run: run}, "search" => {Tool, run: fn _, _ -> {:ok, []} end}}
+    executors = %{
+      "model" => {Tool, run: run},
+      "search" => {Tool, run: fn _args, _context -> {:ok, []} end}
+    }
+
     %{agent: start(context, plugins: [Pause, DefaultLoop], executors: executors)}
   end
 

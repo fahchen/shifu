@@ -199,12 +199,11 @@ defmodule Shifu.World do
             entries,
           do: 1
 
-    [
+    List.flatten([
       if(length(inputs) < scenario.inputs, do: [{:input, length(inputs) + 1}], else: []),
       if(length(stops) < scenario.stops, do: stops(status, length(stops) + 1), else: []),
       if(length(moves) < scenario.moves, do: moves(status), else: [])
-    ]
-    |> List.flatten()
+    ])
   end
 
   defp stops(status, id) do

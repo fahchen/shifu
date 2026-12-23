@@ -233,7 +233,7 @@ defmodule Shifu.Invariants do
   defp tools(tape) do
     tools = for %{source: {_answer, _index}} = call <- tape.calls, do: call
 
-    for {source, count} <- tools |> Enum.frequencies_by(& &1.source) do
+    for {source, count} <- Enum.frequencies_by(tools, & &1.source) do
       {count == 1, inspect(source), "a tool starts twice"}
     end ++
       for %{source: {answer, _index}} = tool <- tools do
@@ -353,10 +353,9 @@ defmodule Shifu.Invariants do
 
   # The model asked for a change, and nothing was stopped since.
   defp wanted?(tape, position) do
-    requests(tape)
-    |> Enum.filter(&(&1.end < position and &1.outcome == :ok))
-    |> Enum.any?(fn request ->
-      Enum.any?(request.value.tools, &(&1.name == "edit_file")) and
+    Enum.any?(requests(tape), fn request ->
+      request.end < position and request.outcome == :ok and
+        Enum.any?(request.value.tools, &(&1.name == "edit_file")) and
         Enum.all?(loop_stops(tape, position), &(&1 < request.id))
     end)
   end
@@ -390,32 +389,24 @@ defmodule Shifu.Invariants do
       end
   end
 
-  defp post_problem(tape, answered, posts) do
-    run_stops = Enum.filter(run_stops(tape), &(&1 > answered))
-    {again, last} = Enum.split(posts, -1)
+  defp post_problem(tape, answered, []) do
+    if Enum.all?(run_stops(tape), &(&1 < answered)), do: "an answer is never posted"
+  end
 
-    cond do
-      posts == [] and run_stops == [] ->
-        "an answer is never posted"
+  defp post_problem(tape, answered, [first | _later] = posts) do
+    {again, [last]} = Enum.split(posts, -1)
+    stops = Enum.filter(run_stops(tape), &(&1 > answered))
 
-      posts == [] ->
-        nil
-
-      Enum.any?(run_stops, &(&1 < hd(posts).id)) ->
-        "an answer is posted after a stop"
-
-      length(posts) > @max_tries ->
-        "an answer is tried too often"
-
-      Enum.any?(again, &(&1.outcome != :error or stopped?(tape, &1))) ->
-        "an answer may be posted twice"
-
-      length(posts) < @max_tries and given_up?(tape, hd(last)) ->
-        "an answer is given up too early"
-
-      true ->
-        nil
-    end
+    Enum.find_value(
+      [
+        {Enum.any?(stops, &(&1 < first.id)), "an answer is posted after a stop"},
+        {length(posts) > @max_tries, "an answer is tried too often"},
+        {Enum.any?(again, &(&1.outcome != :error or stopped?(tape, &1))),
+         "an answer may be posted twice"},
+        {length(posts) < @max_tries and given_up?(tape, last), "an answer is given up too early"}
+      ],
+      fn {wrong?, problem} -> if wrong?, do: problem end
+    )
   end
 
   # It failed, and nobody stopped anything, then or since.
