@@ -1,0 +1,115 @@
+defmodule Shifu.Kernel.Rules do
+  @moduledoc """
+  What the kernel checks before anything else gets to see an entry.
+
+  These hold for every entry on a Tape, whoever it comes from.
+  """
+
+  alias Shifu.Entry
+  alias Shifu.Session
+  alias Shifu.Session.Call
+
+  @typedoc """
+  Why an entry can't be written.
+
+    * `{:duplicate, position}` - it is on the Tape already
+    * `:stopping` - the Run or the call is being stopped
+    * `:not_open` - there is no such call, or it is finished
+    * `:in_background` - the call is in the background already
+    * `:no_run` - there is no Run to finish
+    * `:busy` - the Run still waits for a call
+  """
+  @type violation ::
+          {:duplicate, Entry.position()}
+          | :stopping
+          | :not_open
+          | :in_background
+          | :no_run
+          | :busy
+
+  @keys %{
+    input_received: [:content, :input_id],
+    call_requested: [:args, :executor, :meta, :source],
+    call_deferred: [:call_id, :meta, :ref],
+    call_finished: [:call_id, :outcome, :value],
+    stop_requested: [:stop_id, :target],
+    run_finished: [:reason],
+    custom: [:beside, :by, :data, :entry_id, :name]
+  }
+
+  # What a plugin may rewrite. Everything else says what the entry is.
+  @content [:args, :content, :value, :data, :meta]
+
+  @doc "Whether the entry may be written next."
+  @spec check(Session.t(), Entry.t()) :: :ok | {:error, violation()}
+  def check(%Session{} = session, %Entry{} = entry) do
+    case Session.find_duplicate(session, entry) do
+      nil -> check(session, entry.type, entry.data)
+      position -> {:error, {:duplicate, position}}
+    end
+  end
+
+  @doc """
+  Whether a term is an entry with the data its type asks for.
+
+  Entries built by hand may not be.
+  """
+  @spec well_formed?(term()) :: boolean()
+  def well_formed?(%Entry{type: type, data: data, version: version})
+      when is_map(data) and is_integer(version) do
+    Enum.sort(Map.keys(data)) == @keys[type] and is_map(Map.get(data, :meta, %{}))
+  end
+
+  def well_formed?(_other), do: false
+
+  @doc "Whether two entries differ in nothing but their content."
+  @spec same_identity?(Entry.t(), Entry.t()) :: boolean()
+  def same_identity?(%Entry{} = one, %Entry{} = other) do
+    one.type == other.type and one.version == other.version and
+      Map.drop(one.data, @content) == Map.drop(other.data, @content)
+  end
+
+  defp check(%{run: %{stopping: true}}, :call_requested, _data), do: {:error, :stopping}
+
+  defp check(session, :call_deferred, data) do
+    case open_call(session, data.call_id) do
+      nil -> {:error, :not_open}
+      %Call{mode: :background} -> {:error, :in_background}
+      %Call{stopping: true} -> {:error, :stopping}
+      %Call{} -> :ok
+    end
+  end
+
+  defp check(session, :call_finished, data),
+    do: if(open_call(session, data.call_id), do: :ok, else: {:error, :not_open})
+
+  defp check(_session, :stop_requested, %{target: :run}), do: :ok
+
+  defp check(session, :stop_requested, data) do
+    case open_call(session, data.target) do
+      nil -> {:error, :not_open}
+      %Call{stopping: true} -> {:error, :stopping}
+      %Call{} -> :ok
+    end
+  end
+
+  defp check(%{run: nil}, :run_finished, _data), do: {:error, :no_run}
+
+  defp check(session, :run_finished, _data) do
+    waiting? =
+      Enum.any?(session.calls, fn {_id, call} ->
+        call.mode == :foreground and call.outcome == nil
+      end)
+
+    if waiting?, do: {:error, :busy}, else: :ok
+  end
+
+  defp check(_session, _type, _data), do: :ok
+
+  defp open_call(session, call_id) do
+    case session.calls do
+      %{^call_id => %Call{outcome: nil} = call} -> call
+      _other -> nil
+    end
+  end
+end
