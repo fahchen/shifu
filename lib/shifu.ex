@@ -9,15 +9,14 @@ defmodule Shifu do
     * a loop plugin decides when to ask the model and when a Run is over
     * the application adds pausing, approval and the like
 
-  This module is what an application uses. Plugins and executors are written
-  against `Shifu.Plugin` and `Shifu.Executor`, storage against `Shifu.Tape`.
+  This module is what an application uses. Plugins and the tools they bring are
+  written against `Shifu.Plugin` and `Shifu.Tool`, storage against `Shifu.Tape`.
 
       {:ok, agent} =
         Shifu.start_session(
           id: "s_1",
           tape: {Shifu.Tape.Memory, server: MyApp.Tapes},
-          plugins: [MyApp.Approval, MyApp.Loop],
-          executors: %{"search" => MyApp.Search}
+          plugins: [MyApp.Approval, {MyApp.Files, root: "/srv/app"}, MyApp.Loop]
         )
 
       :ok = Shifu.subscribe(agent)
@@ -33,6 +32,7 @@ defmodule Shifu do
 
   alias Shifu.Entry
   alias Shifu.Kernel.Names
+  alias Shifu.Kernel.PluginTask
   alias Shifu.Kernel.SessionSupervisor
 
   @typedoc """
@@ -49,7 +49,7 @@ defmodule Shifu do
           {:id, String.t()}
           | {:tape, Shifu.Tape.spec()}
           | {:plugins, [Shifu.Plugin.spec()]}
-          | {:executors, %{optional(String.t()) => Shifu.Executor.spec()}}
+          | {:tools, %{optional(String.t()) => module()}}
           | {:snapshot_every, pos_integer()}
 
   @doc """
@@ -59,11 +59,10 @@ defmodule Shifu do
 
     * `:id` - names the Session. Required.
     * `:tape` - where the entries are stored, see `Shifu.Tape`. Required.
-    * `:plugins` - in the order they are asked. With `on_crash: :skip` among the
-      options of a plugin, the Session goes on without it once it breaks. That
-      is refused for a plugin that checks entries.
-    * `:executors` - by the name that calls use. They win over the ones that
-      plugins bring.
+    * `:plugins` - in the order they are asked, see `Shifu.Plugin` for the options
+      each of them has
+    * `:tools` - which plugin a tool is from if several bring one of that name, as
+      `%{"search" => MyApp.Search}`. Without it such a Session doesn't start.
     * `:snapshot_every` - number of entries between two snapshots, 100 by default
 
   The Session runs under a supervisor of Shifu and isn't linked to the caller.
@@ -72,7 +71,9 @@ defmodule Shifu do
   """
   @spec start_session([option()]) :: {:ok, agent()} | {:error, term()}
   def start_session(opts) do
-    with {:ok, _pid} <- DynamicSupervisor.start_child(Shifu.Sessions, child_spec(opts)),
+    with {:ok, prepared} <- SessionSupervisor.prepare(opts),
+         {:ok, _pid} <-
+           DynamicSupervisor.start_child(Shifu.Sessions, {SessionSupervisor, prepared}),
          do: {:ok, agent(opts[:id])}
   end
 
@@ -113,6 +114,16 @@ defmodule Shifu do
   def append(agent, entry_id, %Entry{type: :custom} = entry),
     do: call(agent, {:take, put_in(entry.data.entry_id, entry_id)})
 
+  @doc """
+  Stops the open Run, or one call.
+
+  Answers once the stop is on the Tape. No plugin can prevent a stop. An input
+  after the stop starts the next Run.
+  """
+  @spec stop(agent(), stop_id :: term(), Entry.target()) :: reply()
+  def stop(agent, stop_id, target),
+    do: call(agent, {:stop, Entry.stop_requested(target, stop_id)})
+
   @doc "Has the plugins asked again what to do next."
   @spec ask_again(agent()) :: :ok | {:error, term()}
   def ask_again(agent), do: call(agent, :ask_again)
@@ -123,11 +134,14 @@ defmodule Shifu do
     * `state` - `:ready`, or `:rebuilding` as long as the Tape can't be read. The
       other keys are only there when it is `:ready`.
     * `position` - of the last entry
+    * `behind` - how many entries the plugins have not seen yet, for instance after
+      a restart. Their `assigns` are older by that.
     * `run` - the open Run, or `nil`
     * `calls` - what is not finished, in the background too
     * `held` - calls that a plugin holds, with the reason
     * `wait` - what the plugins wait for
-    * `broken` - plugins that broke, as `t:Shifu.PluginCrash.t/0`
+    * `broken` - the plugin that broke last and holds everything up, and the ones
+      that are skipped, as `t:Shifu.PluginCrash.t/0`
     * `assigns` - what the plugins share
   """
   @spec status(agent()) :: map() | {:error, term()}
@@ -158,6 +172,9 @@ defmodule Shifu do
 
   # Without an answer nobody knows what happened, which is not the caller's crash.
   defp call(agent, request) do
+    if PluginTask.inside?(),
+      do: raise("a plugin can't call a Session from a callback: the Session waits for it")
+
     GenServer.call(agent, request)
   catch
     :exit, reason -> {:error, {:no_reply, reason}}

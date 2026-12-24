@@ -1,9 +1,10 @@
 defmodule Shifu.FaultyTape do
   @moduledoc """
-  A Tape in memory that breaks on demand.
+  A Tape that breaks on demand.
 
-  Its options are those of `Shifu.Tape.Memory` and `:faults`, a process started
-  with `start_link/1`. Each fault is used once, by the next call of the callback
+  Its options are those of the adapter that does the work, `Shifu.Tape.Memory`
+  or the one given as `:adapter`, and `:faults`, a process started with
+  `start_link/1`. Each fault is used once, by the next call of the callback
   it names:
 
     * `:error` - answers with an error and does nothing
@@ -39,9 +40,12 @@ defmodule Shifu.FaultyTape do
   def load_snapshot(id, opts), do: run(:load_snapshot, [id, opts])
 
   defp run(callback, args) do
-    case args |> List.last() |> Keyword.fetch!(:faults) |> take(callback) do
+    opts = List.last(args)
+    adapter = Keyword.get(opts, :adapter, Memory)
+
+    case opts |> Keyword.fetch!(:faults) |> take(callback) do
       nil ->
-        apply(Memory, callback, args)
+        apply(adapter, callback, args)
 
       :error ->
         {:error, :broken}
@@ -50,12 +54,12 @@ defmodule Shifu.FaultyTape do
         exit(:timeout)
 
       :lost_answer ->
-        apply(Memory, callback, args)
+        apply(adapter, callback, args)
         exit(:timeout)
 
       fun ->
         apply(fun, args)
-        apply(Memory, callback, args)
+        apply(adapter, callback, args)
     end
   end
 

@@ -4,8 +4,11 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
       SessionSupervisor        one_for_one
       ├─ CoreSupervisor        rest_for_one
+      │   ├─ DynamicSupervisor     runs rounds of plugins
       │   └─ Agent
       └─ PluginSupervisor      temporary, one for each plugin that has processes
+
+  Workers come before the agent, so they go on when it restarts.
 
   Plugins stand beside the core and not behind it. A plugin whose processes
   keep crashing can't take the Session down, and they live on when the agent
@@ -15,66 +18,61 @@ defmodule Shifu.Kernel.SessionSupervisor do
   use Supervisor, restart: :temporary
 
   alias Shifu.Kernel.Agent
-  alias Shifu.Kernel.Config
   alias Shifu.Kernel.Names
-  alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.PluginSupervisor
-  alias Shifu.Kernel.State
+  alias Shifu.Kernel.Setup
   alias Shifu.Tape
 
-  @defaults [plugins: [], executors: %{}, snapshot_every: 100]
+  @defaults [
+    plugins: [],
+    tools: %{},
+    snapshot_every: 100
+  ]
   @required [:id, :tape]
 
-  @doc "Starts a Session. See `Shifu.start_session/1` for the options."
-  @spec start_link(keyword()) :: Supervisor.on_start()
-  def start_link(opts) do
+  @typep prepared :: {:prepared, Setup.t(), keyword()}
+
+  @doc """
+  Checks the options and asks the plugins what they bring.
+
+  Whoever starts the Session does that first, because plugins may take a while.
+  """
+  @spec prepare(keyword()) :: {:ok, prepared()} | {:error, term()}
+  def prepare(opts) do
     opts = Keyword.validate!(opts, @required ++ @defaults)
-    id = Keyword.fetch!(opts, :id)
-
-    with {:ok, config} <- Config.new(opts[:plugins], opts[:executors]),
-         {:ok, state} <- State.new(config, id),
-         {:ok, plugins} <- plugin_children(config, id) do
-      agent = [
-        state: state,
-        tape: Tape.new(id, Keyword.fetch!(opts, :tape)),
-        snapshot_every: opts[:snapshot_every]
-      ]
-
-      Supervisor.start_link(__MODULE__, {agent, plugins}, name: Names.via({:session, id}))
-    end
+    _tape = Keyword.fetch!(opts, :tape)
+    with {:ok, setup} <- Setup.new(opts), do: {:ok, {:prepared, setup, opts}}
   end
 
+  @doc "Starts a Session. See `Shifu.start_session/1` for the options."
+  @spec start_link(prepared() | keyword()) :: Supervisor.on_start() | {:error, term()}
+  def start_link({:prepared, setup, _opts} = prepared),
+    do: Supervisor.start_link(__MODULE__, prepared, name: Names.via({:session, setup.id}))
+
+  def start_link(opts), do: with({:ok, prepared} <- prepare(opts), do: start_link(prepared))
+
   @impl Supervisor
-  def init({agent, plugins}) do
+  def init({:prepared, %Setup{id: id} = setup, opts}) do
+    agent = [
+      state: setup.state,
+      tape: Tape.new(id, opts[:tape]),
+      snapshot_every: opts[:snapshot_every]
+    ]
+
+    workers = {DynamicSupervisor, name: Names.via({:workers, id})}
+
     core = %{
       id: :core,
       type: :supervisor,
-      start: {Supervisor, :start_link, [[{Agent, agent}], [strategy: :rest_for_one]]}
+      start: {Supervisor, :start_link, [[workers, {Agent, agent}], [strategy: :rest_for_one]]}
     }
 
+    plugins =
+      for {plugin, children} <- setup.children do
+        spec = {PluginSupervisor, session_id: id, plugin: plugin, children: children}
+        Supervisor.child_spec(spec, id: plugin)
+      end
+
     Supervisor.init([core | plugins], strategy: :one_for_one)
-  end
-
-  defp plugin_children(config, id) do
-    children =
-      config.plugins
-      |> Enum.filter(&function_exported?(&1.module, :child_specs, 2))
-      |> Enum.map(&plugin_child(&1, id))
-
-    case Enum.find(children, &match?({:error, _crash}, &1)) do
-      nil -> {:ok, children}
-      error -> error
-    end
-  end
-
-  defp plugin_child(plugin, id) do
-    case PluginConfig.call(plugin, :child_specs, [Names.via({:agent, id}), plugin.opts]) do
-      {:ok, children} ->
-        spec = {PluginSupervisor, session_id: id, plugin: plugin.module, children: children}
-        Supervisor.child_spec(spec, id: plugin.module)
-
-      {:crash, crash} ->
-        {:error, crash}
-    end
   end
 end

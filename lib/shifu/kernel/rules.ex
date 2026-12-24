@@ -29,7 +29,7 @@ defmodule Shifu.Kernel.Rules do
 
   @keys %{
     input_received: [:content, :input_id],
-    call_requested: [:args, :executor, :meta, :source],
+    call_requested: [:args, :meta, :source, :tool],
     call_deferred: [:call_id, :meta, :ref],
     call_finished: [:call_id, :outcome, :value],
     stop_requested: [:stop_id, :target],

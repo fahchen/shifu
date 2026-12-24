@@ -63,7 +63,7 @@ defmodule Shifu.SessionTest do
 
       assert session.calls == %{
                2 => %Call{
-                 executor: "lint",
+                 tool: "lint",
                  args: %{path: "lib"},
                  source: {3, 1},
                  ref: nil,

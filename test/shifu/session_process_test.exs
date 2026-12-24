@@ -1,5 +1,5 @@
 defmodule Shifu.SessionProcessTest do
-  use ExUnit.Case, async: true
+  use Shifu.SessionCase, async: true
 
   import ExUnit.CaptureLog
   import Shifu.Plugin, only: [custom: 2, custom: 3]
@@ -7,11 +7,10 @@ defmodule Shifu.SessionProcessTest do
   alias Shifu.Entry
   alias Shifu.FaultyTape
   alias Shifu.Kernel.Names
+  alias Shifu.Kernel.Runtime
   alias Shifu.Kernel.Subscribers
   alias Shifu.PluginCrash
   alias Shifu.Tape
-
-  @moduletag :capture_log
 
   defmodule First do
     use Shifu.Scripted
@@ -25,64 +24,21 @@ defmodule Shifu.SessionProcessTest do
   defmodule Finisher do
     use Shifu.Plugin
 
-    def next_step(%{run: nil}), do: :pass
-    def next_step(_session), do: {:propose, [run_finished()]}
+    def propose(%{run: nil}), do: :pass
+    def propose(_session), do: {:ok, [run_finished()]}
   end
 
   defmodule Echo do
     use Shifu.Plugin
 
-    def child_specs(agent, opts), do: [{Elixir.Agent, fn -> {agent, opts} end}]
+    def init(agent, opts),
+      do: %{children: [{Elixir.Agent, fn -> {agent, opts} end}]}
   end
 
-  defmodule NoChildren do
+  defmodule NoStart do
     use Shifu.Plugin
 
-    def child_specs(_agent, _opts), do: raise("no processes today")
-  end
-
-  setup context do
-    faults = start_supervised!(FaultyTape)
-    server = start_supervised!(Tape.Memory)
-    id = "#{context.module}.#{context.test}"
-    storage = {FaultyTape, server: server, faults: faults}
-
-    on_exit(fn -> Shifu.close_session(id) end)
-    %{id: id, faults: faults, storage: storage, tape: Tape.new(id, storage)}
-  end
-
-  defp start(context, opts \\ []) do
-    assert {:ok, agent} = Shifu.start_session([id: context.id, tape: context.storage] ++ opts)
-
-    agent
-  end
-
-  defp pid(context), do: Names.whereis({:agent, context.id})
-
-  # Kills the agent and waits for the next one.
-  defp crash(context) do
-    pid = pid(context)
-    monitor = Process.monitor(pid)
-    Process.exit(pid, :kill)
-    assert_receive {:DOWN, ^monitor, :process, ^pid, :killed}
-    await(fn -> pid(context) not in [nil, pid] end)
-  end
-
-  defp await(fun, left \\ 200)
-  defp await(_fun, 0), do: flunk("waited for too long")
-
-  defp await(fun, left) do
-    if fun.() do
-      :ok
-    else
-      Process.sleep(5)
-      await(fun, left - 1)
-    end
-  end
-
-  defp types(context) do
-    {:ok, entries} = Tape.read(context.tape)
-    Enum.map(entries, & &1.type)
+    def init(_agent, _opts), do: raise("no processes today")
   end
 
   describe "starting" do
@@ -90,8 +46,8 @@ defmodule Shifu.SessionProcessTest do
       assert {:error, {:not_a_plugin, Tape}} =
                Shifu.start_session(id: context.id, tape: context.storage, plugins: [Tape])
 
-      assert {:error, %PluginCrash{plugin: NoChildren, callback: :child_specs}} =
-               Shifu.start_session(id: context.id, tape: context.storage, plugins: [NoChildren])
+      assert {:error, %PluginCrash{plugin: NoStart, callback: :init}} =
+               Shifu.start_session(id: context.id, tape: context.storage, plugins: [NoStart])
     end
 
     test "a Session that is running already is an error", context do
@@ -134,7 +90,7 @@ defmodule Shifu.SessionProcessTest do
     end
 
     test "tells the sender why a plugin refused", context do
-      deny = [before_append: fn _session, _entry -> {:deny, :closed} end]
+      deny = [check_entry: fn _session, _entry -> {:deny, :closed} end]
       agent = start(context, plugins: [{First, deny}])
 
       assert Shifu.send_input(agent, "m1", "hi") == {:rejected, :closed}
@@ -144,11 +100,11 @@ defmodule Shifu.SessionProcessTest do
     test "can be tried again after a plugin broke", context do
       broken = start_supervised!({Agent, fn -> true end})
 
-      flaky = fn _session, entry ->
-        if Agent.get(broken, & &1), do: raise("oops"), else: {:ok, entry}
+      flaky = fn _session, _entry ->
+        if Agent.get(broken, & &1), do: raise("oops"), else: :ok
       end
 
-      agent = start(context, plugins: [{First, before_append: flaky}])
+      agent = start(context, plugins: [{First, check_entry: flaky}])
 
       assert {:error, %PluginCrash{plugin: First}} = Shifu.send_input(agent, "m1", "hi")
       Agent.update(broken, &not/1)
@@ -196,7 +152,7 @@ defmodule Shifu.SessionProcessTest do
         if session.position == 0, do: {:wait, :backoff, after: 20}, else: {:wait, :never}
       end
 
-      agent = start(context, plugins: [{First, next_step: step}])
+      agent = start(context, plugins: [{First, propose: step}])
       assert_receive {:asked, 0}
       assert_receive {:asked, 0}
       assert %{wait: :backoff} = Shifu.status(agent)
@@ -210,7 +166,7 @@ defmodule Shifu.SessionProcessTest do
     end
 
     test "is not asked for ever", context do
-      endless = [next_step: fn _session -> {:propose, [custom("again", nil)]} end]
+      endless = [propose: fn _session -> {:ok, [custom("again", nil)]} end]
       agent = start(context, plugins: [{First, endless}])
       await(fn -> match?(%{wait: {:too_many_steps, 100}}, Shifu.status(agent)) end)
       assert %{position: 100} = Shifu.status(agent)
@@ -226,19 +182,55 @@ defmodule Shifu.SessionProcessTest do
     end
 
     test "shows the calls that a plugin holds", context do
-      hold = [before_append: fn _session, _entry -> {:hold, :approval} end]
+      hold = [check_entry: fn _session, _entry -> {:hold, :approval} end]
       call = Shifu.Plugin.call("deploy", %{to: "prod"})
 
       agent =
         start(context,
-          plugins: [{First, [next_step: fn _session -> {:propose, [call]} end] ++ hold}]
+          plugins: [{First, [propose: fn _session -> {:ok, [call]} end] ++ hold}],
+          toolbox: %{"deploy" => [run: fn _args, _context -> {:ok, nil} end]}
         )
 
       await(fn -> Shifu.status(agent).held != [] end)
 
       assert [%{plugin: First, reason: :approval, entry: entry}] = Shifu.status(agent).held
-      assert %{executor: "deploy", args: %{to: "prod"}} = entry.data
+      assert %{tool: "deploy", args: %{to: "prod"}} = entry.data
     end
+  end
+
+  describe "a stop" do
+    test "ends the Run, and does no harm twice", context do
+      agent = start(context)
+      :ok = Shifu.send_input(agent, "m1", "hi")
+      assert Shifu.stop(agent, "s1", :run) == :ok
+      await(fn -> types(context) == [:input_received, :stop_requested, :run_finished] end)
+      assert Shifu.stop(agent, "s1", :run) == :ok
+      assert length(entries(context)) == 3
+      assert %{run: nil} = Shifu.status(agent)
+    end
+
+    test "of the Run waits for its calls, and one of a call needs that call", context do
+      propose = fn session ->
+        if session.calls == %{}, do: {:ok, [Shifu.Plugin.call("a")]}, else: :pass
+      end
+
+      agent =
+        start(context, plugins: [{First, propose: propose}], toolbox: %{"a" => [run: &wait/2]})
+
+      :ok = Shifu.send_input(agent, "m1", "hi")
+      await(fn -> List.last(types(context)) == :call_requested end)
+      call = length(entries(context))
+
+      assert Shifu.stop(agent, "s1", 99) == {:rejected, :not_open}
+      assert Shifu.stop(agent, "s2", call) == :ok
+      assert Shifu.stop(agent, "s3", call) == :ok
+      assert Shifu.stop(agent, "s4", :run) == :ok
+      assert Shifu.ask_again(agent) == :ok
+      assert %{run: %{}, wait: nil} = Shifu.status(agent)
+      assert List.last(types(context)) == :stop_requested
+    end
+
+    defp wait(_args, _context), do: Process.sleep(:infinity)
   end
 
   describe "a subscriber" do
@@ -274,15 +266,15 @@ defmodule Shifu.SessionProcessTest do
       assert Task.await(task) == :ok
 
       await(fn ->
-        match?(
-          %Shifu.Kernel.Agent{subscribers: %Subscribers{next: next}} when next == %{},
+        %Shifu.Kernel.Agent{runtime: %Runtime{subscribers: %Subscribers{next: next}}} =
           :sys.get_state(agent)
-        )
+
+        next == %{}
       end)
     end
 
     test "is told when a plugin breaks, and the log says where", context do
-      break = [next_step: fn _session -> raise "oops" end]
+      break = [propose: fn _session -> raise "oops" end]
 
       log =
         capture_log(fn ->
@@ -292,10 +284,10 @@ defmodule Shifu.SessionProcessTest do
 
           assert_receive {:shifu, _id, {:notice, {:plugin_crashed, %PluginCrash{} = crash}}}
           assert crash.plugin == First
-          assert Shifu.status(agent).broken == []
+          assert [%PluginCrash{plugin: First}] = Shifu.status(agent).broken
         end)
 
-      assert log =~ "SessionProcessTest.First.next_step broke"
+      assert log =~ "SessionProcessTest.First.propose broke"
       assert log =~ "session_process_test.exs"
     end
   end
@@ -401,7 +393,7 @@ defmodule Shifu.SessionProcessTest do
         await(fn -> Shifu.status(agent).position == position end)
         before = Shifu.status(agent)
         crash(context)
-        assert Shifu.status(agent) == before
+        await(fn -> Shifu.status(agent) == before end)
       end
     end
 

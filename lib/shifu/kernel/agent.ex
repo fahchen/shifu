@@ -6,50 +6,34 @@ defmodule Shifu.Kernel.Agent do
   entries, and the sender gets an answer once that group is written. What to do
   next is decided afterwards, with an `:advance` that this process sends to
   itself: it lines up behind everything that has already arrived, so a stop that
-  is waiting takes effect before the next call.
+  is waiting takes effect before the next call starts.
 
-  ## When the Tape can't be written
+  Plugins run in another process, see `Shifu.Kernel.Rounds`. This one waits for
+  them, but not when a stop arrives.
 
-  Whether the group was written is unknown then, or somebody else is writing.
-  Either way this process forgets everything it knows and computes the Session
-  again from the Tape. It does so without exiting: a storage that is down for a
-  while would otherwise use up the restarts of the supervisor and take the
-  running calls with it. After a crash of this process the same code runs.
+  When the Tape can't be written, this process computes the Session again from
+  the Tape without exiting. A storage that is down for a while would otherwise
+  use up the restarts of the supervisor and take the running calls with it.
+  After a crash of this process the same code runs.
   """
 
   use GenServer
 
-  require Logger
-
-  alias Shifu.Kernel.Draft
+  alias Shifu.Entry
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.Round
-  alias Shifu.Kernel.State
-  alias Shifu.Kernel.Storage
+  alias Shifu.Kernel.Rounds
+  alias Shifu.Kernel.Rules
+  alias Shifu.Kernel.Runtime
+  alias Shifu.Kernel.Status
   alias Shifu.Kernel.Subscribers
-  alias Shifu.PluginCrash
+  alias Shifu.Plugin
 
   # This many proposals in a row, without a message in between, are a mistake.
   @max_steps 100
-  @max_delay 5_000
-  @idle %{held: [], wait: nil, after: nil}
 
-  # kernel is nil as long as the Session can't be computed.
-  @enforce_keys [:initial, :tape, :subscribers, :snapshot_every]
-  defstruct [
-    :initial,
-    :kernel,
-    :tape,
-    :subscribers,
-    :snapshot_every,
-    :timer,
-    snapshot_position: 0,
-    idle: @idle,
-    steps: 0,
-    failures: 0,
-    advancing?: false,
-    plugin_monitors: %{}
-  ]
+  @enforce_keys [:runtime]
+  defstruct [:runtime, :timer, plugins: %{}]
 
   @doc """
   Starts the process.
@@ -67,123 +51,120 @@ defmodule Shifu.Kernel.Agent do
   @impl GenServer
   def init(opts) do
     state = Keyword.fetch!(opts, :state)
+    session_id = state.session.id
 
-    agent = %__MODULE__{
+    runtime = %Runtime{
       initial: state,
       tape: Keyword.fetch!(opts, :tape),
-      subscribers: Subscribers.new(state.session.id),
+      subscribers: Subscribers.new(session_id),
       snapshot_every: Keyword.fetch!(opts, :snapshot_every)
     }
 
     modules = Enum.map(state.config.plugins, & &1.module)
-    {:ok, Enum.reduce(modules, agent, &watch_plugin(&2, &1)), {:continue, :rebuild}}
+    agent = Enum.reduce(modules, %__MODULE__{runtime: runtime}, &watch_plugin(&2, &1))
+    {:ok, agent, {:continue, :rebuild}}
   end
 
   @impl GenServer
   def handle_continue(:rebuild, agent), do: {:noreply, rebuild(agent)}
 
   @impl GenServer
-  def handle_call({:subscribe, pid, from}, _from, agent) do
-    agent = %{agent | subscribers: Subscribers.add(agent.subscribers, pid, from)}
-    {:reply, :ok, catch_up(agent)}
-  end
+  def handle_call({:subscribe, pid, from}, _from, agent),
+    do: {:reply, :ok, update(agent, &Runtime.subscribe(&1, pid, from))}
 
-  def handle_call(:status, _from, agent), do: {:reply, status(agent), agent}
+  def handle_call(:status, _from, agent), do: {:reply, Status.of(agent.runtime), agent}
 
-  def handle_call(_request, _from, %{kernel: nil} = agent),
+  def handle_call(_request, _from, %{runtime: %{kernel: nil}} = agent),
     do: {:reply, {:error, :rebuilding}, agent}
 
-  def handle_call({:take, entry}, _from, agent) do
-    {reply, agent} = take(%{agent | steps: 0}, entry)
-    {:reply, reply, agent}
+  def handle_call(request, _from, agent) do
+    {reply, runtime} = request(request, %{agent.runtime | steps: 0})
+    {:reply, reply, %{agent | runtime: runtime}}
   end
-
-  def handle_call(:ask_again, _from, agent), do: {:reply, :ok, advance(%{agent | steps: 0})}
 
   @impl GenServer
   def handle_cast({:plugin_started, module}, agent), do: {:noreply, watch_plugin(agent, module)}
 
   @impl GenServer
   def handle_info(:rebuild, agent), do: {:noreply, rebuild(agent)}
-  def handle_info(:advance, agent), do: {:noreply, step(%{agent | advancing?: false})}
-  def handle_info(:wake, agent), do: {:noreply, advance(%{agent | steps: 0})}
+  def handle_info(:wake, agent), do: {:noreply, message(agent, &Runtime.advance/1)}
+  def handle_info(:ask_later, agent), do: {:noreply, message(agent, &Runtime.ask_again/1)}
+
+  def handle_info(:advance, agent),
+    do: {:noreply, agent |> update(&%{&1 | advancing?: false}) |> step()}
 
   def handle_info({:DOWN, monitor, :process, pid, _reason}, agent) do
-    case Map.pop(agent.plugin_monitors, monitor) do
-      {nil, _monitors} ->
-        {:noreply, %{agent | subscribers: Subscribers.remove(agent.subscribers, pid)}}
+    case Map.pop(agent.plugins, monitor) do
+      {nil, _plugins} ->
+        {:noreply, update(agent, &gone(&1, pid))}
 
-      {module, monitors} ->
-        {:noreply,
-         notify(%{agent | plugin_monitors: monitors}, {:plugin_processes_stopped, module})}
+      {module, plugins} ->
+        agent = %{agent | plugins: plugins}
+        {:noreply, update(agent, &Runtime.notify(&1, {:plugin_processes_stopped, module}))}
     end
   end
 
   # An adapter that ran into a timeout may still get its answer.
   def handle_info(_late, agent), do: {:noreply, agent}
 
-  # From the Tape to the state, also after a crash of this process.
+  defp gone(runtime, pid),
+    do: %{runtime | subscribers: Subscribers.remove(runtime.subscribers, pid)}
+
+  defp request({:take, entry}, runtime), do: Runtime.take(runtime, entry)
+  defp request({:stop, entry}, runtime), do: Runtime.stop(runtime, entry)
+  defp request(:ask_again, runtime), do: {:ok, Runtime.ask_again(runtime)}
 
   defp rebuild(agent) do
-    case Storage.rebuild(agent.tape, agent.initial, now()) do
-      {:ok, draft} ->
-        agent = %{agent | kernel: draft.state, idle: @idle, steps: 0}
-        agent = notify_all(agent, draft.notices)
-        agent |> Map.put(:snapshot_position, position(agent)) |> catch_up() |> advance()
-
-      {:error, reason} ->
-        Logger.warning("shifu can't read the Tape of #{session_id(agent)}: #{inspect(reason)}")
-        rebuild_later(agent)
-    end
+    {_result, runtime} = Runtime.rebuild(agent.runtime)
+    %{agent | runtime: runtime}
   end
 
-  # Right away after the first failure, then less and less often. Only a group
-  # that was written shows that things work again.
-  defp rebuild_later(agent) do
-    Process.send_after(self(), :rebuild, delay(agent.failures))
-    %{agent | kernel: nil, failures: agent.failures + 1}
-  end
+  # What to do next.
 
-  defp delay(0), do: 0
-  defp delay(failures), do: min(50 * Integer.pow(2, min(failures, 10)), @max_delay)
-
-  # From outside
-
-  defp take(agent, entry) do
-    case Round.take(agent.kernel, entry, now()) do
-      {:ok, draft} -> write(agent, draft)
-      {{:error, {:duplicate, _position}}, _draft} -> {:ok, agent}
-      {{:rejected, reason}, draft} -> {{:rejected, reason}, keep(agent, draft)}
-      {{:crash, crash}, draft} -> {{:error, crash}, keep(agent, draft)}
-    end
-  end
-
-  # What to do next
-
-  defp advance(%{advancing?: true} = agent), do: agent
-
-  defp advance(agent) do
-    send(self(), :advance)
-    %{agent | advancing?: true}
-  end
-
-  defp step(%{kernel: nil} = agent), do: agent
-
-  defp step(%{steps: @max_steps} = agent) do
-    agent = notify(agent, {:too_many_steps, @max_steps})
-    %{agent | idle: %{@idle | wait: {:too_many_steps, @max_steps}}}
-  end
+  defp step(%{runtime: %{kernel: nil}} = agent), do: agent
 
   defp step(agent) do
     agent = cancel_timer(agent)
 
-    case Round.next(agent.kernel, now()) do
-      {:write, draft} ->
-        {_reply, agent} = write(%{agent | steps: agent.steps + 1, idle: @idle}, draft)
-        agent
+    if Plugin.stopping?(agent.runtime.kernel.session),
+      do: finish_stopped(agent),
+      else: ask_plugins(agent)
+  end
 
-      {:idle, idle, draft} ->
-        start_timer(keep(%{agent | idle: idle}, draft), idle.after)
+  # Nothing starts in a Run that is being stopped. It ends here, whatever plugins
+  # do.
+  defp finish_stopped(%{runtime: runtime} = agent) do
+    entry = Entry.run_finished(:stopped)
+
+    case Rules.check(runtime.kernel.session, entry) do
+      :ok -> %{agent | runtime: runtime |> Runtime.force([entry]) |> elem(1)}
+      {:error, :busy} -> %{agent | runtime: %{runtime | idle: Runtime.idle()}}
+    end
+  end
+
+  defp ask_plugins(%{runtime: %{steps: @max_steps}} = agent) do
+    notice = {:too_many_steps, @max_steps}
+    update(agent, &Runtime.notify(%{&1 | idle: %{Runtime.idle() | wait: notice}}, notice))
+  end
+
+  defp ask_plugins(%{runtime: runtime} = agent) do
+    case Rounds.run(%{runtime | idle: Runtime.idle()}, &next/2) do
+      {:stuck, _reason, runtime} ->
+        %{agent | runtime: runtime}
+
+      {:write, draft, runtime} ->
+        {_reply, runtime} = Runtime.write(%{runtime | steps: runtime.steps + 1}, draft)
+        %{agent | runtime: runtime}
+
+      {{:idle, idle}, _draft, runtime} ->
+        start_timer(%{agent | runtime: %{runtime | idle: idle}}, idle.after)
+    end
+  end
+
+  defp next(state, at) do
+    case Round.next(state, at) do
+      {:write, draft} -> {:write, draft}
+      {:idle, idle, draft} -> {{:idle, idle}, draft}
     end
   end
 
@@ -199,110 +180,15 @@ defmodule Shifu.Kernel.Agent do
     %{agent | timer: nil}
   end
 
-  # To the Tape
-
-  defp write(agent, draft) do
-    entries = Draft.entries(draft)
-
-    case Storage.append(agent.tape, position(agent), entries) do
-      :ok ->
-        agent = keep(%{agent | failures: 0}, draft)
-        agent = %{agent | subscribers: Subscribers.send_entries(agent.subscribers, entries)}
-        {:ok, agent |> snapshot() |> advance()}
-
-      {:error, reason} ->
-        Logger.warning(
-          "shifu can't write to the Tape of #{session_id(agent)}: #{inspect(reason)}"
-        )
-
-        {{:error, reason}, rebuild_later(agent)}
-    end
-  end
-
-  # Takes over the state of a draft. Its entries are written, or there are none.
-  defp keep(agent, draft), do: notify_all(%{agent | kernel: draft.state}, draft.notices)
-
-  defp snapshot(agent) do
-    if position(agent) - agent.snapshot_position >= agent.snapshot_every do
-      with {:error, reason} <- Storage.save_snapshot(agent.tape, agent.kernel) do
-        Logger.warning("shifu can't save a snapshot of #{session_id(agent)}: #{inspect(reason)}")
-      end
-
-      %{agent | snapshot_position: position(agent)}
-    else
-      agent
-    end
-  end
-
-  # To those who follow the Session
-
-  # Reads what somebody doesn't have yet. If that fails they get it after the
-  # Session has been computed again.
-  defp catch_up(%{kernel: nil} = agent), do: agent
-
-  defp catch_up(agent) do
-    case Subscribers.behind(agent.subscribers, position(agent)) do
-      nil ->
-        agent
-
-      from ->
-        case Storage.read(agent.tape, from) do
-          {:ok, entries} ->
-            %{agent | subscribers: Subscribers.send_entries(agent.subscribers, entries)}
-
-          {:error, reason} ->
-            Logger.warning(
-              "shifu can't read the Tape of #{session_id(agent)}: #{inspect(reason)}"
-            )
-
-            rebuild_later(agent)
-        end
-    end
-  end
-
-  defp notify_all(agent, notices),
-    do: notices |> Enum.reverse() |> Enum.reduce(agent, &notify(&2, &1))
-
-  defp notify(agent, notice) do
-    log(agent, notice)
-    :ok = Subscribers.send_notice(agent.subscribers, notice)
-    agent
-  end
-
-  defp log(agent, {:plugin_crashed, %PluginCrash{} = crash}) do
-    Logger.error(fn ->
-      "#{inspect(crash.plugin)}.#{crash.callback} broke in the Session #{session_id(agent)}: " <>
-        inspect(crash.reason) <> "\n" <> Exception.format_stacktrace(crash.stacktrace)
-    end)
-  end
-
-  defp log(agent, notice),
-    do: Logger.warning("shifu Session #{session_id(agent)}: #{inspect(notice)}")
-
-  defp status(%{kernel: nil}), do: %{state: :rebuilding}
-
-  defp status(%{kernel: %State{session: session} = kernel} = agent) do
-    %{
-      state: :ready,
-      position: session.position,
-      run: session.run,
-      calls: Map.filter(session.calls, fn {_id, call} -> call.outcome == nil end),
-      held: agent.idle.held,
-      wait: agent.idle.wait,
-      broken: Map.values(kernel.broken),
-      assigns: session.assigns
-    }
-  end
-
   # The supervisor of a plugin's own processes gives up after too many crashes.
   defp watch_plugin(agent, module) do
-    case Names.whereis({:plugin, session_id(agent), module}) do
+    case Names.whereis({:plugin, Runtime.session_id(agent.runtime), module}) do
       nil -> agent
-      pid -> put_in(agent.plugin_monitors[Process.monitor(pid)], module)
+      pid -> put_in(agent.plugins[Process.monitor(pid)], module)
     end
   end
 
-  defp position(agent), do: agent.kernel.session.position
-  defp session_id(agent), do: agent.initial.session.id
-  defp now, do: DateTime.utc_now()
+  # Something happened, so plugins may propose again as often as before.
+  defp message(agent, fun), do: update(agent, &fun.(%{&1 | steps: 0}))
+  defp update(agent, fun), do: %{agent | runtime: fun.(agent.runtime)}
 end

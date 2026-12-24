@@ -92,7 +92,7 @@ defmodule Shifu.Kernel.RulesTest do
     assert Rules.same_identity?(call, put_in(call.data.args, %{to: "prod"}))
     assert Rules.same_identity?(call, put_in(call.data.meta, %{wake: false}))
 
-    refute Rules.same_identity?(call, put_in(call.data.executor, "lint"))
+    refute Rules.same_identity?(call, put_in(call.data.tool, "lint"))
     refute Rules.same_identity?(call, put_in(call.data.source, {3, 2}))
     refute Rules.same_identity?(call, %{call | version: 2})
     refute Rules.same_identity?(call, Entry.run_finished(:done))

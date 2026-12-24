@@ -9,6 +9,8 @@ defmodule Shifu.Kernel.Names do
           {:session, String.t()}
           | {:agent, String.t()}
           | {:plugin, String.t(), module()}
+          | {:child, String.t(), term()}
+          | {:workers, String.t()}
 
   @doc "The name to register a process under, and to call it by."
   @spec via(key()) :: {:via, Registry, {Shifu.Registry, key()}}

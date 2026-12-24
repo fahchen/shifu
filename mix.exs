@@ -33,6 +33,7 @@ defmodule Shifu.MixProject do
 
   defp deps do
     [
+      {:jsv, "~> 0.29"},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false}
     ]
@@ -53,6 +54,8 @@ defmodule Shifu.MixProject do
 
   defp dialyzer do
     [
+      # What test/support uses.
+      plt_add_apps: [:ex_unit],
       plt_local_path: "priv/plts/shifu.plt",
       plt_core_path: "priv/plts/core.plt"
     ]
