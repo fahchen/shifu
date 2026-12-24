@@ -93,6 +93,17 @@ defmodule Shifu.DefaultLoopTest do
       assert Enum.map(s.assigns.messages, & &1.role) == [:user, :user]
     end
 
+    test "is not sent again if it was denied, only if its answer was", %{session: s} do
+      s = s |> fold([Entry.input_received("m1", "hi")]) |> ask()
+
+      denied = fold(s, [Entry.call_finished(2, :denied, :no_budget)])
+      assert next(denied) == {:wait, :model_failed}
+      assert {:ok, [_request]} = denied |> fold([DefaultLoop.retry_model()]) |> next()
+
+      refused = Entry.call_finished(2, :result_denied, %{was: :ok, reason: :secret})
+      assert {:ok, [_request]} = s |> fold([refused]) |> next()
+    end
+
     test "is counted from zero after an answer", %{session: s} do
       s = s |> fold([Entry.input_received("m1", "hi")]) |> fail() |> fail() |> ask()
 

@@ -23,7 +23,7 @@ defmodule Shifu.DefaultLoop do
     * `:request` - the arguments of every model request, such as the name of the
       model. They are written to the Tape, so keep secrets out. `%{}` by default.
     * `:max_failures` - how many requests in a row may fail before the loop
-      waits for `retry_model/0`. 3 by default.
+      waits for `retry_model/0`. 3 by default. One that is denied is enough.
     * `:retry_delay` - how many milliseconds to wait after a failed request
       before the next one. 0 by default.
 
@@ -286,9 +286,16 @@ defmodule Shifu.DefaultLoop do
   # Stopping a request is not a failure of the model.
   defp finish_request(session, %Call{stopping: true}, _entry), do: session
 
-  defp finish_request(session, _call, entry) do
+  # The same request would be denied again.
+  defp finish_request(session, _call, %{data: %{outcome: :denied}} = entry),
+    do: count_failures(session, session.private.opts.max_failures, entry)
+
+  defp finish_request(session, _call, entry),
+    do: count_failures(session, session.private.failures + 1, entry)
+
+  defp count_failures(session, failures, entry) do
     session
-    |> put_private(:failures, session.private.failures + 1)
+    |> put_private(:failures, failures)
     |> put_private(:failed_at, entry.at)
   end
 
