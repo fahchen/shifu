@@ -72,18 +72,6 @@ defmodule Shifu.DefaultLoopTest do
       assert next(s) == {:wait, :calls}
     end
 
-    test "leaves a Run that is being stopped to the kernel", %{session: s} do
-      s =
-        fold(s, [
-          Entry.input_received("m1", "hi"),
-          Entry.stop_requested(:run, "s1"),
-          Entry.input_received("m2", "wait")
-        ])
-
-      assert next(s) == :pass
-      assert {:propose, [_request]} = s |> fold([Entry.run_finished(:stopped)]) |> next()
-    end
-
     test "ignores entries that are not for it", %{session: s} do
       assert fold(s, [Entry.custom("paused", nil)]).assigns == s.assigns
     end
@@ -325,6 +313,38 @@ defmodule Shifu.DefaultLoopTest do
                  content: {:cancelled, nil}
                }
              ]
+    end
+
+    test "ends the request, and an input that comes later starts again", %{session: s} do
+      s = fold(s, [Entry.stop_requested(:run, "s1"), Entry.call_finished(2, :cancelled, nil)])
+      assert s |> fold([Entry.run_finished(:stopped)]) |> next() == :pass
+
+      s =
+        s
+        |> fold([Entry.input_received("m2", "wait"), Entry.run_finished(:stopped)])
+        |> ask()
+
+      assert Enum.map(s.assigns.messages, & &1.content) == ["fix it", "wait"]
+    end
+
+    test "leaves background calls alone, and their result opens the next Run", %{session: s} do
+      s =
+        s
+        |> fold([
+          answer(2, nil, [{"tests", %{}}]),
+          Entry.call_requested("tests", %{}, source: {3, 1}),
+          Entry.call_deferred(4, "job-7")
+        ])
+        |> ask()
+        |> fold([
+          Entry.stop_requested(:run, "s1"),
+          Entry.call_finished(4, :ok, "2 failures"),
+          Entry.call_finished(6, :cancelled, nil),
+          Entry.run_finished(:stopped)
+        ])
+
+      assert s.run == nil
+      assert %{content: {:ok, "2 failures"}} = List.last(ask(s).assigns.messages)
     end
 
     test "that an answer overtakes doesn't start its tools", %{session: s} do

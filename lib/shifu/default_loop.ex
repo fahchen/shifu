@@ -207,10 +207,8 @@ defmodule Shifu.DefaultLoop do
 
   def apply_entry(session, _entry), do: session
 
-  # The kernel ends a Run that is being stopped.
+  # Not asked while a Run is being stopped: the kernel ends that one.
   @impl Shifu.Plugin
-  def next_step(%{run: %{stopping: true}}), do: :pass
-
   def next_step(%{private: private} = session) do
     cond do
       private.todo != [] -> {:propose, private.todo}
@@ -307,10 +305,10 @@ defmodule Shifu.DefaultLoop do
   defp input_at?(message, positions),
     do: message[:role] == :user and message[:position] in positions
 
-  # Results that don't wake the model. A foreground call always has a Run.
+  # Results that don't wake the model.
   defp quiet?(_session, %Call{meta: %{wake: false}}), do: true
   defp quiet?(_session, %Call{mode: :background, stopping: stopping}), do: stopping
-  defp quiet?(%Session{run: run}, _call), do: run.stopping
+  defp quiet?(session, _call), do: stopping?(session)
 
   defp reply(session, entry, %{executor: name, source: source}, content),
     do: say(session, entry, %{role: :tool, source: source, name: name, content: content})
