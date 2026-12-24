@@ -11,14 +11,19 @@ defmodule Shifu.Tape.File.Format do
   | entries | any |
   | checksum of all of the above | 4 |
   | size of the entries again | 8 |
+  | last byte | 1, always 255 |
 
-  Three of these are there because nothing is ever cut off or overwritten:
+  Four of these are there because nothing is ever cut off or overwritten:
 
     * The **marker** is random and never leaves the file. It finds the next
       record after bytes that were never finished, whatever the entries contain.
     * A record that isn't at its own **offset** doesn't count. Another writer
       got in between, after this one had looked at the end of the file.
     * The **size at the end** finds the last record without reading the rest.
+    * The **last byte** is one that no marker contains. When a write stops just
+      before its end, the bytes of the next record come where the missing ones
+      should be. They can't be equal, so the first record stays unfinished and
+      can't take a piece of the next one.
   """
 
   alias Shifu.Entry
@@ -26,10 +31,12 @@ defmodule Shifu.Tape.File.Format do
   @magic "shifu.tape"
   @version 1
   @marker_size 16
+  @last_byte 255
 
   @header_size byte_size(@magic) + 1 + @marker_size
   @prefix_size @marker_size + 4 * 8
-  @suffix_size 4 + 8
+  @trailer_size 8 + 1
+  @suffix_size 4 + @trailer_size
 
   @typedoc "Separates the records of one file."
   @type marker :: <<_::128>>
@@ -49,7 +56,10 @@ defmodule Shifu.Tape.File.Format do
 
   @doc "The header of a new file, with a marker of its own."
   @spec new_header() :: binary()
-  def new_header, do: <<@magic, @version, :rand.bytes(@marker_size)::binary>>
+  def new_header do
+    marker = for <<byte <- :rand.bytes(@marker_size)>>, into: <<>>, do: <<rem(byte, @last_byte)>>
+    <<@magic, @version, marker::binary>>
+  end
 
   @doc "Reads the marker from the start of a file."
   @spec marker(binary()) :: {:ok, marker()} | {:error, :unknown_format}
@@ -67,7 +77,7 @@ defmodule Shifu.Tape.File.Format do
 
     checked = <<marker::binary, offset::64, first::64, last::64, size::64, payload::binary>>
 
-    <<checked::binary, :erlang.crc32(checked)::32, size::64>>
+    <<checked::binary, :erlang.crc32(checked)::32, size::64, @last_byte>>
   end
 
   @doc "The entries of a record."
@@ -78,7 +88,8 @@ defmodule Shifu.Tape.File.Format do
   @spec decode(binary(), marker()) :: {:ok, group_record()} | :error
   def decode(bytes, marker) do
     with <<^marker::binary-size(@marker_size), offset::64, first::64, last::64, size::64,
-           payload::binary-size(size), checksum::32, size::64, _rest::binary>> <- bytes,
+           payload::binary-size(size), checksum::32, size::64, @last_byte, _rest::binary>> <-
+           bytes,
          ^checksum <- :erlang.crc32(binary_part(bytes, 0, @prefix_size + size)) do
       {:ok, %{offset: offset, first: first, last: last, payload: payload, size: total(size)}}
     else
@@ -86,18 +97,22 @@ defmodule Shifu.Tape.File.Format do
     end
   end
 
+  @doc "How many bytes `start_of_last/2` needs from the end of a record."
+  @spec trailer_size() :: pos_integer()
+  def trailer_size, do: @trailer_size
+
   @doc """
   Where the record that ends at `stop` starts, going by the size at its end.
 
-  `bytes` are the last eight before `stop`. Only `decode/2` can tell whether
+  `trailer` are the last bytes before `stop`. Only `decode/2` can tell whether
   there really is a record.
   """
   @spec start_of_last(binary(), non_neg_integer()) :: {:ok, non_neg_integer()} | :error
-  def start_of_last(<<size::64>>, stop)
+  def start_of_last(<<size::64, @last_byte>>, stop)
       when stop - size >= @header_size + @prefix_size + @suffix_size,
       do: {:ok, stop - total(size)}
 
-  def start_of_last(_bytes, _stop), do: :error
+  def start_of_last(_trailer, _stop), do: :error
 
   @doc """
   All records of a file that count, in order.
