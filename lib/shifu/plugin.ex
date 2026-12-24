@@ -107,9 +107,10 @@ defmodule Shifu.Plugin do
       them.
     * `{:hold, reason}` is for new calls only. The call is not written, and is
       asked about again when it is proposed again.
-    * `{:deny, reason}` rejects it. A denied call is written with the outcome
-      `:error` and never starts. A denied result is written as an `:error` that
-      says that the call did run. Anything else is not written.
+    * `{:deny, reason}` rejects it. A call is written with the outcome `:denied`
+      and never starts. A result is written as `:result_denied`, which says that
+      the call did run. There is no result to deny if it was cancelled or is
+      unknown. Anything else is not written.
 
   `entry.position` is `nil` here, except when a call is about to be retried
   after a restart. A rewrite is ignored then.

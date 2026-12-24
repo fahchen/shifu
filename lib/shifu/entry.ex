@@ -42,12 +42,14 @@ defmodule Shifu.Entry do
 
   ## Values the kernel writes
 
-  Most values come from an executor. The kernel itself finishes a call with
-  one of these:
+  Most outcomes and values come from an executor or the application. Only the
+  kernel finishes a call with one of these outcomes:
 
-    * `{:denied, reason}` - a plugin denied the call, it never started
-    * `{:result_denied, reason}` - the call did run, a plugin denied its result
-    * `:not_registered` - no executor has that name, it never started
+    * `:denied` - it never started. The value is the reason of the plugin that
+      denied it, or `:not_registered` if no executor has that name.
+    * `:result_denied` - it did run, and a plugin denied its result. The value is
+      `%{was: :ok | :error, reason: reason}`: how the call ended, and the reason of
+      the plugin. The result itself is not written.
   """
 
   @types [
@@ -60,7 +62,7 @@ defmodule Shifu.Entry do
     :custom
   ]
 
-  @outcomes [:ok, :error, :cancelled, :unknown]
+  @outcomes [:ok, :error, :denied, :result_denied, :cancelled, :unknown]
 
   @derive {Inspect, except: [:mark]}
   @enforce_keys [:type]
@@ -83,10 +85,14 @@ defmodule Shifu.Entry do
   @typedoc """
   How a call ended.
 
-  `:error` only means that there is no usable result. The call may still have
-  had side effects. `:unknown` means that nobody could tell.
+    * `:ok` - it succeeded
+    * `:error` - it ran and failed
+    * `:denied` - it never started
+    * `:result_denied` - it ran, but a plugin denied its result
+    * `:cancelled` - it was stopped, and nothing goes on. Part of it may be done.
+    * `:unknown` - nobody could tell whether it was done
   """
-  @type outcome :: :ok | :error | :cancelled | :unknown
+  @type outcome :: :ok | :error | :denied | :result_denied | :cancelled | :unknown
 
   @typedoc "What a stop applies to: the open Run, or one call."
   @type target :: :run | call_id()
