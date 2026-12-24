@@ -21,8 +21,7 @@ defmodule Shifu.DefaultLoop do
   ## Options
 
     * `:request` - the arguments of every model request, such as the name of the
-      model. They are written to the Tape, so keep secrets in the options of the
-      executor. `%{}` by default.
+      model. They are written to the Tape, so keep secrets out. `%{}` by default.
     * `:max_failures` - how many requests in a row may fail before the loop
       waits for `retry_model/0`. 3 by default.
     * `:retry_delay` - how many milliseconds to wait after a failed request
@@ -30,23 +29,25 @@ defmodule Shifu.DefaultLoop do
 
   ## The model
 
-  A model request is a call of the executor `"model"`. It carries only the
+  A model request is a call of the tool `"model"`. It carries only the
   arguments above. The conversation is in `assigns.messages` of the Session the
-  executor gets, which is the one from when the request was written. Running the
+  tool gets, which is the one from when the request was written. Running the
   same request again therefore sends the same conversation.
 
-  The executor returns an `t:answer/0`. A model has seen whatever came before a
+  The tool returns an `t:answer/0`. A model has seen whatever came before a
   request that succeeded. There is one request at a time: it can't be moved to
   the background.
 
-  The executor should declare `c:Shifu.Executor.drop_on_stop?/0`, so that a stop
-  ends the request at once. Without it, an answer that beats the stop stays in
-  the conversation, but the tools it asks for are cancelled.
+  Another plugin brings the tool. It needs no schema, and should say
+  `drop_on_stop: true`, so that a stop ends the request at once. Without it, an
+  answer that beats the stop stays in the conversation, but the tools it asks for
+  are cancelled.
 
   ## Conversation
 
   `assigns.messages` holds every `t:message/0`, oldest first. Other plugins can
-  read it, and change it, for instance to shorten a long conversation.
+  read it, and change it, for instance to shorten a long conversation. It is not
+  there before the first message.
 
   A call that moves to the background has two messages with the same source: a
   note that it is running, and later its result.
@@ -74,7 +75,7 @@ defmodule Shifu.DefaultLoop do
   @defaults [request: %{}, max_failures: 3, retry_delay: 0]
 
   @typedoc """
-  What the `"model"` executor returns for a request that succeeded.
+  What the `"model"` tool returns for a request that succeeded.
 
   It may have more keys, such as the provider's own IDs of the tool calls. They
   are kept in the conversation.
@@ -91,7 +92,7 @@ defmodule Shifu.DefaultLoop do
   `position` is the entry it comes from. `source` says who asked for a call:
   `{position, index}` is a tool of the answer at that position, counted from 1,
   and a module is a plugin. The model knows nothing of a call it did not ask
-  for, so the executor has to describe such a result in words.
+  for, so the tool has to describe such a result in words.
   """
   @type message ::
           %{role: :user, position: Entry.position(), content: term()}
@@ -135,18 +136,18 @@ defmodule Shifu.DefaultLoop do
   #   :failures   how many requests failed in a row
   #   :failed_at  when the last one did
   @impl Shifu.Plugin
-  def init_session(session, opts) do
-    opts = Keyword.validate!(opts, @defaults)
+  def init(_agent, opts) do
+    private = %{
+      opts: opts |> Keyword.validate!(@defaults) |> Map.new(),
+      todo: [],
+      news: [],
+      seen: 0,
+      retracted: [],
+      failures: 0,
+      failed_at: nil
+    }
 
-    session
-    |> assign(:messages, [])
-    |> put_private(:opts, Map.new(opts))
-    |> put_private(:todo, [])
-    |> put_private(:news, [])
-    |> put_private(:seen, 0)
-    |> put_private(:retracted, [])
-    |> put_private(:failures, 0)
-    |> put_private(:failed_at, nil)
+    %{private: private}
   end
 
   @impl Shifu.Plugin
@@ -213,12 +214,12 @@ defmodule Shifu.DefaultLoop do
 
   # Not asked while a Run is being stopped: the kernel ends that one.
   @impl Shifu.Plugin
-  def next_step(%{private: private} = session) do
+  def propose(%{private: private} = session) do
     cond do
-      private.todo != [] -> {:propose, private.todo}
+      private.todo != [] -> {:ok, private.todo}
       busy?(session) -> {:wait, :calls}
       private.news != [] -> ask_model(private)
-      session.run != nil -> {:propose, [run_finished()]}
+      session.run != nil -> {:ok, [run_finished()]}
       true -> :pass
     end
   end
@@ -226,13 +227,11 @@ defmodule Shifu.DefaultLoop do
   # In the background a request would no longer keep the loop from sending the
   # next one.
   @impl Shifu.Plugin
-  def before_append(session, %{type: :call_deferred, data: %{call_id: call_id}} = entry) do
-    if model_request?(session.calls[call_id]),
-      do: {:deny, :model_in_background},
-      else: {:ok, entry}
+  def check_entry(session, %{type: :call_deferred, data: %{call_id: call_id}}) do
+    if model_request?(session.calls[call_id]), do: {:deny, :model_in_background}, else: :ok
   end
 
-  def before_append(_session, entry), do: {:ok, entry}
+  def check_entry(_session, _entry), do: :ok
 
   defp ask_model(%{failures: failures, opts: opts} = private) do
     delay = remaining_delay(private)
@@ -240,7 +239,7 @@ defmodule Shifu.DefaultLoop do
     cond do
       failures >= opts.max_failures -> {:wait, :model_failed}
       delay > 0 -> {:wait, :retry_delay, after: delay}
-      true -> {:propose, [call(@model, opts.request, source: __MODULE__)]}
+      true -> {:ok, [call(@model, opts.request, source: __MODULE__)]}
     end
   end
 
@@ -254,9 +253,9 @@ defmodule Shifu.DefaultLoop do
   end
 
   # The model may ask for a tool that is called "model", and other plugins may use
-  # the executor too. Only the source tells whose request it is.
-  defp model_request?(%Call{executor: executor, source: source}),
-    do: executor == @model and source == __MODULE__
+  # it too. Only the source tells whose request it is.
+  defp model_request?(%Call{tool: tool, source: source}),
+    do: tool == @model and source == __MODULE__
 
   defp request_running?(%Session{calls: calls}) do
     Enum.any?(calls, fn {_id, call} -> model_request?(call) and call.outcome == nil end)
@@ -298,7 +297,7 @@ defmodule Shifu.DefaultLoop do
 
   defp remove_retracted(%{private: private} = session) do
     unseen = Enum.filter(private.retracted, &(&1 > private.seen))
-    messages = Enum.reject(session.assigns.messages, &input_at?(&1, unseen))
+    messages = Enum.reject(messages(session), &input_at?(&1, unseen))
 
     session
     |> assign(:messages, messages)
@@ -314,15 +313,17 @@ defmodule Shifu.DefaultLoop do
   defp quiet?(_session, %Call{mode: :background, stopping: stopping}), do: stopping
   defp quiet?(session, _call), do: stopping?(session)
 
-  defp reply(session, entry, %{executor: name, source: source}, content),
+  defp reply(session, entry, %{tool: name, source: source}, content),
     do: say(session, entry, %{role: :tool, source: source, name: name, content: content})
 
-  defp say(%{assigns: %{messages: messages}} = session, entry, message) do
+  defp messages(session), do: Map.get(session.assigns, :messages, [])
+
+  defp say(session, entry, message) do
     message = Map.put(message, :position, entry.position)
     # Everyone reads the conversation oldest first, and it stays short enough to
     # be sent to a model.
     # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
-    assign(session, :messages, messages ++ [message])
+    assign(session, :messages, messages(session) ++ [message])
   end
 
   defp add_news(session, entry),
