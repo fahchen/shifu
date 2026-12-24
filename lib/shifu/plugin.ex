@@ -84,7 +84,8 @@ defmodule Shifu.Plugin do
 
   The first plugin that doesn't answer `:pass` decides. If other plugins deny
   its proposal and nothing gets written, the next plugin is asked. Plugins are
-  also asked when no Run is open.
+  also asked when no Run is open, but not while one is being stopped: nothing
+  may start then, and the kernel ends it.
   """
   @callback next_step(Session.t()) :: step()
 
