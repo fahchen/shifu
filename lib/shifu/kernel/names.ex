@@ -23,7 +23,8 @@ defmodule Shifu.Kernel.Names do
   @spec whereis(key()) :: pid() | nil
   def whereis(key) do
     case Registry.lookup(Shifu.Registry, key) do
-      [{pid, _value}] -> pid
+      # A name may outlive its process for a moment.
+      [{pid, _value}] -> if Process.alive?(pid), do: pid
       [] -> nil
     end
   end

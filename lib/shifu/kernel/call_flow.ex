@@ -242,8 +242,7 @@ defmodule Shifu.Kernel.CallFlow do
     end
   end
 
-  # It was gone already when it was taken back. A name may outlive its process for
-  # a moment.
+  # It was gone already when it was taken back.
   defp lost(:noproc), do: :restarted
   defp lost(reason), do: {:crashed, Exception.format_exit(reason)}
 
