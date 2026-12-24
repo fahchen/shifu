@@ -543,6 +543,19 @@ defmodule Shifu.CallsTest do
     end
   end
 
+  test "an outcome that is none is rejected, and the call goes on", context do
+    agent = run(context, [{"ticket", []}], %{"ticket" => {Tool, run: waits()}})
+    worker = running(2)
+    pid = pid(context)
+
+    for outcome <- [:ok, :done, {:cancelled, nil}, nil],
+        do: assert(Shifu.finish(agent, 2, outcome) == {:rejected, :invalid_outcome})
+
+    assert pid(context) == pid
+    send(worker, {:return, {:ok, "T-7"}})
+    assert outcome(3) == {2, :ok, "T-7"}
+  end
+
   test "an outcome from the application ends the worker, and what it still says is late",
        context do
     agent = run(context, [{"ticket", []}], %{"ticket" => {Tool, run: waits()}})
