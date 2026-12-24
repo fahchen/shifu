@@ -47,10 +47,11 @@ defmodule Shifu.Model.OpenAI.Answer do
   def add(%__MODULE__{} = answer, chunk) do
     answer = %{answer | usage: chunk["usage"] || answer.usage}
 
-    # The last chunk may have no choices, just the usage.
-    case chunk["choices"] do
-      [choice | _more] -> add_choice(answer, choice)
-      _none -> {[], answer}
+    # The last chunk may have no choices, just the usage. If a request asks for
+    # several, the first one counts.
+    case Enum.find(chunk["choices"] || [], &(&1["index"] in [0, nil])) do
+      nil -> {[], answer}
+      choice -> add_choice(answer, choice)
     end
   end
 

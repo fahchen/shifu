@@ -115,6 +115,14 @@ defmodule Shifu.Model.OpenAI.AnswerTest do
     assert extra == %{"reasoning" => "Hm", "reasoning_content" => "Hm"}
   end
 
+  test "takes the first of several choices" do
+    other = %{"index" => 1, "delta" => %{"content" => "b"}, "finish_reason" => "stop"}
+    %{"choices" => [first]} = delta(%{"content" => "a"}, "stop")
+
+    assert {[{:text, "a"}], {:ok, %{text: "a"}}} =
+             finish([%{"choices" => [other]}, %{"choices" => [other, first]}])
+  end
+
   test "takes a refusal as text" do
     assert {[{:text, "I can't"}], {:ok, %{text: "I can't"}}} =
              finish([delta(%{"refusal" => "I can't"}, "stop")])
