@@ -126,9 +126,10 @@ defmodule Shifu.Session do
   defp id_key(%Entry{data: %{entry_id: id}}) when id != nil, do: {:custom, id}
   defp id_key(%Entry{}), do: nil
 
-  # An input during a stop belongs to the next Run.
-  defp update(%{run: %Run{stopping: true} = run} = session, :input_received, _data),
-    do: %{session | run: %{run | next: run.next || session.position}}
+  # The first input after a stop starts again.
+  defp update(%{run: %Run{} = run} = session, :input_received, _data)
+       when is_integer(run.stopped_at) and run.stopped_at > run.started_at,
+       do: %{session | run: %{run | started_at: session.position}}
 
   defp update(session, :input_received, _data), do: open_run(session)
 
@@ -155,17 +156,17 @@ defmodule Shifu.Session do
 
   defp update(%{run: nil} = session, :stop_requested, %{target: :run}), do: session
 
-  # A stop covers every earlier input, also one that waits for the next Run.
   defp update(session, :stop_requested, %{target: :run}) do
     calls = Map.new(session.calls, fn {id, call} -> {id, stop_foreground(call)} end)
-    %{session | run: %{session.run | stopping: true, next: nil}, calls: calls}
+    %{session | run: %{session.run | stopped_at: session.position}, calls: calls}
   end
 
   defp update(session, :stop_requested, %{target: call_id}),
     do: update_call(session, call_id, &%{&1 | stopping: true})
 
-  defp update(%{run: %Run{next: next}} = session, :run_finished, _data) when next != nil,
-    do: %{session | run: %Run{started_at: next}}
+  defp update(%{run: %Run{} = run} = session, :run_finished, _data)
+       when is_integer(run.stopped_at) and run.started_at > run.stopped_at,
+       do: %{session | run: %Run{started_at: run.started_at}}
 
   defp update(session, :run_finished, _data), do: %{session | run: nil}
   defp update(session, :custom, _data), do: session

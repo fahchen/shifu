@@ -12,6 +12,7 @@ defmodule Shifu.Kernel.State do
   configured with `on_crash: :skip`.
   """
 
+  alias Shifu.Entry
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.PluginConfig
   alias Shifu.PluginCrash
@@ -60,6 +61,25 @@ defmodule Shifu.Kernel.State do
   @spec broken?(t(), PluginConfig.t()) :: boolean()
   def broken?(%__MODULE__{broken: broken}, %PluginConfig{module: module}),
     do: is_map_key(broken, module)
+
+  @doc """
+  What is written for an entry that nobody prevents: itself, and with a stop the
+  end of the calls that give up their results to it.
+
+  It is one group, so whatever breaks, such a result can't get in between.
+  """
+  @spec with_consequences(t(), Entry.t()) :: [Entry.t()]
+  def with_consequences(%__MODULE__{} = state, %Entry{type: :stop_requested, data: data} = stop) do
+    dropped =
+      for {id, %{outcome: nil} = call} <- state.session.calls,
+          data.target == id or (data.target == :run and call.mode == :foreground),
+          call.executor in state.config.drop_on_stop,
+          do: id
+
+    [stop | dropped |> Enum.sort() |> Enum.map(&Entry.call_finished(&1, :cancelled, nil))]
+  end
+
+  def with_consequences(%__MODULE__{}, %Entry{} = entry), do: [entry]
 
   @doc "Marks the plugin of a crash as broken."
   @spec break(t(), PluginCrash.t()) :: t()

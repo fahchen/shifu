@@ -142,7 +142,7 @@ defmodule Shifu.Kernel.Gate do
       else: {:ok, [entry, Entry.call_finished(position, :error, :not_registered)]}
   end
 
-  defp group(_state, _position, entry, :ok), do: {:ok, [entry]}
+  defp group(state, _position, entry, :ok), do: {:ok, State.with_consequences(state, entry)}
   defp group(_state, _position, entry, {:hold, reason}), do: {:hold, reason, entry}
 
   defp group(_state, position, %Entry{type: :call_requested} = entry, {:deny, reason}),

@@ -26,6 +26,17 @@ defmodule Shifu.Executor do
 
   A tool that can bring down the whole node should not answer `:retry`, or it
   runs again after every restart.
+
+  ## Stops
+
+  A call that is being stopped may still finish. Its real result is written if
+  it arrives before the call is cancelled: what a tool did is a fact, also after
+  a stop.
+
+  Where nobody misses the result, `c:drop_on_stop?/0` says so. The call then ends
+  as cancelled together with the stop, and nothing that comes later is written.
+  An executor that asks a model should do that, or the answer may ask for more
+  tools after the stop.
   """
 
   alias Shifu.Executor.Context
@@ -70,5 +81,17 @@ defmodule Shifu.Executor do
   """
   @callback cancel(ref() | nil, Context.t()) :: :cancelled | :unknown
 
-  @optional_callbacks recover: 3, cancel: 2
+  @doc """
+  Whether a stop ends the call at once, whatever it still returns.
+
+  The kernel writes `:cancelled` in the same group as the stop, kills the worker
+  and doesn't ask `c:cancel/2`. A result that arrives after that only goes to the
+  subscribers. Return `true` only if the call has no side effects.
+
+  It is asked once, when the Session starts. An executor that doesn't implement
+  it keeps its results.
+  """
+  @callback drop_on_stop?() :: boolean()
+
+  @optional_callbacks recover: 3, cancel: 2, drop_on_stop?: 0
 end

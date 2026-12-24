@@ -15,6 +15,7 @@ defmodule Shifu.Kernel.Round do
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.Rules
   alias Shifu.Kernel.State
+  alias Shifu.Plugin
   alias Shifu.PluginCrash
   alias Shifu.Session
 
@@ -66,11 +67,17 @@ defmodule Shifu.Kernel.Round do
   @doc """
   Adds entries nobody can prevent: a stop, and what the kernel itself writes.
 
-  The caller has checked them against the rules.
+  The caller has checked them against the rules. A stop ends the calls that give
+  up their results to it, see `Shifu.Kernel.State.with_consequences/2`.
   """
   @spec force(State.t(), [Entry.t()], DateTime.t()) :: Draft.t()
-  def force(%State{} = state, entries, at),
-    do: Enum.reduce(entries, Draft.new(state, at), &Draft.force(&2, &1))
+  def force(%State{} = state, entries, at) do
+    Enum.reduce(entries, Draft.new(state, at), fn entry, draft ->
+      draft.state
+      |> State.with_consequences(entry)
+      |> Enum.reduce(draft, &Draft.force(&2, &1))
+    end)
+  end
 
   @doc """
   Decides what to do next.
@@ -84,7 +91,7 @@ defmodule Shifu.Kernel.Round do
     draft = Draft.new(state, at)
 
     cond do
-      session.run != nil and session.run.stopping -> finish_stopped(draft)
+      Plugin.stopping?(session) -> finish_stopped(draft)
       State.blocked(state) != nil -> {:idle, @idle, draft}
       true -> ask(draft, State.plugins(state))
     end
