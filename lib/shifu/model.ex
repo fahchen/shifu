@@ -50,7 +50,10 @@ defmodule Shifu.Model do
   ## Crashes and stops
 
   Asking a model changes nothing, so a request that got lost is sent again. It
-  may cost twice. One that is stopped counts as cancelled.
+  may cost twice.
+
+  A stop ends a request at once and closes the connection. The answer is
+  dropped, even if it has just arrived.
   """
 
   @behaviour Shifu.Executor
@@ -82,7 +85,7 @@ defmodule Shifu.Model do
   def recover(_params, _ref, _context), do: :retry
 
   @impl Shifu.Executor
-  def cancel(_ref, _context), do: :cancelled
+  def drop_on_stop?, do: true
 
   # Only names go into the errors. The values may be secret, and errors are
   # written to the Tape.

@@ -61,9 +61,9 @@ defmodule Shifu.ModelTest do
     refute_received {:emitted, _output}
   end
 
-  test "can be asked again and stopped at any time" do
+  test "can be asked again, and gives up its answer to a stop" do
     assert Model.recover(%{}, nil, context([])) == :retry
-    assert Model.cancel(nil, context([])) == :cancelled
+    assert Model.drop_on_stop?()
   end
 
   describe "in the default loop" do
