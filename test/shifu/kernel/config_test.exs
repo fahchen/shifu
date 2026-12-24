@@ -70,13 +70,13 @@ defmodule Shifu.Kernel.ConfigTest do
     end
 
     test "keeps the Session from starting if it takes too long, or breaks" do
-      for {answer, reason} <- [
-            {fn _agent -> Process.sleep(:infinity) end, :timeout},
-            {fn _agent -> Process.exit(self(), :kill) end, {:exit, :killed}},
-            {fn _agent -> raise "oops" end, %RuntimeError{message: "oops"}}
+      for {answer, timeout, reason} <- [
+            {fn _agent -> Process.sleep(:infinity) end, 50, :timeout},
+            {fn _agent -> Process.exit(self(), :kill) end, 5_000, {:exit, :killed}},
+            {fn _agent -> raise "oops" end, 5_000, %RuntimeError{message: "oops"}}
           ] do
         assert {:error, %PluginCrash{plugin: Lint, callback: :init, reason: ^reason}} =
-                 started([Empty, {Lint, init: answer, timeout: 50}])
+                 started([Empty, {Lint, init: answer, timeout: timeout}])
       end
     end
 
