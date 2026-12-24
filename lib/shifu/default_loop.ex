@@ -39,6 +39,10 @@ defmodule Shifu.DefaultLoop do
   request that succeeded. There is one request at a time: it can't be moved to
   the background.
 
+  The executor should declare `c:Shifu.Executor.drop_on_stop?/0`, so that a stop
+  ends the request at once. Without it, an answer that beats the stop stays in
+  the conversation, but the tools it asks for are cancelled.
+
   ## Conversation
 
   `assigns.messages` holds every `t:message/0`, oldest first. Other plugins can
