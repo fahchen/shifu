@@ -211,7 +211,9 @@ defmodule Shifu.SessionProcessTest do
 
     test "of the Run waits for its calls, and one of a call needs that call", context do
       propose = fn session ->
-        if session.calls == %{}, do: {:ok, [Shifu.Plugin.call("a")]}, else: :pass
+        if session.run && session.calls == %{},
+          do: {:ok, [Shifu.Plugin.call("a")]},
+          else: :pass
       end
 
       agent =
