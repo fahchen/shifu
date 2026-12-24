@@ -79,5 +79,25 @@ defmodule Shifu.Examples.SlackBridgeTest do
                Entry.run_finished(:stopped)
              ]) == :pass
     end
+
+    test "doesn't take a try from the next answer", context do
+      ask = Entry.call_requested("model", %{}, source: DefaultLoop)
+      post = Entry.call_requested("slack_post", %{text: "yo"}, source: SlackBridge, wake: false)
+      dropped = [Entry.call_finished(4, :error, :offline), Entry.stop_requested(:run, "s1")]
+
+      next = [
+        Entry.run_finished(:stopped),
+        Entry.input_received("m2", "hello?"),
+        ask,
+        Entry.call_finished(9, :ok, %{text: "yo", tools: []}),
+        post,
+        Entry.call_finished(11, :error, :offline),
+        post,
+        Entry.call_finished(13, :error, :offline)
+      ]
+
+      assert {:propose, [%Entry{data: %{args: %{text: "yo"}}}]} =
+               next_step(context, dropped ++ next)
+    end
   end
 end

@@ -22,18 +22,18 @@ defmodule Shifu.Examples.SlackBridge do
   def child_specs(agent, opts),
     do: [{__MODULE__.Listener, agent: agent, slack: opts[:slack], channel: opts[:channel]}]
 
+  # Each answer comes with how often it was tried.
   @impl Shifu.Plugin
-  def init_session(session, _opts) do
-    session
-    |> put_private(:queue, [])
-    |> put_private(:sending, nil)
-    |> put_private(:tries, 0)
-  end
+  def init_session(session, _opts),
+    do: session |> put_private(:queue, []) |> put_private(:sending, nil)
 
   @impl Shifu.Plugin
   def apply_entry(session, %{type: :call_requested, data: %{source: __MODULE__}} = entry) do
-    [text | rest] = session.private.queue
-    session |> put_private(:queue, rest) |> put_private(:sending, {entry.position, text})
+    [{text, tries} | rest] = session.private.queue
+
+    session
+    |> put_private(:queue, rest)
+    |> put_private(:sending, {entry.position, text, tries + 1})
   end
 
   # What isn't posted by now is not posted any more.
@@ -44,7 +44,7 @@ defmodule Shifu.Examples.SlackBridge do
     call = session.calls[id]
 
     case session.private.sending do
-      {^id, text} -> sent(session, call, data.outcome, text)
+      {^id, text, tries} -> sent(session, call, data.outcome, {text, tries})
       _other -> if answer?(call, data), do: enqueue(session, data.value.text), else: session
     end
   end
@@ -52,22 +52,18 @@ defmodule Shifu.Examples.SlackBridge do
   def apply_entry(session, _entry), do: session
 
   @impl Shifu.Plugin
-  def next_step(%{private: %{sending: nil, queue: [text | _rest]}}),
+  def next_step(%{private: %{sending: nil, queue: [{text, _tries} | _rest]}}),
     do: {:propose, [call("slack_post", %{text: text}, wake: false)]}
 
   def next_step(_session), do: :pass
 
-  defp sent(session, call, outcome, text) do
+  defp sent(session, call, outcome, {_text, tries} = answer) do
     session = put_private(session, :sending, nil)
-    tries = session.private.tries + 1
     halted? = call.stopping or stopping?(session)
 
     if outcome == :error and not halted? and tries < @max_tries,
-      do:
-        session
-        |> put_private(:queue, [text | session.private.queue])
-        |> put_private(:tries, tries),
-      else: put_private(session, :tries, 0)
+      do: put_private(session, :queue, [answer | session.private.queue]),
+      else: session
   end
 
   # The last word of the model, which asks for no tool.
@@ -76,5 +72,5 @@ defmodule Shifu.Examples.SlackBridge do
   end
 
   defp enqueue(session, text),
-    do: put_private(session, :queue, Enum.concat(session.private.queue, [text]))
+    do: put_private(session, :queue, Enum.concat(session.private.queue, [{text, 0}]))
 end
