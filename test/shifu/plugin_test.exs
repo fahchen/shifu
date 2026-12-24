@@ -20,9 +20,9 @@ defmodule Shifu.PluginTest do
   defmodule Counter do
     use Shifu.Plugin
 
-    def init_session(session, opts), do: %{session | assigns: %{count: opts[:from]}}
-    def apply_entry(session, _entry), do: update_in(session.assigns.count, &(&1 + 1))
-    def propose(session), do: {:wait, session.assigns.count}
+    def init(_agent, opts), do: %{private: %{count: opts[:from]}}
+    def apply_entry(session, _entry), do: update_in(session.private.count, &(&1 + 1))
+    def propose(session), do: {:wait, session.private.count}
   end
 
   setup do
@@ -32,16 +32,11 @@ defmodule Shifu.PluginTest do
   test "an empty plugin changes nothing and lets everything pass", context do
     %{session: session, entry: entry} = context
 
-    assert Empty.init_session(session, []) == session
+    assert Empty.init(:agent, []) == %{}
     assert Empty.propose(session) == :pass
     assert Empty.prepare_entry(session, entry) == entry
     assert Empty.check_entry(session, entry) == :ok
     assert Empty.apply_entry(session, entry) == session
-  end
-
-  test "optional callbacks are not filled in" do
-    refute function_exported?(Empty, :child_specs, 2)
-    refute function_exported?(Empty, :executors, 1)
   end
 
   test "a plugin's own callbacks replace the defaults", context do
@@ -50,11 +45,8 @@ defmodule Shifu.PluginTest do
     assert Gate.check_entry(session, entry) == {:deny, :closed}
     assert Gate.propose(session) == :pass
 
-    counted =
-      session
-      |> Counter.init_session(from: 1)
-      |> Counter.apply_entry(entry)
-
+    %{private: private} = Counter.init(:agent, from: 1)
+    counted = Counter.apply_entry(%{session | private: private}, entry)
     assert Counter.propose(counted) == {:wait, 2}
   end
 

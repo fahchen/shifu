@@ -9,7 +9,7 @@ defmodule Shifu.FoldTest do
   defmodule AutoLint do
     use Shifu.Plugin
 
-    def init_session(session, _opts), do: put_private(session, :dirty, false)
+    def init(_agent, _opts), do: %{private: %{dirty: false}}
 
     def apply_entry(session, %{type: :call_finished, data: %{call_id: id, outcome: outcome}}) do
       case session.calls[id].tool do
@@ -33,7 +33,7 @@ defmodule Shifu.FoldTest do
   defmodule Gate do
     use Shifu.Plugin
 
-    def init_session(session, opts), do: put_private(session, :guarded, opts[:guarded])
+    def init(_agent, opts), do: %{private: %{guarded: opts[:guarded]}}
 
     def check_entry(session, %{type: :call_requested, data: %{tool: tool}}) do
       if tool == session.private.guarded and session.assigns[:lint] == :stale,

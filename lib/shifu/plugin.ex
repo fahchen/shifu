@@ -1,68 +1,111 @@
 defmodule Shifu.Plugin do
   @moduledoc ~S"""
-  Decides what a Session does next and what gets written to its Tape.
+  Decides what a Session does next and what gets written to its Tape, and brings
+  the tools for it.
 
-  A plugin is a set of pure functions. Its state lives on the Session, the way
-  state lives on a `Plug.Conn`:
+  Its state lives on the Session, the way state lives on a `Plug.Conn`:
 
     * `assigns` is shared. Every plugin can write it and the last one wins.
     * `private` belongs to the plugin. Nobody else can read or write it.
 
-  Only `c:init_session/2` and `c:apply_entry/2` change state, the other
-  callbacks just read it. Both must depend on nothing but their arguments: the
-  state is computed again from the Tape after a restart, and also for a draft
-  that may never be written. So no messages, no clock and no random numbers.
-  The time is in the entry. State holds plain data only.
+  Only `c:apply_entry/2` changes state, the other callbacks just read it. State
+  holds plain data only.
 
-      defmodule MyApp.Pause do
+      defmodule MyApp.Files do
         use Shifu.Plugin
 
-        def init_session(session, _opts), do: put_private(session, :paused, false)
+        def init(_agent, opts) do
+          root = Keyword.fetch!(opts, :root)
 
-        def apply_entry(session, %{type: :custom, data: %{by: :app, name: "paused"}}),
-          do: put_private(session, :paused, true)
+          edit = %Shifu.Tool{
+            name: "edit_file",
+            schema: %{
+              type: "object",
+              properties: %{path: %{type: "string"}, content: %{type: "string"}},
+              required: ["path", "content"]
+            },
+            run: fn args, _context -> write(root, args) end
+          }
 
-        def apply_entry(session, %{type: :custom, data: %{by: :app, name: "resumed"}}),
-          do: put_private(session, :paused, false)
+          %{tools: [edit]}
+        end
 
-        def apply_entry(session, _entry), do: session
-
-        def check_entry(%{private: %{paused: true}}, %{type: :call_requested}),
-          do: {:hold, :paused}
+        def check_entry(_session, %{type: :call_requested, data: %{tool: "edit_file"} = data}) do
+          if Path.basename(data.args["path"]) == ".env", do: {:deny, "off limits"}, else: :ok
+        end
 
         def check_entry(_session, _entry), do: :ok
       end
 
   `use Shifu.Plugin` imports the functions of this module and fills in the
-  callbacks a plugin leaves out: they keep the state as it is, propose nothing
-  and let everything pass. The two optional callbacks are not filled in.
+  callbacks a plugin leaves out: they bring nothing, propose nothing, let
+  everything pass and keep the state as it is.
 
   ## From a proposal to the Tape
 
     1. The first plugin whose `c:propose/1` has entries decides.
     2. Every `c:prepare_entry/2` runs, in the order of the plugins. Each gets the
        entry as the one before left it.
-    3. Every `c:check_entry/2` sees what would be written. The strictest answer
+    3. The kernel checks the arguments of a call against the schema of its tool.
+    4. Every `c:check_entry/2` sees what would be written. The strictest answer
        wins, so their order doesn't matter.
-    4. It is written, and `c:apply_entry/2` runs.
+    5. It is written, and `c:apply_entry/2` runs.
 
   What comes from outside, like inputs and results, starts at 2. A stop from the
   user or the application is only applied: nobody can prevent it.
 
-  A loop plugin usually goes last. A module can be configured once per Session.
+  ## Crashes
+
+  Callbacks run outside the process that owns the Session, all of one round in
+  the same process, and only one round at a time. A callback that raises, exits,
+  takes its process down or takes too long counts as a crash. Nothing is written
+  then and no new call starts. The plugin is asked again when something happens,
+  or after a while. A stop still works. It cuts a round short, and what the round
+  was about is asked again after the stop.
+
+  `c:apply_entry/2` must depend on nothing but its arguments: the state is
+  computed again from the Tape after a restart, and also for entries that may
+  never be written. No messages, no clock and no random numbers. The time is in
+  the entry. The other callbacks may look outside, but don't count on being
+  asked once. What has to last goes on the Tape, as a custom entry.
+
+  They must not call the Session they run for: it waits for them.
+
+  ## Options
+
+  A plugin is configured as a module or as `{module, options}`. Two options are
+  for the kernel, the others go to `c:init/2`:
+
+    * `:timeout` - how many milliseconds a callback may take, 5000 by default
+    * `:on_crash` - with `:skip` the Session goes on without the plugin once it
+      crashes, until the agent restarts. What the plugin checks is not checked any
+      more then: without the one that asks for approval, calls run unapproved.
+      `assigns` it wrote stay as they are, so a plugin that waits for them to
+      change may wait forever. Whether that is safe is up to the application.
+
+  A module can be configured once per Session.
   """
 
   alias Shifu.Entry
-  alias Shifu.Executor
   alias Shifu.Session
+  alias Shifu.Tool
+
+  @typedoc "How a plugin is configured."
+  @type spec :: module() | {module(), keyword()}
 
   @typedoc """
-  How a plugin is configured.
+  What a plugin brings along.
 
-  `:on_crash` is for the kernel. The other options go to the callbacks that
-  take options.
+    * `:tools` - what its calls and those of others can run
+    * `:private` - its own state for an empty Tape
+    * `:children` - processes, such as one that listens to a chat channel. They run
+      under a supervisor of their own and outlive a restart of the agent.
   """
-  @type spec :: module() | {module(), keyword()}
+  @type parts :: %{
+          optional(:tools) => [Tool.t()],
+          optional(:private) => map(),
+          optional(:children) => [Supervisor.child_spec() | {module(), term()} | module()]
+        }
 
   @typedoc """
   What to do next.
@@ -78,8 +121,11 @@ defmodule Shifu.Plugin do
           | {:wait, reason :: term()}
           | {:wait, reason :: term(), [{:after, pos_integer()}]}
 
-  @doc "Puts the initial values into `assigns` and `private`."
-  @callback init_session(Session.t(), opts :: keyword()) :: Session.t()
+  @doc """
+  Says what the plugin brings along. Asked once, when the Session starts. If it
+  crashes, the Session doesn't start.
+  """
+  @callback init(Shifu.agent(), opts :: keyword()) :: parts()
 
   @doc """
   Says what to do next, without changing anything.
@@ -141,26 +187,6 @@ defmodule Shifu.Plugin do
   """
   @callback apply_entry(Session.t(), Entry.t()) :: Session.t()
 
-  @doc """
-  Processes the plugin brings along, such as one that listens to a chat channel.
-
-  They run under a supervisor of their own and outlive a restart of the agent.
-  Anything with a beginning and an end should be a call instead.
-  """
-  @callback child_specs(Shifu.agent(), opts :: keyword()) :: [
-              Supervisor.child_spec() | {module(), term()} | module()
-            ]
-
-  @doc """
-  Executors the plugin brings along, by name.
-
-  One that the application registers under the same name wins. Two plugins with
-  the same name need the application to register it.
-  """
-  @callback executors(opts :: keyword()) :: %{optional(String.t()) => Executor.spec()}
-
-  @optional_callbacks child_specs: 2, executors: 1
-
   @doc false
   defmacro __using__(_opts) do
     quote do
@@ -178,10 +204,10 @@ defmodule Shifu.Plugin do
 
   defp defaults do
     [
-      {{:init_session, 2},
+      {{:init, 2},
        quote do
          @impl Shifu.Plugin
-         def init_session(session, _opts), do: session
+         def init(_agent, _opts), do: %{}
        end},
       {{:propose, 1},
        quote do

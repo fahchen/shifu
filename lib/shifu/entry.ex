@@ -42,11 +42,12 @@ defmodule Shifu.Entry do
 
   ## Values the kernel writes
 
-  Most outcomes and values come from an executor or the application. Only the
+  Most outcomes and values come from a tool or the application. Only the
   kernel finishes a call with one of these outcomes:
 
     * `:denied` - it never started. The value is the reason of the plugin that
-      denied it, or `:not_registered` if no executor has that name.
+      denied it, `:not_registered` if no tool has that name, or
+      `{:invalid_args, errors}` if the arguments don't match its schema.
     * `:result_denied` - it did run, and a plugin denied its result. The value is
       `%{was: :ok | :error, reason: reason}`: how the call ended, and the reason of
       the plugin. The result itself is not written.
@@ -136,7 +137,7 @@ defmodule Shifu.Entry do
   Moves a call to the background, where it belongs to the Session and no longer
   to a Run.
 
-  `ref` is what the executor needs to find the call again after a restart.
+  `ref` is what the tool needs to find the call again after a restart.
   """
   @spec call_deferred(call_id(), term(), map()) :: t()
   def call_deferred(call_id, ref, meta \\ %{}) when is_map(meta),
