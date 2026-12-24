@@ -72,7 +72,7 @@
 研究时留下的问题，现在的答案是：
 
 - **Run 和 Turn。** Run 留在内核，用来界定停止的范围，从 Tape 上的 Entries 推导，跨重启保留。Turn 只是默认 Loop 的说法。
-- **Hook。** Shifu 不用按 Run 或 Turn 触发的 Hook。提出后续动作用 `next_step`，变换和拦截用 `before_append`，通知由应用用 `subscribe` 接收。`agent_before_settle` 由 `next_step` 代替。
+- **Hook。** Shifu 不用按 Run 或 Turn 触发的 Hook。提出后续动作用 `propose`，变换用 `prepare_entry`，拦截用 `check_entry`，通知由应用用 `subscribe` 接收。`agent_before_settle` 由 `propose` 代替。
 - **执行意图。** 模型请求和工具的意图都先写进 Tape，再执行。
 
 对照 [Shifu 事件溯源框架设计](../architecture/event-sourcing.md)。本研究依据静态源码与公开文档，复核了 [Pi 边界测试](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/coding-agent/test/suite/agent-session-boundaries.test.ts#L269-L438) 中的续跑及收尾用例。

@@ -38,7 +38,7 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 | 调用 | 运行一次工具，请求模型也是。前台的属于当前 Run，转到后台的属于 Session | 提案 |
 | Run | 从第一条输入或调用意图到 `run_finished`。一个 Session 同时只有一个 Run | 提案 |
 | Turn | 一次模型请求加上它触发的工具调用。只是 Loop 插件的说法，内核不认识 | 提案 |
-| 插件 | 一组纯函数，把状态放在 Session 上，决定下一步、放行或否决 | 回调已定，细节是提案 |
+| 插件 | 决定下一步，改写、放行或否决，并带来工具。状态放在 Session 上，回调都在 Task 里跑 | 回调已定，细节是提案 |
 | 工具 | 插件带来的 `%Shifu.Tool{}`，每次运行都在自己的 Task 里 | 已定 |
 
 Run 和 Turn 的说法沿用 [Pi](../research/pi-state-hooks-lifecycle.md)。
@@ -99,17 +99,21 @@ Tape 只记录发生过的事实，没有消费进度，也没有 Ack。（已�
 ### 一轮处理
 
 ```text
-Mailbox 里的一条消息（输入、应用的 Entry、停止、调用结果、:advance）
+Mailbox 里的一条消息（输入、应用的 Entry、调用结果、:advance）
   → 检查，变成一组 Entries
-  → 每条依次：先问插件的 before_append，再在草稿 Session 上 apply_entry
+  → 在一个 Task 里，每条依次：
+       prepare_entry    所有插件按顺序改写，或附加 custom
+       检查参数          内核对照工具的 schema 检查一次
+       check_entry      所有插件检查将要写入的内容，包括附加的 custom
+       apply_entry      在草稿 Session 上更新，所以后一条看得到前一条
   → 整组追加到 Tape
   → 换上新的 Session，回复发送方
   → 给自己发一条 :advance，排到 Mailbox 末尾
 
 轮到 :advance
   → 启动已写入意图的调用，取消该取消的调用
-  → 问插件的 next_step
-  → 有提议，就同样逐条问，再整组写入
+  → 问插件的 propose
+  → 有提议，就同样问一遍，再整组写入
   → 没有可写的，就等下一条消息
 ```
 
@@ -142,7 +146,7 @@ Mailbox 里的一条消息（输入、应用的 Entry、停止、调用结果、
 | Run 要结束 | 等它有了结局 | 不等它（提案） |
 | 跑完 | 结果进入当前 Run | 结果写进 Tape，没有 Run 时也写。要不要开始新的 Run，由 Loop 决定 |
 
-- **谁能转。** 工具自己用 `Shifu.background` 或返回 `{:background, ref, meta}`，插件在 `next_step` 里提议，或应用调用 `background`。（已定）
+- **谁能转。** 工具自己用 `Shifu.background` 或返回 `{:background, ref, meta}`，插件在 `propose` 里提议，或应用调用 `background`。（已定）
 - **同时发生。** 以 Tape 上先写的为准。先转后停 Run，它继续跑。先停 Run，它留在前台被取消。（已定）
 - **跑完不叫模型。** 任何调用都可以注明 `wake: false`，转到后台也保留。没注明就默认叫。（已定）内核不解释它，由 Loop 处理。
 
@@ -207,70 +211,95 @@ SessionSupervisor            one_for_one
 
 ## 插件
 
-没有按 Turn 或 Run 触发的 Hook。插件看 Session 上的状态来决定，状态像 Plug 那样分 `assigns` 和 `private`。（已定）6 个回调、名字和参数都已定，最后两个可选：
+没有按 Turn 或 Run 触发的 Hook。插件看 Session 上的状态来决定，状态像 Plug 那样分 `assigns` 和 `private`。（已定）5 个回调的名字、参数和返回值都已定，都有默认实现：
 
 ```elixir
-# 启动时：给 assigns 和 private 初值
-@callback init_session(Session.t(), opts :: keyword()) :: Session.t()
+# 启动时问一次：带来哪些工具、自己的初始状态和自带的进程
+@callback init(Shifu.agent(), opts :: keyword()) ::
+            %{
+              optional(:tools) => [Shifu.Tool.t()],
+              optional(:private) => map(),
+              optional(:children) => [Supervisor.child_spec()]
+            }
 
-# 决定下一步：只提议，不改状态
-@callback next_step(Session.t()) ::
+# 下一步做什么：只提议，不改状态。带 after 时，到时会再问
+@callback propose(Session.t()) ::
             :pass
-            | {:propose, [Entry.t(), ...]}
+            | {:ok, [Entry.t(), ...]}
             | {:wait, reason :: term()}
             | {:wait, reason :: term(), after: pos_integer()}
 
-# 写入前：放行（可以改内容）、先等、拒绝
-@callback before_append(Session.t(), Entry.t()) ::
-            {:ok, Entry.t() | [Entry.t(), ...]}
+# 写入前，先改：可以改内容，也可以在前后附加 custom
+@callback prepare_entry(Session.t(), Entry.t()) :: Entry.t() | [Entry.t(), ...]
+
+# 写入前，再查：看到的就是将要写入的
+@callback check_entry(Session.t(), Entry.t()) ::
+            :ok
             | {:hold, reason :: term()}
             | {:deny, reason :: term()}
 
 # 更新 assigns 和自己的 private，重建时也走这里
 @callback apply_entry(Session.t(), Entry.t()) :: Session.t()
-
-# 可选：插件自带的进程
-@callback child_specs(Shifu.agent(), opts :: keyword()) :: [Supervisor.child_spec()]
-
-# 可选：插件自带的执行器，按名字
-@callback executors(opts :: keyword()) :: %{String.t() => module() | {module(), keyword()}}
 ```
 
-三个回调都按配置的顺序问插件，办法不同：（已定）
+各个回调问插件的办法不同：（已定）
 
-- **`next_step`。** 第一个不是 `:pass` 的回答生效，后面的不问。提议被别的插件拒绝、什么都没写时，接着问下一个。（后一句是提案）没有 Run 时也问，正在停止时不问。
-- **`before_append`。** 每个都问一次，后一个拿到的是前一个改完的 Entry。
-- **`apply_entry`。** 每条写入的 Entry，每个插件都执行。
+- **`propose`。** 按配置的顺序问，第一个不是 `:pass` 的回答生效，后面的不问。没有 Run 时也问，正在停止时不问。提议被别的插件拒绝、什么都没写时，接着问下一个。（最后一句是提案）
+- **`prepare_entry`。** 按配置的顺序，每个都跑一次，后一个拿到的是前一个改完的 Entry。
+- **`check_entry`。** 每个都问，看到的内容一样，最严的回答生效：拒绝、等、放行。所以把关的插件谁先谁后没有影响。
+- **`apply_entry`。** 每条写入的 Entry，每个插件都执行，包括停止。
+
+### 在 Task 里跑
+
+插件可能出错，不能当成纯函数。每一轮用一个 Task 跑完所有插件的回调，工具的每次运行另有自己的 Task。每个回调默认最多 5 秒，可以按插件改，超时就算坏了。（已定）代价是每一轮都要把 Session 复制过去，实测一千条消息约 0.5 毫秒，一万条约 4.4 毫秒。
+
+- **`apply_entry` 只能用传进来的 Session 和 Entry。** 重建时会再算一遍，所以不发消息，不取时间和随机数。其他回调可以查外面，但可能被多问一次，要长期留下的结论写成一条 `custom`。（已定）`propose` 只看 Session。（提案）
+- **`init` 是例外。** 它在启动 Session 的进程里问，慢了只拖住启动的人。（提案）
+- **回调不能留下链接的进程。** 回调返回时还在，就结束它，算这个插件坏了。否则它后来崩溃，会算到别的插件头上。（提案）
+- **回调不能调用自己的 Session。** 马上报错，因为 Session 正在等这个回调。（提案）
 
 ### 状态
 
 - **`assigns` 共享，`private` 只有自己的插件能读写。**（已定）`assigns` 谁都能写，后写的生效。（提案）
-- **只有 `init_session` 和 `apply_entry` 能改状态。** 它们必须是纯函数，只放数据，不发消息，不取时间和随机数。否则重建出来的状态不一样。（提案）
+- **`init` 只给自己的 `private`，不给 `assigns`。** `assigns` 由 `apply_entry` 写，写之前是 `nil`，读的时候要想到这一点。（已定）
+- **只放数据。** 进程、引用和函数在重启后没有意义。`private` 会存进 Snapshot，不要放密钥。
 - **`run`、`calls` 等字段归内核。** 插件改了不会生效。`run` 只有两个位置，都从 Entry 算出来：`stopped_at` 是最近一次停止，`started_at` 是 Run 的开始，停止之后来了输入就移到那条输入。插件用 `stopping?(session)` 问是不是正在停。`calls` 里有没结束的调用，以及当前 Run 里已经结束的。（提案）
+- **`tools` 列出有 schema 的工具。** 有名字、说明和 schema，来自插件的配置，不在 Tape 上。（提案）
+- **自带的进程用 `Shifu.Plugin.name(agent, key)` 起名。** 工具用同一个名字找它，重启后也不变。`key` 在一个 Session 里不能重复。（提案）
 
-### 写入前问一次
+### 写入之前：先改，再查
 
-输入、应用的 Entry、调用、转到后台、结果，以及插件的提议，写入前都经过 `before_append`。用户或应用的停止，以及内核自己写的 Entry 不问。（已定）
+输入、应用的 Entry、调用、转到后台、结果，以及插件的提议，写入前都要经过这几步。用户或应用的停止，以及内核自己写的 Entry，只走 `apply_entry`。（已定）
+
+1. 所有插件的 `prepare_entry` 按顺序跑完。
+2. 内核检查一次调用的参数。
+3. 所有插件的 `check_entry` 看到的，就是将要写入的内容。
 
 必须在写入意图之前问。这样 Tape 上有意图就代表已经放行，没有意图就肯定没启动过。等审批的调用遇到重启，不会被当成启动过。（已定）
 
-- **只走一遍。** 有人说等或拒绝，后面的也照样问，免得没去掉的密钥写进 Tape。结果以最严的为准：拒绝、等、放行。（已定）
-- **改内容的排在把关的前面。** 排在审批后面的插件还能改参数，内核不会拦。（已定）
-- **附加 `custom`。** 可以返回列表：原来那条必须在，而且只有一次，另外可以加任意多条 `custom`，一起写或一起不写，只问排在后面的插件。不能返回空列表。启动工具只能走 `next_step`。（已定）附加的能不能放在原来那条前面，见[待决问题](#待决问题)。
-- **只能改内容。** 参数、输入的内容、结果的内容、`custom` 的数据和附加信息可以改，其余不能改。（提案）
-- **来源由内核填。** 每条 `custom` 都注明是应用还是哪个插件写的，插件不能冒充应用。（提案）
+- **附加 `custom`。** `prepare_entry` 可以返回列表：原来那条必须在，而且只有一次，前后可以加任意多条 `custom`。不能返回空列表，要拦就用 `check_entry`。启动工具只能走 `propose`。（已定）
+- **附加的也要查。** 别的插件不能再改附加的，但都会检查。拒绝附加的那条，就等于拒绝原来那条。所以放在前面还是后面都可以。（已定）
+- **被拒绝时，附加的不写。** 里面可能正好有被拒绝的内容。拒绝本身和原因在 Tape 上。代价是记审计的插件要自己从 `denied` 里看。（提案）
+- **只能改内容。** 参数、输入的内容、结果的内容、`custom` 的数据和附加信息可以改，其余不能改，改了算插件出错。（提案）
+- **来源由内核填。** 每条 `custom` 都注明是应用还是哪个插件写的，附加的还注明跟着哪一条。插件不能冒充应用。（提案）
 
-等和拒绝的后果按类型不同：（除注明的以外是提案）
+写插件时要记住两点：
+
+- **`check_entry` 最后一定要写 `def check_entry(_session, _entry), do: :ok`。** 别的插件附加的 `custom` 也会来问，没有这一条就会崩溃，新的调用全停。
+- **`prepare_entry` 对同一个调用，每次要给出一样的内容。** 被拦住的调用会反复提议、反复改写。每次都不一样的话，批准永远对不上，用户会一直被问。不会执行没批准的内容。
+
+`check_entry` 的回答，后果按类型不同：（除注明的以外是提案）
 
 | 哪种 Entry | `{:hold, reason}` | `{:deny, reason}` |
 | --- | --- | --- |
-| 新的调用 | 不写入，以后再问 | 写 `call_requested` 和结局为 `error` 的 `call_finished`，不启动 |
+| 新的调用 | 不写入，以后再提议时再问 | 写 `call_requested` 和结局为 `denied` 的 `call_finished`，不启动（已定） |
 | 输入、应用的 Entry | 不允许 | 不写，把原因回给发送方 |
 | 转到后台 | 不允许 | 不写，调用留在前台 |
-| 调用结果 | 不允许 | 结局写成 `error`，注明已经执行过（已定） |
+| 调用结果 | 不允许 | 结局写成 `result_denied`（已定） |
+| `cancelled` 和 `unknown` 的结局 | 不允许 | 拒绝不了，照样写，因为没有内容可拒绝 |
 | 其他提议 | 不允许 | 这组提议都不写，接着问下一个插件 |
 
-重启后要重试的调用，执行前也会再问一次，这时 `position` 是真实的。只看等和拒绝，改写不算。拒绝时按“结果不明”处理。（提案）
+重启后要重试的调用，执行前会再问一次 `check_entry`，这时 `position` 是真实的。拒绝时按“结果不明”处理。（提案）
 
 ### 插件出错时
 
@@ -282,8 +311,8 @@ SessionSupervisor            one_for_one
 | --- | --- |
 | 处理输入或应用的 Entry 时 | 什么都不写，把原因回给发送方 |
 | 处理调用结果时 | 先不写，结果留在内存里，通知应用。这时停止它，结果就丢掉，按取消的结局记 |
-| 问新的调用时 `before_append` 崩溃 | 当作“等”，有别的插件拒绝时也一样。被拒绝的调用也要写进 Tape，而崩溃的可能正是去密钥的插件 |
-| `next_step` 崩溃，或它提议的其他 Entry 让插件崩溃 | 什么都不写，通知应用。有新消息或应用调用 `ask_again` 才再问 |
+| 问新的调用时 `prepare_entry` 或 `check_entry` 坏了 | 当作“等”，有别的插件拒绝时也一样。被拒绝的调用也要写进 Tape，而崩溃的可能正是去密钥的插件 |
+| `propose` 坏了，或它提议的其他 Entry 让插件崩溃 | 什么都不写，通知应用。有新消息或应用调用 `ask_again` 才再问 |
 | `apply_entry` 处理必须写入的 Entry 或重建时崩溃 | 标记这个插件失效，直到从头重建。这期间不存 Snapshot |
 | 连续提议 100 次，中间没有新消息 | 停止追问，通知应用 |
 
@@ -395,7 +424,7 @@ Shifu.subscribe(agent, from_position)      # 接收新 Entry 和临时通知
 | --- | --- | --- |
 | 每条未 Ack 的 Entry 走一遍完整 Loop，衍生 Events 和 Ack 一起提交 | 每条消息一轮，写入时已经应用完，没有消费进度 | 插件不能靠 Entry 一步步接力，要看状态决定 |
 | Event 提交后成为 Entry | 只用 Entry 一个词 | 要看 `position` 才知道写没写入 |
-| 按 Run 和 Turn 边界触发的 Hook | `next_step` 和 `apply_entry` | 没有现成的 `turn_end` 可挂 |
+| 按 Run 和 Turn 边界触发的 Hook | `propose` 和 `apply_entry` | 没有现成的 `turn_end` 可挂 |
 | 用 `make_ref()` 生成调用 ID | 用 Tape 上的位置 | 交给外部服务时要带上 Session ID |
 | `interrupted` 和 `aborted` 单独记录，迟到的结果仍写入 | 每个调用一个结局，迟到的结果只通知应用 | 应用不处理的话，模型只知道“结果不明” |
 | 结果不明时由内核暂停 Run | 标记并通知应用，Run 等应用决定 | 应用不处理的话，Run 会一直停着 |
