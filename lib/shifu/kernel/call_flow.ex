@@ -321,13 +321,16 @@ defmodule Shifu.Kernel.CallFlow do
   @doc "Takes the outcome of a call from outside. A worker that still runs it is killed."
   @spec finish(Runtime.t(), Entry.call_id(), term()) :: {Shifu.reply(), Runtime.t()}
   def finish(%Runtime{} = runtime, id, outcome) do
-    entry =
-      case outcome do
-        {:ok, value} -> Entry.call_finished(id, :ok, value)
-        {:error, reason} -> Entry.call_finished(id, :error, reason)
-        outcome when outcome in [:cancelled, :unknown] -> Entry.call_finished(id, outcome, nil)
-      end
+    case outcome do
+      {:ok, value} -> finish(runtime, id, outcome, Entry.call_finished(id, :ok, value))
+      {:error, reason} -> finish(runtime, id, outcome, Entry.call_finished(id, :error, reason))
+      :cancelled -> finish(runtime, id, outcome, Entry.call_finished(id, :cancelled, nil))
+      :unknown -> finish(runtime, id, outcome, Entry.call_finished(id, :unknown, nil))
+      _other -> {{:rejected, :invalid_outcome}, runtime}
+    end
+  end
 
+  defp finish(runtime, id, outcome, entry) do
     case Runtime.take(runtime, entry) do
       {{:refused, :not_open}, runtime} ->
         {{:rejected, :not_open}, Runtime.notify(runtime, {:late_result, id, outcome})}

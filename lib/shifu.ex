@@ -146,6 +146,7 @@ defmodule Shifu do
 
   For work that goes on outside of this node, or when the application found out
   what became of a call whose outcome is unknown. The first outcome counts.
+  Anything but the outcomes below is rejected as `:invalid_outcome`.
   """
   @spec finish(agent(), Entry.call_id(), outcome) :: reply()
         when outcome: {:ok, term()} | {:error, term()} | :cancelled | :unknown
