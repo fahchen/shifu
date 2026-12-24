@@ -4,6 +4,8 @@ Event-sourced agent runtime for Elixir/OTP.
 
 ## Pre-commit
 
+Elixir and Erlang versions are in `mise.toml`. Run `mise install` to get them.
+
 Run `mix precommit` before every commit. It runs:
 
 - `compile --warnings-as-errors`
