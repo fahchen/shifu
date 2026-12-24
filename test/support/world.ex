@@ -41,7 +41,7 @@ defmodule Shifu.World do
   ]
 
   # Safe to run again if the result is lost.
-  @safe ["model", "lint", "search"]
+  @safe ["lint", "search"]
   @unsafe ["edit_file", "deploy", "run_tests", "backup", "slack_post"]
 
   defmodule Tool do
@@ -82,6 +82,23 @@ defmodule Shifu.World do
     end
   end
 
+  defmodule Model do
+    @moduledoc """
+    A tool that gives up its answer to a stop.
+    """
+
+    @behaviour Shifu.Executor
+
+    @impl Shifu.Executor
+    defdelegate run(args, context), to: Tool
+
+    @impl Shifu.Executor
+    defdelegate recover(args, ref, context), to: Tool
+
+    @impl Shifu.Executor
+    def drop_on_stop?, do: true
+  end
+
   @doc """
   Plays until nothing is left to do.
 
@@ -112,11 +129,10 @@ defmodule Shifu.World do
   end
 
   defp executors(runs) do
-    safe =
-      for name <- @safe, do: {name, {Tool, runs: runs, recover: :retry, model: name == "model"}}
-
+    model = {Model, runs: runs, recover: :retry, model: true}
+    safe = for name <- @safe, do: {name, {Tool, runs: runs, recover: :retry}}
     unsafe = for name <- @unsafe, do: {name, {Tool, runs: runs, recover: :unknown}}
-    Map.new(safe ++ unsafe)
+    Map.new([{"model", model} | safe ++ unsafe])
   end
 
   defp turns(world) do
@@ -273,9 +289,10 @@ defmodule Shifu.World do
   # Waits until the Session has done what it can by itself, and returns its
   # status.
   defp settle(world, left \\ 2_000) when left > 0 do
-    # In this order, or the status is from before it got quiet.
-    with true <- quiet?(world.agent),
-         %{state: :ready} = status <- Shifu.status(world.agent) do
+    # The same before and after, or something came in between.
+    with %{state: :ready} = status <- Shifu.status(world.agent),
+         true <- quiet?(world.agent),
+         ^status <- Shifu.status(world.agent) do
       status
     else
       _busy ->

@@ -117,6 +117,9 @@ defmodule Shifu.InvariantsTest do
     assert check(fails, [], status: [run: %{}]) == []
     assert "the model is asked after too many failures (8)" in check(Enum.concat(fails, [ask()]))
 
+    assert "a model answers after a stop (2)" in check([input(), ask(), stop(:run), answer(2)])
+    assert "a model answers after a stop (2)" in check([input(), ask(), stop(2), answer(2)])
+
     asked = [input(), ask(), answer(2, ["a"])]
     assert "a tool starts twice ({3, 1})" in check(asked ++ [tool("a", 3), tool("a", 3)])
 

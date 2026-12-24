@@ -23,7 +23,7 @@ defmodule Shifu.Examples.AutoLint do
     do: session |> put_private(:dirty, false) |> put_private(:latest, entry.position)
 
   def apply_entry(session, %{type: :call_finished, data: data}) do
-    stopping? = session.run != nil and session.run.stopping
+    interrupted? = stopping?(session)
 
     case session.calls[data.call_id].executor do
       # A change that failed or was cancelled may be half done.
@@ -31,7 +31,7 @@ defmodule Shifu.Examples.AutoLint do
         need_lint(session)
 
       # Interrupted by a stop. The next Run does it.
-      "lint" when stopping? ->
+      "lint" when interrupted? ->
         need_lint(session)
 
       # An older lint may end later if it was moved to the background.

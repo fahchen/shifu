@@ -172,6 +172,9 @@ defmodule Shifu.Invariants do
         request <- requests,
         do: {request.moved == nil, request.id, "a request in the background"}
       ) ++
+      for request <- requests, stopped?(tape, request) do
+        {request.outcome == :cancelled, request.id, "a model answers after a stop"}
+      end ++
       for run <- tape.runs, run.end != nil, run.stop > run.end do
         {news(tape, run.end) == [], run.end, "a Run ends with news for the model"}
       end ++ tools(tape)

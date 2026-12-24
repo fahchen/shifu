@@ -60,7 +60,7 @@ defmodule Shifu.Examples.SlackBridge do
   defp sent(session, call, outcome, text) do
     session = put_private(session, :sending, nil)
     tries = session.private.tries + 1
-    halted? = call.stopping or (session.run != nil and session.run.stopping)
+    halted? = call.stopping or stopping?(session)
 
     if outcome == :error and not halted? and tries < @max_tries,
       do:
@@ -72,8 +72,7 @@ defmodule Shifu.Examples.SlackBridge do
 
   # The last word of the model, which asks for no tool.
   defp answer?(call, data) do
-    call.executor == "model" and data.outcome == :ok and data.value.tools == [] and
-      not call.stopping
+    call.executor == "model" and data.outcome == :ok and data.value.tools == []
   end
 
   defp enqueue(session, text),

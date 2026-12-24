@@ -23,7 +23,7 @@ defmodule Shifu.Examples.BackgroundTests do
     cond do
       # The Run was stopped before they were in the background. The next one runs
       # them.
-      mine? and call.mode == :foreground and session.run.stopping ->
+      mine? and call.mode == :foreground and stopping?(session) ->
         session |> put_private(:id, nil) |> put_private(:needed, true)
 
       mine? ->
