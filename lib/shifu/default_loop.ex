@@ -43,6 +43,9 @@ defmodule Shifu.DefaultLoop do
   answer that beats the stop stays in the conversation, but the tools it asks for
   are cancelled.
 
+  The model may ask for the tools in `session.tools`, which are those with a
+  schema. Anything else is denied with `:unknown_tool`, and the model sees that.
+
   ## Conversation
 
   `assigns.messages` holds every `t:message/0`, oldest first. Other plugins can
@@ -229,6 +232,13 @@ defmodule Shifu.DefaultLoop do
   @impl Shifu.Plugin
   def check_entry(session, %{type: :call_deferred, data: %{call_id: call_id}}) do
     if model_request?(session.calls[call_id]), do: {:deny, :model_in_background}, else: :ok
+  end
+
+  # Tools without a schema are not for the model. A call it asked for is in :todo
+  # until it is written, and nobody else's is.
+  def check_entry(session, %{type: :call_requested, data: %{tool: tool, source: source}}) do
+    asked? = Enum.any?(session.private.todo, &(&1.data.source == source))
+    if asked? and not is_map_key(session.tools, tool), do: {:deny, :unknown_tool}, else: :ok
   end
 
   def check_entry(_session, _entry), do: :ok

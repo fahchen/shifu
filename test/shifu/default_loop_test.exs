@@ -209,6 +209,17 @@ defmodule Shifu.DefaultLoopTest do
       assert List.last(s.assigns.messages).content == {:denied, :not_today}
     end
 
+    test "are denied unless they are for the model", %{session: s} do
+      s = %{s | tools: %{"read" => %{description: "Reads a file.", schema: %{}}}}
+      s = fold(s, [answer(2, nil, [{"read", %{}}, {"slack_post", %{}}])])
+      assert {:ok, [read, post]} = next(s)
+
+      assert check(s, read) == :ok
+      assert check(s, post) == {:deny, :unknown_tool}
+      assert check(s, Entry.call_requested("slack_post", %{}, source: SomePlugin)) == :ok
+      assert check(s, Entry.call_requested("slack_post", %{}, source: {SomePlugin, 1})) == :ok
+    end
+
     test "may be called like the model", %{session: s} do
       s = fold(s, [answer(2, nil, [{"model", %{}}])])
       assert {:ok, [tool]} = next(s)
