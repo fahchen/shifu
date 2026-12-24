@@ -23,9 +23,9 @@ defmodule Shifu.FoldTest do
 
     def apply_entry(session, _entry), do: session
 
-    def next_step(session) do
+    def propose(session) do
       if session.private.dirty and not busy?(session),
-        do: {:propose, [call("lint")]},
+        do: {:ok, [call("lint")]},
         else: :pass
     end
   end
@@ -35,10 +35,10 @@ defmodule Shifu.FoldTest do
 
     def init_session(session, opts), do: put_private(session, :guarded, opts[:guarded])
 
-    def before_append(session, %{type: :call_requested, data: %{executor: executor}} = entry) do
+    def check_entry(session, %{type: :call_requested, data: %{executor: executor}}) do
       if executor == session.private.guarded and session.assigns[:lint] == :stale,
         do: {:hold, :waiting_lint},
-        else: {:ok, entry}
+        else: :ok
     end
   end
 
@@ -65,15 +65,15 @@ defmodule Shifu.FoldTest do
     deploy = Entry.call_requested("deploy", %{})
 
     assert s.assigns == %{lint: :stale}
-    assert {:propose, [lint]} = AutoLint.next_step(Session.view(s, AutoLint))
-    assert Gate.before_append(Session.view(s, Gate), deploy) == {:hold, :waiting_lint}
-    assert Gate.before_append(Session.view(s, Gate), lint) == {:ok, lint}
+    assert {:ok, [lint]} = AutoLint.propose(Session.view(s, AutoLint))
+    assert Gate.check_entry(Session.view(s, Gate), deploy) == {:hold, :waiting_lint}
+    assert Gate.check_entry(Session.view(s, Gate), lint) == :ok
 
     s = Fold.apply_entries(s, @plugins, [lint])
-    assert AutoLint.next_step(Session.view(s, AutoLint)) == :pass
+    assert AutoLint.propose(Session.view(s, AutoLint)) == :pass
 
     s = Fold.apply_entries(s, @plugins, [Entry.call_finished(4, :ok, [])])
-    assert Gate.before_append(Session.view(s, Gate), deploy) == {:ok, deploy}
+    assert Gate.check_entry(Session.view(s, Gate), deploy) == :ok
   end
 
   test "the result of a background call arrives after the Run", %{session: s} do
