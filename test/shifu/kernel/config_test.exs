@@ -3,97 +3,136 @@ defmodule Shifu.Kernel.ConfigTest do
 
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.PluginConfig
+  alias Shifu.Kernel.Setup
   alias Shifu.PluginCrash
-
-  defmodule Tool do
-    @behaviour Shifu.Executor
-
-    @impl Shifu.Executor
-    def run(args, _context), do: {:ok, args}
-  end
+  alias Shifu.Tool
 
   defmodule Lint do
-    use Shifu.Plugin
-
-    def executors(opts), do: Keyword.get(opts, :executors, %{"lint" => Tool})
+    use Shifu.Scripted
   end
 
   defmodule OtherLint do
-    use Shifu.Plugin
-
-    def executors(_opts), do: %{"lint" => {Tool, strict: true}}
+    use Shifu.Scripted
   end
 
-  defmodule Gate do
+  defmodule Empty do
     use Shifu.Plugin
-
-    def before_append(_session, entry), do: {:ok, entry}
   end
 
-  defmodule Broken do
-    use Shifu.Plugin
+  def run(args, _context), do: {:ok, args}
 
-    def executors(_opts), do: raise("no executors today")
+  defp tool(fields \\ []), do: struct!(%Tool{name: "lint", run: &run/2}, fields)
+  defp brings(parts), do: [init: fn _agent -> parts end]
+
+  defp started(plugins, tools \\ %{}) do
+    with {:ok, setup} <- Setup.new(id: "s_1", plugins: plugins, tools: tools),
+         do: {:ok, setup.state, setup.children}
   end
 
-  test "plugins keep their order, and on_crash is not passed on to them" do
-    assert {:ok, %Config{} = config} = Config.new([{Lint, on_crash: :skip, level: 2}, Gate])
+  test "plugins keep their order, and the kernel's options are not passed on to them" do
+    lint = {Lint, on_crash: :skip, timeout: 50, level: 2}
+    assert {:ok, %Config{} = config} = Config.new([lint, Empty])
 
     assert config.plugins == [
-             %PluginConfig{module: Lint, opts: [level: 2], on_crash: :skip},
-             %PluginConfig{module: Gate, opts: [], on_crash: :stop}
+             %PluginConfig{module: Lint, opts: [level: 2], on_crash: :skip, timeout: 50},
+             %PluginConfig{module: Empty, opts: [], on_crash: :stop, timeout: 5_000}
            ]
   end
 
   test "a module can be configured once" do
-    assert Config.new([Lint, Gate, {Lint, level: 2}]) == {:error, {:duplicate_plugin, Lint}}
+    assert Config.new([Lint, Empty, {Lint, level: 2}]) == {:error, {:duplicate_plugin, Lint}}
   end
 
-  test "only a plugin can be configured" do
-    for wrong <- [Tool, Shifu.NoSuchPlugin, "Lint"] do
-      assert Config.new([wrong]) == {:error, {:not_a_plugin, wrong}}
+  test "only a plugin can be configured, with options that make sense" do
+    for wrong <- [Tool, Shifu.NoSuchPlugin, "Lint"],
+        do: assert(Config.new([wrong]) == {:error, {:not_a_plugin, wrong}})
+
+    for option <- [on_crash: :ignore, timeout: 0],
+        do: assert(Config.new([{Lint, [option]}]) == {:error, {:invalid_option, Lint, option}})
+  end
+
+  describe "what a plugin brings" do
+    test "is taken over at the start" do
+      parts = %{tools: [tool()], private: %{count: 1}, children: [Agent]}
+      assert {:ok, state, children} = started([{Lint, brings(parts)}, Empty])
+      assert %{"lint" => %Tool{name: "lint"}} = state.config.tools
+      assert state.session.private == %{Lint => %{count: 1}, Empty => %{}}
+      assert children == [{Lint, [Agent]}]
+    end
+
+    test "has to be right" do
+      for wrong <- [:ok, %{tool: []}, %{tools: %{}}, %{private: 1}, %{children: 1}] do
+        assert {:error, %PluginCrash{plugin: Empty, callback: :init, reason: reason}} =
+                 answers(wrong)
+
+        assert reason == {:invalid_answer, wrong}
+      end
+    end
+
+    test "keeps the Session from starting if it takes too long, or breaks" do
+      for {answer, reason} <- [
+            {fn _agent -> Process.sleep(:infinity) end, :timeout},
+            {fn _agent -> Process.exit(self(), :kill) end, {:exit, :killed}},
+            {fn _agent -> raise "oops" end, %RuntimeError{message: "oops"}}
+          ] do
+        assert {:error, %PluginCrash{plugin: Lint, callback: :init, reason: ^reason}} =
+                 started([Empty, {Lint, init: answer, timeout: 50}])
+      end
+    end
+
+    defmodule Wrong do
+      use Shifu.Plugin
+      def init(_agent, opts), do: opts[:answer]
+    end
+
+    defp answers(answer) do
+      with {:error, crash} <- started([{Wrong, answer: answer}]),
+           do: {:error, %{crash | plugin: Empty}}
     end
   end
 
-  test "a plugin that checks entries can't be skipped" do
-    assert Config.new([{Gate, on_crash: :skip}]) == {:error, {:cannot_skip, Gate}}
-
-    assert Config.new([{Gate, on_crash: :ignore}]) ==
-             {:error, {:invalid_on_crash, Gate, :ignore}}
-  end
-
-  describe "executors" do
-    test "come from the application and the plugins" do
-      assert {:ok, config} = Config.new([Lint, Gate], %{"deploy" => {Tool, region: "tokyo"}})
-      assert config.executors == %{"lint" => {Tool, []}, "deploy" => {Tool, region: "tokyo"}}
+  describe "tools" do
+    test "with a schema are what a model may ask for" do
+      schema = %{type: "object", required: ["path"]}
+      public = tool(name: "edit", description: "Edits.", schema: schema)
+      assert {:ok, state, []} = started([{Lint, brings(%{tools: [tool(), public]})}])
+      assert state.session.tools == %{"edit" => %{description: "Edits.", schema: schema}}
     end
 
-    test "of the application win, also over two plugins with the same name" do
-      assert {:ok, config} = Config.new([Lint, OtherLint], %{"lint" => {Tool, own: true}})
-      assert config.executors == %{"lint" => {Tool, own: true}}
+    test "with the same name are an error, unless the application chooses" do
+      plugins = [
+        {Lint, brings(%{tools: [tool()]})},
+        {OtherLint, brings(%{tools: [tool(drop_on_stop: true)]})}
+      ]
+
+      assert started(plugins) == {:error, {:duplicate_tool, "lint", [Lint, OtherLint]}}
+
+      assert {:ok, state, []} = started(plugins, %{"lint" => OtherLint})
+      assert state.config.drop_on_stop == ["lint"]
+      assert {:ok, state, []} = started(plugins, %{"lint" => Lint})
+      assert state.config.drop_on_stop == []
+
+      assert started(plugins, %{"lint" => Empty}) == {:error, {:no_such_tool, "lint", Empty}}
     end
 
-    test "with the same name in two plugins are an error" do
-      assert Config.new([Lint, OtherLint]) ==
-               {:error, {:duplicate_executor, "lint", [Lint, OtherLint]}}
-    end
+    test "have to be right" do
+      for {field, wrong} <- [
+            name: :lint,
+            run: &Function.identity/1,
+            description: :lint,
+            recover: &run/2,
+            cancel: :kill,
+            drop_on_stop: nil,
+            timeout: 0
+          ] do
+        tool = tool([{field, wrong}])
 
-    test "must implement run" do
-      assert Config.new([], %{"lint" => Gate}) == {:error, {:not_an_executor, "lint", Gate}}
-      assert Config.new([], %{"lint" => 1}) == {:error, {:not_an_executor, "lint", 1}}
+        assert started([{Lint, brings(%{tools: [tool]})}]) ==
+                 {:error, {:invalid_tool, Lint, {tool.name, field}}}
+      end
 
-      assert Config.new([{Lint, executors: %{"lint" => Gate}}]) ==
-               {:error, {:not_an_executor, "lint", Gate}}
-
-      assert Config.new([{Lint, executors: :none}]) ==
-               {:error, {:not_an_executor, Lint, :none}}
-    end
-
-    test "that can't be read keep the Session from starting" do
-      assert {:error, %PluginCrash{plugin: Broken, callback: :executors, reason: reason}} =
-               Config.new([Broken])
-
-      assert reason == %RuntimeError{message: "no executors today"}
+      assert started([{Lint, brings(%{tools: [:lint]})}]) ==
+               {:error, {:invalid_tool, Lint, :lint}}
     end
   end
 
@@ -107,6 +146,6 @@ defmodule Shifu.Kernel.ConfigTest do
     end
 
     assert {:crash, %PluginCrash{reason: :bad, stacktrace: []}} =
-             PluginConfig.wrong_answer(%PluginConfig{module: Gate}, :next_step, :bad)
+             PluginConfig.wrong_answer(%PluginConfig{module: Empty}, :propose, :bad)
   end
 end
