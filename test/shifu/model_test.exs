@@ -3,102 +3,107 @@ defmodule Shifu.ModelTest do
 
   alias Shifu.DefaultLoop
   alias Shifu.Entry
-  alias Shifu.Executor.Context
   alias Shifu.Fold
   alias Shifu.Model
+  alias Shifu.Tool
 
   defmodule Provider do
     @behaviour Shifu.Model.Provider
 
     @impl Shifu.Model.Provider
-    def request(request, emit, opts) do
+    def init(opts), do: Map.new(opts)
+
+    @impl Shifu.Model.Provider
+    def request(request, emit, config) do
       emit.({:text, "hel"})
       emit.({:text, "lo"})
-      {:ok, %{text: "hello", tools: [], request: request, opts: opts}}
+      {:ok, %{text: "hello", tools: [], request: request, config: config}}
     end
   end
 
-  @tools [%{name: "search", description: "Searches the code."}]
+  describe "tool/1" do
+    test "gives the provider the parameters and the conversation" do
+      assert {:ok, answer} = run(provider: Provider)
+      assert answer.config == %{}
 
-  test "gives the provider the parameters and the conversation" do
-    assert {:ok, answer} = run(provider: Provider)
-    assert answer.opts == []
+      assert answer.request == %{
+               params: %{model: "large"},
+               system: nil,
+               tools: [
+                 %{name: "read", description: nil, schema: %{type: "object"}},
+                 %{name: "search", description: "Searches.", schema: %{type: "object"}}
+               ],
+               turns: [{:user, "hi"}]
+             }
+    end
 
-    assert answer.request == %{
-             params: %{model: "large"},
-             system: nil,
-             tools: [],
-             turns: [{:user, "hi"}]
-           }
-  end
+    test "gives the provider its options, and the instructions" do
+      assert {:ok, answer} = run(provider: {Provider, url: "x"}, system: "Be brief.")
+      assert %{config: %{url: "x"}, request: %{system: "Be brief."}} = answer
 
-  test "gives the provider its options, the instructions and the tools" do
-    assert {:ok, answer} = run(provider: {Provider, url: "x"}, system: "Be brief.", tools: @tools)
-    assert %{opts: [url: "x"], request: %{system: "Be brief.", tools: @tools}} = answer
-  end
+      assert {:ok, %{request: %{system: "This is s_1."}}} =
+               run(provider: Provider, system: &"This is #{&1.id}.")
+    end
 
-  test "can take the instructions and tools from the Session" do
-    assert {:ok, %{request: request}} =
-             run(
-               provider: Provider,
-               system: &"This is #{&1.id}.",
-               tools: &Enum.take(@tools, &1.position)
-             )
+    test "works before there is a conversation" do
+      assert {:ok, %{request: %{turns: []}}} = run([provider: Provider], [])
+    end
 
-    assert %{system: "This is s_1.", tools: @tools} = request
-  end
+    test "streams the answer and says where it starts" do
+      {:ok, _answer} = run(provider: Provider)
+      assert_received {:emitted, :started}
+      assert_received {:emitted, {:text, "hel"}}
+      assert_received {:emitted, {:text, "lo"}}
+    end
 
-  test "streams the answer and says where it starts" do
-    {:ok, _answer} = run(provider: Provider)
-    assert_received {:emitted, :started}
-    assert_received {:emitted, {:text, "hel"}}
-    assert_received {:emitted, {:text, "lo"}}
-  end
+    test "can run again, gives up its answer to a stop and isn't for the model" do
+      assert %Tool{name: "model", recover: :retry, drop_on_stop: true, schema: nil} =
+               tool = Model.tool(provider: Provider)
 
-  test "names options it doesn't know, but not their values" do
-    assert run(provider: Provider, api_key: "secret") == {:error, {:unknown_options, [:api_key]}}
-    assert run([]) == {:error, {:missing_option, :provider}}
-    refute_received {:emitted, _output}
-  end
+      assert tool.timeout == :infinity
+      assert Model.tool(provider: Provider, timeout: 50).timeout == 50
+    end
 
-  test "can be asked again, and gives up its answer to a stop" do
-    assert Model.recover(%{}, nil, context([])) == :retry
-    assert Model.drop_on_stop?()
+    test "names options it doesn't know, but not their values" do
+      error =
+        assert_raise ArgumentError, fn -> Model.tool(provider: Provider, api_key: "secret") end
+
+      assert error.message == "unknown options for the model: [:api_key]"
+      assert_raise ArgumentError, "the model needs a :provider", fn -> Model.tool([]) end
+    end
   end
 
   describe "in the default loop" do
-    @model [provider: {Provider, url: "x"}]
+    test "is there if the loop has options for it, which stay out of the state" do
+      assert %{tools: [tool], private: private} =
+               DefaultLoop.init(self(), request: %{}, model: [provider: {Provider, url: "x"}])
 
-    test "is there if it has options" do
-      assert DefaultLoop.executors(request: %{}, model: @model) == %{"model" => {Model, @model}}
-      assert DefaultLoop.executors(request: %{}) == %{}
-    end
-
-    test "keeps its options out of the state, which is stored" do
-      assert Fold.new([{DefaultLoop, model: @model}]) == Fold.new([DefaultLoop])
+      assert %Tool{name: "model"} = tool
+      assert DefaultLoop.init(self(), request: %{}) == %{private: private}
     end
   end
 
-  defp run(opts), do: Model.run(%{model: "large"}, context(opts))
+  defp run(opts, entries \\ [Entry.input_received("m1", "hi")]) do
+    session = Fold.apply_entries(Fold.new([DefaultLoop]), [DefaultLoop], entries)
 
-  defp context(opts) do
-    session =
-      Fold.apply_entries(Fold.new([DefaultLoop]), [DefaultLoop], [
-        Entry.input_received("m1", "hi")
-      ])
+    tools = %{
+      "search" => %{description: "Searches.", schema: %{type: "object"}},
+      "read" => %{description: nil, schema: %{type: "object"}}
+    }
 
     test = self()
 
-    %Context{
+    context = %Tool.Context{
       session_id: "s_1",
       call_id: 2,
       agent: self(),
-      session: session,
-      opts: opts,
+      session: %{session | tools: tools},
       emit: fn output ->
         send(test, {:emitted, output})
         :ok
       end
     }
+
+    Model.tool(opts).run.(%{model: "large"}, context)
   end
 end

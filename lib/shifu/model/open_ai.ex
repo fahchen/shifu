@@ -52,8 +52,7 @@ defmodule Shifu.Model.OpenAI do
       wrong.
     * `{:unfinished_answer, finish_reason}` and `{:invalid_tool_call, name,
       arguments}` - the model didn't finish, or wrote something that isn't JSON
-    * `{:unknown_options, names}`, `{:missing_option, name}` and
-      `{:invalid_option, name}`
+    * `:invalid_api_key` - the function returned something else than text
 
   The key is removed from what the service says, should it repeat it.
   """
@@ -81,10 +80,30 @@ defmodule Shifu.Model.OpenAI do
   # message.
   @min_secret 8
 
+  # Only names go into the messages.
+  @impl Shifu.Model.Provider
+  def init(opts) do
+    unknown = Keyword.keys(opts) -- Keyword.keys(@defaults)
+    opts = @defaults |> Keyword.merge(opts) |> Map.new()
+
+    cond do
+      unknown != [] ->
+        raise ArgumentError, "unknown options for Shifu.Model.OpenAI: #{inspect(unknown)}"
+
+      not is_binary(opts.base_url) ->
+        raise ArgumentError, "Shifu.Model.OpenAI needs a :base_url"
+
+      opts.api_key != nil and not is_function(opts.api_key, 0) ->
+        raise ArgumentError, ":api_key has to be a function that returns the key"
+
+      true ->
+        opts
+    end
+  end
+
   @impl Shifu.Model.Provider
   def request(request, emit, opts) do
-    with {:ok, opts} <- options(opts),
-         {:ok, headers, secrets} <- headers(opts) do
+    with {:ok, headers, secrets} <- headers(opts) do
       url = String.trim_trailing(opts.base_url, "/") <> "/chat/completions"
       body = request |> body() |> JSON.encode_to_iodata!()
       connection = Map.take(opts, [:connect_timeout, :idle_timeout, :ssl])
@@ -95,22 +114,6 @@ defmodule Shifu.Model.OpenAI do
       |> result(secrets)
     end
   end
-
-  # Options
-
-  defp options(opts) do
-    case Keyword.keys(opts) -- Keyword.keys(@defaults) do
-      [] -> @defaults |> Keyword.merge(opts) |> Map.new() |> check()
-      unknown -> {:error, {:unknown_options, unknown}}
-    end
-  end
-
-  defp check(%{base_url: nil}), do: {:error, {:missing_option, :base_url}}
-
-  defp check(%{api_key: key}) when key != nil and not is_function(key, 0),
-    do: {:error, {:invalid_option, :api_key}}
-
-  defp check(opts), do: {:ok, opts}
 
   # Returns the values that must not show up in errors as well.
   defp headers(%{api_key: api_key, headers: headers}) do
@@ -126,29 +129,39 @@ defmodule Shifu.Model.OpenAI do
       nil when api_key == nil ->
         {:ok, more, secrets}
 
-      nil ->
-        {:error, {:missing_option, :api_key}}
-
       key when is_binary(key) ->
         # One that was read from a file may end with a new line.
         key = String.trim(key)
         {:ok, [{"authorization", "Bearer #{key}"} | more], [key | secrets]}
 
       _no_text ->
-        {:error, {:invalid_option, :api_key}}
+        {:error, :invalid_api_key}
     end
   end
 
   # Request
 
   defp body(%{params: params} = request) do
-    tools = for tool <- request.tools, do: %{"type" => "function", "function" => tool}
+    tools = Enum.map(request.tools, &tool/1)
 
     %{"stream_options" => %{"include_usage" => true}}
     |> Map.merge(Map.new(params, fn {name, value} -> {to_string(name), value} end))
     |> Map.merge(if(tools == [], do: %{}, else: %{"tools" => tools}))
     |> Map.merge(%{"messages" => messages(request), "stream" => true})
     |> Map.reject(fn {_name, value} -> value == nil end)
+  end
+
+  defp tool(tool) do
+    function = %{
+      "name" => tool.name,
+      "description" => tool.description,
+      "parameters" => tool.schema
+    }
+
+    %{
+      "type" => "function",
+      "function" => Map.reject(function, fn {_key, value} -> value == nil end)
+    }
   end
 
   defp messages(%{system: nil, turns: turns}), do: Enum.flat_map(turns, &message/1)

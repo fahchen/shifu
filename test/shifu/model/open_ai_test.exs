@@ -34,12 +34,20 @@ defmodule Shifu.Model.OpenAITest do
     end
 
     test "has the instructions and the tools" do
-      tool = %{name: "search", description: "Searches.", parameters: %{type: "object"}}
-      body = body(%{system: "Be brief.", tools: [tool]})
+      tools = [
+        %{name: "read", description: nil, schema: %{"type" => "object"}},
+        %{name: "search", description: "Searches.", schema: %{type: "object"}}
+      ]
+
+      body = body(%{system: "Be brief.", tools: tools})
 
       assert body["messages"] == [%{"role" => "system", "content" => "Be brief."}]
 
       assert body["tools"] == [
+               %{
+                 "type" => "function",
+                 "function" => %{"name" => "read", "parameters" => %{"type" => "object"}}
+               },
                %{
                  "type" => "function",
                  "function" => %{
@@ -194,18 +202,23 @@ defmodule Shifu.Model.OpenAITest do
                request(%{}, base_url: "http://localhost:1")
     end
 
-    test "is a wrong option, without its value" do
-      url = [base_url: "http://localhost:1"]
-      assert request(%{}, []) == {:error, {:missing_option, :base_url}}
-      assert request(%{}, [key: @key] ++ url) == {:error, {:unknown_options, [:key]}}
-      assert request(%{}, [api_key: @key] ++ url) == {:error, {:invalid_option, :api_key}}
-
-      assert request(%{}, [api_key: fn -> nil end] ++ url) ==
-               {:error, {:missing_option, :api_key}}
-
-      assert request(%{}, [api_key: fn -> {:ok, @key} end] ++ url) ==
-               {:error, {:invalid_option, :api_key}}
+    test "is a function that returns no key" do
+      for key <- [nil, {:ok, @key}] do
+        assert request(%{}, base_url: "http://localhost:1", api_key: fn -> key end) ==
+                 {:error, :invalid_api_key}
+      end
     end
+  end
+
+  test "init/1 refuses wrong options without showing their values" do
+    url = [base_url: "http://localhost:1"]
+
+    for {opts, message} <- [
+          {[], "Shifu.Model.OpenAI needs a :base_url"},
+          {[key: @key] ++ url, "unknown options for Shifu.Model.OpenAI: [:key]"},
+          {[api_key: @key] ++ url, ":api_key has to be a function that returns the key"}
+        ],
+        do: assert_raise(ArgumentError, message, fn -> OpenAI.init(opts) end)
   end
 
   defp request(request, opts, test \\ self()) do
@@ -217,7 +230,7 @@ defmodule Shifu.Model.OpenAITest do
         send(test, {:emitted, output})
         :ok
       end,
-      opts
+      OpenAI.init(opts)
     )
   end
 

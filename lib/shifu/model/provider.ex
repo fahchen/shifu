@@ -11,18 +11,8 @@ defmodule Shifu.Model.Provider do
   alias Shifu.DefaultLoop
   alias Shifu.Model.Conversation
 
-  @typedoc """
-  A tool the model may ask for.
-
-  `parameters` is a JSON Schema. The name is that of the executor. Other keys
-  are for the provider, such as `strict`.
-  """
-  @type tool :: %{
-          required(:name) => String.t(),
-          optional(:description) => String.t(),
-          optional(:parameters) => map(),
-          optional(atom()) => term()
-        }
+  @typedoc "A tool the model may ask for. The schema is that of its arguments."
+  @type tool :: %{name: String.t(), description: String.t() | nil, schema: map()}
 
   @typedoc """
     * `params` - the arguments of the call: the name of the model and its settings
@@ -44,6 +34,18 @@ defmodule Shifu.Model.Provider do
   """
   @type output :: {:text, String.t()} | {:reasoning, String.t()}
 
+  @typedoc "What `c:init/1` makes of the options."
+  @type config :: term()
+
+  @doc """
+  Checks the options, once when the Session starts.
+
+  It raises if they are wrong. The message goes to the application and maybe to
+  the log, so it must not contain a key. What has to be a secret should be a
+  function anyway, see `Shifu.Model.OpenAI`.
+  """
+  @callback init(opts :: keyword()) :: config()
+
   @doc """
   Asks the model and waits for the whole answer.
 
@@ -54,6 +56,6 @@ defmodule Shifu.Model.Provider do
   The process may be killed at any time, when the call is stopped. The request
   should end with it.
   """
-  @callback request(request(), emit :: (output() -> :ok), opts :: keyword()) ::
+  @callback request(request(), emit :: (output() -> :ok), config()) ::
               {:ok, DefaultLoop.answer()} | {:error, reason :: term()}
 end
