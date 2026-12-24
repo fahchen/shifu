@@ -53,11 +53,13 @@ defmodule Shifu.Tape.File.FormatTest do
     file = add(before, marker, [[entry(2, "b")]])
     size = byte_size(file)
 
-    assert Format.start_of_last(binary_part(file, size, -8), size) == {:ok, byte_size(before)}
+    trailer = binary_part(file, size, -Format.trailer_size())
+
+    assert Format.start_of_last(trailer, size) == {:ok, byte_size(before)}
   end
 
   test "a size that doesn't fit into the file is no record" do
-    assert Format.start_of_last(<<100::64>>, 120) == :error
+    assert Format.start_of_last(<<100::64, 255>>, 120) == :error
     assert Format.start_of_last("short", 1000) == :error
   end
 
@@ -77,6 +79,36 @@ defmodule Shifu.Tape.File.FormatTest do
       next = [entry(whole + 10, "next")]
       continued = add(cut, marker, [next])
       assert entries(continued, marker) == entries(cut, marker) ++ next
+    end
+  end
+
+  test "nothing that follows completes a record that was cut", %{header: header} do
+    prefix = binary_part(header, 0, byte_size(header) - 16)
+
+    # The next record starts with the marker, so its first byte can be anything
+    # that a marker has. One of them would be the byte that is missing.
+    for byte <- 0..254 do
+      marker = :binary.copy(<<byte>>, 16)
+      start = add(prefix <> marker, marker, [[entry(1, "a")]])
+      whole = add(start, marker, [[entry(2, "cut")]])
+
+      for missing <- 1..20 do
+        cut = binary_part(whole, 0, byte_size(whole) - missing)
+        next = [entry(2, "next")]
+
+        assert entries(cut, marker) == [entry(1, "a")]
+        assert entries(add(cut, marker, [next]), marker) == [entry(1, "a") | next]
+      end
+    end
+  end
+
+  test "a marker never has the byte that ends a record", %{marker: marker} do
+    record = Format.encode(marker, 0, [entry(1, "a")])
+    last = :binary.last(record)
+
+    for _file <- 1..200 do
+      {:ok, marker} = Format.marker(Format.new_header())
+      assert :binary.match(marker, <<last>>) == :nomatch
     end
   end
 

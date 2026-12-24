@@ -99,8 +99,8 @@ defmodule Shifu.Tape.File.Log do
   # Usually the last record is whole and in its place, and nothing else is read.
   defp last_position(file, marker, size) do
     with false <- size == Format.header_size(),
-         {:ok, bytes} <- pread(file, size - 8, 8),
-         {:ok, start} <- Format.start_of_last(bytes, size),
+         {:ok, trailer} <- pread(file, size - Format.trailer_size(), Format.trailer_size()),
+         {:ok, start} <- Format.start_of_last(trailer, size),
          {:ok, bytes} <- pread(file, start, size - start),
          {:ok, record} <- Format.decode(bytes, marker) do
       if record.offset == start, do: {:ok, record.last}, else: last_position(file, marker, start)
