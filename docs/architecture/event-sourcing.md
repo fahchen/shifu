@@ -11,7 +11,7 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 - **不擅自重试。** 结果说不准时，只标成“结果不明”并通知应用。（已定）
 - **能停止。** 用户或应用发的停止，任何插件都拦不住。（已定）
 - **不保证记录每个输入。** 写进 Tape 才算收到，在那之前崩溃，由发送方重发。（已定）
-- **不保证外部副作用只发生一次。** 这取决于执行器和应用。（已定）
+- **不保证外部副作用只发生一次。** 这取决于工具和应用。（已定）
 
 ## 三层
 
@@ -25,7 +25,7 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 
 没有 Loop 时，内核照样接收输入、写 Tape、停止和恢复。只是没有人提议新的调用，输入开始的 Run 会一直开着，直到停止。
 
-真正请求模型或运行工具的代码叫执行器，在 Agent 之外运行。
+调用真正运行的代码叫工具，由插件带来，在 Agent 之外运行。
 
 ### 概念
 
@@ -35,11 +35,11 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 | Entry | 一条记录，写进 Tape 才是事实。位置从 1 递增，写入前是 `nil` | 已定 |
 | Session | 从 Tape 算出来的当前状态。相同的 Tape、代码和插件配置得到相同的 Session | 已定 |
 | Agent | 持有 Session 的 GenServer，一次处理一条消息 | 已定 |
-| 调用 | 交给执行器做的一件事。前台的属于当前 Run，转到后台的属于 Session | 提案 |
+| 调用 | 运行一次工具，请求模型也是。前台的属于当前 Run，转到后台的属于 Session | 提案 |
 | Run | 从第一条输入或调用意图到 `run_finished`。一个 Session 同时只有一个 Run | 提案 |
 | Turn | 一次模型请求加上它触发的工具调用。只是 Loop 插件的说法，内核不认识 | 提案 |
 | 插件 | 一组纯函数，把状态放在 Session 上，决定下一步、放行或否决 | 回调已定，细节是提案 |
-| 执行器 | 真正请求模型或运行工具的代码 | 提案 |
+| 工具 | 插件带来的 `%Shifu.Tool{}`，每次运行都在自己的 Task 里 | 已定 |
 
 Run 和 Turn 的说法沿用 [Pi](../research/pi-state-hooks-lifecycle.md)。
 
@@ -56,9 +56,9 @@ Tape 只记录发生过的事实，没有消费进度，也没有 Ack。（已�
 | Entry | 记录什么 | 谁写 |
 | --- | --- | --- |
 | `input_received` | 输入 ID、内容。没有 Run 时开始一个，有就加入当前 Run | 应用发来，或插件提议 |
-| `call_requested` | 执行器的名字、参数、来源、附加信息。没有 Run 时开始一个 | 插件提议 |
-| `call_deferred` | 调用 ID、可恢复的引用、附加信息。从这里起归 Session | 执行器、插件或应用 |
-| `call_finished` | 调用 ID、结局、内容。结局是 `ok`、`error`、`cancelled` 或 `unknown` | 执行器、应用或内核 |
+| `call_requested` | 工具的名字、参数、来源、附加信息。没有 Run 时开始一个 | 插件提议 |
+| `call_deferred` | 调用 ID、可恢复的引用、附加信息。从这里起归 Session | 工具、插件或应用 |
+| `call_finished` | 调用 ID、结局、内容。结局是 `ok`、`error`、`cancelled` 或 `unknown` | 工具、应用或内核 |
 | `stop_requested` | 停当前 Run 还是只停一个调用。应用发来的带停止 ID | 应用发来，或插件提议。插件只能提议停一个调用 |
 | `run_finished` | 结束原因 | 插件提议，停止时由内核写 |
 | `custom` | 谁写的、名称、数据 | 插件提议或附加，或应用发来 |
@@ -72,8 +72,8 @@ Tape 只记录发生过的事实，没有消费进度，也没有 Ack。（已�
   type: :call_requested,
   version: 1,
   data: %{
-    executor: "edit_file",
-    args: %{path: "lib/a.ex"},
+    tool: "edit_file",
+    args: %{"path" => "lib/a.ex", "old" => "1", "new" => "2"},
     source: {3, 1},
     meta: %{}
   }
@@ -142,7 +142,7 @@ Mailbox 里的一条消息（输入、应用的 Entry、停止、调用结果、
 | Run 要结束 | 等它有了结局 | 不等它（提案） |
 | 跑完 | 结果进入当前 Run | 结果写进 Tape，没有 Run 时也写。要不要开始新的 Run，由 Loop 决定 |
 
-- **谁能转。** 工具自己返回 `:running`，插件在 `next_step` 里提议，或应用调用 `background`。（已定）
+- **谁能转。** 工具自己用 `Shifu.background` 或返回 `{:background, ref, meta}`，插件在 `next_step` 里提议，或应用调用 `background`。（已定）
 - **同时发生。** 以 Tape 上先写的为准。先转后停 Run，它继续跑。先停 Run，它留在前台被取消。（已定）
 - **跑完不叫模型。** 任何调用都可以注明 `wake: false`，转到后台也保留。没注明就默认叫。（已定）内核不解释它，由 Loop 处理。
 
@@ -162,9 +162,9 @@ Mailbox 里的一条消息（输入、应用的 Entry、停止、调用结果、
 
 停止 Run 时，取消并标记没结束的前台调用，后台调用不受影响。（已定）步骤是提案：
 
-1. 写入 `stop_requested`，把当前 Run 的前台调用都标成正在停止，回复发送方。从这里开始不再启动任何调用。声明了 `drop_on_stop?` 的调用，比如模型请求，在同一组里直接记 `cancelled`。
+1. 写入 `stop_requested`，把当前 Run 的前台调用都标成正在停止，回复发送方。从这里开始不再启动任何调用。工具写了 `drop_on_stop: true` 的调用，比如模型请求，在同一组里直接记 `cancelled`。
 2. 还没启动的调用，直接记 `cancelled`。
-3. 其余正在跑的逐个取消。执行器确认取消了记 `cancelled`，说不准或到时限记 `unknown`。（两种结局已定）
+3. 其余正在跑的逐个取消。工具确认取消了记 `cancelled`，说不准或到时限记 `unknown`。（两种结局已定）
 4. 前台调用都有了结局后，内核写入 `run_finished`，原因是 `stopped`。
 
 几种情况：
@@ -173,14 +173,14 @@ Mailbox 里的一条消息（输入、应用的 Entry、停止、调用结果、
 - **期间来的输入。** 马上写入并回复。从 Entry 就能推断：停止之后又有了输入，就是重新开始。所以当前 Run 写入 `run_finished` 后，自动从这条输入开始下一个 Run，不另外记位置，也不另写 Entry。代价是按了停止，Agent 可能又接着跑。（已定）
 - **再按一次停止。** 停止对 Tape 上它之前的输入都生效，包括归到下一个 Run 的。它们留在 Tape 上，下次有 Run 时模型会看到。（已定）
 - **取消还没确认，任务的真实结果先到了。** 调用还没有结局，所以按真实结果记，比如 `ok`。工具做成了什么是事实，记下来，模型才不会再做一遍。（已定）
-- **停止之后才到的模型回答。** 不写进 Tape，只通知应用，因为停止时这个请求已经记成 `cancelled`。代价是用户可能已经看到半段回答，但模型下次不记得自己说过。应用想留，就自己写一条 `custom`。（已定）内核靠执行器的 `drop_on_stop?` 分辨哪些结果可以丢，单独停掉模型请求时也一样。（提案）
+- **停止之后才到的模型回答。** 不写进 Tape，只通知应用，因为停止时这个请求已经记成 `cancelled`。代价是用户可能已经看到半段回答，但模型下次不记得自己说过。应用想留，就自己写一条 `custom`。工具用 `drop_on_stop: true` 说明结果可以丢，默认不丢。（已定）单独停掉模型请求时也一样。（提案）
 - **没有 Run 时停止。** 也写进 Tape。（提案）
 - **插件提议停一个调用。** 可以，别的插件能否决它。（已定）
 
 ### 崩溃恢复
 
 1. 从 Snapshot 或开头应用全部 Entries，得到 Session。
-2. 逐个处理没结束的调用，前台后台一样，没有 Run 时也做。本地任务还在跑的，直接接回来。其余的可能启动过，问执行器的 `recover`。
+2. 逐个处理没结束的调用，前台后台一样，没有 Run 时也做。本地任务还在跑的，直接接回来。其余的可能启动过，问工具的 `recover`。
 3. 之后和正常运行走同一套规则。
 
 `recover` 说不准时，内核把调用标成“结果不明”，通知应用，然后等着。Tape 上什么都不写，这个调用还算没结束，所以 Run 也等着。应用用 `finish` 给出结果，用 `retry` 允许重试，或者停止。代价是应用不处理的话，Run 会一直停在这里。（已定）
@@ -301,49 +301,60 @@ SessionSupervisor            one_for_one
 一次成功的模型请求，看过它的意图之前的全部内容。请求期间来的输入位置在意图之后，响应处理完会再请求一次。（已定）
 
 - **一次一个请求。** 模型请求没结束时不会再发。（已定）所以模型请求不能转到后台。（提案）
-- **意图里只存模型和参数。** 不存整份内容。（已定）执行器按写下意图那一刻的 Session 生成内容，重发时内容一样。代价是改了生成内容的代码后，重发的内容可能不同。（提案）
+- **请求模型是一个叫 `model` 的工具。** 它不写 schema，写 `recover: :retry` 和 `drop_on_stop: true`。（提案）
+- **模型只能要求有 schema 的工具。** 默认 Loop 把 `session.tools` 里的告诉模型，要求别的就拒绝（已定），原因是 `:unknown_tool`。只有 Loop 知道哪些调用是模型要的，所以换掉它的人要自己做这个检查。（提案）
+- **意图里只存模型和参数。** 不存整份内容。（已定）请求模型的工具按写下意图那一刻的 Session 生成内容，重发时内容一样。代价是改了生成内容的代码后，重发的内容可能不同。（提案）
 - **后台调用跑完，没有 Run 时，自动开始新的 Run。** 被单独停掉的、注明 `wake: false` 的除外。（已定）停止 Run 时结束的前台调用也不推动模型。（提案）
 - **请求失败。** 连续失败 3 次就等应用，次数可配。被停掉的不算失败。（提案）
 - **崩溃后重发请求。** 代价是可能多付一次费用。（提案）
 - **撤回输入。** 应用写一条 `custom`。模型还没看过的才撤得回来。（提案）
-- **对话放在 `assigns.messages`。** 别的插件能读，也能压缩。工具消息存数据，由请求模型的执行器写成文字。（提案）
+- **对话放在 `assigns.messages`。** 别的插件能读，也能压缩。工具消息存数据，由请求模型的工具写成文字。（提案）
 
-## 执行器
+## 工具
 
-执行器由应用或库的作者写。应用在启动 Session 时按名字登记，插件也能用 `executors/1` 自带。重名时用应用的。两个插件重名，应用又没登记，就启动失败。（已定）Tape 上只存名字，参数留在 `ctx.opts`，密钥放那里。（提案）
-
-接口是提案：
+插件用 `init/2` 带来工具，一个工具就是一个 `%Shifu.Tool{}`。没有单独的执行器，应用也不另外登记工具。（已定）
 
 ```elixir
-# 执行。:running 表示转到后台，之后用 Shifu.finish 给结果
-@callback run(args, Context.t()) ::
-            {:ok, value} | {:error, reason} | {:running, ref, meta}
-
-# 可选：结果丢了，这次调用怎么样了？
-@callback recover(args, ref | nil, Context.t()) ::
-            {:ok, value} | {:error, reason} | {:running, ref} | :retry | :unknown
-
-# 可选：取消
-@callback cancel(ref | nil, Context.t()) :: :cancelled | :unknown
-
-# 可选：停止时能不能丢掉结果。不实现就当作 false
-@callback drop_on_stop?() :: boolean()
+%Shifu.Tool{
+  name: "search",                    # 必填。Tape 上只记这个名字
+  description: "Searches the docs.", # 写给模型看的说明
+  schema: %{},                       # 参数的 JSON Schema。不写就是内部工具，模型不能要求它
+  run: fn args, context -> ... end,  # 必填
+  recover: :unknown,                 # 结果说不准时：:unknown、:retry 或一个函数
+  cancel: nil,                       # 停止时怎么取消：nil 或一个函数
+  drop_on_stop: false,               # 停止时能不能丢掉结果
+  timeout: :infinity                 # run 最多跑多久，单位毫秒
+}
 ```
 
-- **`recover`。** 只读工具返回 `:retry`，能查询的返回查到的结果，查不到就返回 `:unknown`。可能拖垮整个节点的工具不要返回 `:retry`。不实现就当作 `:unknown`。
-- **`cancel`。** 确定没有东西还在跑，才返回 `:cancelled`。强行结束本地任务不等于没有副作用，所以默认记 `unknown`。
-- **`drop_on_stop?`。** 返回 `true` 的调用和停止一起记成 `cancelled`，不问 `cancel`，之后到的结果只通知应用。没有副作用的才能这样，模型的执行器就返回 `true`。有副作用的工具写错了，做成了也会记成 `cancelled`。
-- **本地任务自己崩溃。** 也问 `recover`。返回 `:retry` 时只重试一次，再崩就记 `error`。
-- **时限。** `recover` 默认 15 秒，`cancel` 默认 5 秒，到时当作 `:unknown`。`run` 没有时限。
-- **幂等键。** `Context.idempotency_key/1` 由 Session ID 和 `call_id` 合成，交给外部服务，用来识别重复的请求。
-- **引用不一定在 Tape 上。** 已经在后台的调用又返回引用，或 `recover` 说前台调用还在跑，引用都只留在内存里。重启后 `recover` 拿到 `nil`，要用幂等键去查。
+| 函数 | 返回 |
+| --- | --- |
+| `run.(args, context)` | `{:ok, value}`、`{:error, reason}`、`{:background, ref, meta}` 或 `:unknown` |
+| `recover.(args, ref, context)` | 上面四种，以及 `{:running, ref}` 和 `:retry` |
+| `cancel.(ref, context)` | `:cancelled` 或 `:unknown` |
+
+字段和返回值已定，`recover` 和 `cancel` 收什么参数是提案。
+
+- **检查参数。** 有 schema 的，内核在写入前用 JSV 检查，不对就记 `denied`，原因是 `{:invalid_args, errors}`。没有 schema 的不检查，模型要求它就拒绝。schema 本身写错了，Session 启动失败。（已定）
+- **参数是 JSON。** 有 schema 的工具，参数的键是字符串。代价是插件自己提议时也要这样写。没有 schema 的可以用任意数据。（提案）
+- **重名。** 两个插件带了同名的工具，启动就失败，除非应用用 `:tools` 选项指明用谁的。（已定）
+- **启动时读一次。** 之后工具不变。（已定）Tape 上只存名字，所以换实现不影响旧记录。重启后工具没了，没结束的调用标成“结果不明”。（提案）
+- **没有这个工具。** 记 `denied`，不启动。（已定）原因是 `:not_registered`，也不再问插件。（提案）
+- **转到后台。** 推荐 `Shifu.background(context, meta, fun)`，`fun` 接着在原来的 Task 里跑，结果、崩溃和停止都由内核处理。也可以用插件自己的 `Task.Supervisor`，返回 `{:background, ref, meta}`，跑完再调用 `Shifu.finish`。（已定）代价是第二种要自己上报崩溃，否则调用一直开着，直到有人停止它。
+- **`recover`。** 只读的工具写 `:retry`。有副作用的写一个函数去查，查不到就返回 `:unknown`。可能拖垮整个节点的工具不要用 `:retry`，否则每次重启都会再跑一遍。
+- **`cancel`。** 确定没有东西还在跑，才返回 `:cancelled`。强行结束本地任务不等于没有副作用，所以默认记 `unknown`。（提案）
+- **`drop_on_stop`。** 写 `true` 的调用和停止一起记成 `cancelled`，不问 `cancel`，之后到的结果只通知应用。没有副作用的才能这样。有副作用的工具写错了，做成了也会记成 `cancelled`。默认是 `false`。（已定）
+- **时限。** `run` 默认不限，超过 `timeout` 就结束它，再问 `recover`。（已定）时限也算上 `Shifu.background` 跑的部分，Agent 重启后重新计时。`recover` 默认 15 秒，`cancel` 默认 5 秒，到时当作 `:unknown`。（提案）
+- **幂等键。** `Context.idempotency_key/1` 由 Session ID 和 `call_id` 合成，交给外部服务，用来识别重复的请求。（已定）
+- **密钥。** 放在 `run` 用到的函数里。参数会写进 Tape，`private` 会存进 Snapshot，插件的配置会出现在 OTP 的崩溃报告里，都不要直接放密钥。
+- **引用不一定在 Tape 上。** 已经在后台的调用又返回引用，或 `recover` 说前台调用还在跑，引用都只留在内存里。重启后 `recover` 拿到 `nil`，要用幂等键去查。（提案）
 
 ## 应用接口
 
 写入 Tape 之后才回复 `:ok`。`{:rejected, reason}` 表示重发也没用。`{:error, reason}` 表示不确定写没写，用同一个 ID 重发，不会写两次。应用能从外部写入自定义 Entry 这一点已定，具体接口是提案：
 
 ```elixir
-Shifu.start_session(options)               # 启动，或接着 Tape 上的继续
+Shifu.start_session(options)               # 启动，或接着 Tape 上的继续。只列插件，不登记工具
 Shifu.close_session(id)                    # 结束进程，不是停止，Run 下次接着跑
 Shifu.send_input(agent, input_id, content) # 发送输入
 Shifu.append(agent, entry_id, custom)      # 写入自定义 Entry
