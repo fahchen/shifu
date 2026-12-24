@@ -1,0 +1,258 @@
+defmodule Shifu.Model.OpenAI do
+  @moduledoc """
+  A provider for services with the chat completions API of OpenAI.
+
+  Many others have it as well, such as Ollama, llama.cpp, vLLM and DeepSeek.
+
+      provider: {Shifu.Model.OpenAI, base_url: "http://localhost:11434/v1"}
+
+      provider:
+        {Shifu.Model.OpenAI,
+         base_url: "https://api.openai.com/v1", api_key: &MyApp.Secrets.openai_key/0}
+
+  ## Options
+
+    * `:base_url` - where the API is, up to and including the version. Required.
+    * `:api_key` - a function that returns the key. A key itself is refused,
+      because options show up in the log when a process crashes.
+    * `:headers` - more headers as `{name, value}`, or a function that returns them
+      if they are secret
+    * `:connect_timeout` - in milliseconds, 10 seconds by default
+    * `:idle_timeout` - how long the service may say nothing, in milliseconds. 10
+      minutes by default, because a model may load or think before it answers.
+    * `:ssl` - options for TLS, such as `cacertfile: path` for a certificate of
+      your own. They replace the system's certificates.
+
+  ## Parameters
+
+  The arguments of the request are sent as they are, such as `model`,
+  `temperature`, `tool_choice` or what only one service knows. An argument that is
+  `nil` is left out, which also works for `stream_options`: it asks for the number
+  of tokens, and very few services refuse it. `messages` and `stream` can't be
+  changed.
+
+  ## Answers
+
+  An answer has these keys besides `:text` and `:tools`:
+
+    * `:finish_reason` - as the service says it. `"length"` means that the text was
+      cut short.
+    * `:usage` - the number of tokens, if the service tells
+    * `:extra` - what the service may want back, see `Shifu.Model.OpenAI.Answer`. It
+      is sent along with the conversation, also after a change to another
+      service, which may refuse it.
+
+  ## Errors
+
+    * `{:http_status, status, error}` - the service refused the request
+    * `{:service, error}` - it gave up in the middle of the answer
+    * `{:connection, reason}` and `:idle_timeout`
+    * `:cut_off` - the answer ended too early
+    * `:not_a_stream` - there was an answer, but no events. The `:base_url` may be
+      wrong.
+    * `{:unfinished_answer, finish_reason}` and `{:invalid_tool_call, name,
+      arguments}` - the model didn't finish, or wrote something that isn't JSON
+    * `{:unknown_options, names}`, `{:missing_option, name}` and
+      `{:invalid_option, name}`
+
+  The key is removed from what the service says, should it repeat it.
+  """
+
+  @behaviour Shifu.Model.Provider
+
+  alias Shifu.Model.Conversation
+  alias Shifu.Model.HTTP
+  alias Shifu.Model.OpenAI.Answer
+  alias Shifu.Model.SSE
+
+  @defaults [
+    base_url: nil,
+    api_key: nil,
+    headers: [],
+    connect_timeout: 10_000,
+    idle_timeout: 600_000,
+    ssl: []
+  ]
+
+  # Longer error messages are cut. They are written to the Tape.
+  @max_error 2_000
+
+  # A shorter key is a placeholder such as "ollama", which may well be part of a
+  # message.
+  @min_secret 8
+
+  @impl Shifu.Model.Provider
+  def request(request, emit, opts) do
+    with {:ok, opts} <- options(opts),
+         {:ok, headers, secrets} <- headers(opts) do
+      url = String.trim_trailing(opts.base_url, "/") <> "/chat/completions"
+      body = request |> body() |> JSON.encode_to_iodata!()
+      connection = Map.take(opts, [:connect_timeout, :idle_timeout, :ssl])
+      state = %{events: %SSE{}, answer: %Answer{}, seen?: false, error: nil}
+
+      url
+      |> HTTP.post(headers, body, connection, state, &read(&1, &2, emit, secrets))
+      |> result(secrets)
+    end
+  end
+
+  # Options
+
+  defp options(opts) do
+    case Keyword.keys(opts) -- Keyword.keys(@defaults) do
+      [] -> @defaults |> Keyword.merge(opts) |> Map.new() |> check()
+      unknown -> {:error, {:unknown_options, unknown}}
+    end
+  end
+
+  defp check(%{base_url: nil}), do: {:error, {:missing_option, :base_url}}
+
+  defp check(%{api_key: key}) when key != nil and not is_function(key, 0),
+    do: {:error, {:invalid_option, :api_key}}
+
+  defp check(opts), do: {:ok, opts}
+
+  # Returns the values that must not show up in errors as well.
+  defp headers(%{api_key: api_key, headers: headers}) do
+    {more, secrets} =
+      if is_function(headers, 0) do
+        more = headers.()
+        {more, for({_name, value} <- more, do: value)}
+      else
+        {headers, []}
+      end
+
+    case api_key && api_key.() do
+      nil when api_key == nil ->
+        {:ok, more, secrets}
+
+      nil ->
+        {:error, {:missing_option, :api_key}}
+
+      key when is_binary(key) ->
+        # One that was read from a file may end with a new line.
+        key = String.trim(key)
+        {:ok, [{"authorization", "Bearer #{key}"} | more], [key | secrets]}
+
+      _no_text ->
+        {:error, {:invalid_option, :api_key}}
+    end
+  end
+
+  # Request
+
+  defp body(%{params: params} = request) do
+    tools = for tool <- request.tools, do: %{"type" => "function", "function" => tool}
+
+    %{"stream_options" => %{"include_usage" => true}}
+    |> Map.merge(Map.new(params, fn {name, value} -> {to_string(name), value} end))
+    |> Map.merge(if(tools == [], do: %{}, else: %{"tools" => tools}))
+    |> Map.merge(%{"messages" => messages(request), "stream" => true})
+    |> Map.reject(fn {_name, value} -> value == nil end)
+  end
+
+  defp messages(%{system: nil, turns: turns}), do: Enum.flat_map(turns, &message/1)
+
+  defp messages(%{system: system} = request),
+    do: [%{"role" => "system", "content" => system} | messages(%{request | system: nil})]
+
+  defp message({:user, content}), do: [%{"role" => "user", "content" => content}]
+  defp message({:note, text}), do: [%{"role" => "user", "content" => text}]
+
+  defp message({:assistant, answer, results}) do
+    message = Map.merge(answer[:extra] || %{}, %{"role" => "assistant", "content" => answer.text})
+
+    results =
+      for {tool, result} <- Enum.zip(answer.tools, results),
+          do: %{"role" => "tool", "tool_call_id" => tool.id, "content" => result}
+
+    [calls(message, answer.tools) | results]
+  end
+
+  # Only a message with tool calls may have no content.
+  defp calls(message, []), do: Map.update!(message, "content", &(&1 || ""))
+
+  defp calls(message, tools) do
+    calls =
+      for tool <- tools do
+        function = %{"name" => tool.name, "arguments" => Conversation.text(tool.args)}
+
+        Map.merge(tool[:extra] || %{}, %{
+          "id" => tool.id,
+          "type" => "function",
+          "function" => function
+        })
+      end
+
+    Map.put(message, "tool_calls", calls)
+  end
+
+  # Answer
+
+  defp read(piece, state, emit, secrets) do
+    {events, rest} = SSE.parse(state.events, piece)
+
+    Enum.reduce_while(events, {:cont, %{state | events: rest}}, fn event, {:cont, state} ->
+      case read_event(event, state, emit, secrets) do
+        {:cont, state} -> {:cont, {:cont, state}}
+        halt -> {:halt, halt}
+      end
+    end)
+  end
+
+  defp read_event("[DONE]", state, _emit, _secrets), do: {:halt, %{state | seen?: true}}
+
+  defp read_event(event, state, emit, secrets) do
+    case JSON.decode(event) do
+      {:ok, %{"error" => error}} when error != nil ->
+        {:halt, %{state | error: {:service, hide(error, secrets)}}}
+
+      {:ok, %{} = chunk} ->
+        {outputs, answer} = Answer.add(state.answer, chunk)
+        Enum.each(outputs, emit)
+        {:cont, %{state | answer: answer, seen?: true}}
+
+      _not_json ->
+        {:halt, %{state | error: {:service, error(event, secrets)}}}
+    end
+  end
+
+  # The connection may break after everything is said.
+  defp result({:error, reason, state}, secrets) do
+    case Answer.finish(state.answer) do
+      {:error, :cut_off} -> {:error, reason(reason, secrets)}
+      result -> result
+    end
+  end
+
+  defp result({:ok, %{error: nil, seen?: false}}, _secrets), do: {:error, :not_a_stream}
+  defp result({:ok, %{error: nil, answer: answer}}, _secrets), do: Answer.finish(answer)
+  defp result({:ok, %{error: error}}, _secrets), do: {:error, error}
+
+  defp reason({:http_status, status, body}, secrets),
+    do: {:http_status, status, error(body, secrets)}
+
+  defp reason(reason, _secrets), do: reason
+
+  # What the service says about an error, usually `{"error": {"message": ...}}`.
+  defp error(body, secrets) do
+    case JSON.decode(body) do
+      {:ok, %{"error" => error}} -> hide(error, secrets)
+      _other -> hide(Conversation.text(body), secrets)
+    end
+  end
+
+  defp hide(%{} = error, secrets),
+    do: Map.new(error, fn {key, value} -> {key, hide(value, secrets)} end)
+
+  defp hide(list, secrets) when is_list(list), do: Enum.map(list, &hide(&1, secrets))
+
+  defp hide(text, secrets) when is_binary(text) do
+    secrets
+    |> Enum.filter(&(byte_size(&1) >= @min_secret))
+    |> Enum.reduce(text, &String.replace(&2, &1, "[secret]"))
+    |> String.slice(0, @max_error)
+  end
+
+  defp hide(other, _secrets), do: other
+end

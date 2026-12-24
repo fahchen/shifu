@@ -45,6 +45,13 @@ defmodule Shifu.FakeService do
   @spec stream() :: step()
   def stream, do: {:send, "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n"}
 
+  @doc "Events, as services stream them."
+  @spec events([map() | String.t()]) :: step()
+  def events(events), do: {:send, Enum.map(events, &["data: ", event(&1), "\n\n"])}
+
+  defp event(event) when is_binary(event), do: event
+  defp event(event), do: JSON.encode!(event)
+
   @doc "A whole answer."
   @spec respond(pos_integer(), String.t(), String.t()) :: step()
   def respond(status, body, headers \\ "") do
