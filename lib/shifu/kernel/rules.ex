@@ -69,7 +69,8 @@ defmodule Shifu.Kernel.Rules do
       Map.drop(one.data, @content) == Map.drop(other.data, @content)
   end
 
-  defp check(%{run: %{stopping: true}}, :call_requested, _data), do: {:error, :stopping}
+  defp check(%{run: %{stopped_at: stop}}, :call_requested, _data) when stop != nil,
+    do: {:error, :stopping}
 
   defp check(session, :call_deferred, data) do
     case open_call(session, data.call_id) do
