@@ -9,7 +9,8 @@ defmodule Shifu.Plugin do
     * `private` belongs to the plugin. Nobody else can read or write it.
 
   Only `c:apply_entry/2` changes state, the other callbacks just read it. State
-  holds plain data only.
+  holds plain data only, and no secrets: all of it is stored with a snapshot now
+  and then. A plugin that needs a secret gets it in the callback that uses it.
 
       defmodule MyApp.Files do
         use Shifu.Plugin
