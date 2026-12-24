@@ -7,15 +7,16 @@ defmodule Shifu.Kernel.Calls do
   """
 
   alias Shifu.Entry
-  alias Shifu.Executor.Context
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.OpenCall
   alias Shifu.Kernel.Worker
   alias Shifu.Session
   alias Shifu.Session.Call
+  alias Shifu.Tool
+  alias Shifu.Tool.Context
 
-  @enforce_keys [:session_id, :executors, :timeouts]
-  defstruct [:session_id, :executors, :timeouts, open: %{}, leaving: %{}]
+  @enforce_keys [:session_id, :tools, :timeouts]
+  defstruct [:session_id, :tools, :timeouts, open: %{}, leaving: %{}]
 
   @type timeouts :: %{recover: timeout(), cancel: timeout()}
 
@@ -25,19 +26,16 @@ defmodule Shifu.Kernel.Calls do
   """
   @type t :: %__MODULE__{
           session_id: String.t(),
-          executors: %{optional(String.t()) => {module(), keyword()}},
+          tools: %{optional(String.t()) => Shifu.Kernel.Config.tool()},
           timeouts: timeouts(),
           open: %{optional(Entry.call_id()) => OpenCall.t()},
           leaving: %{optional(pid()) => reference()}
         }
 
-  @doc "Whether the executor of a call has the callback."
-  @spec implements?(t(), Call.t(), atom(), arity()) :: boolean()
-  def implements?(%__MODULE__{executors: executors}, %Call{executor: name}, callback, arity) do
-    case executors do
-      %{^name => {module, _opts}} -> function_exported?(module, callback, arity)
-      _missing -> false
-    end
+  @doc "The tool of a call, `nil` if the Session has none of that name any more."
+  @spec tool(t(), Call.t()) :: Tool.t() | nil
+  def tool(%__MODULE__{tools: tools}, %Call{tool: name}) do
+    with {tool, _root} <- tools[name], do: tool
   end
 
   @doc "Changes an open call."
@@ -71,18 +69,23 @@ defmodule Shifu.Kernel.Calls do
     end)
   end
 
-  @doc "Runs a call in a worker."
+  @doc """
+  Runs a call in a worker.
+
+  If the tool has a time limit, the agent gets `{:run_timeout, pid}` when it is
+  over.
+  """
   @spec run(t(), OpenCall.t(), Call.t(), Session.t()) :: t()
   def run(%__MODULE__{} = calls, %OpenCall{} = open, %Call{} = call, %Session{} = session) do
-    {module, opts} = Map.fetch!(calls.executors, call.executor)
-    context = context(calls, open.id, opts, %{session | private: %{}})
+    %Tool{run: run, timeout: timeout} = tool(calls, call)
+    context = context(calls, open.id, %{session | private: %{}})
     args = call.args
 
     worker =
       start(calls, %{
         tag: {:result, open.id},
         name: {:call, calls.session_id, open.id},
-        run: fn -> module.run(args, context) end
+        run: fn -> run.(args, context) end
       })
 
     put(calls, %{
@@ -91,26 +94,29 @@ defmodule Shifu.Kernel.Calls do
         request: session,
         reason: nil,
         worker: worker,
+        timer: run_timer(worker, timeout),
         reported?: false
     })
   end
 
+  defp run_timer(_worker, :infinity), do: nil
+  defp run_timer({pid, _monitor}, ms), do: Process.send_after(self(), {:run_timeout, pid}, ms)
+
   @doc """
-  Asks the executor about a call, with a time limit.
+  Asks a function of the tool about a call, with a time limit.
 
   The agent gets `{:helper_timeout, pid}` when it is over.
   """
-  @spec ask(t(), OpenCall.t(), Call.t(), :recover | :cancel) :: t()
-  def ask(%__MODULE__{} = calls, %OpenCall{} = open, %Call{} = call, callback) do
-    {module, opts} = Map.fetch!(calls.executors, call.executor)
-    context = context(calls, open.id, opts, nil)
+  @spec ask(t(), OpenCall.t(), Call.t(), {:recover | :cancel, function()}) :: t()
+  def ask(%__MODULE__{} = calls, %OpenCall{} = open, %Call{} = call, {callback, fun}) do
+    context = context(calls, open.id, nil)
     args = if callback == :recover, do: [call.args, open.ref, context], else: [open.ref, context]
 
     {pid, monitor} =
       start(calls, %{
         tag: {callback, open.id},
         name: nil,
-        run: fn -> apply(module, callback, args) end
+        run: fn -> apply(fun, args) end
       })
 
     timer = Process.send_after(self(), {:helper_timeout, pid}, calls.timeouts[callback])
@@ -119,8 +125,8 @@ defmodule Shifu.Kernel.Calls do
   end
 
   @doc """
-  Ends what an agent before this one left behind: helpers, and workers of calls
-  that have their outcome by now.
+  Ends what an agent before this one left behind: helpers, a round, and workers of
+  calls that have their outcome by now.
 
   It also waits for whatever that agent may have asked the supervisor to start.
   """
@@ -136,14 +142,17 @@ defmodule Shifu.Kernel.Calls do
   end
 
   @doc """
-  The worker that still runs a call or keeps its result, from before a restart.
+  Takes back the worker that still runs a call or keeps its result, from before a
+  restart. Its time limit starts again. Returns `nil` if there is none.
   """
-  @spec find_worker(t(), Entry.call_id()) :: OpenCall.process() | nil
-  def find_worker(%__MODULE__{} = calls, id) do
-    with pid when pid != nil <- Names.whereis({:call, calls.session_id, id}) do
-      monitor = Process.monitor(pid)
+  @spec take_back(t(), OpenCall.t(), Call.t()) :: t() | nil
+  def take_back(%__MODULE__{} = calls, %OpenCall{} = open, %Call{} = call) do
+    with pid when pid != nil <- Names.whereis({:call, calls.session_id, open.id}) do
+      worker = {pid, Process.monitor(pid)}
       :ok = Worker.attach(pid)
-      {pid, monitor}
+      tool = tool(calls, call)
+      timer = run_timer(worker, if(tool, do: tool.timeout, else: :infinity))
+      put(calls, %{open | status: :running, worker: worker, timer: timer})
     end
   end
 
@@ -151,10 +160,12 @@ defmodule Shifu.Kernel.Calls do
   @spec release_worker(t(), OpenCall.t()) :: t()
   def release_worker(%__MODULE__{} = calls, %OpenCall{worker: {pid, monitor}} = open) do
     :ok = Worker.release(pid)
+    stop_timer(open)
 
     put(%{calls | leaving: Map.put(calls.leaving, pid, monitor)}, %{
       open
       | worker: nil,
+        timer: nil,
         reported?: false
     })
   end
@@ -165,7 +176,8 @@ defmodule Shifu.Kernel.Calls do
 
   def kill_worker(%__MODULE__{} = calls, %OpenCall{worker: {pid, monitor}} = open) do
     kill(pid, monitor)
-    put(calls, %{open | worker: nil})
+    stop_timer(open)
+    put(calls, %{open | worker: nil, timer: nil})
   end
 
   @doc "Ends the helper, whether it answered or not."
@@ -193,6 +205,7 @@ defmodule Shifu.Kernel.Calls do
   def forget(%__MODULE__{} = calls) do
     Enum.each(calls.open, fn {_id, open} ->
       with {_pid, monitor} <- open.worker, do: Process.demonitor(monitor, [:flush])
+      stop_timer(open)
       end_helper(calls, open)
     end)
 
@@ -227,12 +240,15 @@ defmodule Shifu.Kernel.Calls do
     {pid, monitor}
   end
 
+  defp stop_timer(%OpenCall{timer: nil}), do: :ok
+  defp stop_timer(%OpenCall{timer: timer}), do: Process.cancel_timer(timer)
+
   defp kill(pid, monitor) do
     Process.demonitor(monitor, [:flush])
     Process.exit(pid, :kill)
   end
 
-  defp context(calls, id, opts, session) do
+  defp context(calls, id, session) do
     agent = Names.via({:agent, calls.session_id})
 
     %Context{
@@ -240,7 +256,6 @@ defmodule Shifu.Kernel.Calls do
       call_id: id,
       agent: agent,
       session: session,
-      opts: opts,
       emit: fn chunk -> GenServer.cast(agent, {:output, id, chunk}) end
     }
   end

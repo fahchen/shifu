@@ -10,34 +10,43 @@ defmodule Shifu.Kernel.Storage do
 
   alias Shifu.Entry
   alias Shifu.Kernel.Draft
+  alias Shifu.Kernel.PluginTask
   alias Shifu.Kernel.Snapshot
   alias Shifu.Kernel.State
+  alias Shifu.PluginCrash
   alias Shifu.Session
   alias Shifu.Tape
 
   @doc """
-  Computes the state from the snapshot and the Tape.
+  Reads what the state is computed from: where to start, and the entries after
+  that.
 
   A snapshot only saves time. If it is damaged, was made with another
   configuration or is ahead of the Tape, the Tape is read from the start.
   """
-  @spec rebuild(Tape.t(), State.t(), DateTime.t()) :: {:ok, Draft.t()} | {:error, term()}
-  def rebuild(%Tape{} = tape, %State{} = initial, at) do
+  @spec load(Tape.t(), State.t()) :: {:ok, State.t(), [Entry.t()]} | {:error, term()}
+  def load(%Tape{} = tape, %State{} = initial) do
     with :error <- after_snapshot(tape, initial),
-         {:ok, entries} <- read(tape, 1) do
-      {:ok, replay(initial, entries, at)}
-    else
-      {:ok, state, entries} -> {:ok, replay(state, entries, at)}
-      {:error, reason} -> {:error, reason}
-    end
+         {:ok, entries} <- read(tape, 1),
+         do: {:ok, initial, entries}
   end
 
-  @doc "Computes the Session as it was at `position`, from the start of the Tape."
+  @doc """
+  Computes the Session as it was at `position`, from the start of the Tape.
+
+  It has plugins apply the entries.
+  """
   @spec session_at(Tape.t(), State.t(), Entry.position(), DateTime.t()) ::
-          {:ok, Session.t()} | {:error, term()}
+          {:ok, Session.t()} | {:error, term()} | {:crash, PluginCrash.t()}
   def session_at(%Tape{} = tape, %State{} = initial, position, at) do
-    with {:ok, entries} <- read(tape, 1),
-         do: {:ok, replay(initial, Enum.take(entries, position), at).state.session}
+    :ok = PluginTask.leave()
+
+    with {:ok, entries} <- read(tape, 1) do
+      case initial |> Draft.new(at) |> Draft.catch_up(Enum.take(entries, position)) do
+        {:ok, draft} -> {:ok, draft.state.session}
+        {:crash, crash, _draft} -> {:crash, crash}
+      end
+    end
   end
 
   @doc "Writes the group of a draft."
@@ -57,9 +66,6 @@ defmodule Shifu.Kernel.Storage do
       :error -> :ok
     end
   end
-
-  defp replay(state, entries, at),
-    do: Enum.reduce(entries, Draft.new(state, at), &Draft.replay(&2, &1))
 
   # Reads from the last entry the snapshot covers, to see that it is there.
   defp after_snapshot(tape, initial) do

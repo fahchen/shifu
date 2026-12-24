@@ -9,15 +9,14 @@ defmodule Shifu do
     * a loop plugin decides when to ask the model and when a Run is over
     * the application adds pausing, approval and the like
 
-  This module is what an application uses. Plugins and executors are written
-  against `Shifu.Plugin` and `Shifu.Executor`, storage against `Shifu.Tape`.
+  This module is what an application uses. Plugins and the tools they bring are
+  written against `Shifu.Plugin` and `Shifu.Tool`, storage against `Shifu.Tape`.
 
       {:ok, agent} =
         Shifu.start_session(
           id: "s_1",
           tape: {Shifu.Tape.Memory, server: MyApp.Tapes},
-          plugins: [MyApp.Approval, MyApp.Loop],
-          executors: %{"search" => MyApp.Search}
+          plugins: [MyApp.Approval, {MyApp.Files, root: "/srv/app"}, MyApp.Loop]
         )
 
       :ok = Shifu.subscribe(agent)
@@ -33,6 +32,7 @@ defmodule Shifu do
 
   alias Shifu.Entry
   alias Shifu.Kernel.Names
+  alias Shifu.Kernel.PluginTask
   alias Shifu.Kernel.SessionSupervisor
 
   @typedoc """
@@ -49,7 +49,7 @@ defmodule Shifu do
           {:id, String.t()}
           | {:tape, Shifu.Tape.spec()}
           | {:plugins, [Shifu.Plugin.spec()]}
-          | {:executors, %{optional(String.t()) => Shifu.Executor.spec()}}
+          | {:tools, %{optional(String.t()) => module()}}
           | {:snapshot_every, pos_integer()}
           | {:recover_timeout, timeout()}
           | {:cancel_timeout, timeout()}
@@ -61,15 +61,14 @@ defmodule Shifu do
 
     * `:id` - names the Session. Required.
     * `:tape` - where the entries are stored, see `Shifu.Tape`. Required.
-    * `:plugins` - in the order they are asked. With `on_crash: :skip` among the
-      options of a plugin, the Session goes on without it once it breaks. That
-      is refused for a plugin that checks entries.
-    * `:executors` - by the name that calls use. They win over the ones that
-      plugins bring.
+    * `:plugins` - in the order they are asked, see `Shifu.Plugin` for the options
+      each of them has
+    * `:tools` - which plugin a tool is from if several bring one of that name, as
+      `%{"search" => MyApp.Search}`. Without it such a Session doesn't start.
     * `:snapshot_every` - number of entries between two snapshots, 100 by default
-    * `:recover_timeout`, `:cancel_timeout` - how long an executor may take for
-      these callbacks, in milliseconds. 15 and 5 seconds by default. After that
-      the answer counts as `:unknown`. `run` has no limit.
+    * `:recover_timeout`, `:cancel_timeout` - how long a tool may take for
+      these functions, in milliseconds. 15 and 5 seconds by default. After that
+      the answer counts as `:unknown`. For `run` the tool itself has a limit.
 
   The Session runs under a supervisor of Shifu and isn't linked to the caller.
   If it keeps crashing it is given up, and has to be started again. To have it
@@ -77,7 +76,9 @@ defmodule Shifu do
   """
   @spec start_session([option()]) :: {:ok, agent()} | {:error, term()}
   def start_session(opts) do
-    with {:ok, _pid} <- DynamicSupervisor.start_child(Shifu.Sessions, child_spec(opts)),
+    with {:ok, prepared} <- SessionSupervisor.prepare(opts),
+         {:ok, _pid} <-
+           DynamicSupervisor.start_child(Shifu.Sessions, {SessionSupervisor, prepared}),
          do: {:ok, agent(opts[:id])}
   end
 
@@ -123,8 +124,8 @@ defmodule Shifu do
 
   Answers once the stop is on the Tape. From then on no new call starts, and the
   ones it covers are cancelled one by one. One that finishes first keeps its
-  result, unless its executor gives it up, see
-  `c:Shifu.Executor.drop_on_stop?/0`. No plugin can prevent a stop. Stopping the
+  result, unless its tool gives it up, see
+  `Shifu.Tool`. No plugin can prevent a stop. Stopping the
   Run leaves calls in the background alone. An input after the stop starts the
   next Run.
   """
@@ -146,7 +147,6 @@ defmodule Shifu do
 
   For work that goes on outside of this node, or when the application found out
   what became of a call whose outcome is unknown. The first outcome counts.
-  Anything but the outcomes below is rejected as `:invalid_outcome`.
   """
   @spec finish(agent(), Entry.call_id(), outcome) :: reply()
         when outcome: {:ok, term()} | {:error, term()} | :cancelled | :unknown
@@ -170,15 +170,19 @@ defmodule Shifu do
     * `state` - `:ready`, or `:rebuilding` as long as the Tape can't be read. The
       other keys are only there when it is `:ready`.
     * `position` - of the last entry
+    * `behind` - how many entries the plugins have not seen yet, for instance after
+      a restart. Their `assigns` are older by that.
     * `run` - the open Run, or `nil`
     * `calls` - what is not finished, in the background too
     * `held` - calls that a plugin holds, with the reason
-    * `unknown` - calls whose outcome nobody can tell. The Run waits until
-      `finish/3`, `retry/2` or `stop/3` settles them.
+    * `unknown` - calls whose outcome nobody can tell, with what happened: they
+      crashed, took too long, said so themselves or were cut off by a restart. The
+      Run waits until `finish/3`, `retry/2` or `stop/3` settles them.
     * `retrying` - calls that would run again if a plugin didn't hold them, with
       the reason
     * `wait` - what the plugins wait for
-    * `broken` - plugins that broke, as `t:Shifu.PluginCrash.t/0`
+    * `broken` - the plugin that broke last and holds everything up, and the ones
+      that are skipped, as `t:Shifu.PluginCrash.t/0`
     * `assigns` - what the plugins share
   """
   @spec status(agent()) :: map() | {:error, term()}
@@ -199,11 +203,15 @@ defmodule Shifu do
   ## Notices
 
     * `{:plugin_crashed, crash}` - see `Shifu.PluginCrash`
-    * `{:unknown_outcome, call_id}` - the application has to decide, see
+    * `{:unknown_outcome, call_id, reason}` - the application has to decide, see
       `status/1`
+    * `{:invalid_result, call_id, result}` - a tool returned something it may
+      not. What the call did is unknown.
     * `{:late_result, call_id, result}` - it came after the call had its outcome,
       and is not on the Tape
-    * `{:output, call_id, chunk}` - what an executor streams
+    * `{:unchecked_result, call_id, result}` - a plugin crashed on it, and then the
+      call was stopped. The Tape says that there was a result, but not which.
+    * `{:output, call_id, chunk}` - what a tool streams
     * `{:plugin_processes_stopped, plugin}` - they crashed too often
     * `{:too_many_steps, number}` - plugins keep proposing entries without
       anything else happening. They are asked again after the next message.
@@ -214,6 +222,9 @@ defmodule Shifu do
 
   # Without an answer nobody knows what happened, which is not the caller's crash.
   defp call(agent, request) do
+    if PluginTask.inside?(),
+      do: raise("a plugin can't call a Session from a callback: the Session waits for it")
+
     GenServer.call(agent, request)
   catch
     :exit, reason -> {:error, {:no_reply, reason}}

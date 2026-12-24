@@ -14,31 +14,15 @@ defmodule Shifu.PluginTest do
     use Shifu.Plugin
 
     @impl Shifu.Plugin
-    def before_append(_session, _entry), do: {:deny, :closed}
+    def check_entry(_session, _entry), do: {:deny, :closed}
   end
 
   defmodule Counter do
     use Shifu.Plugin
 
-    def init_session(session, opts), do: %{session | assigns: %{count: opts[:from]}}
-    def apply_entry(session, _entry), do: update_in(session.assigns.count, &(&1 + 1))
-    def next_step(session), do: {:wait, session.assigns.count}
-  end
-
-  defmodule ByHand do
-    @behaviour Shifu.Plugin
-
-    @impl Shifu.Plugin
-    def init_session(session, _opts), do: session
-
-    @impl Shifu.Plugin
-    def next_step(_session), do: :pass
-
-    @impl Shifu.Plugin
-    def before_append(_session, entry), do: {:ok, entry}
-
-    @impl Shifu.Plugin
-    def apply_entry(session, _entry), do: session
+    def init(_agent, opts), do: %{private: %{count: opts[:from]}}
+    def apply_entry(session, _entry), do: update_in(session.private.count, &(&1 + 1))
+    def propose(session), do: {:wait, session.private.count}
   end
 
   setup do
@@ -48,40 +32,30 @@ defmodule Shifu.PluginTest do
   test "an empty plugin changes nothing and lets everything pass", context do
     %{session: session, entry: entry} = context
 
-    assert Empty.init_session(session, []) == session
-    assert Empty.next_step(session) == :pass
-    assert Empty.before_append(session, entry) == {:ok, entry}
+    assert Empty.init(Shifu.agent("s_1"), []) == %{}
+    assert Empty.propose(session) == :pass
+    assert Empty.prepare_entry(session, entry) == entry
+    assert Empty.check_entry(session, entry) == :ok
     assert Empty.apply_entry(session, entry) == session
-  end
-
-  test "optional callbacks are not filled in" do
-    refute function_exported?(Empty, :child_specs, 2)
-    refute function_exported?(Empty, :executors, 1)
   end
 
   test "a plugin's own callbacks replace the defaults", context do
     %{session: session, entry: entry} = context
 
-    assert Gate.before_append(session, entry) == {:deny, :closed}
-    assert Gate.next_step(session) == :pass
+    assert Gate.check_entry(session, entry) == {:deny, :closed}
+    assert Gate.propose(session) == :pass
 
-    counted =
-      session
-      |> Counter.init_session(from: 1)
-      |> Counter.apply_entry(entry)
-
-    assert Counter.next_step(counted) == {:wait, 2}
+    %{private: private} = Counter.init(Shifu.agent("s_1"), from: 1)
+    counted = Counter.apply_entry(%{session | private: private}, entry)
+    assert Counter.propose(counted) == {:wait, 2}
   end
 
-  test "only a plugin that kept the default is known to let everything pass" do
-    refute Plugin.checks_entries?(Empty)
-    refute Plugin.checks_entries?(Counter)
-    assert Plugin.checks_entries?(Gate)
-    assert Plugin.checks_entries?(ByHand)
-  end
-
-  test "a plugin that doesn't exist is an error" do
-    assert_raise ArgumentError, fn -> Plugin.checks_entries?(Shifu.NoSuchPlugin) end
+  test "a process of a plugin has a name that only depends on the Session" do
+    name = fn id -> id |> Shifu.agent() |> Plugin.name(:jobs) end
+    start = {Agent, :start_link, [fn -> :here end, [name: name.("s_1")]]}
+    start_supervised!(%{id: :jobs, start: start})
+    assert Agent.get(name.("s_1"), & &1) == :here
+    assert GenServer.whereis(name.("s_2")) == nil
   end
 
   describe "state" do
@@ -96,9 +70,9 @@ defmodule Shifu.PluginTest do
     end
 
     test "says what is still running", %{session: session} do
-      foreground = %Call{executor: "lint"}
-      background = %Call{executor: "tests", mode: :background}
-      finished = %Call{executor: "edit_file", outcome: :ok}
+      foreground = %Call{tool: "lint"}
+      background = %Call{tool: "tests", mode: :background}
+      finished = %Call{tool: "edit_file", outcome: :ok}
       session = %{session | calls: %{2 => foreground, 3 => background, 4 => finished}}
 
       assert Plugin.running?(session, "lint")

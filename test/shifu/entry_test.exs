@@ -22,7 +22,7 @@ defmodule Shifu.EntryTest do
 
   test "a call without a source or metadata" do
     assert Entry.call_requested("lint", %{}).data ==
-             %{executor: "lint", args: %{}, source: nil, meta: %{}}
+             %{tool: "lint", args: %{}, source: nil, meta: %{}}
   end
 
   test "a call can only end in a known outcome" do

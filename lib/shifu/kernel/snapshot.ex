@@ -17,18 +17,22 @@ defmodule Shifu.Kernel.Snapshot do
   # Goes up with every change to the Session or to the rules for its fields.
   @format 1
 
-  @doc "Packs the state, unless a plugin is broken and its part is out of date."
+  @doc "Packs the state, unless a plugin is skipped and its part is out of date."
   @spec pack(State.t()) :: {:ok, term()} | :error
-  def pack(%State{broken: broken}) when broken != %{}, do: :error
+  def pack(%State{skipped: skipped}) when skipped != %{}, do: :error
 
   def pack(%State{} = state),
-    do: {:ok, %{format: @format, plugins: fingerprint(state.config), session: state.session}}
+    do:
+      {:ok, %{format: @format, plugins: fingerprint(state.config), session: without_tools(state)}}
+
+  # They come from the plugins, not from the Tape.
+  defp without_tools(state), do: %{state.session | tools: %{}}
 
   @doc "The state with the Session of a snapshot, if it still counts."
   @spec unpack(State.t(), term()) :: {:ok, State.t()} | :error
   def unpack(%State{} = state, %{format: @format, plugins: plugins, session: %Session{} = session}) do
     if plugins == fingerprint(state.config) and session.id == state.session.id,
-      do: {:ok, %{state | session: session}},
+      do: {:ok, %{state | session: %{session | tools: state.session.tools}}},
       else: :error
   end
 
