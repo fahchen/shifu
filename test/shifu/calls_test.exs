@@ -482,6 +482,44 @@ defmodule Shifu.CallsTest do
       await(fn -> not Process.alive?(helper) end)
     end
 
+    test "ends a call at once if nobody misses its result", context do
+      agent = run(context, [{"model", []}], %{"model" => {Tool.Model, run: waits()}})
+      worker = running(2)
+      old = pid(context)
+
+      # The answer is there first, but its turn comes after the stop.
+      :sys.suspend(old)
+      stop = Task.async(fn -> Shifu.stop(agent, "s1", :run) end)
+
+      queued = fn count ->
+        Process.info(old, :message_queue_len) == {:message_queue_len, count}
+      end
+
+      await(fn -> queued.(1) end)
+      send(worker, {:return, {:ok, "an answer"}})
+      await(fn -> queued.(2) end)
+      :sys.resume(old)
+
+      assert Task.await(stop) == :ok
+      assert %{type: :stop_requested} = entry(3)
+      assert outcome(4) == {2, :cancelled, nil}
+      assert %{type: :run_finished, data: %{reason: :stopped}} = entry(5)
+      assert notice(:late_result) == {:late_result, 2, {:ok, "an answer"}}
+      await(fn -> not Process.alive?(worker) end)
+    end
+
+    test "keeps such a result out if the agent breaks right after it", context do
+      agent = run(context, [{"model", []}], %{"model" => {Tool.Model, run: waits()}})
+      worker = running(2)
+      FaultyTape.break(context.faults, :append, &__MODULE__.write_and_kill/4)
+      assert {:error, {:no_reply, _reason}} = Shifu.stop(agent, "s1", :run)
+      send(worker, {:return, {:ok, "an answer"}})
+
+      await(fn -> List.last(types(context)) == :run_finished end)
+      assert [_input, _model, _stop, %{data: %{outcome: :cancelled}}, _end] = entries(context)
+      await(fn -> not Process.alive?(worker) end)
+    end
+
     test "gives up on an executor that takes too long", context do
       sleep = fn _ref, _context -> Process.sleep(:infinity) end
       executors = %{"ticket" => {Tool, run: waits(), cancel: sleep}}

@@ -122,8 +122,11 @@ defmodule Shifu do
   Stops the open Run, or one call.
 
   Answers once the stop is on the Tape. From then on no new call starts, and the
-  ones it covers are cancelled one by one. No plugin can prevent it. Stopping the
-  Run leaves calls in the background alone.
+  ones it covers are cancelled one by one. One that finishes first keeps its
+  result, unless its executor gives it up, see
+  `c:Shifu.Executor.drop_on_stop?/0`. No plugin can prevent a stop. Stopping the
+  Run leaves calls in the background alone. An input after the stop starts the
+  next Run.
   """
   @spec stop(agent(), stop_id :: term(), Entry.target()) :: reply()
   def stop(agent, stop_id, target),
