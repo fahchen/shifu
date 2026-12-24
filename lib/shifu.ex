@@ -34,6 +34,10 @@ defmodule Shifu do
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginTask
   alias Shifu.Kernel.SessionSupervisor
+  alias Shifu.Tool.Context
+
+  # Between two tries to reach a Session that restarts.
+  @pause 50
 
   @typedoc """
   The registered name of the process that owns a Session.
@@ -137,9 +141,38 @@ defmodule Shifu do
   Moves a foreground call to the background. The call itself just goes on.
 
   The metadata is merged with that of the call.
+
+  A tool does the same for the call it runs with `background(context, meta, fun)`.
+  The Run no longer waits for it then, and what the function returns is the result:
+
+      run: fn args, context ->
+        Shifu.background(context, %{note: "The tests are running."}, fn ->
+          MyApp.Tests.run(args)
+        end)
+      end
+
+  If the call has been stopped by then, the function doesn't run.
   """
   @spec background(agent(), Entry.call_id(), map()) :: reply()
-  def background(agent, call_id, meta \\ %{}) when is_map(meta),
+  @spec background(Context.t(), map(), (-> result)) :: result | {:error, :stopped}
+        when result: term()
+  def background(agent, call_id, meta \\ %{})
+
+  def background(%Context{} = context, meta, fun) when is_map(meta) and is_function(fun, 0) do
+    case background(context.agent, context.call_id, meta) do
+      {:rejected, reason} when reason in [:stopping, :not_open] ->
+        {:error, :stopped}
+
+      {:error, _nobody_knows} ->
+        Process.sleep(@pause)
+        background(context, meta, fun)
+
+      _in_the_background_or_kept_in_the_foreground ->
+        fun.()
+    end
+  end
+
+  def background(agent, call_id, meta) when is_map(meta),
     do: call(agent, {:background, call_id, meta})
 
   @doc """

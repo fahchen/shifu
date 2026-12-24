@@ -425,6 +425,82 @@ defmodule Shifu.CallsTest do
     end
   end
 
+  describe "a tool that goes to the background by itself" do
+    defp in_background(work) do
+      fn _args, context -> Shifu.background(context, %{note: "running"}, work) end
+    end
+
+    test "lets the Run go on, and its result counts later", context do
+      test = self()
+
+      work = fn ->
+        send(test, {:working, self()})
+        receive(do: ({:result, result} -> result))
+      end
+
+      agent = run(context, [{"tests", []}], %{"tests" => [run: in_background(work)]})
+      assert %{type: :call_deferred, data: %{ref: nil, meta: %{note: "running"}}} = entry(3)
+      assert %{type: :run_finished} = entry(4)
+      assert_receive {:working, worker}
+
+      crash(context)
+      :ok = Shifu.subscribe(agent, 5)
+      send(worker, {:result, {:ok, "green"}})
+      assert outcome(5) == {2, :ok, "green"}
+      refute_received {:working, _pid}
+    end
+
+    test "is recovered like any other if it crashes", context do
+      tool = [run: in_background(fn -> exit(:oops) end)]
+      agent = run(context, [{"tests", []}], %{"tests" => tool})
+      notice(:unknown_outcome)
+      assert %{run: nil, unknown: %{2 => _reason}} = Shifu.status(agent)
+      assert Shifu.stop(agent, "s1", 2) == :ok
+      await(fn -> List.last(types(context)) == :call_finished end)
+
+      other = %{context | id: context.id <> " again"}
+      on_exit(fn -> Shifu.close_session(other.id) end)
+      run(other, [{"tests", []}], %{"tests" => [recover: :retry] ++ tool})
+      await(fn -> List.last(types(other)) == :call_finished end)
+      assert %{outcome: :error, value: {:crashed, _reason}} = List.last(entries(other)).data
+    end
+
+    test "doesn't start after a stop", context do
+      test = self()
+
+      run = fn _args, context ->
+        send(test, {:here, self()})
+        receive(do: (:go_on -> :ok))
+        Shifu.background(context, %{}, fn -> send(test, :worked) end)
+      end
+
+      cancel = fn _ref, _context -> Process.sleep(:infinity) end
+      agent = run(context, [{"tests", []}], %{"tests" => [run: run, cancel: cancel]})
+      assert_receive {:here, worker}
+      assert Shifu.stop(agent, "s1", :run) == :ok
+      send(worker, :go_on)
+      assert outcome(4) == {2, :error, :stopped}
+      refute_received :worked
+    end
+
+    test "tries again until the agent is there", context do
+      test = self()
+
+      run = fn _args, context ->
+        send(test, {:here, self()})
+        receive(do: (:go_on -> :ok))
+        Shifu.background(context, %{}, fn -> {:ok, 1} end)
+      end
+
+      agent = run(context, [{"tests", []}], %{"tests" => [run: run]})
+      assert_receive {:here, worker}
+      FaultyTape.break(context.faults, :append, :error)
+      send(worker, :go_on)
+      assert %{type: :call_deferred} = entry(3)
+      await(fn -> Shifu.status(agent).calls == %{} end)
+    end
+  end
+
   describe "a call in the background" do
     test "goes on elsewhere until somebody reports", context do
       run = fn _args, _context -> {:background, "job-7", %{note: "building"}} end
