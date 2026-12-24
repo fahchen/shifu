@@ -2,6 +2,7 @@ defmodule Shifu.SessionTest do
   use ExUnit.Case, async: true
 
   alias Shifu.Entry
+  alias Shifu.Plugin
   alias Shifu.Session
   alias Shifu.Session.Call
   alias Shifu.Session.Run
@@ -37,7 +38,7 @@ defmodule Shifu.SessionTest do
   describe "a Run" do
     test "opens with the first input and closes with run_finished" do
       session = fold([input()])
-      assert session.run == %Run{started_at: 1, stopping: false, next: nil}
+      assert session.run == %Run{started_at: 1, stopped_at: nil}
 
       session = add(session, input())
       assert session.run.started_at == 1
@@ -119,7 +120,7 @@ defmodule Shifu.SessionTest do
           Entry.stop_requested(:run, "x1")
         ])
 
-      assert session.run.stopping
+      assert Plugin.stopping?(session)
 
       assert Map.new(session.calls, fn {id, c} -> {id, c.stopping} end) ==
                %{2 => false, 3 => false, 4 => true}
@@ -128,7 +129,7 @@ defmodule Shifu.SessionTest do
     test "of one call leaves the Run alone" do
       session = fold([input(), call("tests"), Entry.stop_requested(2, "x1")])
 
-      refute session.run.stopping
+      refute Plugin.stopping?(session)
       assert session.calls[2].stopping
     end
 
@@ -143,10 +144,10 @@ defmodule Shifu.SessionTest do
           finished(2, :cancelled)
         ])
 
-      assert session.run == %Run{started_at: 1, stopping: true, next: 4}
+      assert session.run == %Run{started_at: 4, stopped_at: 3}
 
       session = add(session, Entry.run_finished(:stopped))
-      assert session.run == %Run{started_at: 4, stopping: false, next: nil}
+      assert session.run == %Run{started_at: 4, stopped_at: nil}
       assert session.calls == %{}
     end
 
@@ -156,11 +157,21 @@ defmodule Shifu.SessionTest do
           input(),
           Entry.stop_requested(:run, "x1"),
           input(),
-          Entry.stop_requested(:run, "x2"),
-          Entry.run_finished(:stopped)
+          Entry.stop_requested(:run, "x2")
         ])
 
+      assert add(session, Entry.run_finished(:stopped)).run == nil
+
+      # Until the next input.
+      session = session |> add(input()) |> add(Entry.run_finished(:stopped))
+      assert session.run == %Run{started_at: 5}
+    end
+
+    test "without a Run changes nothing" do
+      session = fold([Entry.stop_requested(:run, "x1")])
       assert session.run == nil
+      refute Plugin.stopping?(session)
+      assert add(session, input()).run == %Run{started_at: 2}
     end
   end
 

@@ -217,6 +217,13 @@ defmodule Shifu.Plugin do
     Enum.any?(calls, fn {_id, call} -> call.executor == executor and call.outcome == nil end)
   end
 
+  @doc """
+  Whether the open Run is being stopped. Without an open Run there is nothing to
+  stop.
+  """
+  @spec stopping?(Session.t()) :: boolean()
+  def stopping?(%Session{run: run}), do: run != nil and run.stopped_at != nil
+
   @doc "Whether the Run still waits for a call."
   @spec busy?(Session.t()) :: boolean()
   def busy?(%Session{calls: calls}) do
