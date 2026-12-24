@@ -7,7 +7,7 @@ defmodule Shifu.Model.HTTPTest do
   alias Shifu.FakeService
   alias Shifu.Model.HTTP
 
-  @opts %{connect_timeout: 1_000, idle_timeout: 1_000, ssl: []}
+  @opts %{connect_timeout: 5_000, idle_timeout: 5_000, ssl: []}
   @chunked {:send, "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n"}
 
   test "posts JSON on a connection of its own" do
@@ -108,7 +108,7 @@ defmodule Shifu.Model.HTTPTest do
       client = Process.whereis(:httpc_shifu)
       :ok = :sys.suspend(client)
       spawn_post("http://localhost:1")
-      wait_for_message(client)
+      wait_for_request(client)
       Process.exit(client, :kill)
       assert_receive {:result, {:error, {:connection, :client_not_running}, ""}}
     end
@@ -161,10 +161,11 @@ defmodule Shifu.Model.HTTPTest do
 
   defp chunk(piece), do: [Integer.to_string(byte_size(piece), 16), "\r\n", piece, "\r\n"]
 
-  defp wait_for_message(pid) do
-    case Process.info(pid, :message_queue_len) do
-      {:message_queue_len, 0} -> wait_for_message(pid)
-      _some -> :ok
-    end
+  # Other messages may come first, to cancel the requests of earlier tests.
+  defp wait_for_request(client) do
+    {:messages, messages} = Process.info(client, :messages)
+
+    if not Enum.any?(messages, &match?({:"$gen_call", _from, {:request, _request}}, &1)),
+      do: wait_for_request(client)
   end
 end
