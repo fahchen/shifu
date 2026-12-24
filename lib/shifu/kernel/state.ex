@@ -28,7 +28,7 @@ defmodule Shifu.Kernel.State do
   @spec new(Config.t(), String.t(), %{optional(module()) => map()}) :: t()
   def new(%Config{} = config, session_id, private) do
     tools =
-      for {name, %Tool{schema: schema} = tool} when schema != nil <- config.tools,
+      for {name, {%Tool{schema: schema} = tool, _root}} when schema != nil <- config.tools,
           into: %{},
           do: {name, %{description: tool.description, schema: schema}}
 

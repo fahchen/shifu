@@ -55,7 +55,7 @@ defmodule Shifu.Kernel.ConfigTest do
     test "is taken over at the start" do
       parts = %{tools: [tool()], private: %{count: 1}, children: [Agent]}
       assert {:ok, state, children} = started([{Lint, brings(parts)}, Empty])
-      assert %{"lint" => %Tool{name: "lint"}} = state.config.tools
+      assert %{"lint" => {%Tool{name: "lint"}, nil}} = state.config.tools
       assert state.session.private == %{Lint => %{count: 1}, Empty => %{}}
       assert children == [{Lint, [Agent]}]
     end
@@ -133,6 +133,11 @@ defmodule Shifu.Kernel.ConfigTest do
 
       assert started([{Lint, brings(%{tools: [:lint]})}]) ==
                {:error, {:invalid_tool, Lint, :lint}}
+
+      for schema <- [%{type: "objekt"}, %{type: {:a, 1}}, :object] do
+        assert {:error, {:invalid_tool, Lint, {"lint", :schema, _reason}}} =
+                 started([{Lint, brings(%{tools: [tool(schema: schema)]})}])
+      end
     end
   end
 

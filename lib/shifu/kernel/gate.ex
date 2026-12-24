@@ -38,7 +38,8 @@ defmodule Shifu.Kernel.Gate do
     entry = %{entry | position: nil, at: nil, mark: nil}
 
     with :ok <- registered(state, entry),
-         {:ok, group} <- prepare(state, entry),
+         {:ok, {_before, prepared, _after} = group} <- prepare(state, entry),
+         :ok <- valid_args(state, prepared),
          :ok <- check(state, group) do
       put_all(draft, group(draft, group))
     else
@@ -120,6 +121,34 @@ defmodule Shifu.Kernel.Gate do
 
   defp custom?(entry),
     do: Rules.well_formed?(entry) and entry.type == :custom and entry.mark == nil
+
+  defp valid_args(state, %Entry{type: :call_requested, data: data} = entry) do
+    {_tool, root} = Map.fetch!(state.config.tools, data.tool)
+
+    case root && validate(data.args, root) do
+      nil -> :ok
+      {:ok, _valid} -> :ok
+      {:error, errors} -> {:deny, {:invalid_args, errors}, entry}
+    end
+  end
+
+  defp valid_args(_state, _entry), do: :ok
+
+  # The arguments stay as they are, whatever the schema would make of them.
+  defp validate(args, root) do
+    with {:error, error} <- JSV.validate(args, root, cast: false),
+         do: {:error, Enum.flat_map(JSV.normalize_error(error).details, &messages/1)}
+  rescue
+    # It takes nothing but JSON, so for instance no atoms as keys.
+    _error -> {:error, ["the arguments are not JSON"]}
+  end
+
+  # That something further inside is wrong is said there.
+  defp messages(%{instanceLocation: at, errors: errors}) do
+    for %{message: message, kind: kind} <- errors,
+        kind not in [:properties, :additionalProperties, :items],
+        do: "#{at}: #{message}"
+  end
 
   # Everybody is asked, so that what a plugin says doesn't depend on its place.
   @spec check(State.t(), prepared()) ::

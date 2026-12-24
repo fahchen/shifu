@@ -32,6 +32,7 @@ defmodule Shifu.MixProject do
 
   defp deps do
     [
+      {:jsv, "~> 0.29"},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false}
     ]

@@ -3,7 +3,7 @@ defmodule Shifu.Kernel.Config do
   The plugins and tools of one Session, checked.
 
     * `plugins` - in the order they are asked
-    * `tools` - by name
+    * `tools` - by name, with the schema ready to check arguments
     * `drop_on_stop` - the tools that give up their results to a stop
   """
 
@@ -14,9 +14,12 @@ defmodule Shifu.Kernel.Config do
 
   defstruct plugins: [], tools: %{}, drop_on_stop: []
 
+  @typedoc "A tool and its schema, `nil` if it has none."
+  @type tool :: {Tool.t(), JSV.Root.t() | nil}
+
   @type t :: %__MODULE__{
           plugins: [PluginConfig.t()],
-          tools: %{optional(String.t()) => Tool.t()},
+          tools: %{optional(String.t()) => tool()},
           drop_on_stop: [String.t()]
         }
 
@@ -51,7 +54,7 @@ defmodule Shifu.Kernel.Config do
          by_name = Enum.group_by(tools, fn {name, _module, _tool} -> name end),
          :ok <- chosen(by_name, choice),
          {:ok, tools} <- map_ok(by_name, &only_one(&1, choice)) do
-      drop = for {name, %Tool{drop_on_stop: true}} <- tools, do: name
+      drop = for {name, {%Tool{drop_on_stop: true}, _root}} <- tools, do: name
       {:ok, %{config | tools: Map.new(tools), drop_on_stop: drop}}
     end
   end
@@ -103,13 +106,26 @@ defmodule Shifu.Kernel.Config do
       timeout: timeout?(tool.timeout)
     ]
 
-    case Enum.find(checks, fn {_field, fine?} -> not fine? end) do
-      nil -> {:ok, {tool.name, module, tool}}
+    with nil <- Enum.find(checks, fn {_field, fine?} -> not fine? end),
+         {:ok, root} <- root(tool.schema) do
+      {:ok, {tool.name, module, {tool, root}}}
+    else
+      {:error, reason} -> {:error, {:invalid_tool, module, {tool.name, :schema, reason}}}
       {field, false} -> {:error, {:invalid_tool, module, {tool.name, field}}}
     end
   end
 
   defp tool({module, other}), do: {:error, {:invalid_tool, module, other}}
+
+  defp root(nil), do: {:ok, nil}
+
+  # As JSON, the way a model gets it. What that can't express is a mistake here
+  # and not in some request.
+  defp root(schema) do
+    schema |> JSON.encode!() |> JSON.decode!() |> JSV.build()
+  rescue
+    error -> {:error, error}
+  end
 
   defp chosen(by_name, choice) do
     Enum.find_value(choice, :ok, fn {name, module} ->

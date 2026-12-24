@@ -29,7 +29,11 @@ defmodule Shifu.Kernel.RoundTest do
   @tools %{
     "lint" => @run,
     "deploy" => @run,
-    "model" => [drop_on_stop: true] ++ @run
+    "model" => [drop_on_stop: true] ++ @run,
+    "strict" => [schema: %{type: "object", additionalProperties: false}] ++ @run,
+    "edit" =>
+      [schema: %{type: "object", required: ["path"], properties: %{path: %{type: "string"}}}] ++
+        @run
   }
 
   def run(args, _context), do: {:ok, args}
@@ -275,6 +279,60 @@ defmodule Shifu.Kernel.RoundTest do
 
       assert [{1, :call_requested, _data}, {2, :call_finished, %{value: :no_notes}}] =
                written(draft)
+    end
+  end
+
+  describe "the arguments of a call" do
+    defp edit(args, script) do
+      Round.next(state([{First, script ++ propose([call("edit", args)])}]), @at)
+    end
+
+    test "have to fit the schema of the tool" do
+      test = self()
+
+      ask =
+        check(fn _session, entry ->
+          send(test, {:asked, entry})
+          :ok
+        end)
+
+      assert {:write, draft} = edit(%{"path" => "a"}, ask)
+      assert [{1, :call_requested, _data}] = written(draft)
+      assert_received {:asked, _entry}
+
+      assert {:write, draft} = edit(%{"path" => 1}, ask)
+
+      assert [_request, {2, :call_finished, %{outcome: :denied, value: value}}] = written(draft)
+      assert value == {:invalid_args, ["#/path: value is not of type string"]}
+      refute_received {:asked, _entry}
+    end
+
+    test "are JSON" do
+      for {tool, args} <- [
+            {"edit", %{path: "a"}},
+            {"edit", {:path, "a"}},
+            {"strict", %{path: "a"}}
+          ] do
+        assert {:write, draft} = Round.next(state([{First, propose([call(tool, args)])}]), @at)
+        assert [_request, {2, :call_finished, %{outcome: :denied}}] = written(draft)
+      end
+    end
+
+    test "can be anything without a schema" do
+      assert {:write, draft} =
+               Round.next(state([{First, propose([call("model", {:path, "a"})])}]), @at)
+
+      assert [{1, :call_requested, %{args: {:path, "a"}}}] = written(draft)
+    end
+
+    test "are checked as they are after every plugin prepared them" do
+      fix = prepare(fn _session, entry -> put_in(entry.data.args, %{"path" => "a"}) end)
+      break = prepare(fn _session, entry -> put_in(entry.data.args, %{}) end)
+      assert {:write, draft} = edit(%{}, fix)
+      assert [{1, :call_requested, %{args: %{"path" => "a"}}}] = written(draft)
+
+      assert {:write, draft} = edit(%{"path" => "a"}, break)
+      assert [_request, {2, :call_finished, %{value: {:invalid_args, _errors}}}] = written(draft)
     end
   end
 
