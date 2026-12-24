@@ -99,7 +99,8 @@ defmodule Shifu.Plugin do
     * `:tools` - what its calls and those of others can run
     * `:private` - its own state for an empty Tape
     * `:children` - processes, such as one that listens to a chat channel. They run
-      under a supervisor of their own and outlive a restart of the agent.
+      under a supervisor of their own and outlive a restart of the agent. Use
+      `name/2` to find them.
   """
   @type parts :: %{
           optional(:tools) => [Tool.t()],
@@ -238,6 +239,19 @@ defmodule Shifu.Plugin do
        end}
     ]
   end
+
+  @doc """
+  The name for a process a plugin brings along.
+
+      def init(agent, _opts),
+        do: %{children: [{Task.Supervisor, name: name(agent, MyApp.Jobs)}]}
+
+  Tools reach it with `name(context.agent, MyApp.Jobs)`. `key` has to be unique in
+  the Session.
+  """
+  @spec name(Shifu.agent(), term()) :: GenServer.name()
+  def name({:via, Registry, {registry, {:agent, session_id}}}, key),
+    do: {:via, Registry, {registry, {:child, session_id, key}}}
 
   @doc "Stores a value all plugins can read."
   @spec assign(Session.t(), term(), term()) :: Session.t()

@@ -32,7 +32,7 @@ defmodule Shifu.PluginTest do
   test "an empty plugin changes nothing and lets everything pass", context do
     %{session: session, entry: entry} = context
 
-    assert Empty.init(:agent, []) == %{}
+    assert Empty.init(Shifu.agent("s_1"), []) == %{}
     assert Empty.propose(session) == :pass
     assert Empty.prepare_entry(session, entry) == entry
     assert Empty.check_entry(session, entry) == :ok
@@ -45,9 +45,17 @@ defmodule Shifu.PluginTest do
     assert Gate.check_entry(session, entry) == {:deny, :closed}
     assert Gate.propose(session) == :pass
 
-    %{private: private} = Counter.init(:agent, from: 1)
+    %{private: private} = Counter.init(Shifu.agent("s_1"), from: 1)
     counted = Counter.apply_entry(%{session | private: private}, entry)
     assert Counter.propose(counted) == {:wait, 2}
+  end
+
+  test "a process of a plugin has a name that only depends on the Session" do
+    name = fn id -> id |> Shifu.agent() |> Plugin.name(:jobs) end
+    start = {Agent, :start_link, [fn -> :here end, [name: name.("s_1")]]}
+    start_supervised!(%{id: :jobs, start: start})
+    assert Agent.get(name.("s_1"), & &1) == :here
+    assert GenServer.whereis(name.("s_2")) == nil
   end
 
   describe "state" do
