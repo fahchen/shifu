@@ -14,6 +14,10 @@ defmodule Shifu.Session do
     * `calls` - by call ID, every `Shifu.Session.Call` that is not finished and
       the finished ones of the open Run
     * `ids` - which IDs sent by the application are on the Tape, and where
+    * `tools` - what a model may ask for, by name: the `description` and `schema`
+      of every tool that has a schema. Not on the Tape, it comes from the plugins.
+      The loop that asks the model has to deny it everything else, because only
+      the loop knows which calls are the model's.
     * `assigns` - state shared by the plugins, readable by the application
     * `private` - state of each plugin, by module
 
@@ -35,7 +39,16 @@ defmodule Shifu.Session do
   alias Shifu.Session.Run
 
   @enforce_keys [:id]
-  defstruct [:id, :run, position: 0, calls: %{}, ids: %{}, assigns: %{}, private: %{}]
+  defstruct [
+    :id,
+    :run,
+    position: 0,
+    calls: %{},
+    ids: %{},
+    tools: %{},
+    assigns: %{},
+    private: %{}
+  ]
 
   @type t :: %__MODULE__{
           id: String.t(),
@@ -43,6 +56,7 @@ defmodule Shifu.Session do
           run: Run.t() | nil,
           calls: %{optional(Entry.call_id()) => Call.t()},
           ids: %{optional({Entry.type(), term()}) => Entry.position()},
+          tools: %{optional(String.t()) => %{description: String.t() | nil, schema: map()}},
           assigns: map(),
           private: map()
         }
@@ -126,15 +140,16 @@ defmodule Shifu.Session do
   defp id_key(%Entry{data: %{entry_id: id}}) when id != nil, do: {:custom, id}
   defp id_key(%Entry{}), do: nil
 
-  # An input during a stop belongs to the next Run.
-  defp update(%{run: %Run{stopping: true} = run} = session, :input_received, _data),
-    do: %{session | run: %{run | next: run.next || session.position}}
+  # The first input after a stop starts again.
+  defp update(%{run: %Run{} = run} = session, :input_received, _data)
+       when is_integer(run.stopped_at) and run.stopped_at > run.started_at,
+       do: %{session | run: %{run | started_at: session.position}}
 
   defp update(session, :input_received, _data), do: open_run(session)
 
   defp update(session, :call_requested, data) do
     call = %Call{
-      executor: data.executor,
+      tool: data.tool,
       args: data.args,
       source: data.source,
       meta: data.meta
@@ -155,17 +170,17 @@ defmodule Shifu.Session do
 
   defp update(%{run: nil} = session, :stop_requested, %{target: :run}), do: session
 
-  # A stop covers every earlier input, also one that waits for the next Run.
   defp update(session, :stop_requested, %{target: :run}) do
     calls = Map.new(session.calls, fn {id, call} -> {id, stop_foreground(call)} end)
-    %{session | run: %{session.run | stopping: true, next: nil}, calls: calls}
+    %{session | run: %{session.run | stopped_at: session.position}, calls: calls}
   end
 
   defp update(session, :stop_requested, %{target: call_id}),
     do: update_call(session, call_id, &%{&1 | stopping: true})
 
-  defp update(%{run: %Run{next: next}} = session, :run_finished, _data) when next != nil,
-    do: %{session | run: %Run{started_at: next}}
+  defp update(%{run: %Run{} = run} = session, :run_finished, _data)
+       when is_integer(run.stopped_at) and run.started_at > run.stopped_at,
+       do: %{session | run: %Run{started_at: run.started_at}}
 
   defp update(session, :run_finished, _data), do: %{session | run: nil}
   defp update(session, :custom, _data), do: session

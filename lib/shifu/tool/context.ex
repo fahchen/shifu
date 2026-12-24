@@ -1,30 +1,30 @@
-defmodule Shifu.Executor.Context do
+defmodule Shifu.Tool.Context do
   @moduledoc """
-  What an executor knows about the call it works on.
+  What a tool knows about the call it works on.
 
     * `session_id` and `call_id` - identify the call. `call_id` alone is only
       unique within its Session.
     * `agent` - where to report the result of a call that goes on elsewhere
     * `session` - the Session as of the call's request, without `private`. Only
-      `c:Shifu.Executor.run/2` gets it, `nil` otherwise.
-    * `opts` - the options the executor was registered with. They are never
-      written to the Tape, so keys and other secrets belong here.
+      `run` gets it, `nil` otherwise.
     * `emit` - sends a piece of streamed output to the subscribers. It is not
       written to the Tape and may get lost.
+
+  Keys and other secrets belong into the function of the tool, never into the
+  arguments: those are written to the Tape.
   """
 
   alias Shifu.Entry
   alias Shifu.Session
 
   @enforce_keys [:session_id, :call_id, :agent, :emit]
-  defstruct [:session_id, :call_id, :agent, :session, :emit, opts: []]
+  defstruct [:session_id, :call_id, :agent, :session, :emit]
 
   @type t :: %__MODULE__{
           session_id: String.t(),
           call_id: Entry.call_id(),
           agent: Shifu.agent(),
           session: Session.t() | nil,
-          opts: keyword(),
           emit: (term() -> :ok)
         }
 

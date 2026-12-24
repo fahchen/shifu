@@ -10,7 +10,7 @@ defmodule Shifu do
     * the application adds pausing, approval and the like
 
   The modules here are the contracts those layers share: `Shifu.Entry`,
-  `Shifu.Session`, `Shifu.Plugin`, `Shifu.Executor` and `Shifu.Tape`.
+  `Shifu.Session`, `Shifu.Plugin`, `Shifu.Tool` and `Shifu.Tape`.
   """
 
   @typedoc """
