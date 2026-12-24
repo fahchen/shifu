@@ -38,7 +38,10 @@ defmodule Shifu.Examples.AllTest do
     "an edit, then a deploy" => [plan: [["edit_file"], ["deploy"]]],
     "an edit and a deploy at once" => [plan: [["edit_file", "deploy"]]],
     "an edit and a stop" => [plan: [["edit_file"]], stops: 1],
-    "a bit of everything" => @everything
+    "a bit of everything" => @everything,
+    "a bit of everything, and a model that keeps its answers" => [
+      {:drop_on_stop, false} | @everything
+    ]
   }
 
   for {name, scenario} <- @scenarios do

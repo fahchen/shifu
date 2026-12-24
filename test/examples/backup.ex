@@ -17,7 +17,8 @@ defmodule Shifu.Examples.Backup do
     call = session.calls[id]
 
     cond do
-      call.executor == "model" and data.outcome == :ok and
+      # A model that keeps its answers may still give one after a stop.
+      call.executor == "model" and data.outcome == :ok and not call.stopping and
           Enum.any?(data.value.tools, &(&1.name == "edit_file")) ->
         put_private(session, :backup, :needed)
 

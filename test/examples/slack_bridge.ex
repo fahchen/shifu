@@ -66,9 +66,11 @@ defmodule Shifu.Examples.SlackBridge do
       else: session
   end
 
-  # The last word of the model, which asks for no tool.
+  # The last word of the model, which asks for no tool. A model that keeps its
+  # answers may still give one after a stop.
   defp answer?(call, data) do
-    call.executor == "model" and data.outcome == :ok and data.value.tools == []
+    call.executor == "model" and data.outcome == :ok and data.value.tools == [] and
+      not call.stopping
   end
 
   defp enqueue(session, text),

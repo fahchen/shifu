@@ -18,7 +18,15 @@ defmodule Shifu.InvariantsTest do
       for {entry, position} <- Enum.with_index(entries, 1), do: %{entry | position: position}
 
     status = Map.merge(@rest, Map.new(opts[:status] || []))
-    Invariants.check(%{entries: entries, status: status, runs: opts[:runs] || %{}}, plugins)
+
+    played = %{
+      entries: entries,
+      status: status,
+      runs: opts[:runs] || %{},
+      drop_on_stop: Keyword.get(opts, :drop_on_stop, true)
+    }
+
+    Invariants.check(played, plugins)
   end
 
   defp input(id \\ "m1"), do: input_received(id, "go")
@@ -85,7 +93,8 @@ defmodule Shifu.InvariantsTest do
            ])
 
     entries = [%{input() | position: 2}]
-    result = Invariants.check(%{entries: entries, status: @rest, runs: %{}}, [])
+    played = %{entries: entries, status: @rest, runs: %{}, drop_on_stop: true}
+    result = Invariants.check(played, [])
     assert "a position is missing (0)" in result
   end
 
@@ -119,6 +128,9 @@ defmodule Shifu.InvariantsTest do
 
     assert "a model answers after a stop (2)" in check([input(), ask(), stop(:run), answer(2)])
     assert "a model answers after a stop (2)" in check([input(), ask(), stop(2), answer(2)])
+
+    kept = [input(), ask(), stop(:run), answer(2), run_finished(:stopped)]
+    assert check(kept, [], drop_on_stop: false) == []
 
     asked = [input(), ask(), answer(2, ["a"])]
     assert "a tool starts twice ({3, 1})" in check(asked ++ [tool("a", 3), tool("a", 3)])
@@ -201,6 +213,12 @@ defmodule Shifu.InvariantsTest do
 
     test "none after a stop" do
       assert "an answer is posted after a stop (3)" in posted([stop(:run), post("answer 2")])
+    end
+
+    test "none that came after a stop" do
+      late = [input(), ask(), stop(:run), answer(2), run_finished(:stopped)]
+      result = check(Enum.concat(late, [post("answer 2")]), [SlackBridge], drop_on_stop: false)
+      assert "an answer that came after a stop is posted (6)" in result
     end
 
     test "each once, unless it certainly failed" do

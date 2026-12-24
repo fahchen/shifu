@@ -21,6 +21,8 @@ defmodule Shifu.World do
       requests and posts fail, how many posts have an unknown outcome and how
       many lints find something
     * `:answers` - what the user says to a call that needs approval
+    * `:drop_on_stop` - whether the model gives up its answer to a stop. By
+      default it does.
   """
 
   alias Shifu.Entry
@@ -37,7 +39,8 @@ defmodule Shifu.World do
     post_errors: 0,
     post_unknowns: 0,
     findings: 0,
-    answers: ["approved", "denied"]
+    answers: ["approved", "denied"],
+    drop_on_stop: true
   ]
 
   # Safe to run again if the result is lost.
@@ -67,6 +70,18 @@ defmodule Shifu.World do
 
     @impl Shifu.Executor
     def cancel(_ref, _context), do: :cancelled
+
+    @doc "Has a running call return, and waits until that is written."
+    @spec return(pid(), term()) :: :ok
+    def return(worker, result) do
+      monitor = Process.monitor(worker)
+      send(worker, {:world, result})
+
+      # It leaves once the result is on the Tape, or because its node died.
+      receive do
+        {:DOWN, ^monitor, :process, ^worker, _reason} -> :ok
+      end
+    end
 
     # Models refuse a conversation in which a tool they asked for has no result.
     defp check_conversation(%{session: %{assigns: %{messages: messages}}} = context) do
@@ -99,24 +114,56 @@ defmodule Shifu.World do
     def drop_on_stop?, do: true
   end
 
+  defmodule LateModel do
+    @moduledoc """
+    A tool that keeps its answer. It is always done just before it is cancelled.
+    """
+
+    @behaviour Shifu.Executor
+
+    @impl Shifu.Executor
+    defdelegate run(args, context), to: Tool
+
+    @impl Shifu.Executor
+    defdelegate recover(args, ref, context), to: Tool
+
+    @impl Shifu.Executor
+    def cancel(_ref, context) do
+      call = {:call, context.session_id, context.call_id}
+
+      with worker when worker != nil <- Names.whereis(call),
+           do: Tool.return(worker, context.opts[:answer].())
+
+      :cancelled
+    end
+  end
+
   @doc """
   Plays until nothing is left to do.
 
-  Returns the entries on the Tape, the last status and how often each call ran.
+  Returns the entries on the Tape, the last status, how often each call ran and
+  whether the model gives up its answer to a stop.
   """
-  @spec play(keyword()) :: %{entries: [Entry.t()], status: map(), runs: map()}
+  @spec play(keyword()) :: %{
+          entries: [Entry.t()],
+          status: map(),
+          runs: map(),
+          drop_on_stop: boolean()
+        }
   def play(opts) do
     {session, scenario} = Keyword.split(opts, [:id, :tape, :plugins, :snapshot_every])
     {seed, scenario} = Keyword.pop(scenario, :seed, 0)
     scenario = @defaults |> Keyword.merge(scenario) |> Map.new()
     {:ok, runs} = Agent.start_link(fn -> %{} end)
 
+    tape = Tape.new(session[:id], session[:tape])
+
     world = %{
       agent: Shifu.agent(session[:id]),
       id: session[:id],
-      options: [executors: executors(runs)] ++ session,
+      options: [executors: executors(runs, scenario, tape)] ++ session,
       scenario: scenario,
-      tape: Tape.new(session[:id], session[:tape])
+      tape: tape
     }
 
     :rand.seed(:exsss, seed)
@@ -125,11 +172,19 @@ defmodule Shifu.World do
     entries = entries(world)
     # Gone already if it broke in the end.
     _closed = Shifu.close_session(world.id)
-    %{entries: entries, status: status, runs: Agent.get(runs, & &1)}
+
+    %{
+      entries: entries,
+      status: status,
+      runs: Agent.get(runs, & &1),
+      drop_on_stop: scenario.drop_on_stop
+    }
   end
 
-  defp executors(runs) do
-    model = {Model, runs: runs, recover: :retry, model: true}
+  defp executors(runs, scenario, tape) do
+    module = if scenario.drop_on_stop, do: Model, else: LateModel
+    answer = fn -> answer(scenario, entries(%{tape: tape})) end
+    model = {module, runs: runs, recover: :retry, model: true, answer: answer}
     safe = for name <- @safe, do: {name, {Tool, runs: runs, recover: :retry}}
     unsafe = for name <- @unsafe, do: {name, {Tool, runs: runs, recover: :unknown}}
     Map.new([{"model", model} | safe ++ unsafe])
@@ -175,8 +230,7 @@ defmodule Shifu.World do
   end
 
   defp results_of(%Call{executor: "model"}, scenario, entries) do
-    count = length(answers(entries))
-    answer = {:ok, %{text: "answer #{count}", tools: tools(Enum.at(scenario.plan, count, []))}}
+    answer = answer(scenario, entries)
 
     if count(entries, :overloaded) < scenario.model_errors,
       do: [answer, {:error, :overloaded}],
@@ -198,6 +252,11 @@ defmodule Shifu.World do
   end
 
   defp results_of(%Call{}, _scenario, _entries), do: [{:ok, :done}]
+
+  defp answer(scenario, entries) do
+    count = length(answers(entries))
+    {:ok, %{text: "answer #{count}", tools: tools(Enum.at(scenario.plan, count, []))}}
+  end
 
   defp tools(names), do: Enum.map(names, &%{name: &1, args: %{}})
 
@@ -247,15 +306,8 @@ defmodule Shifu.World do
   # If the worker is gone, something broke since the last look. The next one shows
   # what is left.
   defp happen({:return, id, result}, world) do
-    with worker when worker != nil <- Names.whereis({:call, world.id, id}) do
-      monitor = Process.monitor(worker)
-      send(worker, {:world, result})
-
-      # It leaves once the result is on the Tape, or because its node died.
-      receive do
-        {:DOWN, ^monitor, :process, ^worker, _reason} -> :ok
-      end
-    end
+    with worker when worker != nil <- Names.whereis({:call, world.id, id}),
+         do: Tool.return(worker, result)
   end
 
   defp happen(event, world), do: send_until(world, fn -> tell(world.agent, event) end)

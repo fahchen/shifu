@@ -24,12 +24,16 @@ defmodule Shifu.Invariants do
 
   Takes what `Shifu.World.play/1` returns, and the plugins the Session had.
   """
-  @spec check(%{entries: [Entry.t()], status: map(), runs: map()}, [module()]) :: [String.t()]
-  def check(%{entries: entries, status: status, runs: runs}, plugins) do
+  @spec check(
+          %{entries: [Entry.t()], status: map(), runs: map(), drop_on_stop: boolean()},
+          [module()]
+        ) :: [String.t()]
+  def check(%{entries: entries, status: status, runs: runs} = played, plugins) do
     tape = read(entries)
 
     rules =
       [&kernel/1, &loop/1, &rest(&1, status), &executors(&1, runs)] ++
+        if(played.drop_on_stop, do: [&dropped/1], else: []) ++
         for {plugin, rule} <- [
               {AutoLint, &lint/1},
               {Approval, &approval/1},
@@ -172,12 +176,16 @@ defmodule Shifu.Invariants do
         request <- requests,
         do: {request.moved == nil, request.id, "a request in the background"}
       ) ++
-      for request <- requests, stopped?(tape, request) do
-        {request.outcome == :cancelled, request.id, "a model answers after a stop"}
-      end ++
       for run <- tape.runs, run.end != nil, run.stop > run.end do
         {news(tape, run.end) == [], run.end, "a Run ends with news for the model"}
       end ++ tools(tape)
+  end
+
+  # Only if the model gives up its answers to a stop.
+  defp dropped(tape) do
+    for request <- requests(tape), stopped?(tape, request) do
+      {request.outcome == :cancelled, request.id, "a model answers after a stop"}
+    end
   end
 
   defp requests(tape), do: Enum.filter(tape.calls, &(&1.source == DefaultLoop))
@@ -372,12 +380,16 @@ defmodule Shifu.Invariants do
     posts = Enum.filter(tape.calls, &(&1.source == SlackBridge))
     last = length(tape.entries) + 1
 
-    answers =
-      for %{outcome: :ok, value: %{tools: [], text: text}} = request <- requests(tape),
-          not stopped?(tape, request),
-          do: {request.end, text}
+    {late, answers} =
+      Enum.split_with(
+        for(%{outcome: :ok, value: %{tools: []}} = request <- requests(tape), do: request),
+        &stopped?(tape, &1)
+      )
 
-    order = posts |> Enum.map(& &1.args.text) |> Enum.dedup()
+    late = Enum.map(late, & &1.value.text)
+    answers = Enum.map(answers, &{&1.end, &1.value.text})
+
+    order = posts |> Enum.map(& &1.args.text) |> Enum.reject(&(&1 in late)) |> Enum.dedup()
 
     [
       {order == for({_at, text} <- answers, text in order, do: text), last,
@@ -385,6 +397,9 @@ defmodule Shifu.Invariants do
     ] ++
       for post <- posts do
         {open_at(tape, post.id, "slack_post") == [], post.id, "two answers are posted at once"}
+      end ++
+      for post <- posts do
+        {post.args.text not in late, post.id, "an answer that came after a stop is posted"}
       end ++
       for {at, text} <- answers,
           problem = post_problem(tape, at, Enum.filter(posts, &(&1.args.text == text))) do

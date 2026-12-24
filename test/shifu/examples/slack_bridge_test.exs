@@ -32,6 +32,7 @@ defmodule Shifu.Examples.SlackBridgeTest do
       post_errors: 1,
       stops: 1
     ],
+    "a model that keeps its answers, and two stops" => [inputs: 2, stops: 2, drop_on_stop: false],
     "a tool, another input and two stops" => [plan: [["search"]], inputs: 2, stops: 2]
   }
 
