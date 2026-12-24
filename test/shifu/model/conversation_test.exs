@@ -122,11 +122,26 @@ defmodule Shifu.Model.ConversationTest do
     end
 
     test "tell how a call ended" do
-      assert result(:error, {:denied, :too_big}) == "Error: {:denied, :too_big}"
       assert result(:error, "no such file") == "Error: no such file"
+      assert result(:error, {:exit, 2}) == "Error: {:exit, 2}"
       assert result(:cancelled, nil) == "Cancelled."
       assert result(:unknown, nil) == "It is not known whether this was done."
       assert result(:unknown, "ask Phil") == "It is not known whether this was done. ask Phil"
+    end
+
+    test "tell why a call was not done, or its result is missing" do
+      assert result(:denied, :unknown_tool) == "Not done, there is no such tool."
+      assert result(:denied, :not_registered) == "Not done, there is no such tool."
+      assert result(:denied, "off limits") == "Not done, it was denied: off limits"
+
+      assert result(:denied, {:invalid_args, ["#/q: is missing", "#: is wrong"]}) ==
+               "Not done, the arguments are wrong:\n#/q: is missing\n#: is wrong"
+
+      assert result(:result_denied, %{was: :ok, reason: "a secret"}) ==
+               "It was done, but its result can't be shown: a secret"
+
+      assert result(:result_denied, %{was: :error, reason: "a secret"}) ==
+               "It was tried and failed, but its result can't be shown: a secret"
     end
 
     test "keep content that has parts, and turn other data into text" do

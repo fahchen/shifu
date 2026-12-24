@@ -119,6 +119,21 @@ defmodule Shifu.Model.Conversation do
 
   defp result({:ok, value}), do: text(value)
   defp result({:error, reason}), do: "Error: #{text(reason)}"
+
+  # From the loop, and from the kernel.
+  defp result({:denied, reason}) when reason in [:unknown_tool, :not_registered],
+    do: "Not done, there is no such tool."
+
+  defp result({:denied, {:invalid_args, [_error | _more] = errors}}),
+    do: "Not done, the arguments are wrong:\n#{Enum.map_join(errors, "\n", &text/1)}"
+
+  defp result({:denied, reason}), do: detail("Not done, it was denied:", reason)
+
+  defp result({:result_denied, %{was: was, reason: reason}}) do
+    how = if was == :ok, do: "It was done", else: "It was tried and failed"
+    detail("#{how}, but its result can't be shown:", reason)
+  end
+
   defp result({:cancelled, value}), do: detail("Cancelled.", value)
   defp result({:unknown, value}), do: detail("It is not known whether this was done.", value)
 
