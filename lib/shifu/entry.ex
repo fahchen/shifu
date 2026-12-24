@@ -23,7 +23,7 @@ defmodule Shifu.Entry do
   | type | data |
   | --- | --- |
   | `:input_received` | `input_id`, `content` |
-  | `:call_requested` | `executor`, `args`, `source`, `meta` |
+  | `:call_requested` | `tool`, `args`, `source`, `meta` |
   | `:call_deferred` | `call_id`, `ref`, `meta` |
   | `:call_finished` | `call_id`, `outcome`, `value` |
   | `:stop_requested` | `stop_id`, `target` |
@@ -123,13 +123,13 @@ defmodule Shifu.Entry do
 
       iex> entry = Shifu.Entry.call_requested("lint", %{path: "lib"}, source: {3, 1}, wake: false)
       iex> entry.data
-      %{executor: "lint", args: %{path: "lib"}, source: {3, 1}, meta: %{wake: false}}
+      %{tool: "lint", args: %{path: "lib"}, source: {3, 1}, meta: %{wake: false}}
   """
   @spec call_requested(String.t(), term(), keyword()) :: t()
-  def call_requested(executor, args, opts \\ []) when is_binary(executor) do
+  def call_requested(tool, args, opts \\ []) when is_binary(tool) do
     {source, meta} = Keyword.pop(opts, :source)
 
-    new(:call_requested, %{executor: executor, args: args, source: source, meta: Map.new(meta)})
+    new(:call_requested, %{tool: tool, args: args, source: source, meta: Map.new(meta)})
   end
 
   @doc """

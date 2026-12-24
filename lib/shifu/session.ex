@@ -135,7 +135,7 @@ defmodule Shifu.Session do
 
   defp update(session, :call_requested, data) do
     call = %Call{
-      executor: data.executor,
+      tool: data.tool,
       args: data.args,
       source: data.source,
       meta: data.meta

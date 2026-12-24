@@ -12,13 +12,13 @@ defmodule Shifu.FoldTest do
     def init_session(session, _opts), do: put_private(session, :dirty, false)
 
     def apply_entry(session, %{type: :call_finished, data: %{call_id: id, outcome: outcome}}) do
-      case session.calls[id].executor do
+      case session.calls[id].tool do
         "edit_file" -> session |> assign(:lint, :stale) |> put_private(:dirty, true)
         "lint" -> assign(session, :lint, outcome)
       end
     end
 
-    def apply_entry(session, %{type: :call_requested, data: %{executor: "lint"}}),
+    def apply_entry(session, %{type: :call_requested, data: %{tool: "lint"}}),
       do: put_private(session, :dirty, false)
 
     def apply_entry(session, _entry), do: session
@@ -35,8 +35,8 @@ defmodule Shifu.FoldTest do
 
     def init_session(session, opts), do: put_private(session, :guarded, opts[:guarded])
 
-    def check_entry(session, %{type: :call_requested, data: %{executor: executor}}) do
-      if executor == session.private.guarded and session.assigns[:lint] == :stale,
+    def check_entry(session, %{type: :call_requested, data: %{tool: tool}}) do
+      if tool == session.private.guarded and session.assigns[:lint] == :stale,
         do: {:hold, :waiting_lint},
         else: :ok
     end

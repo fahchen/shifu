@@ -96,7 +96,7 @@ defmodule Shifu.Plugin do
 
   It returns the entry, possibly with other content. Change it with
   `%{entry | data: data}`: a new struct counts as a crash. Arguments, content,
-  values and metadata may change. The type, executor, source, IDs, outcome and name
+  values and metadata may change. The type, tool, source, IDs, outcome and name
   may not.
 
   With a list it adds custom entries before or after the original. They are
@@ -217,11 +217,11 @@ defmodule Shifu.Plugin do
     do: %{session | private: Map.put(session.private, key, value)}
 
   @doc """
-  Whether a call of this executor is not finished yet, in the background too.
+  Whether a call of this tool is not finished yet, in the background too.
   """
   @spec running?(Session.t(), String.t()) :: boolean()
-  def running?(%Session{calls: calls}, executor) do
-    Enum.any?(calls, fn {_id, call} -> call.executor == executor and call.outcome == nil end)
+  def running?(%Session{calls: calls}, tool) do
+    Enum.any?(calls, fn {_id, call} -> call.tool == tool and call.outcome == nil end)
   end
 
   @doc """
@@ -244,7 +244,7 @@ defmodule Shifu.Plugin do
   `Shifu.Entry.call_requested/3` for the options.
   """
   @spec call(String.t(), term(), keyword()) :: Entry.t()
-  def call(executor, args \\ %{}, opts \\ []), do: Entry.call_requested(executor, args, opts)
+  def call(tool, args \\ %{}, opts \\ []), do: Entry.call_requested(tool, args, opts)
 
   @doc "Proposes to stop one call. Other plugins can deny it."
   @spec stop_call(Entry.call_id()) :: Entry.t()

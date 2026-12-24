@@ -70,9 +70,9 @@ defmodule Shifu.PluginTest do
     end
 
     test "says what is still running", %{session: session} do
-      foreground = %Call{executor: "lint"}
-      background = %Call{executor: "tests", mode: :background}
-      finished = %Call{executor: "edit_file", outcome: :ok}
+      foreground = %Call{tool: "lint"}
+      background = %Call{tool: "tests", mode: :background}
+      finished = %Call{tool: "edit_file", outcome: :ok}
       session = %{session | calls: %{2 => foreground, 3 => background, 4 => finished}}
 
       assert Plugin.running?(session, "lint")

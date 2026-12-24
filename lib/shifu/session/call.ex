@@ -2,7 +2,7 @@ defmodule Shifu.Session.Call do
   @moduledoc """
   A call as the Session knows it.
 
-    * `executor`, `args`, `source` - from its `:call_requested` entry
+    * `tool`, `args`, `source` - from its `:call_requested` entry
     * `mode` - `:foreground` calls belong to the Run, `:background` calls to
       the Session
     * `ref` - what the executor needs to find a background call again
@@ -15,9 +15,9 @@ defmodule Shifu.Session.Call do
 
   alias Shifu.Entry
 
-  @enforce_keys [:executor]
+  @enforce_keys [:tool]
   defstruct [
-    :executor,
+    :tool,
     :args,
     :source,
     :ref,
@@ -28,7 +28,7 @@ defmodule Shifu.Session.Call do
   ]
 
   @type t :: %__MODULE__{
-          executor: String.t(),
+          tool: String.t(),
           args: term(),
           source: term(),
           ref: term(),
