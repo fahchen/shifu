@@ -208,30 +208,31 @@ defmodule Shifu.Plugin do
     for {callback, default} <- defaults(), not Module.defines?(env.module, callback), do: default
   end
 
+  # Without a line, or they would count as untested code of the plugin.
   defp defaults do
     [
       {{:init, 2},
-       quote do
+       quote line: 0 do
          @impl Shifu.Plugin
          def init(_agent, _opts), do: %{}
        end},
       {{:propose, 1},
-       quote do
+       quote line: 0 do
          @impl Shifu.Plugin
          def propose(_session), do: :pass
        end},
       {{:prepare_entry, 2},
-       quote do
+       quote line: 0 do
          @impl Shifu.Plugin
          def prepare_entry(_session, entry), do: entry
        end},
       {{:check_entry, 2},
-       quote do
+       quote line: 0 do
          @impl Shifu.Plugin
          def check_entry(_session, _entry), do: :ok
        end},
       {{:apply_entry, 2},
-       quote do
+       quote line: 0 do
          @impl Shifu.Plugin
          def apply_entry(session, _entry), do: session
        end}
