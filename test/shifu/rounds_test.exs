@@ -19,6 +19,10 @@ defmodule Shifu.RoundsTest do
   @callbacks [:propose, :prepare_entry, :check_entry, :apply_entry]
   @ways [:raise, :throw, :exit, :kill, :loop, :wait, :die_with, :leave_behind]
 
+  # Only what hangs has to wait for it.
+  defp timeout(way) when way in [:loop, :wait], do: 100
+  defp timeout(_way), do: 5_000
+
   # What a callback does without breaking anything.
   defp fine(:propose), do: :pass
   defp fine(:prepare_entry), do: nil
@@ -93,7 +97,7 @@ defmodule Shifu.RoundsTest do
       test "in #{callback} with a #{way} takes nothing with it", context do
         switch = switch(true)
         script = script(unquote(callback), fn -> on?(switch) end, unquote(way))
-        agent = start(context, plugins: [Last, {Bad, [timeout: 40] ++ script}])
+        agent = start(context, plugins: [Last, {Bad, [timeout: timeout(unquote(way))] ++ script}])
         pid = pid(context)
         :ok = Shifu.subscribe(agent)
 
@@ -144,7 +148,10 @@ defmodule Shifu.RoundsTest do
         context = %{context | id: "#{context.id} #{index} #{callback}"}
         on_exit(fn -> Shifu.close_session(context.id) end)
         script = script(callback, fn -> true end, way)
-        agent = start(context, plugins: [{Bad, [on_crash: :skip, timeout: 40] ++ script}])
+
+        agent =
+          start(context, plugins: [{Bad, [on_crash: :skip, timeout: timeout(way)] ++ script}])
+
         assert Shifu.send_input(agent, "m1", "hi") == :ok
         await(fn -> match?([%PluginCrash{plugin: Bad}], Shifu.status(agent).broken) end)
         assert Shifu.send_input(agent, "m2", "hi") == :ok
