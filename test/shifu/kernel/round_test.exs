@@ -31,11 +31,21 @@ defmodule Shifu.Kernel.RoundTest do
     def run(args, _context), do: {:ok, args}
   end
 
+  defmodule Model do
+    @behaviour Shifu.Executor
+
+    @impl Shifu.Executor
+    def run(_args, _context), do: {:ok, "an answer"}
+
+    @impl Shifu.Executor
+    def drop_on_stop?, do: true
+  end
+
   @at ~U[2026-12-23 12:30:00Z]
   @input Entry.input_received("m1", "hi")
 
   defp state(plugins, entries \\ []) do
-    {:ok, config} = Config.new(plugins, %{"lint" => Tool, "deploy" => Tool})
+    {:ok, config} = Config.new(plugins, %{"lint" => Tool, "deploy" => Tool, "model" => Model})
     {:ok, state} = State.new(config, "s_1")
     Round.force(state, entries, @at).state
   end
@@ -507,6 +517,45 @@ defmodule Shifu.Kernel.RoundTest do
       assert {:write, draft} = Round.next(state(plugins, done), @at)
       assert written(draft) == [{5, :run_finished, %{reason: :stopped}}]
       assert draft.state.session.run == nil
+    end
+  end
+
+  describe "a call that gives up its result to a stop" do
+    @calls [
+      @input,
+      Entry.call_requested("deploy", %{}, source: First),
+      Entry.call_requested("model", %{}, source: First)
+    ]
+
+    test "ends together with the stop of the Run, and others don't" do
+      draft = Round.force(state([First], @calls), [Entry.stop_requested(:run, "s1")], @at)
+
+      assert [
+               {4, :stop_requested, %{target: :run}},
+               {5, :call_finished, %{call_id: 3, outcome: :cancelled, value: nil}}
+             ] = written(draft)
+
+      answer = Entry.call_finished(3, :ok, "an answer")
+      assert {{:error, :not_open}, _draft} = Round.take(draft.state, answer, @at)
+      assert {:ok, _draft} = Round.take(draft.state, Entry.call_finished(2, :ok, "live"), @at)
+    end
+
+    test "ends together with a stop of its own, whoever asks for it" do
+      for {target, ended} <- [{2, []}, {3, [3]}] do
+        stop = Entry.stop_requested(target)
+        state = state([{First, propose([stop])}], @calls)
+        assert {:write, proposed} = Round.next(state, @at)
+
+        for draft <- [proposed, Round.force(state, [stop], @at)],
+            do:
+              assert(for({_p, :call_finished, data} <- written(draft), do: data.call_id) == ended)
+      end
+    end
+
+    test "goes on in the background when the Run is stopped" do
+      moved = Enum.concat(@calls, [Entry.call_deferred(3, nil)])
+      draft = Round.force(state([First], moved), [Entry.stop_requested(:run, "s1")], @at)
+      assert [{5, :stop_requested, _data}] = written(draft)
     end
   end
 

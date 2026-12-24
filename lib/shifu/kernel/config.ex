@@ -5,6 +5,9 @@ defmodule Shifu.Kernel.Config do
   Executors come from the application and from the plugins. The application's
   win. Two plugins that bring the same name are an error, unless the
   application registers it.
+
+  `drop_on_stop` has the names of the executors that give up their results to a
+  stop, see `c:Shifu.Executor.drop_on_stop?/0`.
   """
 
   alias Shifu.Executor
@@ -12,11 +15,12 @@ defmodule Shifu.Kernel.Config do
   alias Shifu.Plugin
   alias Shifu.PluginCrash
 
-  defstruct plugins: [], executors: %{}
+  defstruct plugins: [], executors: %{}, drop_on_stop: []
 
   @type t :: %__MODULE__{
           plugins: [PluginConfig.t()],
-          executors: %{optional(String.t()) => {module(), keyword()}}
+          executors: %{optional(String.t()) => {module(), keyword()}},
+          drop_on_stop: [String.t()]
         }
 
   @type error ::
@@ -39,9 +43,14 @@ defmodule Shifu.Kernel.Config do
          {:ok, own} <- map_ok(executors, &executor/1),
          {:ok, brought} <- map_ok(plugins, &brought/1),
          {:ok, brought} <- merge(List.flatten(brought), Map.new(own)) do
-      {:ok, %__MODULE__{plugins: plugins, executors: Map.merge(brought, Map.new(own))}}
+      executors = Map.merge(brought, Map.new(own))
+      drop = for {name, {module, _opts}} <- executors, drops?(module), do: name
+      {:ok, %__MODULE__{plugins: plugins, executors: executors, drop_on_stop: drop}}
     end
   end
+
+  defp drops?(module),
+    do: function_exported?(module, :drop_on_stop?, 0) and module.drop_on_stop?()
 
   defp plugin({module, opts}) when is_atom(module) and is_list(opts) do
     {on_crash, opts} = Keyword.pop(opts, :on_crash, :stop)
