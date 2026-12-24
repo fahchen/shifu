@@ -58,23 +58,23 @@ defmodule Shifu.Examples.SlackBridgeTest do
       %{session: session, plugins: plugins}
     end
 
-    defp next_step(context, entries) do
+    defp propose(context, entries) do
       context.session
       |> Fold.apply_entries(context.plugins, entries)
       |> Session.view(SlackBridge)
-      |> SlackBridge.next_step()
+      |> SlackBridge.propose()
     end
 
     test "is tried again", context do
-      assert {:propose, [%Entry{data: %{args: %{text: "hi"}}}]} =
-               next_step(context, [Entry.call_finished(4, :error, :offline)])
+      assert {:ok, [%Entry{data: %{args: %{text: "hi"}}}]} =
+               propose(context, [Entry.call_finished(4, :error, :offline)])
     end
 
     test "is not tried again if it was stopped", context do
       failed = Entry.call_finished(4, :error, :offline)
-      assert next_step(context, [Entry.stop_requested(4, "s1"), failed]) == :pass
+      assert propose(context, [Entry.stop_requested(4, "s1"), failed]) == :pass
 
-      assert next_step(context, [
+      assert propose(context, [
                Entry.stop_requested(:run, "s1"),
                failed,
                Entry.run_finished(:stopped)
@@ -97,8 +97,8 @@ defmodule Shifu.Examples.SlackBridgeTest do
         Entry.call_finished(13, :error, :offline)
       ]
 
-      assert {:propose, [%Entry{data: %{args: %{text: "yo"}}}]} =
-               next_step(context, dropped ++ next)
+      assert {:ok, [%Entry{data: %{args: %{text: "yo"}}}]} =
+               propose(context, dropped ++ next)
     end
   end
 end

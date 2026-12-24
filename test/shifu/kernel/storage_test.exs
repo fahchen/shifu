@@ -5,10 +5,8 @@ defmodule Shifu.Kernel.StorageTest do
 
   alias Shifu.Entry
   alias Shifu.FaultyTape
-  alias Shifu.Kernel.Config
   alias Shifu.Kernel.Draft
-  alias Shifu.Kernel.Round
-  alias Shifu.Kernel.State
+  alias Shifu.Kernel.Setup
   alias Shifu.Kernel.Storage
   alias Shifu.Tape
 
@@ -25,13 +23,17 @@ defmodule Shifu.Kernel.StorageTest do
   end
 
   defp initial(opts \\ [], id \\ "s_1") do
-    {:ok, config} = Config.new([{Watcher, opts}])
-    {:ok, state} = State.new(config, id)
-    state
+    {:ok, setup} = Setup.new(id: id, plugins: [{Watcher, opts}], tools: %{})
+    setup.state
+  end
+
+  defp force(state, entry) do
+    {:ok, draft} = state |> Draft.new(@at) |> Draft.put(entry)
+    draft
   end
 
   defp write(tape, state, entry) do
-    draft = Round.force(state, [entry], @at)
+    draft = force(state, entry)
     :ok = Storage.append(tape, state.session.position, Draft.entries(draft))
     draft.state
   end
@@ -45,8 +47,9 @@ defmodule Shifu.Kernel.StorageTest do
 
   # How many entries were applied, instead of taken from the snapshot.
   defp replayed(tape, state) do
-    {:ok, draft} = Storage.rebuild(tape, state, @at)
-    {length(Draft.entries(draft)), draft.state}
+    {:ok, state, entries} = Storage.load(tape, state)
+    {:ok, draft} = state |> Draft.new(@at) |> Draft.catch_up(entries)
+    {length(entries), draft.state}
   end
 
   test "an empty Tape gives the initial state", %{tape: tape} do
@@ -80,23 +83,35 @@ defmodule Shifu.Kernel.StorageTest do
 
   test "a snapshot ahead of the Tape doesn't count", %{tape: tape} do
     state = write(tape, initial(), Entry.input_received("m1", "hi"))
-    ahead = Round.force(state, [Entry.input_received("m2", "lost")], @at).state
+    ahead = force(state, Entry.input_received("m2", "lost")).state
     :ok = Storage.save_snapshot(tape, ahead)
 
     assert replayed(tape, initial()) == {1, state}
   end
 
-  test "nothing is stored while a plugin is broken", %{tape: tape} do
-    state = initial(apply_entry: fn _session, _entry -> raise "oops" end)
-    broken = Round.force(state, [Entry.input_received("m1", "hi")], @at).state
+  test "nothing is stored once a plugin is skipped", %{tape: tape} do
+    state = initial(on_crash: :skip, apply_entry: fn _session, _entry -> raise "oops" end)
+    broken = force(state, Entry.input_received("m1", "hi")).state
 
     assert Storage.save_snapshot(tape, broken) == :ok
     assert Tape.load_snapshot(tape) == {:ok, nil}
   end
 
+  test "a Session as it was needs every plugin", %{tape: tape} do
+    first = write(tape, initial(), Entry.input_received("m1", "hi"))
+    write(tape, first, Entry.input_received("m2", "hi"))
+    assert Storage.session_at(tape, initial(), 1, @at) == {:ok, first.session}
+
+    broken = [apply_entry: fn _session, _entry -> raise "oops" end]
+    assert {:crash, %{plugin: Watcher}} = Storage.session_at(tape, initial(broken), 1, @at)
+
+    assert {:ok, _session} =
+             Storage.session_at(tape, initial([on_crash: :skip] ++ broken), 1, @at)
+  end
+
   test "an adapter that breaks is an error", %{tape: tape, faults: faults} do
     FaultyTape.break(faults, :read, :error)
-    assert Storage.rebuild(tape, initial(), @at) == {:error, :broken}
+    assert Storage.load(tape, initial()) == {:error, :broken}
 
     FaultyTape.break(faults, :append, :lost_answer)
     entry = Entry.put_position(Entry.input_received("m1", "hi"), 1, @at)

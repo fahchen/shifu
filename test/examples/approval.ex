@@ -11,7 +11,7 @@ defmodule Shifu.Examples.Approval do
   use Shifu.Plugin
 
   @impl Shifu.Plugin
-  def init_session(session, _opts), do: put_private(session, :decisions, %{})
+  def init(_agent, _opts), do: %{private: %{decisions: %{}}}
 
   # Only the application may decide. Who wrote an entry is filled in by the
   # kernel, so no plugin can pretend to be the application.
@@ -25,21 +25,21 @@ defmodule Shifu.Examples.Approval do
   def apply_entry(session, _entry), do: session
 
   @impl Shifu.Plugin
-  def before_append(session, %{type: :call_requested, data: %{executor: "deploy"} = data} = entry) do
+  def check_entry(session, %{type: :call_requested, data: %{tool: "deploy"} = data}) do
     case {decision(session, data), session.assigns[:lint]} do
       {:denied, _lint} -> {:deny, "denied by the user"}
       {_decision, :failed} -> {:deny, "the lint found problems"}
       {_decision, :stale} -> {:hold, :waiting_for_lint}
-      {:approved, _lint} -> {:ok, entry}
+      {:approved, _lint} -> :ok
       {:none, _lint} -> {:hold, :needs_approval}
     end
   end
 
   # Nothing changes while it is being deployed.
-  def before_append(session, %{type: :call_requested, data: %{executor: "edit_file"}} = entry),
-    do: if(running?(session, "deploy"), do: {:hold, :deploying}, else: {:ok, entry})
+  def check_entry(session, %{type: :call_requested, data: %{tool: "edit_file"}}),
+    do: if(running?(session, "deploy"), do: {:hold, :deploying}, else: :ok)
 
-  def before_append(_session, entry), do: {:ok, entry}
+  def check_entry(_session, _entry), do: :ok
 
   defp decision(session, data) do
     case session.private.decisions[data.source] do

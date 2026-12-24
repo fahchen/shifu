@@ -1,6 +1,7 @@
 defmodule Shifu.Examples.BackgroundTests do
   @moduledoc """
-  Runs `"run_tests"` in the background after files were changed.
+  Runs `"run_tests"` in the background after files were changed, and brings that
+  tool. The option `:test` is a function that runs them.
 
   The model doesn't wait for them. If something changes while they run, they are
   stopped and started again. Tests the model asked for are left alone.
@@ -9,8 +10,18 @@ defmodule Shifu.Examples.BackgroundTests do
   use Shifu.Plugin
 
   @impl Shifu.Plugin
-  def init_session(session, _opts),
-    do: session |> put_private(:needed, false) |> put_private(:id, nil)
+  def init(_agent, opts) do
+    test = Keyword.get(opts, :test, fn -> {:ok, :passed} end)
+    note = %{note: "the tests run in the background"}
+
+    tests = %Shifu.Tool{
+      name: "run_tests",
+      schema: %{type: "object"},
+      run: fn _args, context -> Shifu.background(context, note, test) end
+    }
+
+    %{tools: [tests], private: %{needed: false, id: nil}}
+  end
 
   @impl Shifu.Plugin
   def apply_entry(session, %{type: :call_requested, data: %{source: __MODULE__}} = entry),
@@ -29,7 +40,7 @@ defmodule Shifu.Examples.BackgroundTests do
       mine? ->
         put_private(session, :id, nil)
 
-      call.executor == "edit_file" ->
+      call.tool == "edit_file" and call.outcome != :denied ->
         put_private(session, :needed, true)
 
       true ->
@@ -40,28 +51,24 @@ defmodule Shifu.Examples.BackgroundTests do
   def apply_entry(session, _entry), do: session
 
   @impl Shifu.Plugin
-  def next_step(%{run: nil}), do: :pass
+  def propose(%{run: nil}), do: :pass
 
-  def next_step(session) do
+  def propose(session) do
     id = session.private.id
     tests = session.calls[id]
 
     cond do
-      # Just started. Nobody should wait for them.
-      tests != nil and tests.mode == :foreground and not tests.stopping ->
-        {:propose, [defer(id, %{note: "the tests run in the background"})]}
-
       not session.private.needed or running?(session, "edit_file") ->
         :pass
 
       tests == nil ->
-        {:propose, [call("run_tests")]}
+        {:ok, [call("run_tests")]}
 
       tests.stopping ->
         :pass
 
       true ->
-        {:propose, [stop_call(id)]}
+        {:ok, [stop_call(id)]}
     end
   end
 end

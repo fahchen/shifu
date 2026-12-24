@@ -6,6 +6,7 @@ defmodule Shifu.ExampleCase do
   use ExUnit.CaseTemplate
 
   alias Shifu.FaultyTape
+  alias Shifu.Flaky
   alias Shifu.Invariants
   alias Shifu.Kernel.Names
   alias Shifu.Tape
@@ -32,7 +33,8 @@ defmodule Shifu.ExampleCase do
   group, the second and so on. Returns what is wrong.
 
   Takes the options of `Shifu.World.play/1`. The Tapes are in memory, unless
-  there is a `:tape`.
+  there is a `:tape`. With `:faults` there is also a `Shifu.Flaky` that breaks that
+  many times.
   """
   @spec break_everywhere([module() | {module(), keyword()}], keyword()) :: [term()]
   def break_everywhere(plugins, scenario) do
@@ -50,6 +52,8 @@ defmodule Shifu.ExampleCase do
     {:ok, faults} = FaultyTape.start_link([])
     plan(faults, id, break)
 
+    {count, scenario} = Keyword.pop(scenario, :faults, 0)
+    plugins = Enum.concat(plugins, flaky(count))
     {{adapter, opts}, scenario} = Keyword.pop(scenario, :tape, {Tape.Memory, server: server})
     tape = {FaultyTape, [adapter: adapter, faults: faults] ++ opts}
     seed = :erlang.phash2({scenario, break, seed})
@@ -59,16 +63,21 @@ defmodule Shifu.ExampleCase do
         do: {break, problem, Enum.map_join(played.entries, "\n", &show/1)}
   end
 
+  defp flaky(0), do: []
+
+  defp flaky(count) do
+    {:ok, faults} = Flaky.start_link(count)
+    [{Flaky, faults: faults, timeout: 20}]
+  end
+
   defp show(entry), do: "#{entry.position} #{entry.type} #{inspect(entry.data)}"
 
   defp name(spec), do: with({plugin, _opts} <- spec, do: plugin)
 
   defp plan(_faults, _id, :nothing), do: :ok
 
-  defp plan(faults, id, {what, group}) do
-    for _earlier <- 2..group//1, do: FaultyTape.break(faults, :append, {:after, fn -> :ok end})
-    FaultyTape.break(faults, :append, {:after, fn -> strike(what, id) end})
-  end
+  defp plan(faults, id, {what, group}),
+    do: FaultyTape.after_group(faults, group, fn -> strike(what, id) end)
 
   # Runs in the agent.
   defp strike(:kill_agent, _id), do: Process.exit(self(), :kill)

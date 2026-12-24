@@ -7,9 +7,9 @@ defmodule Shifu.Examples.SlackBridge do
   Listening has no end, so a process does it, see
   `Shifu.Examples.SlackBridge.Listener`. Posting an answer has one, so it is a
   call of `"slack_post"`: both that it is to be posted and that it was are on
-  the Tape.
+  the Tape. This plugin brings that tool, too.
 
-  Answers are posted one at a time and in order. The executor returns an error
+  Answers are posted one at a time and in order. The tool returns an error
   only if it is certain that nothing was posted, and then it is tried again, up
   to 3 times. An unknown outcome is not, or the answer might be there twice.
   """
@@ -19,13 +19,21 @@ defmodule Shifu.Examples.SlackBridge do
   @max_tries 3
 
   @impl Shifu.Plugin
-  def child_specs(agent, opts),
-    do: [{__MODULE__.Listener, agent: agent, slack: opts[:slack], channel: opts[:channel]}]
+  def init(agent, opts) do
+    %{slack: slack, channel: channel} = Map.new(opts)
 
-  # Each answer comes with how often it was tried.
-  @impl Shifu.Plugin
-  def init_session(session, _opts),
-    do: session |> put_private(:queue, []) |> put_private(:sending, nil)
+    post = %Shifu.Tool{
+      name: "slack_post",
+      run: fn args, _context -> slack.post(channel, args.text) end
+    }
+
+    %{
+      tools: [post],
+      children: [{__MODULE__.Listener, agent: agent, slack: slack, channel: channel}],
+      # Each answer comes with how often it was tried.
+      private: %{queue: [], sending: nil}
+    }
+  end
 
   @impl Shifu.Plugin
   def apply_entry(session, %{type: :call_requested, data: %{source: __MODULE__}} = entry) do
@@ -44,7 +52,7 @@ defmodule Shifu.Examples.SlackBridge do
     call = session.calls[id]
 
     case session.private.sending do
-      {^id, text, tries} -> sent(session, call, data.outcome, {text, tries})
+      {^id, text, tries} -> sent(session, call, failed?(data), {text, tries})
       _other -> if answer?(call, data), do: enqueue(session, data.value.text), else: session
     end
   end
@@ -52,16 +60,22 @@ defmodule Shifu.Examples.SlackBridge do
   def apply_entry(session, _entry), do: session
 
   @impl Shifu.Plugin
-  def next_step(%{private: %{sending: nil, queue: [{text, _tries} | _rest]}}),
-    do: {:propose, [call("slack_post", %{text: text}, wake: false)]}
+  def propose(%{private: %{sending: nil, queue: [{text, _tries} | _rest]}}),
+    do: {:ok, [call("slack_post", %{text: text}, wake: false)]}
 
-  def next_step(_session), do: :pass
+  def propose(_session), do: :pass
 
-  defp sent(session, call, outcome, {_text, tries} = answer) do
+  # The post is certainly not there. If that is unknown, a second one may be one
+  # too many.
+  defp failed?(%{outcome: :error}), do: true
+  defp failed?(%{outcome: :result_denied, value: %{was: :error}}), do: true
+  defp failed?(_data), do: false
+
+  defp sent(session, call, failed?, {_text, tries} = answer) do
     session = put_private(session, :sending, nil)
     halted? = call.stopping or stopping?(session)
 
-    if outcome == :error and not halted? and tries < @max_tries,
+    if failed? and not halted? and tries < @max_tries,
       do: put_private(session, :queue, [answer | session.private.queue]),
       else: session
   end
@@ -69,7 +83,7 @@ defmodule Shifu.Examples.SlackBridge do
   # The last word of the model, which asks for no tool. A model that keeps its
   # answers may still give one after a stop.
   defp answer?(call, data) do
-    call.executor == "model" and data.outcome == :ok and data.value.tools == [] and
+    call.tool == "model" and data.outcome == :ok and data.value.tools == [] and
       not call.stopping
   end
 

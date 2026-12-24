@@ -9,7 +9,7 @@ defmodule Shifu.Examples.Pause do
   use Shifu.Plugin
 
   @impl Shifu.Plugin
-  def init_session(session, _opts), do: put_private(session, :paused, false)
+  def init(_agent, _opts), do: %{private: %{paused: false}}
 
   @impl Shifu.Plugin
   def apply_entry(session, %{type: :custom, data: %{by: :app, name: "paused"}}),
@@ -21,8 +21,8 @@ defmodule Shifu.Examples.Pause do
   def apply_entry(session, _entry), do: session
 
   @impl Shifu.Plugin
-  def before_append(session, %{type: :call_requested} = entry),
-    do: if(session.private.paused, do: {:hold, :paused}, else: {:ok, entry})
+  def check_entry(session, %{type: :call_requested}),
+    do: if(session.private.paused, do: {:hold, :paused}, else: :ok)
 
-  def before_append(_session, entry), do: {:ok, entry}
+  def check_entry(_session, _entry), do: :ok
 end

@@ -98,14 +98,14 @@ defmodule Shifu.InvariantsTest do
     assert "a position is missing (0)" in result
   end
 
-  test "of the executors" do
+  test "of the tools" do
     entries = [
       tool("deploy", 9),
       ok(1),
       tool("lint", 9, 2),
       ok(3),
       tool("a", 9, 3),
-      call_finished(5, :error, {:denied, 1})
+      call_finished(5, :denied, 1)
     ]
 
     runs = %{{"s", 1} => 2, {"s", 3} => 2, {"s", 5} => 1, {:unanswered, [{3, 1}]} => 1}

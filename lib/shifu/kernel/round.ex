@@ -3,10 +3,11 @@ defmodule Shifu.Kernel.Round do
   One round: from a message, or a look at what to do next, to a group of
   entries.
 
-  Everything here is a pure function. A round ends with a `Shifu.Kernel.Draft`.
+  It asks plugins, so it runs in a `Shifu.Kernel.PluginTask` and returns what is
+  needed after that. A round ends with a `Shifu.Kernel.Draft`.
   The caller writes its entries to the Tape as one group and only then takes
-  over its state. A draft without entries still carries notices, and what was
-  found out about broken plugins.
+  over its state. A draft without entries still carries notices, and says which
+  plugins are skipped from here on.
   """
 
   alias Shifu.Entry
@@ -48,7 +49,7 @@ defmodule Shifu.Kernel.Round do
 
   That is an input or a custom entry of the application, a move to the
   background, or the result of a call. Plugins are asked about it. A stop goes
-  through `force/3` instead.
+  through `Shifu.Kernel.Runtime.force/2` instead.
   """
   @spec take(State.t(), Entry.t(), DateTime.t()) :: {:ok | refusal(), Draft.t()}
   def take(%State{} = state, %Entry{} = entry, at) do
@@ -65,45 +66,16 @@ defmodule Shifu.Kernel.Round do
   end
 
   @doc """
-  Adds entries nobody can prevent: a stop, and what the kernel itself writes.
-
-  The caller has checked them against the rules. A stop ends the calls that give
-  up their results to it, see `Shifu.Kernel.State.with_consequences/2`.
-  """
-  @spec force(State.t(), [Entry.t()], DateTime.t()) :: Draft.t()
-  def force(%State{} = state, entries, at) do
-    Enum.reduce(entries, Draft.new(state, at), fn entry, draft ->
-      draft.state
-      |> State.with_consequences(entry)
-      |> Enum.reduce(draft, &Draft.force(&2, &1))
-    end)
-  end
-
-  @doc """
   Decides what to do next.
 
-  A Run that is being stopped ends here once its foreground calls are finished.
-  Otherwise plugins are asked in order, and the first one with an answer
-  decides. If its proposal is denied as a whole, the next one is asked.
+  Plugins are asked in order, and the first one with an answer decides. If its
+  proposal is denied as a whole, the next one is asked. None is while the Run is
+  being stopped.
   """
   @spec next(State.t(), DateTime.t()) :: {:write, Draft.t()} | {:idle, idle(), Draft.t()}
-  def next(%State{session: session} = state, at) do
-    draft = Draft.new(state, at)
-
-    cond do
-      Plugin.stopping?(session) -> finish_stopped(draft)
-      State.blocked(state) != nil -> {:idle, @idle, draft}
-      true -> ask(draft, State.plugins(state))
-    end
-  end
-
-  defp finish_stopped(draft) do
-    entry = Entry.run_finished(:stopped)
-
-    case Rules.check(draft.state.session, entry) do
-      :ok -> {:write, Draft.force(draft, entry)}
-      {:error, :busy} -> {:idle, @idle, draft}
-    end
+  def next(%State{} = state, at) do
+    plugins = if Plugin.stopping?(state.session), do: [], else: State.plugins(state)
+    ask(Draft.new(state, at), plugins)
   end
 
   defp ask(draft, []), do: {:idle, @idle, draft}
@@ -111,7 +83,7 @@ defmodule Shifu.Kernel.Round do
   defp ask(draft, [plugin | later]) do
     view = Session.view(draft.state.session, plugin.module)
 
-    case PluginConfig.call(plugin, :next_step, [view]) do
+    case PluginConfig.call(plugin, :propose, [view]) do
       {:ok, :pass} ->
         ask(draft, later)
 
@@ -121,11 +93,11 @@ defmodule Shifu.Kernel.Round do
       {:ok, {:wait, reason, [after: ms]}} when is_integer(ms) and ms > 0 ->
         {:idle, %{@idle | wait: reason, after: ms}, draft}
 
-      {:ok, {:propose, [_first | _rest] = entries}} ->
+      {:ok, {:ok, [_first | _rest] = entries}} ->
         propose(draft, plugin, later, entries)
 
       {:ok, other} ->
-        {:crash, crash} = PluginConfig.wrong_answer(plugin, :next_step, {:invalid_answer, other})
+        {:crash, crash} = PluginConfig.wrong_answer(plugin, :propose, {:invalid_answer, other})
         give_up(Draft.crashed(draft, crash), draft.state, crash, later)
 
       {:crash, crash} ->
@@ -158,7 +130,7 @@ defmodule Shifu.Kernel.Round do
     else
       {:error, reason} ->
         {:crash, crash} =
-          PluginConfig.wrong_answer(plugin, :next_step, {:invalid_proposal, reason, entry})
+          PluginConfig.wrong_answer(plugin, :propose, {:invalid_proposal, reason, entry})
 
         {:crash, crash, Draft.crashed(draft, crash)}
     end
@@ -171,8 +143,8 @@ defmodule Shifu.Kernel.Round do
       {:hold, reason, entry} ->
         {:hold, %{plugin: plugin.module, entry: entry, reason: reason}, draft}
 
-      {:crash, %PluginCrash{callback: :before_append} = crash, crashed}
-      when entry.type == :call_requested ->
+      {:crash, %PluginCrash{callback: callback} = crash, crashed}
+      when callback in [:prepare_entry, :check_entry] and entry.type == :call_requested ->
         kept = %{draft | notices: crashed.notices}
         {:hold, %{plugin: plugin.module, entry: entry, reason: {:plugin_crashed, crash}}, kept}
 

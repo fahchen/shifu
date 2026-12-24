@@ -4,7 +4,6 @@ defmodule Shifu.Examples.PauseTest do
   alias Shifu.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Examples.Pause
-  alias Shifu.Tool
 
   setup context do
     test = self()
@@ -17,12 +16,12 @@ defmodule Shifu.Examples.PauseTest do
       end
     end
 
-    executors = %{
-      "model" => {Tool, run: run},
-      "search" => {Tool, run: fn _args, _context -> {:ok, []} end}
+    toolbox = %{
+      "model" => [run: run],
+      "search" => [run: fn _args, _context -> {:ok, []} end]
     }
 
-    %{agent: start(context, plugins: [Pause, DefaultLoop], executors: executors)}
+    %{agent: start(context, plugins: [Pause, DefaultLoop], toolbox: toolbox)}
   end
 
   test "holds new calls until it is resumed, also after a restart", %{agent: agent} = context do

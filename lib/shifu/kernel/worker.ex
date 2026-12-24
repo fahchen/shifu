@@ -1,6 +1,6 @@
 defmodule Shifu.Kernel.Worker do
   @moduledoc """
-  A process that runs one callback of an executor and reports the result.
+  A process that runs one callback of a tool and reports the result.
 
   A worker that runs a call is registered under the ID of the call before
   anything happens, so that the agent finds it again after a restart. It keeps

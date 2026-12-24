@@ -5,7 +5,7 @@ defmodule Shifu.Examples.SlackBridge.ListenerTest do
   alias Shifu.DefaultLoop
   alias Shifu.Examples.SlackBridge
   alias Shifu.FaultyTape
-  alias Shifu.Tool
+  alias Shifu.Toolbox
 
   setup context do
     channel = start_supervised!(Chat)
@@ -26,7 +26,8 @@ defmodule Shifu.Examples.SlackBridge.ListenerTest do
     agent =
       start(context,
         plugins: [{SlackBridge, channel: channel, slack: Chat}, DefaultLoop],
-        executors: %{"model" => {Tool, run: model}, "slack_post" => {Tool, run: post}}
+        toolbox: %{"model" => [run: model], "slack_post" => [run: post]},
+        tools: %{"slack_post" => Toolbox}
       )
 
     %{agent: agent, channel: channel}

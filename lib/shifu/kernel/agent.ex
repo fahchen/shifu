@@ -8,6 +8,9 @@ defmodule Shifu.Kernel.Agent do
   itself: it lines up behind everything that has already arrived, so a stop that
   is waiting takes effect before the next call starts.
 
+  Plugins run in another process, see `Shifu.Kernel.Rounds`. This one waits for
+  them, but not when a stop arrives.
+
   When the Tape can't be written, this process computes the Session again from
   the Tape without exiting. A storage that is down for a while would otherwise
   use up the restarts of the supervisor and take the running calls with it.
@@ -16,12 +19,17 @@ defmodule Shifu.Kernel.Agent do
 
   use GenServer
 
+  alias Shifu.Entry
   alias Shifu.Kernel.CallFlow
   alias Shifu.Kernel.Calls
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.Round
+  alias Shifu.Kernel.Rounds
+  alias Shifu.Kernel.Rules
   alias Shifu.Kernel.Runtime
+  alias Shifu.Kernel.Status
   alias Shifu.Kernel.Subscribers
+  alias Shifu.Plugin
 
   # This many proposals in a row, without a message in between, are a mistake.
   @max_steps 100
@@ -35,7 +43,7 @@ defmodule Shifu.Kernel.Agent do
     * `:state` - the state for an empty Tape
     * `:tape` - where the entries are
     * `:snapshot_every` - number of entries between two snapshots
-    * `:timeouts` - for `recover` and `cancel` of an executor
+    * `:timeouts` - for `recover` and `cancel` of a tool
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) do
@@ -50,7 +58,7 @@ defmodule Shifu.Kernel.Agent do
 
     calls = %Calls{
       session_id: session_id,
-      executors: state.config.executors,
+      tools: state.config.tools,
       timeouts: Keyword.fetch!(opts, :timeouts)
     }
 
@@ -74,7 +82,7 @@ defmodule Shifu.Kernel.Agent do
   def handle_call({:subscribe, pid, from}, _from, agent),
     do: {:reply, :ok, update(agent, &Runtime.subscribe(&1, pid, from))}
 
-  def handle_call(:status, _from, agent), do: {:reply, status(agent.runtime), agent}
+  def handle_call(:status, _from, agent), do: {:reply, Status.of(agent.runtime), agent}
 
   def handle_call(_request, _from, %{runtime: %{kernel: nil}} = agent),
     do: {:reply, {:error, :rebuilding}, agent}
@@ -102,12 +110,16 @@ defmodule Shifu.Kernel.Agent do
   @impl GenServer
   def handle_info(:rebuild, agent), do: {:noreply, rebuild(agent)}
   def handle_info(:wake, agent), do: {:noreply, message(agent, &Runtime.advance/1)}
+  def handle_info(:ask_later, agent), do: {:noreply, message(agent, &Runtime.ask_again/1)}
 
   def handle_info(:advance, agent),
     do: {:noreply, agent |> update(&%{&1 | advancing?: false}) |> step()}
 
   def handle_info({:helper_timeout, pid}, agent),
     do: {:noreply, message(agent, &CallFlow.answered(&1, pid, :unknown))}
+
+  def handle_info({:run_timeout, pid}, agent),
+    do: {:noreply, message(agent, &CallFlow.run_timeout(&1, pid))}
 
   def handle_info({:DOWN, monitor, :process, pid, reason}, agent) do
     case Map.pop(agent.plugins, monitor) do
@@ -130,7 +142,7 @@ defmodule Shifu.Kernel.Agent do
   end
 
   defp request({:take, entry}, runtime), do: Runtime.take(runtime, entry)
-  defp request({:stop, entry}, runtime), do: CallFlow.stop(runtime, entry)
+  defp request({:stop, entry}, runtime), do: Runtime.stop(runtime, entry)
   defp request({:retry, call_id}, runtime), do: CallFlow.retry(runtime, call_id)
 
   defp request({:finish, call_id, outcome}, runtime),
@@ -139,11 +151,11 @@ defmodule Shifu.Kernel.Agent do
   defp request({:background, call_id, meta}, runtime),
     do: CallFlow.background(runtime, call_id, meta)
 
-  defp request(:ask_again, runtime), do: {:ok, Runtime.advance(runtime)}
+  defp request(:ask_again, runtime), do: {:ok, Runtime.ask_again(runtime)}
 
   defp rebuild(agent) do
     case Runtime.rebuild(agent.runtime) do
-      {:ok, runtime, requests} -> %{agent | runtime: CallFlow.resume(runtime, requests)}
+      {:ok, runtime} -> %{agent | runtime: CallFlow.resume(runtime)}
       {:error, runtime} -> %{agent | runtime: runtime}
     end
   end
@@ -158,9 +170,22 @@ defmodule Shifu.Kernel.Agent do
     runtime = CallFlow.work(agent.runtime)
 
     # If something was written, an :advance is on its way.
-    if runtime.advancing? or runtime.kernel == nil,
-      do: %{agent | runtime: runtime},
-      else: ask_plugins(%{agent | runtime: runtime})
+    cond do
+      runtime.advancing? or runtime.kernel == nil -> %{agent | runtime: runtime}
+      Plugin.stopping?(runtime.kernel.session) -> finish_stopped(%{agent | runtime: runtime})
+      true -> ask_plugins(%{agent | runtime: runtime})
+    end
+  end
+
+  # Nothing starts in a Run that is being stopped. It ends here, whatever plugins
+  # do.
+  defp finish_stopped(%{runtime: runtime} = agent) do
+    entry = Entry.run_finished(:stopped)
+
+    case Rules.check(runtime.kernel.session, entry) do
+      :ok -> %{agent | runtime: runtime |> Runtime.force([entry]) |> elem(1)}
+      {:error, :busy} -> %{agent | runtime: %{runtime | idle: Runtime.idle()}}
+    end
   end
 
   defp ask_plugins(%{runtime: %{steps: @max_steps}} = agent) do
@@ -169,14 +194,23 @@ defmodule Shifu.Kernel.Agent do
   end
 
   defp ask_plugins(%{runtime: runtime} = agent) do
-    case Round.next(runtime.kernel, Runtime.now()) do
-      {:write, draft} ->
-        runtime = %{runtime | steps: runtime.steps + 1, idle: Runtime.idle()}
-        {_reply, runtime} = Runtime.write(runtime, draft)
+    case Rounds.run(%{runtime | idle: Runtime.idle()}, &next/2) do
+      {:stuck, _reason, runtime} ->
         %{agent | runtime: runtime}
 
-      {:idle, idle, draft} ->
-        start_timer(%{agent | runtime: Runtime.keep(%{runtime | idle: idle}, draft)}, idle.after)
+      {:write, draft, runtime} ->
+        {_reply, runtime} = Runtime.write(%{runtime | steps: runtime.steps + 1}, draft)
+        %{agent | runtime: runtime}
+
+      {{:idle, idle}, _draft, runtime} ->
+        start_timer(%{agent | runtime: %{runtime | idle: idle}}, idle.after)
+    end
+  end
+
+  defp next(state, at) do
+    case Round.next(state, at) do
+      {:write, draft} -> {:write, draft}
+      {:idle, idle, draft} -> {{:idle, idle}, draft}
     end
   end
 
@@ -190,21 +224,6 @@ defmodule Shifu.Kernel.Agent do
   defp cancel_timer(agent) do
     Process.cancel_timer(agent.timer)
     %{agent | timer: nil}
-  end
-
-  defp status(%{kernel: nil}), do: %{state: :rebuilding}
-
-  defp status(%{kernel: %{session: session} = kernel} = runtime) do
-    Map.merge(CallFlow.status(runtime), %{
-      state: :ready,
-      position: session.position,
-      run: session.run,
-      calls: Map.filter(session.calls, fn {_id, call} -> call.outcome == nil end),
-      held: runtime.idle.held,
-      wait: runtime.idle.wait,
-      broken: Map.values(kernel.broken),
-      assigns: session.assigns
-    })
   end
 
   # The supervisor of a plugin's own processes gives up after too many crashes.

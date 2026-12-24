@@ -1,6 +1,7 @@
 defmodule Shifu.Examples.Backup do
   @moduledoc """
-  Runs `"backup"` before the model gets to change files with `"edit_file"`.
+  Runs `"backup"` before the model gets to change files with `"edit_file"`, and
+  brings that tool. The option `:save` is a function that makes one.
 
   A call that is held isn't on the Tape, so this learns from the answer of the
   model what it wants. An `"edit_file"` that another plugin proposes by itself
@@ -10,7 +11,11 @@ defmodule Shifu.Examples.Backup do
   use Shifu.Plugin
 
   @impl Shifu.Plugin
-  def init_session(session, _opts), do: put_private(session, :backup, :none)
+  def init(_agent, opts) do
+    save = Keyword.get(opts, :save, fn -> {:ok, :saved} end)
+    backup = %Shifu.Tool{name: "backup", run: fn _args, _context -> save.() end}
+    %{tools: [backup], private: %{backup: :none}}
+  end
 
   @impl Shifu.Plugin
   def apply_entry(session, %{type: :call_finished, data: %{call_id: id} = data}) do
@@ -18,12 +23,12 @@ defmodule Shifu.Examples.Backup do
 
     cond do
       # A model that keeps its answers may still give one after a stop.
-      call.executor == "model" and data.outcome == :ok and not call.stopping and
+      call.tool == "model" and data.outcome == :ok and not call.stopping and
           Enum.any?(data.value.tools, &(&1.name == "edit_file")) ->
         put_private(session, :backup, :needed)
 
       session.private.backup == {:running, id} ->
-        put_private(session, :backup, if(data.outcome == :ok, do: :done, else: :failed))
+        put_private(session, :backup, if(saved?(data), do: :done, else: :failed))
 
       true ->
         session
@@ -43,20 +48,25 @@ defmodule Shifu.Examples.Backup do
   def apply_entry(session, _entry), do: session
 
   @impl Shifu.Plugin
-  def next_step(session) do
+  def propose(session) do
     if session.private.backup == :needed and session.run != nil,
-      do: {:propose, [call("backup", %{}, wake: false)]},
+      do: {:ok, [call("backup", %{}, wake: false)]},
       else: :pass
   end
 
   @impl Shifu.Plugin
-  def before_append(session, %{type: :call_requested, data: %{executor: "edit_file"}} = entry) do
+  def check_entry(session, %{type: :call_requested, data: %{tool: "edit_file"}}) do
     case session.private.backup do
-      :done -> {:ok, entry}
+      :done -> :ok
       :failed -> {:deny, "the backup failed"}
       _not_yet -> {:hold, :needs_backup}
     end
   end
 
-  def before_append(_session, entry), do: {:ok, entry}
+  def check_entry(_session, _entry), do: :ok
+
+  # It is there, even if nobody may see what the tool returned.
+  defp saved?(%{outcome: :ok}), do: true
+  defp saved?(%{outcome: :result_denied, value: %{was: :ok}}), do: true
+  defp saved?(_data), do: false
 end

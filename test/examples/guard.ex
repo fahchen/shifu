@@ -1,0 +1,17 @@
+defmodule Shifu.Examples.Guard do
+  @moduledoc """
+  Keeps results with a secret from everybody.
+
+  `Shifu.Examples.Redactor` rewrites the value instead, which is better where the
+  rest of it is needed. An answer of the model that must not be used has to be
+  denied as a whole.
+  """
+
+  use Shifu.Plugin
+
+  @impl Shifu.Plugin
+  def check_entry(_session, %{type: :call_finished, data: data}),
+    do: if(inspect(data.value) =~ "secret", do: {:deny, "it has a password in it"}, else: :ok)
+
+  def check_entry(_session, _entry), do: :ok
+end

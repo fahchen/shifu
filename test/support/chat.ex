@@ -25,12 +25,23 @@ defmodule Shifu.Chat do
     GenServer.call(channel, {:say, message})
   end
 
+  @doc "Posts an answer. It comes back like any other message."
+  @spec post(pid(), String.t()) :: {:ok, nil}
+  def post(channel, text) do
+    :ok = GenServer.call(channel, {:post, text})
+    {:ok, nil}
+  end
+
+  @doc "What was posted, the oldest first."
+  @spec posts(pid()) :: [String.t()]
+  def posts(channel), do: GenServer.call(channel, :posts)
+
   @doc "The IDs of the messages that aren't acknowledged yet."
   @spec open(pid()) :: [String.t()]
   def open(channel), do: GenServer.call(channel, :open)
 
   @impl GenServer
-  def init(nil), do: {:ok, %{listener: nil, open: []}}
+  def init(nil), do: {:ok, %{listener: nil, open: [], posts: []}}
 
   @impl GenServer
   def handle_call(:listen, {listener, _tag}, state) do
@@ -42,6 +53,14 @@ defmodule Shifu.Chat do
     send(state.listener, {:slack, message})
     {:reply, :ok, %{state | open: Enum.concat(state.open, [message])}}
   end
+
+  def handle_call({:post, text}, from, state) do
+    posts = Enum.concat(state.posts, [text])
+    message = %{id: {:post, length(posts)}, text: text, channel: self(), from_me: true}
+    handle_call({:say, message}, from, %{state | posts: posts})
+  end
+
+  def handle_call(:posts, _from, state), do: {:reply, state.posts, state}
 
   def handle_call({:ack, id}, _from, state),
     do: {:reply, :ok, %{state | open: Enum.reject(state.open, &(&1.id == id))}}

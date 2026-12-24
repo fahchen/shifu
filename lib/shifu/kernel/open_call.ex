@@ -6,8 +6,9 @@ defmodule Shifu.Kernel.OpenCall do
 
     * `:requested` - it is on the Tape, and has certainly not started
     * `:running` - a worker runs it
+    * `:lost` - it may have been running before a restart, and has to be recovered
     * `:elsewhere` - it goes on outside of this node, somebody will report
-    * `:recovering` - the executor is asked what became of it
+    * `:recovering` - the tool is asked what became of it
     * `:unknown` - nobody can tell, the application has to decide
     * `:retrying` - it may run again as soon as the plugins let it
     * `:blocked` - it has a result, but a plugin broke on it
@@ -15,15 +16,18 @@ defmodule Shifu.Kernel.OpenCall do
 
   ## Fields
 
-    * `ref` - what the executor returned last, also if it is not on the Tape
+    * `ref` - what the tool returned last, also if it is not on the Tape
     * `request` - the Session right after the request, `nil` if it has to be
       computed again
-    * `crashes` - how often a worker died without a result
+    * `asked?` - whether the tool was asked to recover it, which happens once
+    * `safe?` - whether the tool said that it may run again
     * `result` - with `:blocked`, what to write
-    * `reason` - with `:retrying`, why it has to wait
+    * `reason` - with `:retrying` why it has to wait, with `:unknown` what happened
     * `worker` - runs the call, or keeps its result
     * `reported?` - whether the worker has a result
-    * `helper` - asks the executor to recover or cancel, with its time limit
+    * `unsure?` - whether nobody could tell what it did, at some point
+    * `timer` - until the worker has taken too long
+    * `helper` - asks the tool to recover or cancel, with its time limit
   """
 
   alias Shifu.Entry
@@ -38,9 +42,12 @@ defmodule Shifu.Kernel.OpenCall do
     :result,
     :reason,
     :worker,
+    :timer,
     :helper,
-    crashes: 0,
-    reported?: false
+    asked?: false,
+    safe?: false,
+    reported?: false,
+    unsure?: false
   ]
 
   @type process :: {pid(), reference()}
@@ -50,6 +57,7 @@ defmodule Shifu.Kernel.OpenCall do
           status:
             :requested
             | :running
+            | :lost
             | :elsewhere
             | :recovering
             | :unknown
@@ -62,7 +70,10 @@ defmodule Shifu.Kernel.OpenCall do
           reason: term(),
           worker: process() | nil,
           helper: {pid(), reference(), timer :: reference()} | nil,
-          crashes: non_neg_integer(),
-          reported?: boolean()
+          timer: reference() | nil,
+          asked?: boolean(),
+          safe?: boolean(),
+          reported?: boolean(),
+          unsure?: boolean()
         }
 end

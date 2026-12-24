@@ -44,66 +44,52 @@ defmodule Shifu.Kernel.Draft do
   @spec next_position(t()) :: Entry.position()
   def next_position(%__MODULE__{state: state}), do: state.session.position + 1
 
-  @doc """
-  Adds an entry, unless a plugin crashes on it.
-
-  A plugin that may be skipped is skipped from here on instead.
-  """
+  @doc "Adds an entry to the group, unless a plugin crashes on it, see `apply_entry/2`."
   @spec put(t(), Entry.t()) :: {:ok, t()} | {:crash, PluginCrash.t(), t()}
-  def put(%__MODULE__{} = draft, %Entry{} = entry) do
-    entry = Entry.put_position(entry, next_position(draft), draft.at)
+  def put(%__MODULE__{} = draft, %Entry{} = entry),
+    do: apply_entry(draft, Entry.put_position(entry, next_position(draft), draft.at))
 
+  @doc """
+  Applies entries that are on the Tape already, one after the other.
+  """
+  @spec catch_up(t(), [Entry.t()]) :: {:ok, t()} | {:crash, PluginCrash.t(), t()}
+  def catch_up(%__MODULE__{} = draft, entries) do
+    Enum.reduce_while(entries, {:ok, draft}, fn entry, {:ok, draft} ->
+      case apply_entry(draft, entry) do
+        {:ok, draft} -> {:cont, {:ok, draft}}
+        crash -> {:halt, crash}
+      end
+    end)
+  end
+
+  @doc """
+  Applies an entry that has its position.
+
+  If a plugin crashes that may be skipped, that is what happens from here on.
+  """
+  @spec apply_entry(t(), Entry.t()) :: {:ok, t()} | {:crash, PluginCrash.t(), t()}
+  def apply_entry(%__MODULE__{} = draft, %Entry{} = entry) do
     draft
     |> record(entry)
     |> apply_plugins(entry, State.plugins(draft.state))
   end
 
   @doc """
-  Adds an entry that has to be written whatever the plugins make of it.
-
-  That is a stop, and what the kernel writes because of it. A plugin that
-  crashes is broken from here on: its state no longer matches the Tape.
-  """
-  @spec force(t(), Entry.t()) :: t()
-  def force(%__MODULE__{} = draft, %Entry{} = entry) do
-    replay(draft, Entry.put_position(entry, next_position(draft), draft.at))
-  end
-
-  @doc "Adds an entry that is on the Tape already."
-  @spec replay(t(), Entry.t()) :: t()
-  def replay(%__MODULE__{} = draft, %Entry{} = entry) do
-    working = Enum.reject(draft.state.config.plugins, &State.broken?(draft.state, &1))
-
-    working
-    |> Enum.reduce(record(draft, entry), fn plugin, draft ->
-      case State.update_session(draft.state, plugin, :apply_entry, entry) do
-        {:ok, state} -> %{draft | state: state}
-        {:crash, crash} -> break(draft, crash)
-      end
-    end)
-    |> finish(entry)
-  end
-
-  @doc """
   Drops the group and goes back to `state`.
 
-  What was found out about broken plugins stays, and so do the notices.
+  The plugins it skips stay skipped, and the notices stay.
   """
   @spec drop(t(), State.t()) :: t()
   def drop(%__MODULE__{} = draft, %State{} = state) do
-    broken = Map.merge(state.broken, draft.state.broken)
-    %{draft | state: %{state | broken: broken}, entries: [], requests: %{}}
+    %{draft | state: %{state | skipped: draft.state.skipped}, entries: [], requests: %{}}
   end
 
   @doc """
-  Takes note of a crash, and breaks the plugin if it may be skipped.
-
-  Any other plugin gets another chance: nothing is written, so its state still
-  matches the Tape.
+  Takes note of a crash. A plugin that may be skipped isn't asked again.
   """
   @spec crashed(t(), PluginCrash.t()) :: t()
   def crashed(%__MODULE__{} = draft, %PluginCrash{} = crash),
-    do: if(skippable?(draft, crash), do: break(draft, crash), else: notify(draft, crash))
+    do: if(skippable?(draft, crash), do: skip(draft, crash), else: notify(draft, crash))
 
   @doc "Whether the Session can go on without the plugin that crashed."
   @spec skippable?(t(), PluginCrash.t()) :: boolean()
@@ -113,7 +99,7 @@ defmodule Shifu.Kernel.Draft do
   defp apply_plugins(draft, entry, []), do: {:ok, finish(draft, entry)}
 
   defp apply_plugins(draft, entry, [plugin | plugins]) do
-    case State.update_session(draft.state, plugin, :apply_entry, entry) do
+    case State.apply_entry(draft.state, plugin, entry) do
       {:ok, state} ->
         apply_plugins(%{draft | state: state}, entry, plugins)
 
@@ -145,8 +131,8 @@ defmodule Shifu.Kernel.Draft do
   defp update_session(%{state: state} = draft, fun),
     do: %{draft | state: %{state | session: fun.(state.session)}}
 
-  defp break(draft, crash),
-    do: notify(%{draft | state: State.break(draft.state, crash)}, crash)
+  defp skip(draft, crash),
+    do: notify(%{draft | state: State.skip(draft.state, crash)}, crash)
 
   defp notify(draft, crash), do: %{draft | notices: [{:plugin_crashed, crash} | draft.notices]}
 end

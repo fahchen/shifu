@@ -11,6 +11,7 @@ defmodule Shifu.Kernel.Names do
           {:session, String.t()}
           | {:agent, String.t()}
           | {:plugin, String.t(), module()}
+          | {:child, String.t(), term()}
           | {:workers, String.t()}
           | {:call, String.t(), Entry.call_id()}
 
@@ -22,7 +23,8 @@ defmodule Shifu.Kernel.Names do
   @spec whereis(key()) :: pid() | nil
   def whereis(key) do
     case Registry.lookup(Shifu.Registry, key) do
-      [{pid, _value}] -> pid
+      # A name may outlive its process for a moment.
+      [{pid, _value}] -> if Process.alive?(pid), do: pid
       [] -> nil
     end
   end

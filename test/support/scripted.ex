@@ -7,7 +7,7 @@ defmodule Shifu.Scripted do
   otherwise does what a plugin does by default.
   """
 
-  @callbacks [:next_step, :before_append, :apply_entry]
+  @callbacks [:propose, :prepare_entry, :check_entry, :apply_entry]
 
   defmacro __using__(opts) do
     only = Keyword.get(opts, :only, @callbacks)
@@ -16,7 +16,10 @@ defmodule Shifu.Scripted do
       quote do
         use Shifu.Plugin
 
-        def init_session(session, opts), do: put_private(session, :script, opts)
+        def init(agent, opts) do
+          init = Keyword.get(opts, :init, fn _agent -> %{} end)
+          Map.merge(%{private: %{script: opts}}, init.(agent))
+        end
 
         defp script(session, callback, default),
           do: Keyword.get(session.private.script, callback, default)
@@ -25,17 +28,23 @@ defmodule Shifu.Scripted do
     ]
   end
 
-  defp callback(:next_step) do
+  defp callback(:propose) do
     quote do
-      def next_step(session), do: script(session, :next_step, fn _session -> :pass end).(session)
+      def propose(session), do: script(session, :propose, fn _session -> :pass end).(session)
     end
   end
 
-  defp callback(:before_append) do
+  defp callback(:prepare_entry) do
     quote do
-      def before_append(session, entry),
-        do:
-          script(session, :before_append, fn _session, entry -> {:ok, entry} end).(session, entry)
+      def prepare_entry(session, entry),
+        do: script(session, :prepare_entry, fn _session, entry -> entry end).(session, entry)
+    end
+  end
+
+  defp callback(:check_entry) do
+    quote do
+      def check_entry(session, entry),
+        do: script(session, :check_entry, fn _session, _entry -> :ok end).(session, entry)
     end
   end
 

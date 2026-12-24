@@ -14,11 +14,13 @@ defmodule Shifu.Fold do
   @doc "The Session of an empty Tape, with the initial state of the plugins."
   @spec new([Plugin.spec()]) :: Session.t()
   def new(plugins) do
-    Enum.reduce(plugins, Session.new("s_1"), fn spec, session ->
-      {plugin, opts} = with_opts(spec)
-      view = Session.view(session, plugin)
-      Session.merge(session, plugin, plugin.init_session(view, opts))
-    end)
+    private =
+      for spec <- plugins, into: %{} do
+        {plugin, opts} = with_opts(spec)
+        {plugin, "s_1" |> Shifu.agent() |> plugin.init(opts) |> Map.get(:private, %{})}
+      end
+
+    %{Session.new("s_1") | private: private}
   end
 
   @doc "Applies entries, which get the positions that come next."

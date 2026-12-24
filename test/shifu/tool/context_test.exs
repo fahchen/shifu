@@ -1,7 +1,7 @@
-defmodule Shifu.Executor.ContextTest do
+defmodule Shifu.Tool.ContextTest do
   use ExUnit.Case, async: true
 
-  alias Shifu.Executor.Context
+  alias Shifu.Tool.Context
 
   test "the idempotency key names the Session and the call" do
     context = %Context{
@@ -13,6 +13,5 @@ defmodule Shifu.Executor.ContextTest do
 
     assert Context.idempotency_key(context) == "s_1:4"
     assert context.session == nil
-    assert context.opts == []
   end
 end

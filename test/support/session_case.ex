@@ -8,6 +8,7 @@ defmodule Shifu.SessionCase do
   alias Shifu.FaultyTape
   alias Shifu.Kernel.Names
   alias Shifu.Tape
+  alias Shifu.Toolbox
 
   using do
     quote do
@@ -26,10 +27,20 @@ defmodule Shifu.SessionCase do
     %{id: id, faults: faults, storage: storage, tape: Tape.new(id, storage)}
   end
 
-  @doc "Starts the Session of the test."
+  @doc """
+  Starts the Session of the test.
+
+  Besides the usual options it takes `:toolbox`, the tools for a `Shifu.Toolbox`.
+  """
   @spec start(map(), keyword()) :: Shifu.agent()
   def start(context, opts \\ []) do
-    {:ok, agent} = Shifu.start_session([id: context.id, tape: context.storage] ++ opts)
+    {toolbox, opts} = Keyword.pop(opts, :toolbox, %{})
+    {plugins, opts} = Keyword.pop(opts, :plugins, [])
+    plugins = Enum.concat(plugins, [{Toolbox, tools: toolbox}])
+
+    {:ok, agent} =
+      Shifu.start_session([id: context.id, tape: context.storage, plugins: plugins] ++ opts)
+
     agent
   end
 

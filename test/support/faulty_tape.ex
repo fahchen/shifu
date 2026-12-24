@@ -28,6 +28,13 @@ defmodule Shifu.FaultyTape do
   def break(faults, callback, fault),
     do: Agent.update(faults, &Enum.concat(&1, [{callback, fault}]))
 
+  @doc "Runs the function in the agent, right after it has written that many groups."
+  @spec after_group(pid(), pos_integer(), (-> term())) :: :ok
+  def after_group(faults, group, fun) do
+    for _earlier <- 2..group//1, do: break(faults, :append, {:after, fn -> :ok end})
+    break(faults, :append, {:after, fun})
+  end
+
   @impl Shifu.Tape
   def append(id, expected, entries, opts), do: run(:append, [id, expected, entries, opts])
 
