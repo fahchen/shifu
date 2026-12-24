@@ -222,6 +222,17 @@ defmodule Shifu.RoundsTest do
     end
   end
 
+  test "a plugin that broke is asked again even if nothing happens", context do
+    broken = switch(true)
+    propose = fn session -> if session.run && on?(broken), do: raise("oops"), else: :pass end
+    agent = start(context, plugins: [{Bad, propose: propose}])
+    :ok = Shifu.subscribe(agent)
+    :ok = Shifu.send_input(agent, "m1", "hi")
+    crash_notice()
+    set(broken, false)
+    await(fn -> Shifu.status(agent).broken == [] end)
+  end
+
   describe "while a round goes on" do
     test "a stop and the status don't wait, and the message is asked about again", context do
       test = self()
