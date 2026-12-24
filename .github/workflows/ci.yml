@@ -19,21 +19,21 @@ jobs:
       FORCE_COLOR: 1
     steps:
       - uses: actions/checkout@v7
-      - name: Install Elixir and Erlang
-        id: beam
-        uses: erlef/setup-beam@v1
-        with:
-          version-file: .tool-versions
-          version-type: strict
+      - name: Install Elixir and Erlang via mise
+        uses: jdx/mise-action@v4
+      - name: Install Hex package manager
+        run: |
+          mix local.hex --force
+          mix local.rebar --force
       - name: Restore deps and _build cache
         uses: actions/cache@v6
         with:
           path: |
             deps
             _build
-          key: ${{ runner.os }}-${{ steps.beam.outputs.elixir-version }}-${{ steps.beam.outputs.otp-version }}-${{ hashFiles('**/mix.lock') }}
+          key: ${{ runner.os }}-${{ hashFiles('mise.toml') }}-${{ hashFiles('**/mix.lock') }}
           restore-keys: |
-            ${{ runner.os }}-${{ steps.beam.outputs.elixir-version }}-${{ steps.beam.outputs.otp-version }}-
+            ${{ runner.os }}-${{ hashFiles('mise.toml') }}-
       - name: Install dependencies
         run: mix deps.get
       - name: Compile deps
@@ -55,9 +55,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: priv/plts
-          key: plt-${{ runner.os }}-${{ steps.beam.outputs.elixir-version }}-${{ steps.beam.outputs.otp-version }}-${{ hashFiles('**/mix.lock') }}
+          key: plt-${{ runner.os }}-${{ hashFiles('mise.toml') }}-${{ hashFiles('**/mix.lock') }}
           restore-keys: |
-            plt-${{ runner.os }}-${{ steps.beam.outputs.elixir-version }}-${{ steps.beam.outputs.otp-version }}-
+            plt-${{ runner.os }}-${{ hashFiles('mise.toml') }}-
 
       - name: Run Dialyzer
         run: mix dialyzer --format github
