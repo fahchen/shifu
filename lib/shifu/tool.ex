@@ -50,6 +50,10 @@ defmodule Shifu.Tool do
   elsewhere: `run` starts it and returns how to find it, and the news come in as an
   input or a custom entry.
 
+  Processes that `run` starts are its own business. If one crashes, Erlang writes a
+  report to the log, and that may hold the arguments of its functions. The kernel
+  can't prevent it.
+
   ## Side effects
 
   A call that failed, was cancelled or has an unknown outcome may have done part of
