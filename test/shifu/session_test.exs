@@ -66,7 +66,6 @@ defmodule Shifu.SessionTest do
                  tool: "lint",
                  args: %{path: "lib"},
                  source: {3, 1},
-                 ref: nil,
                  mode: :foreground,
                  meta: %{},
                  stopping: false,
@@ -87,13 +86,13 @@ defmodule Shifu.SessionTest do
         fold([
           input(),
           Entry.call_requested("tests", %{}, wake: false),
-          Entry.call_deferred(2, "job-7", %{note: "running"}),
+          Entry.call_deferred(2, %{note: "running"}),
           Entry.run_finished(:done)
         ])
 
       assert session.run == nil
 
-      assert %Call{mode: :background, ref: "job-7", meta: %{wake: false, note: "running"}} =
+      assert %Call{mode: :background, meta: %{wake: false, note: "running"}} =
                session.calls[2]
 
       entry = Entry.put_position(finished(2), 5, @at)
@@ -116,7 +115,7 @@ defmodule Shifu.SessionTest do
           call("tests"),
           call("ticket"),
           finished(2),
-          Entry.call_deferred(3, nil),
+          Entry.call_deferred(3),
           Entry.stop_requested(:run, "x1")
         ])
 

@@ -3,24 +3,23 @@ defmodule Shifu.Kernel.Config do
   The plugins and tools of one Session, checked.
 
     * `plugins` - in the order they are asked
-    * `tools` - by name, with the schema ready to check arguments
-    * `drop_on_stop` - the tools that give up their results to a stop
+    * `tools` - by name, with the schemas ready to check values
   """
 
   alias Shifu.Kernel.PluginConfig
+  alias Shifu.Kernel.Schema
   alias Shifu.Plugin
   alias Shifu.PluginCrash
   alias Shifu.Tool
 
-  defstruct plugins: [], tools: %{}, drop_on_stop: []
+  defstruct plugins: [], tools: %{}
 
-  @typedoc "A tool and its schema, `nil` if it has none."
-  @type tool :: {Tool.t(), JSV.Root.t() | nil}
+  @typedoc "A tool, the schema of its input and that of its output."
+  @type tool :: {Tool.t(), Schema.t(), Schema.t()}
 
   @type t :: %__MODULE__{
           plugins: [PluginConfig.t()],
-          tools: %{optional(String.t()) => tool()},
-          drop_on_stop: [String.t()]
+          tools: %{optional(String.t()) => tool()}
         }
 
   @type error ::
@@ -54,8 +53,7 @@ defmodule Shifu.Kernel.Config do
          by_name = Enum.group_by(tools, fn {name, _module, _tool} -> name end),
          :ok <- chosen(by_name, choice),
          {:ok, tools} <- map_ok(by_name, &only_one(&1, choice)) do
-      drop = for {name, {%Tool{drop_on_stop: true}, _root}} <- tools, do: name
-      {:ok, %{config | tools: Map.new(tools), drop_on_stop: drop}}
+      {:ok, %{config | tools: Map.new(tools)}}
     end
   end
 
@@ -100,31 +98,26 @@ defmodule Shifu.Kernel.Config do
       name: is_binary(tool.name),
       run: is_function(tool.run, 2),
       description: tool.description == nil or is_binary(tool.description),
-      recover: tool.recover in [:unknown, :retry] or is_function(tool.recover, 3),
-      cancel: tool.cancel == nil or is_function(tool.cancel, 2),
-      drop_on_stop: is_boolean(tool.drop_on_stop),
-      timeout: timeout?(tool.timeout)
+      timeout: timeout?(tool.timeout),
+      background: is_boolean(tool.background),
+      internal: is_boolean(tool.internal)
     ]
 
     with nil <- Enum.find(checks, fn {_field, fine?} -> not fine? end),
-         {:ok, root} <- root(tool.schema) do
-      {:ok, {tool.name, module, {tool, root}}}
+         {:ok, input} <- schema(tool, :input_schema),
+         {:ok, output} <- schema(tool, :output_schema) do
+      {:ok, {tool.name, module, {tool, input, output}}}
     else
-      {:error, reason} -> {:error, {:invalid_tool, module, {tool.name, :schema, reason}}}
+      {:error, what} -> {:error, {:invalid_tool, module, what}}
       {field, false} -> {:error, {:invalid_tool, module, {tool.name, field}}}
     end
   end
 
   defp tool({module, other}), do: {:error, {:invalid_tool, module, other}}
 
-  defp root(nil), do: {:ok, nil}
-
-  # As JSON, the way a model gets it. What that can't express is a mistake here
-  # and not in some request.
-  defp root(schema) do
-    schema |> JSON.encode!() |> JSON.decode!() |> JSV.build()
-  rescue
-    error -> {:error, error}
+  defp schema(tool, field) do
+    with {:error, reason} <- Schema.build(Map.fetch!(tool, field)),
+         do: {:error, {tool.name, field, reason}}
   end
 
   defp chosen(by_name, choice) do

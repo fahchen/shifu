@@ -5,7 +5,6 @@ defmodule Shifu.Session.Call do
     * `tool`, `args`, `source` - from its `:call_requested` entry
     * `mode` - `:foreground` calls belong to the Run, `:background` calls to
       the Session
-    * `ref` - what the tool needs to find a background call again
     * `meta` - from the request, merged with the one from moving it to the
       background. The kernel doesn't interpret it.
     * `stopping` - a stop covers this call, whether it was meant for the call
@@ -20,7 +19,6 @@ defmodule Shifu.Session.Call do
     :tool,
     :args,
     :source,
-    :ref,
     :outcome,
     mode: :foreground,
     meta: %{},
@@ -31,7 +29,6 @@ defmodule Shifu.Session.Call do
           tool: String.t(),
           args: term(),
           source: term(),
-          ref: term(),
           mode: :foreground | :background,
           meta: map(),
           stopping: boolean(),

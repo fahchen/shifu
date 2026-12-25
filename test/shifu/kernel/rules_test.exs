@@ -11,7 +11,7 @@ defmodule Shifu.Kernel.RulesTest do
     Entry.call_requested("tests", %{}),
     Entry.call_requested("server", %{}),
     Entry.call_requested("lint", %{}),
-    Entry.call_deferred(3, "job-7"),
+    Entry.call_deferred(3),
     Entry.call_finished(4, :ok, [])
   ]
 
@@ -33,12 +33,12 @@ defmodule Shifu.Kernel.RulesTest do
   end
 
   test "only an open foreground call moves to the background" do
-    assert Rules.check(session(), Entry.call_deferred(2, nil)) == :ok
-    assert Rules.check(session(), Entry.call_deferred(3, nil)) == {:error, :in_background}
-    assert Rules.check(session(), Entry.call_deferred(4, nil)) == {:error, :not_open}
+    assert Rules.check(session(), Entry.call_deferred(2)) == :ok
+    assert Rules.check(session(), Entry.call_deferred(3)) == {:error, :in_background}
+    assert Rules.check(session(), Entry.call_deferred(4)) == {:error, :not_open}
 
     stopped = session([Entry.stop_requested(2)])
-    assert Rules.check(stopped, Entry.call_deferred(2, nil)) == {:error, :stopping}
+    assert Rules.check(stopped, Entry.call_deferred(2)) == {:error, :stopping}
   end
 
   test "one call can be stopped once, the Run any time" do
@@ -57,7 +57,7 @@ defmodule Shifu.Kernel.RulesTest do
     stopping = session([Entry.stop_requested(:run)])
 
     assert Rules.check(stopping, Entry.call_requested("lint", %{})) == {:error, :stopping}
-    assert Rules.check(stopping, Entry.call_deferred(2, nil)) == {:error, :stopping}
+    assert Rules.check(stopping, Entry.call_deferred(2)) == {:error, :stopping}
     assert Rules.check(stopping, Entry.input_received("m2", "hi")) == :ok
   end
 

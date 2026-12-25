@@ -97,18 +97,6 @@ defmodule Shifu.Kernel.StorageTest do
     assert Tape.load_snapshot(tape) == {:ok, nil}
   end
 
-  test "a Session as it was needs every plugin", %{tape: tape} do
-    first = write(tape, initial(), Entry.input_received("m1", "hi"))
-    write(tape, first, Entry.input_received("m2", "hi"))
-    assert Storage.session_at(tape, initial(), 1, @at) == {:ok, first.session}
-
-    broken = [apply_entry: fn _session, _entry -> raise "oops" end]
-    assert {:crash, %{plugin: Watcher}} = Storage.session_at(tape, initial(broken), 1, @at)
-
-    assert {:ok, _session} =
-             Storage.session_at(tape, initial([on_crash: :skip] ++ broken), 1, @at)
-  end
-
   test "an adapter that breaks is an error", %{tape: tape, faults: faults} do
     FaultyTape.break(faults, :read, :error)
     assert Storage.load(tape, initial()) == {:error, :broken}

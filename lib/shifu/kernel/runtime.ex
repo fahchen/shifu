@@ -2,9 +2,10 @@ defmodule Shifu.Kernel.Runtime do
   @moduledoc """
   What the agent of a Session holds, and the steps every message has in common.
 
-  Entries go to the Tape first and to the state and the subscribers after that. When the Tape can't be written, whether the group is there is
-  unknown, or somebody else is writing. Either way everything here is forgotten
-  and computed again from the Tape.
+  Entries go to the Tape first and to the state and the subscribers after that.
+  When the Tape can't be written, whether the group is there is unknown, or
+  somebody else is writing. Either way everything here is forgotten and computed
+  again from the Tape.
 
   ## Plugins may lag behind
 
@@ -149,8 +150,7 @@ defmodule Shifu.Kernel.Runtime do
   @doc """
   Writes entries nobody can prevent: a stop, and what the kernel itself writes.
 
-  The caller has checked them against the rules. A stop ends the calls that give
-  up their results to it, see `Shifu.Kernel.State.with_consequences/2`.
+  The caller has checked them against the rules.
   """
   @spec force(t(), [Entry.t(), ...]) :: {:ok | {:error, term()}, t()}
   def force(%__MODULE__{} = runtime, entries) do
@@ -158,7 +158,6 @@ defmodule Shifu.Kernel.Runtime do
 
     entries =
       entries
-      |> Enum.flat_map(&State.with_consequences(runtime.kernel, &1))
       |> Enum.with_index(position(runtime) + 1)
       |> Enum.map(fn {entry, position} -> Entry.put_position(entry, position, now) end)
 
