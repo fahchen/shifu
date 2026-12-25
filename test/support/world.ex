@@ -181,7 +181,8 @@ defmodule Shifu.World do
     entries = entries(world)
 
     results(world, status, entries) ++
-      from_user(world.scenario, status, entries) ++ decisions(world.scenario, status)
+      from_user(world.scenario, status, entries) ++
+      decisions(world.scenario, status) ++ resets(status, entries)
   end
 
   defp results(world, status, entries) do
@@ -290,6 +291,12 @@ defmodule Shifu.World do
         do: {:decide, answer, Map.take(data, [:source, :args])}
   end
 
+  # The application agrees to go on.
+  defp resets(status, entries) do
+    count = Enum.count(entries, &match?(%{data: %{name: "budget_reset"}}, &1))
+    for %{reason: :over_budget} <- status.held, do: {:reset, count + 1}
+  end
+
   # Having it happen
 
   # If the worker is gone, something broke since the last look. The next one shows
@@ -347,6 +354,9 @@ defmodule Shifu.World do
 
   defp tell(agent, {:decide, answer, decision}),
     do: Shifu.append(agent, {answer, decision}, Entry.custom(answer, decision))
+
+  defp tell(agent, {:reset, number}),
+    do: Shifu.append(agent, "reset #{number}", Entry.custom("budget_reset", nil))
 
   # Without an answer it may or may not have arrived, so it is sent again.
   defp send_until(world, fun, left \\ 2_000) when left > 0 do

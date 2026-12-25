@@ -13,6 +13,7 @@ defmodule Shifu.Invariants do
   alias Shifu.Examples.AutoLint
   alias Shifu.Examples.BackgroundTests
   alias Shifu.Examples.Backup
+  alias Shifu.Examples.Budget
   alias Shifu.Examples.Guard
   alias Shifu.Examples.SlackBridge
 
@@ -20,11 +21,13 @@ defmodule Shifu.Invariants do
   @max_retries 3
   @max_repeats 3
   @max_tries 3
+  @max_requests 2
 
   @doc """
   Checks a Session that has come to rest.
 
-  Takes what `Shifu.World.play/1` returns, and the plugins the Session had.
+  Takes what `Shifu.World.play/1` returns, and the plugins the Session had. A
+  `Shifu.Examples.Budget` must have allowed two requests.
   """
   @spec check(%{entries: [Entry.t()], status: map(), runs: map()}, [module()]) :: [String.t()]
   def check(%{entries: entries, status: status, runs: runs}, plugins) do
@@ -37,6 +40,7 @@ defmodule Shifu.Invariants do
               {Approval, &approval/1},
               {BackgroundTests, &tests/1},
               {Backup, &backup/1},
+              {Budget, &budget/1},
               {Guard, &secrets/1},
               {SlackBridge, &posts/1}
             ],
@@ -85,30 +89,39 @@ defmodule Shifu.Invariants do
   defp position([]), do: nil
   defp position([entry | _rest]), do: entry.position
 
-  # When Runs were stopped and ended. An input that comes during a stop opens the
-  # next one.
+  # When Runs started, were stopped and ended. An input that comes during a stop
+  # starts the next one.
   defp runs(entries) do
     entries
     |> Enum.reduce([], fn
-      %{type: :run_finished} = entry, [run | runs] -> finish(%{run | end: entry.position}, runs)
-      %{type: :stop_requested, data: %{target: :run}} = entry, runs -> stop(runs, entry.position)
-      %{type: type}, runs when type in [:input_received, :call_requested] -> open(runs, type)
-      _entry, runs -> runs
+      %{type: :run_finished} = entry, [run | runs] ->
+        finish(%{run | end: entry.position}, runs)
+
+      %{type: :stop_requested, data: %{target: :run}} = entry, runs ->
+        stop(runs, entry.position)
+
+      %{type: type, position: position}, runs when type in [:input_received, :call_requested] ->
+        open(runs, type, position)
+
+      _entry, runs ->
+        runs
     end)
     |> Enum.reverse()
   end
 
-  defp finish(%{next?: true} = run, runs), do: open([run | runs], :input_received)
-  defp finish(run, runs), do: [run | runs]
+  defp finish(%{next: nil} = run, runs), do: [run | runs]
+  defp finish(run, runs), do: open([run | runs], :input_received, run.next)
 
-  defp open([%{end: nil, stop: stop} = run | runs], :input_received) when stop != nil,
-    do: [%{run | next?: true} | runs]
+  defp open([%{end: nil, stop: stop} = run | runs], :input_received, position) when stop != nil,
+    do: [%{run | next: run.next || position} | runs]
 
-  defp open([%{end: nil} | _rest] = runs, _type), do: runs
-  defp open(runs, _type), do: [%{stop: nil, end: nil, next?: false} | runs]
+  defp open([%{end: nil} | _rest] = runs, _type, _position), do: runs
+
+  defp open(runs, _type, position),
+    do: [%{start: position, stop: nil, end: nil, next: nil} | runs]
 
   defp stop([%{end: nil} = run | runs], position),
-    do: [%{run | stop: run.stop || position, next?: false} | runs]
+    do: [%{run | stop: run.stop || position, next: nil} | runs]
 
   defp stop(runs, _position), do: runs
 
@@ -410,6 +423,21 @@ defmodule Shifu.Invariants do
       for %{source: Backup} = backup <- tape.calls do
         {wanted?(tape, backup.id), backup.id, "a backup nobody needs"}
       end
+  end
+
+  # A Run starts with an input, or with a call if a background one woke it.
+  defp budget(tape) do
+    starts = for run <- tape.runs, run.start in inputs(tape), do: run.start
+
+    resets =
+      for %{type: :custom, position: at, data: %{name: "budget_reset"}} <- tape.entries, do: at
+
+    sent = for %{name: "model", denied: false} = request <- tape.calls, do: request.id
+
+    for id <- sent do
+      since = Enum.max(Enum.filter(starts ++ resets, &(&1 < id)), fn -> 0 end)
+      {Enum.count(sent, &(&1 > since and &1 <= id)) <= @max_requests, id, "a request too many"}
+    end
   end
 
   defp secrets(tape) do

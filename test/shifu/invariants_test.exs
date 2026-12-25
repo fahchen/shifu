@@ -8,6 +8,7 @@ defmodule Shifu.InvariantsTest do
   alias Shifu.Examples.AutoLint
   alias Shifu.Examples.BackgroundTests
   alias Shifu.Examples.Backup
+  alias Shifu.Examples.Budget
   alias Shifu.Examples.Guard
   alias Shifu.Examples.SlackBridge
   alias Shifu.Invariants
@@ -148,6 +149,24 @@ defmodule Shifu.InvariantsTest do
 
     stopped = [stop(:run), run_finished(:stopped), tool("a", 3)]
     assert "a tool starts after a stop (6)" in check(asked ++ stopped)
+  end
+
+  test "of a budget of two" do
+    failing = fn ids -> Enum.flat_map(ids, &[ask(), failed(&1)]) end
+    reset = put_in(custom("budget_reset", nil).data.by, :app)
+    used = [input() | failing.([2, 4])]
+
+    assert "a request too many (6)" in check(Enum.concat(used, [ask()]), [Budget])
+    assert "a request too many (7)" in check(used ++ [input("m2"), ask()], [Budget])
+    refute "a request too many (6)" in check(Enum.concat(used, [ask()]))
+    refute "a request too many (7)" in check(used ++ [reset, ask()], [Budget])
+
+    stopped = used ++ [stop(:run), input("m2"), run_finished(:stopped), ask()]
+    refute "a request too many (9)" in check(stopped, [Budget])
+    woken = used ++ [done(), custom("woken", nil), ask()]
+    assert "a request too many (8)" in check(woken, [Budget])
+    denied = [input() | failing.([2])] ++ [ask(), call_finished(4, :denied, "no"), ask()]
+    refute "a request too many (6)" in check(denied, [Budget])
   end
 
   test "of a Session at rest" do
