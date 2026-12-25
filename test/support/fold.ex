@@ -1,0 +1,46 @@
+defmodule Shifu.Fold do
+  @moduledoc """
+  Computes a Session from entries the way the kernel does, without a kernel.
+
+  For testing a plugin's state: nothing is checked, asked about or started.
+  """
+
+  alias Shifu.Entry
+  alias Shifu.Plugin
+  alias Shifu.Session
+
+  @at ~U[2026-12-23 12:30:00Z]
+
+  @doc "The Session of an empty Tape, with the initial state of the plugins."
+  @spec new([Plugin.spec()]) :: Session.t()
+  def new(plugins) do
+    private =
+      for spec <- plugins, into: %{} do
+        {plugin, opts} = with_opts(spec)
+        {plugin, :agent |> plugin.init(opts) |> Map.get(:private, %{})}
+      end
+
+    %{Session.new("s_1") | private: private}
+  end
+
+  @doc "Applies entries, which get the positions that come next."
+  @spec apply_entries(Session.t(), [Plugin.spec()], [Entry.t()]) :: Session.t()
+  def apply_entries(session, plugins, entries) do
+    Enum.reduce(entries, session, fn entry, session ->
+      entry = Entry.put_position(entry, session.position + 1, @at)
+
+      plugins
+      |> Enum.reduce(Session.record(session, entry), &apply_plugin(&2, &1, entry))
+      |> Session.prune(entry)
+    end)
+  end
+
+  defp apply_plugin(session, spec, entry) do
+    {plugin, _opts} = with_opts(spec)
+    view = Session.view(session, plugin)
+    Session.merge(session, plugin, plugin.apply_entry(view, entry))
+  end
+
+  defp with_opts({plugin, opts}), do: {plugin, opts}
+  defp with_opts(plugin), do: {plugin, []}
+end

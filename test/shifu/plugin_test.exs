@@ -1,0 +1,160 @@
+defmodule Shifu.PluginTest do
+  use ExUnit.Case, async: true
+
+  alias Shifu.Entry
+  alias Shifu.Plugin
+  alias Shifu.Session
+  alias Shifu.Session.Call
+
+  defmodule Empty do
+    use Shifu.Plugin
+  end
+
+  defmodule Gate do
+    use Shifu.Plugin
+
+    @impl Shifu.Plugin
+    def check_entry(_session, _entry), do: {:deny, :closed}
+  end
+
+  defmodule Counter do
+    use Shifu.Plugin
+
+    def init(_agent, opts), do: %{private: %{count: opts[:from]}}
+    def apply_entry(session, _entry), do: update_in(session.private.count, &(&1 + 1))
+    def propose(session), do: {:wait, session.private.count}
+  end
+
+  # None of these knows every entry.
+  defmodule Picky do
+    use Shifu.Plugin
+
+    @impl Shifu.Plugin
+    def prepare_entry(_session, %{type: :run_finished} = entry), do: {entry, [custom("a", nil)]}
+
+    @impl Shifu.Plugin
+    def check_entry(session, %{type: :run_finished}) when session.run == nil, do: {:deny, :no_run}
+
+    @impl Shifu.Plugin
+    def apply_entry(session, %{type: :run_finished}), do: assign(session, :done, true)
+  end
+
+  setup do
+    %{session: Session.new("s_1"), entry: Entry.input_received("m1", "hi")}
+  end
+
+  test "an empty plugin changes nothing and lets everything pass", context do
+    %{session: session, entry: entry} = context
+
+    assert Empty.init(:agent, []) == %{}
+    assert Empty.propose(session) == :pass
+    assert Empty.prepare_entry(session, entry) == entry
+    assert Empty.check_entry(session, entry) == :ok
+    assert Empty.apply_entry(session, entry) == session
+  end
+
+  test "a plugin's own callbacks replace the defaults", context do
+    %{session: session, entry: entry} = context
+
+    assert Gate.check_entry(session, entry) == {:deny, :closed}
+    assert Gate.propose(session) == :pass
+
+    %{private: private} = Counter.init(:agent, from: 1)
+    counted = Counter.apply_entry(%{session | private: private}, entry)
+    assert Counter.propose(counted) == {:wait, 2}
+  end
+
+  test "what no clause is for stays as it is, passes and changes nothing", context do
+    %{session: session, entry: entry} = context
+    finished = Entry.run_finished(:done)
+
+    assert {^finished, [_added]} = Picky.prepare_entry(session, finished)
+    assert Picky.check_entry(session, finished) == {:deny, :no_run}
+    assert Picky.apply_entry(session, finished).assigns == %{done: true}
+
+    assert Picky.prepare_entry(session, entry) == entry
+    assert Picky.check_entry(session, entry) == :ok
+    assert Picky.apply_entry(session, entry) == session
+  end
+
+  test "clauses for everything, functions in between and no @impl are no reason to warn" do
+    for {name, impl} <- [{"WithImpl", "@impl Shifu.Plugin"}, {"WithoutImpl", ""}] do
+      code = """
+      defmodule Shifu.PluginTest.#{name} do
+        use Shifu.Plugin
+
+        #{impl}
+        def prepare_entry(_session, %{type: :custom} = entry), do: {entry, []}
+        def prepare_entry(_session, entry), do: entry
+
+        def helper, do: :ok
+
+        #{impl}
+        def check_entry(_session, _entry), do: {:deny, :closed}
+
+        #{impl}
+        def apply_entry(session, %{type: :custom}), do: session
+      end
+      """
+
+      {[{module, _binary}], warnings} = Code.with_diagnostics(fn -> Code.compile_string(code) end)
+      assert warnings == []
+      assert module.check_entry(nil, nil) == {:deny, :closed}
+      assert module.apply_entry(:session, nil) == :session
+      assert module.propose(:session) == :pass
+    end
+  end
+
+  describe "state" do
+    test "goes to assigns or private", %{session: session} do
+      session =
+        session
+        |> Plugin.assign(:lint, :stale)
+        |> Plugin.put_private(:dirty, true)
+
+      assert session.assigns == %{lint: :stale}
+      assert session.private == %{dirty: true}
+    end
+
+    test "says what is still running", %{session: session} do
+      foreground = %Call{tool: "lint"}
+      background = %Call{tool: "tests", mode: :background}
+      finished = %Call{tool: "edit_file", outcome: :ok}
+      session = %{session | calls: %{2 => foreground, 3 => background, 4 => finished}}
+
+      assert Plugin.running?(session, "lint")
+      assert Plugin.running?(session, "tests")
+      refute Plugin.running?(session, "edit_file")
+
+      assert Plugin.busy?(session)
+      refute Plugin.busy?(%{session | calls: %{3 => background, 4 => finished}})
+    end
+  end
+
+  describe "proposals" do
+    test "for calls" do
+      assert Plugin.call("lint") == Entry.call_requested("lint", %{})
+
+      assert Plugin.call("post", %{text: "hi"}, source: {3, 1}, wake: false) ==
+               Entry.call_requested("post", %{text: "hi"}, source: {3, 1}, wake: false)
+
+      assert Plugin.stop_call(4) == Entry.stop_requested(4)
+      assert Plugin.defer(4) == Entry.call_deferred(4)
+      assert Plugin.defer(4, %{note: "n"}) == Entry.call_deferred(4, %{note: "n"})
+    end
+
+    test "a plugin can only stop a single call" do
+      assert_raise FunctionClauseError, fn -> Enum.map([:run], &Plugin.stop_call/1) end
+    end
+
+    test "for everything else" do
+      assert Plugin.input("hi") == Entry.input_received(nil, "hi")
+      assert Plugin.run_finished() == Entry.run_finished(:done)
+      assert Plugin.run_finished(:gave_up) == Entry.run_finished(:gave_up)
+      assert Plugin.custom("paused", nil) == Entry.custom("paused", nil)
+
+      assert Plugin.custom("paused", 1, version: 2, entry_id: "x") ==
+               Entry.custom("paused", 1, version: 2)
+    end
+  end
+end

@@ -1,0 +1,316 @@
+defmodule Shifu.Plugin do
+  @moduledoc ~S"""
+  Decides what a Session does next and what gets written to its Tape, and brings
+  the tools for it.
+
+  Its state lives on the Session, the way state lives on a `Plug.Conn`:
+
+    * `assigns` is shared. Every plugin can write it and the last one wins.
+    * `private` belongs to the plugin. Nobody else can read or write it.
+
+  Only `c:apply_entry/2` changes state, the other callbacks just read it. State
+  holds plain data only, and no secrets: all of it is stored with a snapshot now
+  and then. A plugin that needs a secret gets it in the callback that uses it.
+
+      defmodule MyApp.Files do
+        use Shifu.Plugin
+
+        def init(_agent, opts) do
+          root = Keyword.fetch!(opts, :root)
+
+          edit = %Shifu.Tool{
+            name: "edit_file",
+            description: "Writes a file.",
+            input_schema: %{
+              type: "object",
+              properties: %{path: %{type: "string"}, content: %{type: "string"}},
+              required: ["path", "content"]
+            },
+            output_schema: %{type: "string"},
+            run: fn args, _context -> write(root, args) end
+          }
+
+          %{tools: [edit]}
+        end
+
+        def check_entry(_session, %{type: :call_requested, data: %{tool: "edit_file"} = data}) do
+          if Path.basename(data.args["path"]) == ".env", do: {:deny, "off limits"}, else: :ok
+        end
+      end
+
+  `use Shifu.Plugin` imports the functions of this module and fills in the
+  callbacks a plugin leaves out: they bring nothing, propose nothing, let
+  everything pass and keep the state as it is.
+
+  The three callbacks that get an entry also get such a last clause if the plugin
+  has clauses of its own. An entry that none of them is for stays as it is, may be
+  written and changes no state. So a plugin only names what it is about, and isn't
+  broken by the custom entries of others.
+
+  That goes for a case somebody forgot in `c:check_entry/2`, too: it passes, and
+  nothing says so. A plugin that guards something had better name every case, or
+  end with a clause that denies the calls it doesn't know.
+
+  ## From a proposal to the Tape
+
+    1. The first plugin whose `c:propose/1` has entries decides.
+    2. Every `c:prepare_entry/2` runs, in the order of the plugins. Each gets the
+       entry as the one before left it. What they add starts here as well.
+    3. The kernel checks the arguments of a call against the input schema of
+       its tool.
+    4. Every `c:check_entry/2` sees what would be written. The strictest answer
+       wins, so their order doesn't matter.
+    5. It is written, and `c:apply_entry/2` runs.
+
+  What comes from outside, like inputs and results, starts at 2. A stop from the
+  user or the application is only applied: nobody can prevent it.
+
+  ## Crashes
+
+  Callbacks run outside the process that owns the Session, all of one round in
+  the same process, and only one round at a time. A callback that raises, exits,
+  takes its process down or takes too long counts as a crash. Nothing is written
+  then and no new call starts. The plugin is asked again when something happens,
+  or after a while. A stop still works. It cuts a round short, and what the round
+  was about is asked again after the stop.
+
+  `c:apply_entry/2` must depend on nothing but its arguments: the state is
+  computed again from the Tape after a restart, and also for entries that may
+  never be written. No messages, no clock and no random numbers. The time is in
+  the entry. The other callbacks may look outside, but don't count on being
+  asked once. What has to last goes on the Tape, as a custom entry.
+
+  They must not call the Session they run for: it waits for them.
+
+  ## Options
+
+  A plugin is configured as a module or as `{module, options}`. Two options are
+  for the kernel, the others go to `c:init/2`:
+
+    * `:timeout` - how many milliseconds a callback may take, 5000 by default
+    * `:on_crash` - with `:skip` the Session goes on without the plugin once it
+      crashes, until the agent restarts. What the plugin checks is not checked any
+      more then: without the one that asks for approval, calls run unapproved.
+      `assigns` it wrote stay as they are, so a plugin that waits for them to
+      change may wait forever. Whether that is safe is up to the application.
+
+  A module can be configured once per Session.
+  """
+
+  alias Shifu.Entry
+  alias Shifu.Session
+  alias Shifu.Tool
+
+  @typedoc "How a plugin is configured."
+  @type spec :: module() | {module(), keyword()}
+
+  @typedoc """
+  What a plugin brings along.
+
+    * `:tools` - what its calls and those of others can run
+    * `:private` - its own state for an empty Tape
+    * `:children` - processes, such as one that listens to a chat channel. They run
+      under a supervisor of their own and outlive a restart of the agent.
+  """
+  @type parts :: %{
+          optional(:tools) => [Tool.t()],
+          optional(:private) => map(),
+          optional(:children) => [Supervisor.child_spec() | {module(), term()} | module()]
+        }
+
+  @typedoc """
+  What to do next.
+
+  `{:ok, entries}` asks the kernel to write entries as one group. `{:wait,
+  reason}` keeps later plugins from being asked, and the reason shows up in the
+  status of the Session. With `:after`, plugins are asked again after that many
+  milliseconds even if nothing happened.
+  """
+  @type step ::
+          :pass
+          | {:ok, [Entry.t(), ...]}
+          | {:wait, reason :: term()}
+          | {:wait, reason :: term(), [{:after, pos_integer()}]}
+
+  @doc """
+  Says what the plugin brings along. Asked once, when the Session starts. If it
+  crashes, the Session doesn't start.
+  """
+  @callback init(Shifu.agent(), opts :: keyword()) :: parts()
+
+  @doc """
+  Says what to do next, without changing anything.
+
+  It should look at nothing but the Session. The first plugin that doesn't answer
+  `:pass` decides. If other plugins deny its proposal and nothing gets written,
+  the next plugin is asked. Plugins are also asked when no Run is open, but not
+  while one is being stopped: nothing may start then, and the kernel ends it.
+  """
+  @callback propose(Session.t()) :: step()
+
+  @doc """
+  Changes an entry before it is checked and written.
+
+  It returns the entry, possibly with other content. Change it with
+  `%{entry | data: data}`. Arguments, content, values and metadata may change. The
+  type, tool, source, IDs, outcome and name may not.
+
+  With `{entry, added}` it adds custom entries, which come right after the entry.
+  They are written together or not at all.
+
+  Each added entry is prepared as well, by all plugins from the first to the
+  last. So one that removes secrets gets to see it wherever it stands, and any
+  may add more. That includes the plugin that added it. If it adds to every
+  entry, it has to leave out its own:
+
+      def prepare_entry(_session, %{data: %{by: __MODULE__}} = entry), do: entry
+      def prepare_entry(_session, entry), do: {entry, [custom("seen", entry.type)]}
+
+  An added entry says in `beside` where the one stands that it was added to. More
+  than 100 for one entry count as a crash of the plugin that added the last.
+
+  For the same call it has to give the same: a call that is held is prepared
+  again each time it is proposed. If the arguments change each time, nobody can
+  approve them.
+
+  `entry.position` is `nil` here.
+  """
+  @callback prepare_entry(Session.t(), Entry.t()) :: Entry.t() | {Entry.t(), added :: [Entry.t()]}
+
+  @doc """
+  Says whether an entry may be written.
+
+  It sees exactly what would be, also the custom entries that come with it. An
+  answer counts for all of them, and the strictest one wins: deny, then hold.
+  Every entry comes through here, also custom ones of plugins this one doesn't
+  know. With `use Shifu.Plugin`, what no clause is for passes.
+
+    * `:ok` lets it pass
+    * `{:hold, reason}` is for new calls only. The call is not written, and is
+      asked about again when it is proposed again.
+    * `{:deny, reason}` rejects it. A call is written with the outcome `:denied`
+      and never starts, and its arguments stay. A result is written as
+      `:result_denied`, which says that the call did run, and what it returned is
+      not. An unknown outcome stays unknown, with `{:denied, reason}` in place of
+      what the tool says. There is nothing to deny if a call was cancelled.
+      Anything else is not written.
+
+  `entry.position` is `nil` here.
+
+  This is about the Tape. What a tool streams with `emit`, and the message of an
+  exception in the log, don't come through here.
+  """
+  @callback check_entry(Session.t(), Entry.t()) ::
+              :ok | {:hold, reason :: term()} | {:deny, reason :: term()}
+
+  @doc """
+  Updates `assigns` and `private` with an entry.
+
+  The kernel has already updated the rest of the Session, so a call can be
+  looked up by its ID even if this entry finishes it.
+  """
+  @callback apply_entry(Session.t(), Entry.t()) :: Session.t()
+
+  @doc false
+  defmacro __using__(_opts) do
+    quote do
+      @behaviour Shifu.Plugin
+      @before_compile Shifu.Plugin
+      import Shifu.Plugin
+    end
+  end
+
+  # These get their default as the last clause, too.
+  @for_entries [prepare_entry: 2, check_entry: 2, apply_entry: 2]
+
+  # Without a line, or they would count as untested code of the plugin. Generated,
+  # because a plugin may have clauses that cover everything.
+  @generated [line: 0, generated: true]
+
+  # At the end, when it is known which callbacks the plugin has.
+  @doc false
+  defmacro __before_compile__(env) do
+    for {callback, default} <- defaults() do
+      cond do
+        not Module.defines?(env.module, callback) -> [quote(do: @impl(Shifu.Plugin)), default]
+        callback in @for_entries -> default
+        true -> nil
+      end
+    end
+  end
+
+  defp defaults do
+    [
+      {{:init, 2}, quote(@generated, do: def(init(_agent, _opts), do: %{}))},
+      {{:propose, 1}, quote(@generated, do: def(propose(_session), do: :pass))},
+      {{:prepare_entry, 2},
+       quote(@generated, do: def(prepare_entry(_session, entry), do: entry))},
+      {{:check_entry, 2}, quote(@generated, do: def(check_entry(_session, _entry), do: :ok))},
+      {{:apply_entry, 2}, quote(@generated, do: def(apply_entry(session, _entry), do: session))}
+    ]
+  end
+
+  @doc "Stores a value all plugins can read."
+  @spec assign(Session.t(), term(), term()) :: Session.t()
+  def assign(%Session{} = session, key, value),
+    do: %{session | assigns: Map.put(session.assigns, key, value)}
+
+  @doc "Stores a value only this plugin can read."
+  @spec put_private(Session.t(), term(), term()) :: Session.t()
+  def put_private(%Session{} = session, key, value),
+    do: %{session | private: Map.put(session.private, key, value)}
+
+  @doc """
+  Whether a call of this tool is not finished yet, in the background too.
+  """
+  @spec running?(Session.t(), String.t()) :: boolean()
+  def running?(%Session{calls: calls}, tool) do
+    Enum.any?(calls, fn {_id, call} -> call.tool == tool and call.outcome == nil end)
+  end
+
+  @doc """
+  Whether the open Run is being stopped. Without an open Run there is nothing to
+  stop.
+  """
+  @spec stopping?(Session.t()) :: boolean()
+  def stopping?(%Session{run: run}), do: run != nil and run.stopped_at != nil
+
+  @doc "Whether the Run still waits for a call."
+  @spec busy?(Session.t()) :: boolean()
+  def busy?(%Session{calls: calls}) do
+    Enum.any?(calls, fn {_id, call} -> call.mode == :foreground and call.outcome == nil end)
+  end
+
+  @doc """
+  Proposes a call.
+
+  Without a `:source` the kernel fills in the plugin that proposed it. See
+  `Shifu.Entry.call_requested/3` for the options.
+  """
+  @spec call(String.t(), term(), keyword()) :: Entry.t()
+  def call(tool, args \\ %{}, opts \\ []), do: Entry.call_requested(tool, args, opts)
+
+  @doc "Proposes to stop one call. Other plugins can deny it."
+  @spec stop_call(Entry.call_id()) :: Entry.t()
+  def stop_call(call_id) when is_integer(call_id), do: Entry.stop_requested(call_id)
+
+  @doc "Proposes to move a call to the background."
+  @spec defer(Entry.call_id(), map()) :: Entry.t()
+  def defer(call_id, meta \\ %{}), do: Entry.call_deferred(call_id, meta)
+
+  @doc "Proposes an input, for instance one that was kept waiting."
+  @spec input(term()) :: Entry.t()
+  def input(content), do: Entry.input_received(nil, content)
+
+  @doc """
+  Builds a custom entry, to propose it or to write it next to another one.
+
+  `:version` says which format the data has, 1 by default.
+  """
+  @spec custom(String.t(), term(), [{:version, pos_integer()}]) :: Entry.t()
+  def custom(name, data, opts \\ []), do: Entry.custom(name, data, Keyword.take(opts, [:version]))
+
+  @doc "Proposes to finish the Run."
+  @spec run_finished(term()) :: Entry.t()
+  def run_finished(reason \\ :done), do: Entry.run_finished(reason)
+end
