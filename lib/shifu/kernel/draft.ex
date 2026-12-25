@@ -8,7 +8,7 @@ defmodule Shifu.Kernel.Draft do
     * `requests` - for each call the group leaves open, the Session right after
       it was requested
     * `notices` - what to tell the application, newest first
-    * `at` - the time all of it is written
+    * `written_at` - the time all of it is written
 
   Nothing here has happened yet. If the group can't be written, the draft is
   dropped and the state before it still holds.
@@ -23,7 +23,7 @@ defmodule Shifu.Kernel.Draft do
 
   typed_structor do
     field :state, State.t(), enforce: true
-    field :at, DateTime.t(), enforce: true
+    field :written_at, DateTime.t(), enforce: true
     field :entries, [Entry.t()], default: []
     field :requests, %{optional(Entry.call_id()) => Session.t()}, default: %{}
     field :notices, [notice()], default: []
@@ -33,7 +33,8 @@ defmodule Shifu.Kernel.Draft do
 
   @doc "An empty group on top of `state`."
   @spec new(State.t(), DateTime.t()) :: t()
-  def new(%State{} = state, %DateTime{} = at), do: %__MODULE__{state: state, at: at}
+  def new(%State{} = state, %DateTime{} = written_at),
+    do: %__MODULE__{state: state, written_at: written_at}
 
   @doc "The group in the order of the Tape."
   @spec entries(t()) :: [Entry.t()]
@@ -46,7 +47,7 @@ defmodule Shifu.Kernel.Draft do
   @doc "Adds an entry to the group, unless a plugin crashes on it, see `apply_entry/2`."
   @spec put(t(), Entry.t()) :: {:ok, t()} | {:crash, PluginCrash.t(), t()}
   def put(%__MODULE__{} = draft, %Entry{} = entry),
-    do: apply_entry(draft, Entry.put_position(entry, next_position(draft), draft.at))
+    do: apply_entry(draft, Entry.put_position(entry, next_position(draft), draft.written_at))
 
   @doc """
   Applies entries that are on the Tape already, one after the other.

@@ -81,7 +81,7 @@ defmodule Shifu.Kernel.RoundTest do
     test "is written at the next position, and applied" do
       assert {:ok, draft} = Round.take(state([First]), @input, @at)
 
-      assert [%Entry{position: 1, at: @at, mark: nil, type: :input_received}] =
+      assert [%Entry{position: 1, written_at: @at, mark: nil, type: :input_received}] =
                Draft.entries(draft)
 
       assert draft.state.session.run.started_at == 1
@@ -126,14 +126,14 @@ defmodule Shifu.Kernel.RoundTest do
       test = self()
 
       forge = fn _session, entry ->
-        send(test, {:asked, entry.position, entry.at})
-        %{entry | position: 9, at: :mine}
+        send(test, {:asked, entry.position, entry.written_at})
+        %{entry | position: 9, written_at: :mine}
       end
 
-      forged = %{@input | position: 9, at: @at}
+      forged = %{@input | position: 9, written_at: @at}
       assert {:ok, draft} = Round.take(state([{First, prepare(forge)}]), forged, @at)
       assert_received {:asked, nil, nil}
-      assert [%Entry{position: 1, at: @at, mark: nil}] = Draft.entries(draft)
+      assert [%Entry{position: 1, written_at: @at, mark: nil}] = Draft.entries(draft)
     end
 
     test "can add custom entries around it, which say who added them to what" do
