@@ -15,6 +15,7 @@ defmodule Shifu.Plugin do
       defmodule MyApp.Files do
         use Shifu.Plugin
 
+        @impl true
         def init(_agent, opts) do
           root = Keyword.fetch!(opts, :root)
 
@@ -33,19 +34,37 @@ defmodule Shifu.Plugin do
           %{tools: [edit]}
         end
 
+        @impl true
         def check_entry(_session, %{type: :call_requested, data: %{tool: "edit_file"} = data}) do
           if Path.basename(data.args["path"]) == ".env", do: {:deny, "off limits"}, else: :ok
         end
       end
 
-  `use Shifu.Plugin` imports the functions of this module and fills in the
-  callbacks a plugin leaves out: they bring nothing, propose nothing, let
-  everything pass and keep the state as it is.
+  ## Callbacks
 
-  The three callbacks that get an entry also get such a last clause if the plugin
-  has clauses of its own. An entry that none of them is for stays as it is, may be
-  written and changes no state. So a plugin only names what it is about, and isn't
-  broken by the custom entries of others.
+  Every callback is optional, and a plugin has those it needs. When a Session
+  starts, the kernel finds out which plugin has which, and never asks one for
+  something it doesn't have:
+
+  | without | |
+  | --- | --- |
+  | `c:init/2` | it brings no tools, no state and no processes |
+  | `c:propose/1` | it proposes nothing |
+  | `c:prepare_entry/2` | entries stay as they are |
+  | `c:check_entry/2` | everything may be written |
+  | `c:apply_entry/2` | its state stays as it is |
+
+  A module that has none of them is no plugin, and the Session doesn't start. If no
+  plugin has a `c:propose/1`, the Session only records what it is sent.
+
+  Put `@impl true` in front of each. A callback with a misspelled name is one that
+  the plugin doesn't have, so a `c:check_entry/2` that should deny something would
+  let everything pass. With `@impl true` the compiler warns about it.
+
+  `use Shifu.Plugin` imports the functions of this module. It also adds a last clause
+  to each callback of the plugin that gets an entry: one that no other clause is for
+  stays as it is, may be written and changes no state. So a plugin only names what it
+  is about, and isn't broken by the custom entries of others.
 
   That goes for a case somebody forgot in `c:check_entry/2`, too: it passes, and
   nothing says so. A plugin that guards something had better name every case, or
@@ -212,6 +231,7 @@ defmodule Shifu.Plugin do
   @callback apply_entry(Session.t(), Entry.t()) :: Session.t()
 
   @callbacks [init: 2, propose: 1, prepare_entry: 2, check_entry: 2, apply_entry: 2]
+  @optional_callbacks @callbacks
 
   @doc false
   @spec callbacks() :: keyword(arity())
@@ -226,29 +246,18 @@ defmodule Shifu.Plugin do
     end
   end
 
-  # These get their default as the last clause, too.
-  @for_entries [prepare_entry: 2, check_entry: 2, apply_entry: 2]
-
   # Without a line, or they would count as untested code of the plugin. Generated,
   # because a plugin may have clauses that cover everything.
   @generated [line: 0, generated: true]
 
   # At the end, when it is known which callbacks the plugin has.
   @doc false
-  defmacro __before_compile__(env) do
-    for {callback, default} <- defaults() do
-      cond do
-        not Module.defines?(env.module, callback) -> [quote(do: @impl(Shifu.Plugin)), default]
-        callback in @for_entries -> default
-        true -> nil
-      end
-    end
-  end
+  defmacro __before_compile__(env),
+    do:
+      for({callback, clause} <- last_clauses(), Module.defines?(env.module, callback), do: clause)
 
-  defp defaults do
+  defp last_clauses do
     [
-      {{:init, 2}, quote(@generated, do: def(init(_agent, _opts), do: %{}))},
-      {{:propose, 1}, quote(@generated, do: def(propose(_session), do: :pass))},
       {{:prepare_entry, 2},
        quote(@generated, do: def(prepare_entry(_session, entry), do: entry))},
       {{:check_entry, 2}, quote(@generated, do: def(check_entry(_session, _entry), do: :ok))},
