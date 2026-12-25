@@ -58,6 +58,8 @@ defmodule Shifu.Kernel.Runtime do
       * `steps` - proposals since the last message
       * `failures` - of the storage, since the last group that was written
       * `advancing?` - an `:advance` is on its way
+      * `last` - the Session before the Tape failed, `nil` if there was none
+      * `stops` - what to write first once the Tape works again
     """
 
     field :initial, State.t(), enforce: true
@@ -75,6 +77,8 @@ defmodule Shifu.Kernel.Runtime do
     field :steps, non_neg_integer(), default: 0
     field :failures, non_neg_integer(), default: 0
     field :advancing?, boolean(), default: false
+    field :last, Session.t()
+    field :stops, [Entry.t()], default: []
   end
 
   @doc "Nothing to report from the plugins."
@@ -98,14 +102,17 @@ defmodule Shifu.Kernel.Runtime do
     %{runtime | advancing?: true}
   end
 
-  @doc "Reads the Tape. Plugins catch up with it in the next round."
+  @doc """
+  Reads the Tape, and writes the stops that came while that wasn't possible.
+  Plugins catch up in the next round.
+  """
   @spec rebuild(t()) :: {:ok | :error, t()}
   def rebuild(%__MODULE__{} = runtime) do
     case Storage.load(runtime.tape, runtime.initial) do
       {:ok, state, entries} ->
-        runtime = %{runtime | kernel: state, behind: nil, idle: @idle, steps: 0}
+        runtime = %{runtime | kernel: state, last: nil, behind: nil, idle: @idle, steps: 0}
         runtime = runtime |> lag(entries) |> Map.put(:snapshot_position, state.session.position)
-        runtime = catch_up(runtime)
+        runtime = runtime |> catch_up() |> write_stops()
         if runtime.kernel, do: {:ok, advance(runtime)}, else: {:error, runtime}
 
       {:error, reason} ->
@@ -126,15 +133,55 @@ defmodule Shifu.Kernel.Runtime do
     end
   end
 
-  @doc "Requests a stop. Nobody can prevent it, and asking twice does no harm."
+  @doc """
+  Requests a stop. Nobody can prevent it, and asking twice does no harm.
+
+  If it can't be written, the processes it covers end all the same, and it is
+  written once the Tape works again.
+  """
   @spec stop(t(), Entry.t()) :: {Shifu.reply(), t()}
+  def stop(%__MODULE__{kernel: nil} = runtime, entry),
+    do: {{:error, :rebuilding}, stop_unwritten(runtime, entry)}
+
   def stop(%__MODULE__{} = runtime, entry) do
     case Rules.check(runtime.kernel.session, entry) do
-      :ok -> force(runtime, [entry])
+      :ok -> try_to_stop(runtime, entry)
       {:error, {:duplicate, _position}} -> {:ok, runtime}
       {:error, :stopping} -> {:ok, runtime}
       {:error, :not_open} -> {{:rejected, :not_open}, runtime}
     end
+  end
+
+  defp try_to_stop(runtime, entry) do
+    case force(runtime, [entry]) do
+      {:ok, runtime} -> {:ok, runtime}
+      {error, runtime} -> {error, stop_unwritten(runtime, entry)}
+    end
+  end
+
+  defp stop_unwritten(%{calls: calls, stops: stops} = runtime, entry) do
+    calls = runtime.last |> covered(entry.data.target) |> Enum.reduce(calls, &Calls.kill(&2, &1))
+    stops = if entry in stops, do: stops, else: Enum.concat(stops, [entry])
+    %{runtime | calls: calls, stops: stops}
+  end
+
+  # Before the Tape was read for the first time, nobody knows which calls belong to
+  # the Run. Those end when the stop is written.
+  defp covered(nil, :run), do: []
+
+  defp covered(last, :run) do
+    for {id, %{mode: :foreground, outcome: nil}} <- last.calls, do: id
+  end
+
+  defp covered(_last, call_id), do: [call_id]
+
+  defp write_stops(%{kernel: kernel, stops: stops} = runtime) when kernel == nil or stops == [],
+    do: runtime
+
+  # One that fails again is back among those that are left.
+  defp write_stops(%{stops: [entry | stops]} = runtime) do
+    {_reply, runtime} = stop(%{runtime | stops: stops}, entry)
+    write_stops(runtime)
   end
 
   @doc """
@@ -161,13 +208,14 @@ defmodule Shifu.Kernel.Runtime do
 
   defp lag(%{kernel: kernel} = runtime, entries) do
     {seen, earlier} = runtime.behind || {kernel, []}
+    kernel = %{kernel | session: record(kernel.session, entries)}
+    %{runtime | kernel: kernel, behind: {seen, earlier ++ entries}}
+  end
 
-    session =
-      Enum.reduce(entries, kernel.session, fn entry, session ->
-        session |> Session.record(entry) |> Session.prune(entry)
-      end)
-
-    %{runtime | kernel: %{kernel | session: session}, behind: {seen, earlier ++ entries}}
+  defp record(session, entries) do
+    Enum.reduce(entries, session, fn entry, session ->
+      session |> Session.record(entry) |> Session.prune(entry)
+    end)
   end
 
   @doc "Writes the group of a draft and takes over its state."
@@ -183,8 +231,15 @@ defmodule Shifu.Kernel.Runtime do
   defp append(runtime, entries, continue) do
     case Storage.append(runtime.tape, position(runtime), entries) do
       :ok -> {:ok, continue.(%{runtime | failures: 0, crashes: 0})}
-      {:error, reason} -> {{:error, reason}, storage_failed(runtime, "write to the Tape", reason)}
+      {:error, reason} -> {{:error, reason}, not_written(runtime, entries, reason)}
     end
+  end
+
+  # They may be on the Tape in spite of the error. So a call that was to move to the
+  # background doesn't count as one of the Run any more.
+  defp not_written(runtime, entries, reason) do
+    last = record(runtime.kernel.session, entries)
+    %{storage_failed(runtime, "write to the Tape", reason) | last: last}
   end
 
   defp written(runtime, entries, requests) do
@@ -265,6 +320,7 @@ defmodule Shifu.Kernel.Runtime do
     %{
       runtime
       | kernel: nil,
+        last: if(runtime.kernel, do: runtime.kernel.session, else: runtime.last),
         behind: nil,
         calls: Calls.forget(runtime.calls),
         failures: runtime.failures + 1

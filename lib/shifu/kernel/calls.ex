@@ -155,8 +155,25 @@ defmodule Shifu.Kernel.Calls do
   @spec halt(t(), OpenCall.t()) :: {Worker.result() | nil, t()}
   def halt(%__MODULE__{} = calls, %OpenCall{worker: worker} = open) do
     stop_timer(open)
-    {Worker.halt(worker), put(calls, %{open | worker: nil, timer: nil})}
+    {Worker.halt(worker, stage(calls, open.id)), put(calls, %{open | worker: nil, timer: nil})}
   end
+
+  @doc """
+  Ends the worker of a call while the Session can't be computed. A result that was
+  there first is kept.
+  """
+  @spec kill(t(), Entry.call_id()) :: t()
+  def kill(%__MODULE__{} = calls, id) do
+    with {pid, {_deadline, stage}} <- Worker.find(name(calls, id)),
+         {outcome, value} <- Worker.halt({pid, Process.monitor(pid)}, stage) do
+      %{calls | kept: Map.put_new(calls.kept, id, Entry.call_finished(id, outcome, value))}
+    else
+      nil -> calls
+    end
+  end
+
+  defp stage(calls, id),
+    do: with({_pid, {_deadline, stage}} <- Worker.find(name(calls, id)), do: stage)
 
   @doc "Keeps the result of a call until it is written."
   @spec finished(t(), OpenCall.t(), Entry.t()) :: t()

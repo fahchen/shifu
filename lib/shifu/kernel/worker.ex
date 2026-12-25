@@ -80,10 +80,20 @@ defmodule Shifu.Kernel.Worker do
   @doc """
   Ends a worker, and returns its result if that was there first.
 
-  Nothing comes from it afterwards.
+  Nothing comes from it afterwards. One that is done is asked once more: its report
+  may have come when the agent couldn't take it.
   """
-  @spec halt({pid(), reference()}) :: result() | nil
-  def halt({pid, monitor}) do
+  @spec halt({pid(), reference()}, stage() | nil) :: result() | nil
+  def halt({pid, monitor} = worker, :done) do
+    send(pid, {__MODULE__, :report})
+
+    receive do
+      {:"$gen_cast", {:result, ^pid, result}} -> halt(worker, nil) || result
+      {:DOWN, ^monitor, :process, ^pid, _reason} -> last_result(pid, nil)
+    end
+  end
+
+  def halt({pid, monitor}, _not_done) do
     Process.exit(pid, :kill)
 
     receive do

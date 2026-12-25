@@ -13,6 +13,7 @@ defmodule Shifu.Kernel.OpenCall do
 
     * `request` - with `:requested`, the Session right after the request
     * `result` - with `:finished`, what to write
+    * `crash` - with `:finished`, how a plugin broke on the result
     * `worker` - runs the call, or keeps its result until that is written
     * `timer` - until the worker has taken too long
   """
@@ -20,6 +21,7 @@ defmodule Shifu.Kernel.OpenCall do
   use TypedStructor
 
   alias Shifu.Entry
+  alias Shifu.PluginCrash
   alias Shifu.Session
 
   typed_structor do
@@ -27,6 +29,7 @@ defmodule Shifu.Kernel.OpenCall do
     field :status, :requested | :running | :finished, enforce: true
     field :request, Session.t()
     field :result, Entry.t()
+    field :crash, PluginCrash.t()
     field :worker, {pid(), reference()}
     field :timer, reference()
   end

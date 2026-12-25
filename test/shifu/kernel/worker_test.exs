@@ -79,7 +79,7 @@ defmodule Shifu.Kernel.WorkerTest do
     test "ends the work", %{name: name} do
       pid = start(name, fn -> Process.sleep(:infinity) end)
       assert Worker.begin(pid) == :ok
-      assert Worker.halt({pid, Process.monitor(pid)}) == nil
+      assert Worker.halt({pid, Process.monitor(pid)}, :running) == nil
       refute Process.alive?(pid)
     end
 
@@ -92,7 +92,25 @@ defmodule Shifu.Kernel.WorkerTest do
       wait = fn wait -> if queued.(), do: :ok, else: wait.(wait) end
       wait.(wait)
 
-      assert Worker.halt({pid, monitor}) == {:ok, 1}
+      assert Worker.halt({pid, monitor}, :running) == {:ok, 1}
+      refute_received _anything
+    end
+  end
+
+  describe "halt of one that is done" do
+    test "gets a result that nobody took", %{name: name} do
+      pid = start(name, fn -> {:ok, 1} end)
+      assert Worker.begin(pid) == :ok
+      assert report(pid) == {:ok, 1}
+      assert Worker.halt({pid, Process.monitor(pid)}, :done) == {:ok, 1}
+      refute Process.alive?(pid)
+      refute_received _anything
+    end
+
+    test "gets none if it is gone", %{name: name} do
+      pid = start(name, fn -> {:ok, 1} end)
+      Process.exit(pid, :kill)
+      assert Worker.halt({pid, Process.monitor(pid)}, :done) == nil
       refute_received _anything
     end
   end
