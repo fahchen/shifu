@@ -23,7 +23,8 @@ defmodule Shifu.MixProject do
 
   def application do
     [
-      extra_applications: [:logger]
+      extra_applications: [:logger],
+      mod: {Shifu.Application, []}
     ]
   end
 
@@ -57,6 +58,8 @@ defmodule Shifu.MixProject do
 
   defp dialyzer do
     [
+      # What test/support uses.
+      plt_add_apps: [:ex_unit],
       plt_local_path: "priv/plts/shifu.plt",
       plt_core_path: "priv/plts/core.plt"
     ]
