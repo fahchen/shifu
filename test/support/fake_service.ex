@@ -2,6 +2,8 @@ defmodule Shifu.FakeService do
   @moduledoc """
   A web server that does what a test says, one script for each connection.
 
+  A script is a list of steps, or a function that makes them from the request.
+
   The test gets `{:request, number, request}` for each request, with the names of
   the headers in lower case, and `{:closed, number}` when the client has closed
   the connection.
@@ -16,6 +18,7 @@ defmodule Shifu.FakeService do
     * `:until_closed` - waits until the client closes the connection
   """
 
+  @type script :: [step()] | (map() -> [step()])
   @type step :: {:send, iodata()} | {:repeat, iodata()} | :until_closed
 
   @doc """
@@ -24,7 +27,7 @@ defmodule Shifu.FakeService do
   Connections beyond the last script get the last script. With `:tls` it speaks
   TLS with these options.
   """
-  @spec start([[step()]], keyword()) :: String.t()
+  @spec start([script()], keyword()) :: String.t()
   def start(scripts, opts \\ []) do
     test = self()
     {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
@@ -88,7 +91,9 @@ defmodule Shifu.FakeService do
     request = read({transport, socket}, "")
     send(test, {:request, number, request})
 
-    Enum.each(script, fn
+    steps = if is_function(script), do: script.(request), else: script
+
+    Enum.each(steps, fn
       {:send, data} ->
         transport.send(socket, data)
 
