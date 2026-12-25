@@ -45,7 +45,8 @@ defmodule Shifu.DefaultLoop do
   request that succeeded. There is one request at a time: it can't be moved to
   the background.
 
-  With the `:model` option it is `Shifu.Model`. A tool of your own has to be
+  With the `:model` option it is `Shifu.Model`. Otherwise another plugin has to bring
+  the tool, or the Session doesn't start. A tool of your own has to be
   `internal: true`, or the model is offered itself, and should use
   `answer_schema/0`: an answer that doesn't fit then counts as a failed request.
 
@@ -270,7 +271,8 @@ defmodule Shifu.DefaultLoop do
       repeats: %{}
     }
 
-    if model, do: %{private: private, tools: [Model.tool(model)]}, else: %{private: private}
+    parts = %{private: private, needs: [@model]}
+    if model, do: Map.put(parts, :tools, [Model.tool(model)]), else: parts
   end
 
   @impl Shifu.Plugin

@@ -3,6 +3,7 @@ defmodule Shifu.Kernel.ConfigTest do
 
   import ExUnit.CaptureLog
 
+  alias Shifu.DefaultLoop
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.Setup
@@ -104,7 +105,7 @@ defmodule Shifu.Kernel.ConfigTest do
     end
 
     test "has to be right" do
-      for wrong <- [:ok, %{tool: []}, %{tools: %{}}, %{private: 1}, %{children: 1}] do
+      for wrong <- [:ok, %{tool: []}, %{tools: %{}}, %{private: 1}, %{children: 1}, %{needs: "a"}] do
         assert {:error, %PluginCrash{plugin: Empty, callback: :init, reason: reason}} =
                  answers(wrong)
 
@@ -233,6 +234,31 @@ defmodule Shifu.Kernel.ConfigTest do
       assert {:ok, state, []} = started([{Lint, brings(%{tools: [bare]})}])
       assert %{"lint" => %{output_schema: schema}} = state.session.tools
       assert schema == %{}
+    end
+  end
+
+  describe "a tool that a plugin needs" do
+    test "keeps the Session from starting if nobody brings it" do
+      needs = {Lint, brings(%{needs: ["lint", "model"]})}
+      bring = fn names -> {OtherLint, brings(%{tools: Enum.map(names, &tool(name: &1))})} end
+
+      assert started([needs]) == {:error, {:missing_tool, "lint", Lint}}
+      assert started([needs, bring.(["lint"])]) == {:error, {:missing_tool, "model", Lint}}
+      assert {:ok, _state, []} = started([needs, bring.(["model", "lint"])])
+    end
+
+    test "is there if the application chose it, or if the plugin brings it itself" do
+      own = {Lint, brings(%{tools: [tool()], needs: ["lint"]})}
+      assert {:ok, _state, []} = started([own])
+
+      other = {OtherLint, brings(%{tools: [tool()]})}
+      assert {:ok, _state, []} = started([own, other], %{"lint" => OtherLint})
+    end
+
+    test "is the model for the default Loop" do
+      assert started([DefaultLoop]) == {:error, {:missing_tool, "model", DefaultLoop}}
+      model = {Lint, brings(%{tools: [tool(name: "model", internal: true)]})}
+      assert {:ok, _state, []} = started([DefaultLoop, model])
     end
   end
 

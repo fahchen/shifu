@@ -151,11 +151,14 @@ defmodule Shifu.Plugin do
     * `:children` - processes, such as one that listens to a chat channel. They run
       under a supervisor of their own and outlive a restart of the agent. Use
       `name/2` to find them.
+    * `:needs` - names of tools that it calls and that somebody else brings. If one is
+      missing, the Session doesn't start.
   """
   @type parts :: %{
           optional(:tools) => [Tool.t()],
           optional(:private) => map(),
-          optional(:children) => [Supervisor.child_spec() | {module(), term()} | module()]
+          optional(:children) => [Supervisor.child_spec() | {module(), term()} | module()],
+          optional(:needs) => [String.t()]
         }
 
   @typedoc """

@@ -29,7 +29,7 @@ defmodule Shifu.Kernel.Setup do
       enforce: true
   end
 
-  @parts [:tools, :private, :children]
+  @parts [:tools, :private, :children, :needs]
 
   @doc """
   Asks the plugins what they bring.
@@ -45,7 +45,8 @@ defmodule Shifu.Kernel.Setup do
 
     with {:ok, config} <- Config.new(opts[:plugins]),
          {:ok, parts} <- init(config.pipeline.init, agent),
-         {:ok, config} <- Config.with_tools(config, pick(parts, :tools, []), opts[:tools]) do
+         {:ok, config} <- Config.with_tools(config, pick(parts, :tools, []), opts[:tools]),
+         :ok <- needed(config, pick(parts, :needs, [])) do
       children =
         for {_module, [_first | _rest]} = children <- pick(parts, :children, []), do: children
 
@@ -53,6 +54,19 @@ defmodule Shifu.Kernel.Setup do
       private = Map.merge(nothing, Map.new(pick(parts, :private, %{})))
       state = State.new(config, id, private)
       {:ok, %__MODULE__{id: id, state: state, children: children}}
+    end
+  end
+
+  defp needed(config, needs) do
+    missing =
+      for {module, names} <- needs,
+          name <- names,
+          not is_map_key(config.tools, name),
+          do: {name, module}
+
+    case missing do
+      [] -> :ok
+      [{name, module} | _more] -> {:error, {:missing_tool, name, module}}
     end
   end
 
@@ -93,8 +107,10 @@ defmodule Shifu.Kernel.Setup do
   end
 
   defp check(plugin, %{} = parts) when not is_struct(parts) do
+    lists = Enum.map(@parts -- [:private], &Map.get(parts, &1, []))
+
     if Map.keys(parts) -- @parts == [] and is_map(Map.get(parts, :private, %{})) and
-         is_list(Map.get(parts, :tools, [])) and is_list(Map.get(parts, :children, [])),
+         Enum.all?(lists, &is_list/1),
        do: {:ok, parts},
        else: PluginConfig.wrong_answer(plugin, :init, {:invalid_answer, parts})
   end
