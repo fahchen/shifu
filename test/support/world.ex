@@ -212,7 +212,7 @@ defmodule Shifu.World do
       do: [answer, {:error, :overloaded}],
       else: [answer]
     ) ++
-      secret(scenario, entries, %{text: "secret", tools: []})
+      secret(scenario, entries, %{text: "secret #{length(entries)}", tools: []})
   end
 
   defp results_of(%Call{tool: "lint"}, scenario, entries) do
