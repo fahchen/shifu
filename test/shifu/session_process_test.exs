@@ -273,6 +273,27 @@ defmodule Shifu.SessionProcessTest do
       assert log =~ "SessionProcessTest.First.propose broke"
       assert log =~ "session_process_test.exs"
     end
+
+    test "is told of a proposal that isn't allowed, and the log says less", context do
+      wrong = Entry.call_deferred(7, %{note: "hunter2"})
+
+      log =
+        capture_log(fn ->
+          agent = start(context, plugins: [{First, propose: fn _session -> {:ok, [wrong]} end}])
+          assert Shifu.subscribe(agent) == :ok
+          assert Shifu.ask_again(agent) == :ok
+
+          assert_receive {:shifu, _id, {:notice, notice}}
+          assert notice == {:invalid_proposal, First, :not_open, wrong}
+
+          # Nothing is held up by that.
+          assert Shifu.status(agent).broken == []
+          assert Shifu.send_input(agent, "m1", "hi") == :ok
+        end)
+
+      assert log =~ "{:invalid_proposal, Shifu.SessionProcessTest.First, :not_open}"
+      refute log =~ "hunter2"
+    end
   end
 
   describe "a storage" do

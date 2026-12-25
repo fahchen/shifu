@@ -269,11 +269,10 @@ defmodule Shifu.Kernel.Runtime do
   defp noted(runtime, %Draft{notices: notices, state: %State{skipped: skipped}}) do
     runtime = notices |> Enum.reverse() |> Enum.reduce(runtime, &notify(&2, &1))
 
-    crash =
-      Enum.find_value(notices, fn {:plugin_crashed, crash} ->
-        if not is_map_key(skipped, crash.plugin), do: crash
-      end)
+    crashes =
+      for {:plugin_crashed, crash} <- notices, not is_map_key(skipped, crash.plugin), do: crash
 
+    crash = List.first(crashes)
     if crash, do: ask_later(%{runtime | crash: crash}), else: %{runtime | crash: nil}
   end
 
@@ -370,6 +369,10 @@ defmodule Shifu.Kernel.Runtime do
         inspect(crash.reason) <> "\n" <> Exception.format_stacktrace(crash.stacktrace)
     end)
   end
+
+  # The entry may hold anything.
+  defp log(runtime, {:invalid_proposal, plugin, reason, _entry}),
+    do: log(runtime, {:invalid_proposal, plugin, reason})
 
   # Nobody could check whether it may be seen.
   defp log(runtime, {:unchecked_result, call_id, _result}),

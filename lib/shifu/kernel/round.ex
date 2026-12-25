@@ -70,7 +70,7 @@ defmodule Shifu.Kernel.Round do
   Decides what to do next.
 
   Plugins are asked in order, and the first one with an answer decides. If its
-  proposal is denied as a whole, the next one is asked. None is while the Run is
+  proposal is denied as a whole or isn't allowed, the next one is asked. None is while the Run is
   being stopped.
   """
   @spec next(State.t(), DateTime.t()) :: {:write, Draft.t()} | {:idle, idle(), Draft.t()}
@@ -123,20 +123,21 @@ defmodule Shifu.Kernel.Round do
       {%Draft{entries: [_first | _rest]} = written, _held} -> {:write, written}
       {%Draft{} = empty, held} -> {:idle, %{@idle | held: Enum.reverse(held)}, empty}
       {:deny, _reason} -> ask(draft, later)
+      {:invalid, _reason, _entry} = mistake -> ask(invalid(draft, plugin, mistake), later)
       {:crash, crash, crashed} -> give_up(crashed, draft.state, crash, later)
     end
   end
+
+  # It is all of the proposal or nothing. Nobody else has to wait for that plugin.
+  defp invalid(draft, plugin, {:invalid, reason, entry}),
+    do: Draft.notify(draft, {:invalid_proposal, plugin.module, reason, entry})
 
   defp add(draft, plugin, entry) do
     with {:ok, entry} <- owned(entry, plugin),
          :ok <- Rules.check(draft.state.session, entry) do
       put(draft, plugin, entry)
     else
-      {:error, reason} ->
-        {:crash, crash} =
-          PluginConfig.wrong_answer(plugin, :propose, {:invalid_proposal, reason, entry})
-
-        {:crash, crash, Draft.crashed(draft, crash)}
+      {:error, reason} -> {:invalid, reason, entry}
     end
   end
 

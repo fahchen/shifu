@@ -29,7 +29,9 @@ defmodule Shifu.Kernel.Draft do
     field :notices, [notice()], default: []
   end
 
-  @type notice :: {:plugin_crashed, PluginCrash.t()}
+  @type notice ::
+          {:plugin_crashed, PluginCrash.t()}
+          | {:invalid_proposal, module(), reason :: term(), entry :: term()}
 
   @doc "An empty group on top of `state`."
   @spec new(State.t(), DateTime.t()) :: t()
@@ -89,7 +91,11 @@ defmodule Shifu.Kernel.Draft do
   """
   @spec crashed(t(), PluginCrash.t()) :: t()
   def crashed(%__MODULE__{} = draft, %PluginCrash{} = crash),
-    do: if(skippable?(draft, crash), do: skip(draft, crash), else: notify(draft, crash))
+    do:
+      if(skippable?(draft, crash),
+        do: skip(draft, crash),
+        else: notify(draft, {:plugin_crashed, crash})
+      )
 
   @doc "Whether the Session can go on without the plugin that crashed."
   @spec skippable?(t(), PluginCrash.t()) :: boolean()
@@ -132,7 +138,9 @@ defmodule Shifu.Kernel.Draft do
     do: %{draft | state: %{state | session: fun.(state.session)}}
 
   defp skip(draft, crash),
-    do: notify(%{draft | state: State.skip(draft.state, crash)}, crash)
+    do: notify(%{draft | state: State.skip(draft.state, crash)}, {:plugin_crashed, crash})
 
-  defp notify(draft, crash), do: %{draft | notices: [{:plugin_crashed, crash} | draft.notices]}
+  @doc "Tells the application something, whether the group is written or not."
+  @spec notify(t(), notice()) :: t()
+  def notify(%__MODULE__{} = draft, notice), do: %{draft | notices: [notice | draft.notices]}
 end

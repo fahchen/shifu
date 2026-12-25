@@ -801,7 +801,7 @@ defmodule Shifu.Kernel.RoundTest do
       assert draft.requests == %{}
     end
 
-    test "is nothing after a proposal that isn't allowed" do
+    test "is up to the next plugin after a proposal that isn't allowed" do
       mistakes = [
         :busy,
         :malformed,
@@ -822,17 +822,9 @@ defmodule Shifu.Kernel.RoundTest do
           {Second, propose([call("lint")])}
         ]
 
-        assert {:idle, _idle, draft} = Round.next(state(plugins, @open), @at)
-
-        assert [
-                 %PluginCrash{
-                   plugin: First,
-                   callback: :propose,
-                   reason: {:invalid_proposal, ^reason, _value}
-                 }
-               ] = crashes(draft)
-
-        assert draft.entries == []
+        assert {:write, draft} = Round.next(state(plugins, @open), @at)
+        assert draft.notices == [{:invalid_proposal, First, reason, entry}]
+        assert [{3, :call_requested, %{tool: "lint", source: Second}}] = written(draft)
       end
     end
 
@@ -909,7 +901,7 @@ defmodule Shifu.Kernel.RoundTest do
     end
 
     test "is left out once it breaks on what to do next" do
-      for answer <- [fn _session -> raise "oops" end, fn _session -> {:ok, [:lint]} end] do
+      for answer <- [fn _session -> raise "oops" end, fn _session -> {:ok, :lint} end] do
         plugins = [skippable(step(answer)), {Second, propose([call("lint")])}]
 
         assert {:write, draft} = Round.next(state(plugins), @at)

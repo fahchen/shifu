@@ -180,7 +180,9 @@ defmodule Shifu.Plugin do
 
   It should look at nothing but the Session. The first plugin that doesn't answer
   `:pass` decides. If other plugins deny its proposal and nothing gets written,
-  the next plugin is asked. Plugins are also asked when no Run is open, but not
+  the next plugin is asked. The same goes if an entry isn't allowed, such as the end
+  of a Run while there is none: then nothing of the proposal is written, and the
+  application gets a notice. Plugins are also asked when no Run is open, but not
   while one is being stopped: nothing may start then, and the kernel ends it.
   """
   @callback propose(Session.t()) :: step()
