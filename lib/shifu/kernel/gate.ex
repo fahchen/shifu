@@ -186,6 +186,10 @@ defmodule Shifu.Kernel.Gate do
     put_all(draft, [Entry.call_finished(data.call_id, :result_denied, value)])
   end
 
+  # Still unknown, but why is not for everybody.
+  defp deny(draft, %Entry{type: :call_finished, data: %{outcome: :unknown} = data}, reason),
+    do: put_all(draft, [Entry.call_finished(data.call_id, :unknown, {:denied, reason})])
+
   defp deny(draft, %Entry{type: :call_finished} = entry, _reason), do: put_all(draft, [entry])
   defp deny(_draft, _entry, reason), do: {:deny, reason}
 

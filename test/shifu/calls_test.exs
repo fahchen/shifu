@@ -359,6 +359,69 @@ defmodule Shifu.CallsTest do
       assert outcomes == %{2 => {:ok, 1}, 3 => {:error, :timeout}}
     end
 
+    # However the call ends, what a plugin refuses isn't on the Tape.
+    test "is kept from everybody, whatever became of the call", context do
+      deny = fn _session, entry ->
+        secret? = entry.type == :call_finished and inspect(entry.data.value) =~ "secret"
+        if secret?, do: {:deny, :password}, else: :ok
+      end
+
+      leave = fn ->
+        spawn_link(fn -> raise "secret" end)
+        Process.sleep(:infinity)
+      end
+
+      ends = [
+        ok: fn -> {:ok, "secret"} end,
+        error: fn -> {:error, "secret"} end,
+        unknown: fn -> {:unknown, "secret"} end,
+        raises: fn -> raise "secret" end,
+        exits: fn -> exit({:oops, {A, :b, ["secret"]}}) end,
+        linked: leave
+      ]
+
+      calls = for {name, _run} <- ends, do: {to_string(name), []}
+
+      toolbox =
+        for {name, run} <- ends,
+            into: %{},
+            do: {to_string(name), [run: fn _args, _context -> run.() end]}
+
+      agent = run(context, calls, toolbox, plugins: [{Gate, check_entry: deny}])
+      await(fn -> List.last(types(context)) == :run_finished end)
+      refute inspect(entries(context), limit: :infinity) =~ "secret"
+
+      values = for %{type: :call_finished, data: d} <- entries(context), do: {d.outcome, d.value}
+      failed = {:result_denied, %{was: :error, reason: :password}}
+      assert Enum.count(values, &(&1 == failed)) == 3
+      assert {:result_denied, %{was: :ok, reason: :password}} in values
+      assert {:unknown, {:denied, :password}} in values
+      # Arguments are left out before anybody looks.
+      assert {:error, {:exit, "exited in A.b/1: :oops"}} in values
+      assert Shifu.status(agent).calls == %{}
+    end
+
+    test "says so in the log without the content", context do
+      break = fn _session, entry ->
+        if entry.type == :call_finished, do: raise("oops"), else: :ok
+      end
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          run = fn _args, _context -> {:ok, "secret"} end
+
+          agent =
+            run(context, [{"a", []}], %{"a" => [run: run]}, plugins: [{Gate, check_entry: break}])
+
+          notice(:plugin_crashed)
+          assert Shifu.stop(agent, "s1", :run) == :ok
+          assert notice(:unchecked_result) == {:unchecked_result, 2, {:ok, "secret"}}
+        end)
+
+      assert log =~ "unchecked_result"
+      refute log =~ "secret"
+    end
+
     test "doesn't keep a stop from ending the call", context do
       break = fn _session, entry ->
         if entry.type == :call_finished, do: raise("oops"), else: :ok

@@ -51,6 +51,8 @@ defmodule Shifu.Entry do
   | `:error` | `:timeout` | it took too long and was killed |
   | `:error` | `{:invalid_output, errors}` | it returned something its schema doesn't allow |
   | `:unknown` | `:lost` | the process is gone, and nobody saw how it ended |
+  | `:unknown` | `{:denied, reason}` | a plugin denied what the tool says about it |
+  | `:unknown` | `{:plugin_crashed, plugin}` | a plugin broke on that, then the call was stopped |
   | `:cancelled` | `nil` | it was stopped |
   | `:denied` | `:not_registered` | no tool has that name |
   | `:denied` | `{:invalid_args, errors}` | the arguments don't match the schema |

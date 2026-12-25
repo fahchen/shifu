@@ -329,6 +329,10 @@ defmodule Shifu.Kernel.Runtime do
     end)
   end
 
+  # Nobody could check whether it may be seen.
+  defp log(runtime, {:unchecked_result, call_id, _result}),
+    do: log(runtime, {:unchecked_result, call_id})
+
   defp log(runtime, notice),
     do: Logger.warning("shifu Session #{session_id(runtime)}: #{inspect(notice)}")
 

@@ -174,12 +174,16 @@ defmodule Shifu.Plugin do
     * `{:hold, reason}` is for new calls only. The call is not written, and is
       asked about again when it is proposed again.
     * `{:deny, reason}` rejects it. A call is written with the outcome `:denied`
-      and never starts. A result is written as `:result_denied`, which says that
-      the call did run. There is no result to deny if it was cancelled or is
-      unknown. Anything else is not written.
+      and never starts, and its arguments stay. A result is written as
+      `:result_denied`, which says that the call did run, and what it returned is
+      not. An unknown outcome stays unknown, with `{:denied, reason}` in place of
+      what the tool says. There is nothing to deny if a call was cancelled.
+      Anything else is not written.
 
-  `entry.position` is `nil`, except when a call is about to run again whose
-  outcome is unknown.
+  `entry.position` is `nil` here.
+
+  This is about the Tape. What a tool streams with `emit`, and the message of an
+  exception in the log, don't come through here.
   """
   @callback check_entry(Session.t(), Entry.t()) ::
               :ok | {:hold, reason :: term()} | {:deny, reason :: term()}

@@ -15,6 +15,7 @@ defmodule Shifu.Kernel.Worker do
 
   require Logger
 
+  alias Shifu.Kernel.Crash
   alias Shifu.Kernel.Names
 
   @typedoc """
@@ -103,10 +104,7 @@ defmodule Shifu.Kernel.Worker do
 
   @doc "What to write for a process that ended with `reason`."
   @spec crashed(term()) :: result()
-  def crashed({%{__exception__: true} = error, stacktrace}) when is_list(stacktrace),
-    do: {:error, {:exit, Exception.format_banner(:error, error)}}
-
-  def crashed(reason), do: {:error, {:exit, Exception.format_exit(reason)}}
+  def crashed(reason), do: {:error, {:exit, Crash.text(:exit, reason)}}
 
   @doc false
   @spec init(job()) :: :ok
@@ -140,11 +138,10 @@ defmodule Shifu.Kernel.Worker do
     job.run.()
   catch
     kind, reason ->
-      Logger.error(fn ->
-        "the call #{inspect(job.name)} broke: " <> Exception.format(kind, reason, __STACKTRACE__)
-      end)
-
-      {:error, {:exit, Exception.format_banner(kind, reason, __STACKTRACE__)}}
+      text = Crash.text(kind, reason, __STACKTRACE__)
+      trace = Exception.format_stacktrace(Crash.without_args(__STACKTRACE__))
+      Logger.error("the call #{inspect(job.name)} broke: #{text}\n#{trace}")
+      {:error, {:exit, text}}
   end
 
   defp keep(job, result) do
