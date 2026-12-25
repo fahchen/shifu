@@ -152,7 +152,7 @@ defmodule Shifu.Kernel.Agent do
   end
 
   defp ask_plugins(%{runtime: runtime} = agent) do
-    case Rounds.run(%{runtime | idle: Runtime.idle()}, &next/2) do
+    case Rounds.run(%{runtime | idle: Runtime.idle()}, [:propose], &next/2) do
       {:stuck, _reason, runtime} ->
         %{agent | runtime: runtime}
 

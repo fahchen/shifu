@@ -198,6 +198,72 @@ defmodule Shifu.RoundsTest do
     await(fn -> Shifu.status(agent).broken == [] end)
   end
 
+  describe "a process for plugins" do
+    defmodule Proposer do
+      use Shifu.Scripted, only: [:propose]
+    end
+
+    defmodule Checker do
+      use Shifu.Scripted, only: [:check_entry]
+    end
+
+    defmodule Keeper do
+      use Shifu.Scripted, only: [:apply_entry]
+    end
+
+    # How many processes it takes until the Session is done with an input.
+    defp processes(context, plugins) do
+      id = "#{context.id} #{inspect(plugins)}"
+      on_exit(fn -> Shifu.close_session(id) end)
+      agent = start(%{context | id: id}, plugins: plugins)
+      :ok = Shifu.subscribe(agent)
+      _state = :sys.get_state(agent)
+
+      workers = Names.whereis({:workers, id})
+      1 = :erlang.trace(workers, true, [:procs])
+      :ok = Shifu.send_input(agent, "m1", "hi")
+      assert_receive {:shifu, ^id, {:entry, %Entry{position: 1}}}, 2_000
+      await(fn -> not :sys.get_state(agent).runtime.advancing? end)
+      1 = :erlang.trace(workers, false, [:procs])
+      _delivered = :erlang.trace_delivered(workers)
+      assert_receive {:trace_delivered, ^workers, _ref}
+      spawned(0)
+    end
+
+    defp spawned(count) do
+      receive do
+        {:trace, _pid, :spawn, _child, _mfa} -> spawned(count + 1)
+        {:trace, _pid, _event, _more} -> spawned(count)
+      after
+        0 -> count
+      end
+    end
+
+    test "is started only if one has something to say", context do
+      # One for the input, one for what to do next.
+      assert processes(context, [Bad]) == 2
+      assert processes(context, [Checker]) == 1
+      assert processes(context, [Keeper]) == 1
+      assert processes(context, [Proposer]) == 1
+      assert processes(context, [Checker, Keeper, Proposer]) == 2
+      # The plugin that brings the tools is always there.
+      assert processes(context, []) == 0
+    end
+
+    test "is not started for one that is skipped either", context do
+      check = fn _session, _entry -> raise "oops" end
+      agent = start(context, plugins: [{Checker, on_crash: :skip, check_entry: check}])
+      :ok = Shifu.send_input(agent, "m1", "hi")
+      workers = Names.whereis({:workers, context.id})
+      1 = :erlang.trace(workers, true, [:procs])
+      :ok = Shifu.send_input(agent, "m2", "hi")
+      _delivered = :erlang.trace_delivered(workers)
+      assert_receive {:trace_delivered, ^workers, _ref}
+      assert spawned(0) == 0
+      assert seen(context) == ["m1", "m2"]
+    end
+  end
+
   describe "while a round goes on" do
     test "a stop and the status don't wait, and the message is asked about again", context do
       test = self()
