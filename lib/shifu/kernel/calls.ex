@@ -6,6 +6,8 @@ defmodule Shifu.Kernel.Calls do
   decided in `Shifu.Kernel.CallFlow`.
   """
 
+  use TypedStructor
+
   alias Shifu.Entry
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.Names
@@ -17,19 +19,17 @@ defmodule Shifu.Kernel.Calls do
   alias Shifu.Tool
   alias Shifu.Tool.Context
 
-  @enforce_keys [:session_id, :tools]
-  defstruct [:session_id, :tools, open: %{}, kept: %{}]
+  typed_structor do
+    @typedoc """
+      * `open` - every call without an outcome
+      * `kept` - results nobody else has, while the Session is computed again
+    """
 
-  @typedoc """
-    * `open` - every call without an outcome
-    * `kept` - results nobody else has, while the Session is computed again
-  """
-  @type t :: %__MODULE__{
-          session_id: String.t(),
-          tools: %{optional(String.t()) => Config.tool()},
-          open: %{optional(Entry.call_id()) => OpenCall.t()},
-          kept: %{optional(Entry.call_id()) => Entry.t()}
-        }
+    field :session_id, String.t(), enforce: true
+    field :tools, %{optional(String.t()) => Config.tool()}, enforce: true
+    field :open, %{optional(Entry.call_id()) => OpenCall.t()}, default: %{}
+    field :kept, %{optional(Entry.call_id()) => Entry.t()}, default: %{}
+  end
 
   @doc "Changes an open call."
   @spec put(t(), OpenCall.t()) :: t()

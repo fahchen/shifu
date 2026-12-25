@@ -21,6 +21,8 @@ defmodule Shifu.Kernel.Runtime do
   after a while even if nothing does.
   """
 
+  use TypedStructor
+
   require Logger
 
   alias Shifu.Entry
@@ -42,54 +44,36 @@ defmodule Shifu.Kernel.Runtime do
   @last_retry 60_000
   @idle %{held: [], wait: nil, after: nil}
 
-  @enforce_keys [:initial, :tape, :subscribers, :calls, :snapshot_every]
-  defstruct [
-    :initial,
-    :kernel,
-    :tape,
-    :subscribers,
-    :calls,
-    :snapshot_every,
-    :behind,
-    :crash,
-    :later,
-    crashes: 0,
-    snapshot_position: 0,
-    idle: @idle,
-    steps: 0,
-    failures: 0,
-    advancing?: false
-  ]
+  typed_structor do
+    @typedoc """
+      * `initial` - the state for an empty Tape
+      * `kernel` - the state now, `nil` as long as the Tape can't be read
+      * `behind` - `nil`, or the state plugins have last seen and the entries since
+      * `crash` - how a plugin broke in the last round, `nil` if none did
+      * `later` - a timer, until plugins are asked again after a crash
+      * `crashes` - how often that was, since the last group that was written
+      * `idle` - why nothing was written the last time plugins were asked
+      * `steps` - proposals since the last message
+      * `failures` - of the storage, since the last group that was written
+      * `advancing?` - an `:advance` is on its way
+    """
 
-  @typedoc """
-    * `initial` - the state for an empty Tape
-    * `kernel` - the state now, `nil` as long as the Tape can't be read
-    * `behind` - `nil`, or the state plugins have last seen and the entries since
-    * `crash` - how a plugin broke in the last round, `nil` if none did
-    * `later` - a timer, until plugins are asked again after a crash
-    * `crashes` - how often that was, since the last group that was written
-    * `idle` - why nothing was written the last time plugins were asked
-    * `steps` - proposals since the last message
-    * `failures` - of the storage, since the last group that was written
-    * `advancing?` - an `:advance` is on its way
-  """
-  @type t :: %__MODULE__{
-          initial: State.t(),
-          kernel: State.t() | nil,
-          behind: {State.t(), [Entry.t()]} | nil,
-          crash: PluginCrash.t() | nil,
-          later: reference() | nil,
-          crashes: non_neg_integer(),
-          tape: Tape.t(),
-          subscribers: Subscribers.t(),
-          calls: Calls.t(),
-          snapshot_every: pos_integer(),
-          snapshot_position: non_neg_integer(),
-          idle: Round.idle(),
-          steps: non_neg_integer(),
-          failures: non_neg_integer(),
-          advancing?: boolean()
-        }
+    field :initial, State.t(), enforce: true
+    field :kernel, State.t()
+    field :tape, Tape.t(), enforce: true
+    field :subscribers, Subscribers.t(), enforce: true
+    field :calls, Calls.t(), enforce: true
+    field :snapshot_every, pos_integer(), enforce: true
+    field :behind, {State.t(), [Entry.t()]}
+    field :crash, PluginCrash.t()
+    field :later, reference()
+    field :crashes, non_neg_integer(), default: 0
+    field :snapshot_position, non_neg_integer(), default: 0
+    field :idle, Round.idle(), default: @idle
+    field :steps, non_neg_integer(), default: 0
+    field :failures, non_neg_integer(), default: 0
+    field :advancing?, boolean(), default: false
+  end
 
   @doc "Nothing to report from the plugins."
   @spec idle() :: Round.idle()

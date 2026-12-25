@@ -6,21 +6,21 @@ defmodule Shifu.Kernel.Config do
     * `tools` - by name, with the schemas ready to check values
   """
 
+  use TypedStructor
+
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.Schema
   alias Shifu.Plugin
   alias Shifu.PluginCrash
   alias Shifu.Tool
 
-  defstruct plugins: [], tools: %{}
+  typed_structor do
+    field :plugins, [PluginConfig.t()], default: []
+    field :tools, %{optional(String.t()) => tool()}, default: %{}
+  end
 
   @typedoc "A tool, the schema of its input and that of its output."
   @type tool :: {Tool.t(), Schema.t(), Schema.t()}
-
-  @type t :: %__MODULE__{
-          plugins: [PluginConfig.t()],
-          tools: %{optional(String.t()) => tool()}
-        }
 
   @type error ::
           {:not_a_plugin, term()}
