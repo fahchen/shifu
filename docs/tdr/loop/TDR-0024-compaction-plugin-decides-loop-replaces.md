@@ -25,7 +25,7 @@ summary: 一个插件决定什么时候压缩、留几条、用哪个模型写�
 
 选 1，2026-12-25 确定。
 
-代码在 [#16](https://github.com/fahchen/shifu/pull/16)，还没有合并。留下哪些消息的细节还是提案，见[压缩对话](../../architecture/default-loop.md#压缩对话)。
+代码在 [#16](https://github.com/fahchen/shifu/pull/16)，还没有合并。留下哪些消息的细节还没有确认，见[压缩对话](../../architecture/default-loop.md#压缩对话)。
 
 ## Consequences
 

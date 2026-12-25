@@ -39,14 +39,14 @@ Session 是从 Tape 算出来的当前状态，插件的状态也在上面，像
 
 ## 内核的字段
 
-- **`run`。** 只有两个位置，都从 Entry 算出来：`stopped_at` 是最近一次停止，`started_at` 是 Run 的开始，停止之后来了输入就移到那条输入。写入 `run_finished` 时，`started_at` 比 `stopped_at` 晚，就从那里开始下一个 Run。插件用 `stopping?(session)` 问是不是正在停。（提案）
-- **`calls`。** 没结束的调用，以及当前 Run 里已经结束的。还在跑的，`outcome` 是 `nil`。（提案）参数也在里面，因为启动要用。（已定）
+- **`run`。** 只有两个位置，都从 Entry 算出来：`stopped_at` 是最近一次停止，`started_at` 是 Run 的开始，停止之后来了输入就移到那条输入。写入 `run_finished` 时，`started_at` 比 `stopped_at` 晚，就从那里开始下一个 Run。插件用 `stopping?(session)` 问是不是正在停。（已定）
+- **`calls`。** 没结束的调用，以及当前 Run 里已经结束的。还在跑的，`outcome` 是 `nil`。（已定）参数也在里面，因为启动要用。（已定）
 - **`ids`。** 见[去重](tape.md#去重)。
-- **`tools`。** 没有标 `internal` 的工具的名字、说明和两个 schema。来自插件的配置，不在 Tape 上，也不存进 Snapshot。（提案）
+- **`tools`。** 没有标 `internal` 的工具的名字、说明和两个 schema。来自插件的配置，不在 Tape 上，也不存进 Snapshot。（已定）
 
 ## 改 `assigns`
 
-新的值写成一条 `assigned`，和别的 Entry 一样走一遍全部插件，由内核放进 `assigns`，不用自己写 `apply_entry`。（已定）写法是提案，代码在 [#14](https://github.com/fahchen/shifu/pull/14)：
+新的值写成一条 `assigned`，和别的 Entry 一样走一遍全部插件，由内核放进 `assigns`，不用自己写 `apply_entry`。（已定）写法还没有确认（提案），代码在 [#14](https://github.com/fahchen/shifu/pull/14)：
 
 ```elixir
 # 工具，和结果一起。:error 和 :unknown 也能带

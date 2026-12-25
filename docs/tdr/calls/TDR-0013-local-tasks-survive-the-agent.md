@@ -19,12 +19,15 @@ summary: Agent 崩溃只重启 Agent，正在跑的调用不停，重启后按�
 
 ## Decision
 
-选 1，2026-12-23 确定。节点重启后找不到进程的，记 `unknown`，内容是 `:lost`。
+选 1，2026-12-23 确定。所有 Session 共用一个 `Registry`，本地任务放在 `DynamicSupervisor` 下，2026-12-26 确定。之前说的是每个 Session 有自己的 `Registry` 和 `Task.Supervisor`。`Registry` 的名字必须是 atom，每个 Session 建一个，这些 atom 永远不会释放。
 
-结构见[进程结构](../../architecture/kernel.md#进程结构)，步骤见[崩溃恢复](../../architecture/kernel.md#崩溃恢复)。具体用哪种 Supervisor、`Registry` 共用一个，还是提案。
+节点重启后找不到进程的，记 `unknown`，内容是 `:lost`。
+
+结构见[进程结构](../../architecture/kernel.md#进程结构)，步骤见[崩溃恢复](../../architecture/kernel.md#崩溃恢复)。
 
 ## Consequences
 
 - 同一个调用不会有两份同时跑。
+- 共用的 `Registry` 崩溃时，这个节点上的 Session 和本地任务全停，要由应用重新启动。
 - 任务在 Agent 重启期间的结果和崩溃都不会丢。
 - 要跑几个小时、要活过节点重启的事，不能靠调用本身，见[外面的工作](../../architecture/tools.md#外面的工作)。

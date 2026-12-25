@@ -4,7 +4,7 @@ Shifu is an event-sourced agent runtime design. Every fact about a Session is an
 
 - [Design](docs/architecture/README.md), one file per topic
 - [Decisions and their reasons](docs/tdr/README.md) (TDRs)
-- [Open proposals](docs/architecture/README.md#待决问题)
+- [Details not confirmed yet](docs/architecture/README.md#还没确认的写法)
 - [Pi research on state, hooks, and lifecycle](docs/research/pi-state-hooks-lifecycle.md)
 
 ## Examples

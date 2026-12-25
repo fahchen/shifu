@@ -23,7 +23,7 @@ summary: 加一种 Entry，叫 assigned。工具随结果带上新值，插件�
 
 选 1，2026-12-25 确定。
 
-具体写法还是提案，代码在 [#14](https://github.com/fahchen/shifu/pull/14)，还没有合并，见[改 `assigns`](../../architecture/state.md#改-assigns)。
+具体写法还没有确认，代码在 [#14](https://github.com/fahchen/shifu/pull/14)，还没有合并，见[改 `assigns`](../../architecture/state.md#改-assigns)。
 
 ## Consequences
 

@@ -28,7 +28,7 @@ summary: Shifu 给开发者用，只提供基础能力。内核负责写 Tape、
 - 默认 Loop 是独立的实现，应用可以换掉。
 - 为了让应用能自己做这些，补两个基础能力：应用能从外面写自定义 Entry，插件在调用启动之前会被问到。
 
-分层见[总览](../../architecture/README.md#三层)。内核和 Loop 的具体边界还是提案。
+分层见[总览](../../architecture/README.md#三层)。默认 Loop 只用公开接口，内核不引用它，2026-12-26 确定。
 
 ## Consequences
 

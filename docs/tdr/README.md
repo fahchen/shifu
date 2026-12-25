@@ -22,6 +22,7 @@
 | [TDR-0004](tape/TDR-0004-one-word-entry.md) | 只用 Entry 一个词，写入前后是同一个结构 | 2026-12-23 |
 | [TDR-0006](tape/TDR-0006-application-ids-for-deduplication.md) | 应用发来的都带 ID 去重，收过的 ID 全部留着 | 2026-12-24 |
 | [TDR-0007](tape/TDR-0007-jsonl-with-erlang-term.md) | 文件存储用 JSON Lines，每行带 Erlang term，以 term 为准 | 2026-12-25 |
+| [TDR-0026](tape/TDR-0026-rebuild-when-the-tape-cannot-be-written.md) | 写不进 Tape 时，Agent 不退出，原地重建 | 2026-12-26 |
 
 ## 调用
 
