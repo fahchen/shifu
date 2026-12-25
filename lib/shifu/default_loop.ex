@@ -26,10 +26,13 @@ defmodule Shifu.DefaultLoop do
     * `:request` - the arguments of every model request, such as the name of the
       model. They are written to the Tape, so keep secrets in `:model`. `%{}` by
       default.
-    * `:max_failures` - how many requests in a row may fail before the loop
-      waits for `retry_model/0`. 3 by default. One that is denied is enough.
+    * `:max_retries` - how often a request that failed is sent again before the
+      loop waits for `retry_model/0`. 3 by default. One that is denied is not sent
+      again.
     * `:retry_delay` - how many milliseconds to wait after a failed request
       before the next one. 0 by default.
+    * `:max_repeats` - how often a tool may fail with the same arguments before the
+      model is told to do something else. 3 by default.
 
   ## The model
 
@@ -42,13 +45,25 @@ defmodule Shifu.DefaultLoop do
   request that succeeded. There is one request at a time: it can't be moved to
   the background.
 
-  With the `:model` option it is `Shifu.Model`. A tool of your own needs no schema,
-  and should say `drop_on_stop: true`, so that a stop ends the request at once.
-  Without it, an answer that beats the stop stays in the conversation, but the
-  tools it asks for are cancelled.
+  With the `:model` option it is `Shifu.Model`. A tool of your own has to be
+  `internal: true`, or the model is offered itself, and should use
+  `answer_schema/0`: an answer that doesn't fit then counts as a failed request.
 
-  The model may ask for the tools in `session.tools`, which are those with a
-  schema. Anything else is denied with `:unknown_tool`, and the model sees that.
+  A request that is stopped is cancelled. If the answer was there first, it stays in
+  the conversation, but the tools it asks for don't start.
+
+  The model may ask for the tools in `session.tools`, which are those that aren't
+  internal. Anything else is denied with `:unknown_tool`, and the model sees that.
+
+  ## Tools that fail
+
+  The model gets to see how every call ended, and decides what to do about it. The
+  `note` of the message says in words where part of the work may have been done, so
+  that it looks before it tries again.
+
+  If the same tool fails with the same arguments again and again, and nothing else
+  succeeds in between, the next one is denied with `{:keeps_failing, times}`. An
+  unknown outcome and a result that a plugin denied count as well.
 
   ## Conversation
 
@@ -80,7 +95,25 @@ defmodule Shifu.DefaultLoop do
   @retract_input "retract_input"
   @retry_model "retry_model"
 
-  @defaults [request: %{}, max_failures: 3, retry_delay: 0]
+  @defaults [request: %{}, max_retries: 3, retry_delay: 0, max_repeats: 3]
+
+  @answer_schema %{
+    type: "object",
+    properties: %{
+      text: %{type: ["string", "null"]},
+      tools: %{
+        type: "array",
+        items: %{
+          type: "object",
+          properties: %{name: %{type: "string"}},
+          required: ["name", "args"]
+        }
+      }
+    },
+    required: ["text", "tools"]
+  }
+
+  @look_first "Look before you do it again."
 
   @typedoc """
   What the `"model"` tool returns for a request that succeeded.
@@ -100,7 +133,8 @@ defmodule Shifu.DefaultLoop do
   `position` is the entry it comes from. `source` says who asked for a call:
   `{position, index}` is a tool of the answer at that position, counted from 1,
   and a module is a plugin. The model knows nothing of a call it did not ask
-  for, so the tool has to describe such a result in words.
+  for, so the tool has to describe such a result in words. `note` explains what
+  `content` means to the model, if that needs to be said.
 
   `request` is the call that asked for the answer. Messages that arrived while
   it was running stand before the answer, but the model has not seen them: their
@@ -119,8 +153,13 @@ defmodule Shifu.DefaultLoop do
               position: Entry.position(),
               source: term(),
               name: String.t(),
-              content: {:running, note :: term()} | {Entry.outcome(), value :: term()}
+              content: {:running, note :: term()} | {Entry.outcome(), value :: term()},
+              note: String.t() | nil
             }
+
+  @doc "The output schema for a `\"model\"` tool, see `t:answer/0`."
+  @spec answer_schema() :: map()
+  def answer_schema, do: @answer_schema
 
   @doc """
   An entry that takes back an input.
@@ -152,6 +191,8 @@ defmodule Shifu.DefaultLoop do
   #   :retracted  positions of inputs to remove once no request is running
   #   :failures   how many requests failed in a row
   #   :failed_at  when the last one did
+  #   :repeats    how often the model's calls failed, by tool and arguments, since
+  #               one succeeded
   @impl Shifu.Plugin
   def init(_agent, opts) do
     # State ends up in snapshots, and the options of the model may be secret.
@@ -164,7 +205,8 @@ defmodule Shifu.DefaultLoop do
       seen: 0,
       retracted: [],
       failures: 0,
-      failed_at: nil
+      failed_at: nil,
+      repeats: %{}
     }
 
     if model, do: %{private: private, tools: [Model.tool(model)]}, else: %{private: private}
@@ -175,6 +217,7 @@ defmodule Shifu.DefaultLoop do
     session
     |> say(entry, %{role: :user, content: data.content})
     |> add_news(entry)
+    |> put_private(:repeats, %{})
   end
 
   # A denied call gets here too: its request is written along with its outcome.
@@ -197,7 +240,7 @@ defmodule Shifu.DefaultLoop do
       |> finish_request(call, entry)
       |> remove_retracted()
     else
-      session = reply(session, entry, call, {data.outcome, data.value})
+      session = session |> reply(entry, call, {data.outcome, data.value}) |> count_repeats(call)
       if quiet?(session, call), do: session, else: add_news(session, entry)
     end
   end
@@ -251,20 +294,30 @@ defmodule Shifu.DefaultLoop do
     if model_request?(session.calls[call_id]), do: {:deny, :model_in_background}, else: :ok
   end
 
-  # Tools without a schema are not for the model. A call it asked for is in :todo
-  # until it is written, and nobody else's is.
-  def check_entry(session, %{type: :call_requested, data: %{tool: tool, source: source}}) do
-    asked? = Enum.any?(session.private.todo, &(&1.data.source == source))
-    if asked? and not is_map_key(session.tools, tool), do: {:deny, :unknown_tool}, else: :ok
+  # A call the model asked for is in :todo until it is written, and nobody else's is.
+  def check_entry(session, %{type: :call_requested, data: %{source: source} = data}) do
+    if Enum.any?(session.private.todo, &(&1.data.source == source)),
+      do: check_tool(session, data),
+      else: :ok
   end
 
   def check_entry(_session, _entry), do: :ok
+
+  defp check_tool(%{private: private} = session, %{tool: tool, args: args}) do
+    failed = Map.get(private.repeats, {tool, args}, 0)
+
+    cond do
+      not is_map_key(session.tools, tool) -> {:deny, :unknown_tool}
+      failed >= private.opts.max_repeats -> {:deny, {:keeps_failing, failed}}
+      true -> :ok
+    end
+  end
 
   defp ask_model(%{failures: failures, opts: opts} = private) do
     delay = remaining_delay(private)
 
     cond do
-      failures >= opts.max_failures -> {:wait, :model_failed}
+      failures > opts.max_retries -> {:wait, :model_failed}
       delay > 0 -> {:wait, :retry_delay, after: delay}
       true -> {:ok, [call(@model, opts.request, source: __MODULE__)]}
     end
@@ -305,7 +358,7 @@ defmodule Shifu.DefaultLoop do
 
   # The same request would be denied again.
   defp finish_request(session, _call, %{data: %{outcome: :denied}} = entry),
-    do: count_failures(session, session.private.opts.max_failures, entry)
+    do: count_failures(session, session.private.opts.max_retries + 1, entry)
 
   defp finish_request(session, _call, entry),
     do: count_failures(session, session.private.failures + 1, entry)
@@ -316,6 +369,26 @@ defmodule Shifu.DefaultLoop do
     |> put_private(:failed_at, entry.at)
   end
 
+  # The position of an answer: the model asked for it. Plugins may use pairs, too.
+  defp count_repeats(session, %Call{source: {position, _index}} = call)
+       when is_integer(position) do
+    repeats = session.private.repeats
+
+    case call.outcome do
+      :ok ->
+        put_private(session, :repeats, %{})
+
+      failed when failed in [:error, :unknown, :result_denied] ->
+        repeats = Map.update(repeats, {call.tool, call.args}, 1, &(&1 + 1))
+        put_private(session, :repeats, repeats)
+
+      _denied_or_stopped ->
+        session
+    end
+  end
+
+  defp count_repeats(session, _call), do: session
+
   defp tool_calls(%{position: position, data: %{value: %{tools: tools}}}) do
     for {tool, index} <- Enum.with_index(tools, 1),
         do: call(tool.name, tool.args, source: {position, index})
@@ -325,7 +398,7 @@ defmodule Shifu.DefaultLoop do
   # started.
   defp cancel_todo(session, entry) do
     session.private.todo
-    |> Enum.reduce(session, &reply(&2, entry, &1.data, {:cancelled, nil}))
+    |> Enum.reduce(session, &reply(&2, entry, &1.data, {:cancelled, nil}, "It never started."))
     |> put_private(:todo, [])
   end
 
@@ -347,8 +420,39 @@ defmodule Shifu.DefaultLoop do
   defp quiet?(_session, %Call{mode: :background, stopping: stopping}), do: stopping
   defp quiet?(session, _call), do: stopping?(session)
 
-  defp reply(session, entry, %{tool: name, source: source}, content),
-    do: say(session, entry, %{role: :tool, source: source, name: name, content: content})
+  defp reply(session, entry, call, content),
+    do: reply(session, entry, call, content, note(content))
+
+  defp reply(session, entry, %{tool: name, source: source}, content, note) do
+    message = %{role: :tool, source: source, name: name, content: content, note: note}
+    say(session, entry, message)
+  end
+
+  defp note({:running, _note}), do: "It goes on in the background. Its result comes later."
+
+  defp note({:error, {:exit, _why}}),
+    do: "It broke, and part of it may have been done. #{@look_first}"
+
+  defp note({:error, :timeout}),
+    do: "It took too long and was ended. Part of it may have been done. #{@look_first}"
+
+  defp note({:error, {:invalid_output, _errors}}),
+    do: "It ran, but what it returned can't be used. It may have been done. #{@look_first}"
+
+  defp note({:result_denied, %{was: :ok}}), do: "It was done, but its result can't be shown."
+
+  defp note({:result_denied, %{was: :error}}),
+    do: "It failed, and why can't be shown. Part of it may have been done. #{@look_first}"
+
+  defp note({:unknown, _reason}), do: "Nobody knows whether it was done. #{@look_first}"
+  defp note({:cancelled, _none}), do: "It was stopped. Part of it may have been done."
+
+  defp note({:denied, {:keeps_failing, times}}) do
+    "The last #{times} calls with these arguments failed, ended unknown or had their " <>
+      "result refused, see above. It wasn't called again. Do something else, or ask the user."
+  end
+
+  defp note(_clear), do: nil
 
   defp messages(session), do: Map.get(session.assigns, :messages, [])
 

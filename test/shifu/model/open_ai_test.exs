@@ -35,8 +35,18 @@ defmodule Shifu.Model.OpenAITest do
 
     test "has the instructions and the tools" do
       tools = [
-        %{name: "read", description: nil, schema: %{"type" => "object"}},
-        %{name: "search", description: "Searches.", schema: %{type: "object"}}
+        %{
+          name: "read",
+          description: nil,
+          input_schema: %{"type" => "object"},
+          output_schema: %{}
+        },
+        %{
+          name: "search",
+          description: "Searches.",
+          input_schema: %{type: "object"},
+          output_schema: %{}
+        }
       ]
 
       body = body(%{system: "Be brief.", tools: tools})

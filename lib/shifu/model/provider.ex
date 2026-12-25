@@ -11,8 +11,13 @@ defmodule Shifu.Model.Provider do
   alias Shifu.DefaultLoop
   alias Shifu.Model.Conversation
 
-  @typedoc "A tool the model may ask for. The schema is that of its arguments."
-  @type tool :: %{name: String.t(), description: String.t() | nil, schema: map()}
+  @typedoc "A tool the model may ask for, as in the `tools` of `Shifu.Session`."
+  @type tool :: %{
+          name: String.t(),
+          description: String.t() | nil,
+          input_schema: map(),
+          output_schema: map()
+        }
 
   @typedoc """
     * `params` - the arguments of the call: the name of the model and its settings

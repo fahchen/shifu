@@ -15,10 +15,9 @@ defmodule Shifu.Model do
       ]
 
   The arguments of the call are the name of the model and its settings. The
-  conversation is in `assigns.messages` of the Session as of the request, so a
-  request that runs again after a crash asks the same thing.
+  conversation is in `assigns.messages` of the Session as of the request.
 
-  The model may ask for every tool that has a schema, whichever plugin brings it.
+  The model may ask for every tool that isn't internal, whichever plugin brings it.
   They are in the `tools` of the Session.
 
   ## Options
@@ -26,8 +25,7 @@ defmodule Shifu.Model do
     * `:provider` - the service, as a module with the `Shifu.Model.Provider`
       behaviour or as `{module, opts}`. Required.
     * `:system` - instructions that come before the conversation. It can also be a
-      function of the Session as of the request. It should depend on nothing
-      else, or a request that runs again asks something new.
+      function of the Session as of the request.
     * `:timeout` - how many milliseconds a request may take in all. `:infinity` by
       default, because the provider notices when a service says nothing.
 
@@ -36,24 +34,24 @@ defmodule Shifu.Model do
   ## Streaming
 
   Subscribers get the answer in pieces, as `{:output, call_id, output}` notices
-  with a `t:output/0`. It starts over with `:started` if the request runs again.
+  with a `t:Shifu.Model.Provider.output/0`. The pieces of a request that failed
+  are not part of the conversation. The next one has a call ID of its own.
 
-  ## Crashes and stops
+  ## Failures and stops
 
-  Asking a model changes nothing, so a request that got lost is sent again. It
-  may cost twice.
+  A request is sent once. If it fails, breaks or gets lost with its node, the
+  loop sends a new one, see the options of `Shifu.DefaultLoop`. It may cost twice.
 
-  A stop ends a request at once and closes the connection. The answer is
-  dropped, even if it has just arrived.
+  A stop ends a request at once and closes the connection. An answer that was
+  complete before that is written and stays in the conversation, but the tools it
+  asks for don't start.
   """
 
+  alias Shifu.DefaultLoop
   alias Shifu.Model.Conversation
-  alias Shifu.Model.Provider
   alias Shifu.Tool
 
   @defaults [provider: nil, system: nil, timeout: :infinity]
-
-  @type output :: :started | Provider.output()
 
   @type option ::
           {:provider, module() | {module(), keyword()}}
@@ -76,13 +74,15 @@ defmodule Shifu.Model do
 
     %Tool{
       name: "model",
+      description: "Asks the model for its next answer.",
+      # The parameters are up to the service, and may have atoms as keys.
+      input_schema: %{},
+      output_schema: DefaultLoop.answer_schema(),
       run: fn params, context ->
-        context.emit.(:started)
         provider.request(request(params, context.session, opts.system), context.emit, config)
       end,
-      recover: :retry,
-      drop_on_stop: true,
-      timeout: opts.timeout
+      timeout: opts.timeout,
+      internal: true
     }
   end
 

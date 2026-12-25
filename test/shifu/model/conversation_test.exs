@@ -65,7 +65,7 @@ defmodule Shifu.Model.ConversationTest do
           request(),
           answer(nil, [tool("a")]),
           tool_call("a", {3, 1}),
-          Entry.call_deferred(4, nil, %{note: "job 7"}),
+          Entry.call_deferred(4, %{note: "job 7"}),
           Entry.call_finished(4, :ok, "done")
         ])
 
@@ -78,7 +78,7 @@ defmodule Shifu.Model.ConversationTest do
         request(),
         answer(nil, [tool("a", %{"x" => 1})]),
         tool_call("a", {3, 1}),
-        Entry.call_deferred(4, nil, %{note: "job 7"}),
+        Entry.call_deferred(4, %{note: "job 7"}),
         request()
       ]
 

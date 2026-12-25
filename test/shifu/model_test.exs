@@ -30,8 +30,18 @@ defmodule Shifu.ModelTest do
                params: %{model: "large"},
                system: nil,
                tools: [
-                 %{name: "read", description: nil, schema: %{type: "object"}},
-                 %{name: "search", description: "Searches.", schema: %{type: "object"}}
+                 %{
+                   name: "read",
+                   description: nil,
+                   input_schema: %{type: "object"},
+                   output_schema: %{}
+                 },
+                 %{
+                   name: "search",
+                   description: "Searches.",
+                   input_schema: %{type: "object"},
+                   output_schema: %{type: "array"}
+                 }
                ],
                turns: [{:user, "hi"}]
              }
@@ -49,17 +59,17 @@ defmodule Shifu.ModelTest do
       assert {:ok, %{request: %{turns: []}}} = run([provider: Provider], [])
     end
 
-    test "streams the answer and says where it starts" do
+    test "streams the answer" do
       {:ok, _answer} = run(provider: Provider)
-      assert_received {:emitted, :started}
       assert_received {:emitted, {:text, "hel"}}
       assert_received {:emitted, {:text, "lo"}}
     end
 
-    test "can run again, gives up its answer to a stop and isn't for the model" do
-      assert %Tool{name: "model", recover: :retry, drop_on_stop: true, schema: nil} =
+    test "isn't for the model, and says what an answer looks like" do
+      assert %Tool{name: "model", internal: true, background: false} =
                tool = Model.tool(provider: Provider)
 
+      assert tool.output_schema == DefaultLoop.answer_schema()
       assert tool.timeout == :infinity
       assert Model.tool(provider: Provider, timeout: 50).timeout == 50
     end
@@ -87,8 +97,12 @@ defmodule Shifu.ModelTest do
     session = Fold.apply_entries(Fold.new([DefaultLoop]), [DefaultLoop], entries)
 
     tools = %{
-      "search" => %{description: "Searches.", schema: %{type: "object"}},
-      "read" => %{description: nil, schema: %{type: "object"}}
+      "search" => %{
+        description: "Searches.",
+        input_schema: %{type: "object"},
+        output_schema: %{type: "array"}
+      },
+      "read" => %{description: nil, input_schema: %{type: "object"}, output_schema: %{}}
     }
 
     test = self()

@@ -155,7 +155,7 @@ defmodule Shifu.Model.OpenAI do
     function = %{
       "name" => tool.name,
       "description" => tool.description,
-      "parameters" => tool.schema
+      "parameters" => tool.input_schema
     }
 
     %{

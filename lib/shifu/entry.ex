@@ -24,7 +24,7 @@ defmodule Shifu.Entry do
   | --- | --- |
   | `:input_received` | `input_id`, `content` |
   | `:call_requested` | `tool`, `args`, `source`, `meta` |
-  | `:call_deferred` | `call_id`, `ref`, `meta` |
+  | `:call_deferred` | `call_id`, `meta` |
   | `:call_finished` | `call_id`, `outcome`, `value` |
   | `:stop_requested` | `stop_id`, `target` |
   | `:run_finished` | `reason` |
@@ -42,15 +42,22 @@ defmodule Shifu.Entry do
 
   ## Values the kernel writes
 
-  Most outcomes and values come from a tool or the application. Only the
-  kernel finishes a call with one of these outcomes:
+  A tool returns `:ok`, `:error` or `:unknown` with a value of its own. These come
+  from the kernel:
 
-    * `:denied` - it never started. The value is the reason of the plugin that
-      denied it, `:not_registered` if no tool has that name, or
-      `{:invalid_args, errors}` if the arguments don't match its schema.
-    * `:result_denied` - it did run, and a plugin denied its result. The value is
-      `%{was: :ok | :error, reason: reason}`: how the call ended, and the reason of
-      the plugin. The result itself is not written.
+  | outcome | value | what happened |
+  | --- | --- | --- |
+  | `:error` | `{:exit, text}` | the function or its process broke |
+  | `:error` | `:timeout` | it took too long and was killed |
+  | `:error` | `{:invalid_output, errors}` | it returned something its schema doesn't allow |
+  | `:unknown` | `:lost` | the process is gone, and nobody saw how it ended |
+  | `:unknown` | `{:denied, reason}` | a plugin denied what the tool says about it |
+  | `:unknown` | `{:plugin_crashed, plugin}` | a plugin broke on that, then the call was stopped |
+  | `:cancelled` | `nil` | it was stopped |
+  | `:denied` | `:not_registered` | no tool has that name |
+  | `:denied` | `{:invalid_args, errors}` | the arguments don't match the schema |
+  | `:denied` | the reason of a plugin | the plugin denied the call |
+  | `:result_denied` | `%{was: :ok \| :error, reason: reason}` | a plugin denied the result, which is not written |
   """
 
   @types [
@@ -87,11 +94,12 @@ defmodule Shifu.Entry do
   How a call ended.
 
     * `:ok` - it succeeded
-    * `:error` - it ran and failed
+    * `:error` - it failed. Part of it may be done.
     * `:denied` - it never started
     * `:result_denied` - it ran, but a plugin denied its result
-    * `:cancelled` - it was stopped, and nothing goes on. Part of it may be done.
-    * `:unknown` - nobody could tell whether it was done
+    * `:cancelled` - it was stopped. Part of it may be done, and what it started
+      outside of its process may go on.
+    * `:unknown` - nobody can tell whether it was done
   """
   @type outcome :: :ok | :error | :denied | :result_denied | :cancelled | :unknown
 
@@ -136,12 +144,10 @@ defmodule Shifu.Entry do
   @doc """
   Moves a call to the background, where it belongs to the Session and no longer
   to a Run.
-
-  `ref` is what the tool needs to find the call again after a restart.
   """
-  @spec call_deferred(call_id(), term(), map()) :: t()
-  def call_deferred(call_id, ref, meta \\ %{}) when is_map(meta),
-    do: new(:call_deferred, %{call_id: call_id, ref: ref, meta: meta})
+  @spec call_deferred(call_id(), map()) :: t()
+  def call_deferred(call_id, meta \\ %{}) when is_map(meta),
+    do: new(:call_deferred, %{call_id: call_id, meta: meta})
 
   @doc "The one outcome of a call."
   @spec call_finished(call_id(), outcome(), term()) :: t()
