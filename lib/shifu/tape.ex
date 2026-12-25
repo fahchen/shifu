@@ -26,12 +26,15 @@ defmodule Shifu.Tape do
     * A Session that was never written to has an empty Tape and no snapshot.
   """
 
+  use TypedStructor
+
   alias Shifu.Entry
 
-  @enforce_keys [:session_id, :adapter]
-  defstruct [:session_id, :adapter, opts: []]
-
-  @type t :: %__MODULE__{session_id: String.t(), adapter: module(), opts: keyword()}
+  typed_structor do
+    field :session_id, String.t(), enforce: true
+    field :adapter, module(), enforce: true
+    field :opts, keyword(), default: []
+  end
 
   @typedoc "How storage is configured. The options go to every callback."
   @type spec :: module() | {module(), keyword()}
