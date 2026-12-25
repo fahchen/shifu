@@ -30,16 +30,16 @@ defmodule Shifu.Kernel.Gate do
 
   @typep verdict :: :ok | {:hold, term()} | {:deny, term()}
 
-  # The original, and the custom entries around it in the order of the Tape.
-  @typep prepared :: {[Entry.t()], Entry.t(), [Entry.t()]}
+  # The entry, and the custom entries that plugins add to it.
+  @typep prepared :: {Entry.t(), [Entry.t()]}
 
   @doc "Takes an entry through the plugins and adds it, with their custom entries."
   @spec put(Draft.t(), Entry.t()) :: result()
   def put(%Draft{state: state} = draft, %Entry{} = entry) do
-    entry = %{entry | position: nil, written_at: nil, mark: nil}
+    entry = %{entry | position: nil, written_at: nil}
 
     with :ok <- registered(state, entry),
-         {:ok, {_before, prepared, _after} = group} <- prepare(state, entry),
+         {:ok, {prepared, _added} = group} <- prepare(state, entry),
          :ok <- valid_args(state, prepared),
          :ok <- check(state, group) do
       put_all(draft, group(draft, group))
@@ -66,13 +66,10 @@ defmodule Shifu.Kernel.Gate do
   defp prepare(state, entry) do
     state
     |> State.plugins()
-    |> Enum.reduce_while({:ok, {[], entry, []}}, fn plugin, {:ok, {before, entry, later}} ->
-      case prepare(state, plugin, %{entry | mark: make_ref()}) do
-        {:ok, {new_before, entry, new_later}} ->
-          {:cont, {:ok, {before ++ new_before, entry, new_later ++ later}}}
-
-        crash ->
-          {:halt, crash}
+    |> Enum.reduce_while({:ok, {entry, []}}, fn plugin, {:ok, {entry, added}} ->
+      case prepare(state, plugin, entry) do
+        {:ok, {entry, more}} -> {:cont, {:ok, {entry, added ++ more}}}
+        crash -> {:halt, crash}
       end
     end)
   end
@@ -82,26 +79,21 @@ defmodule Shifu.Kernel.Gate do
          do: split(plugin, entry, answer)
   end
 
-  # Anything but the original once and custom entries is a mistake of the plugin.
-  # The mark tells the original from a copy.
-  defp split(plugin, entry, answer) do
-    {before, rest} = answer |> List.wrap() |> Enum.split_while(&(not original?(&1, entry)))
-
-    with [original | later] <- rest,
-         true <- Rules.well_formed?(original) and Rules.same_identity?(original, entry),
-         true <- Enum.all?(before, &custom?/1) and Enum.all?(later, &custom?/1) do
+  defp split(plugin, original, {entry, added}) when is_list(added) do
+    if same?(entry, original) and Enum.all?(added, &custom?/1) do
       own = &put_in(%{&1 | position: nil, written_at: nil}.data.by, plugin.module)
-      {:ok, {Enum.map(before, own), %{original | mark: nil}, Enum.map(later, own)}}
+      {:ok, {entry, Enum.map(added, own)}}
     else
-      _mistake -> PluginConfig.wrong_answer(plugin, :prepare_entry, {:invalid_answer, answer})
+      PluginConfig.wrong_answer(plugin, :prepare_entry, {:invalid_answer, {entry, added}})
     end
   end
 
-  defp original?(%Entry{mark: mark}, %Entry{mark: mark}), do: true
-  defp original?(_other, _entry), do: false
+  defp split(plugin, original, entry), do: split(plugin, original, {entry, []})
 
-  defp custom?(entry),
-    do: Rules.well_formed?(entry) and entry.type == :custom and entry.mark == nil
+  defp same?(entry, original),
+    do: Rules.well_formed?(entry) and Rules.same_identity?(entry, original)
+
+  defp custom?(entry), do: Rules.well_formed?(entry) and entry.type == :custom
 
   defp valid_args(state, %Entry{type: :call_requested, data: data} = entry) do
     {_tool, input, _output} = Map.fetch!(state.config.tools, data.tool)
@@ -115,11 +107,11 @@ defmodule Shifu.Kernel.Gate do
   # Everybody is asked, so that what a plugin says doesn't depend on its place.
   @spec check(State.t(), prepared()) ::
           :ok | {:hold | :deny, term(), Entry.t()} | {:crash, PluginCrash.t()}
-  defp check(state, {before, original, later}) do
+  defp check(state, {original, added}) do
     holds? = original.type == :call_requested
 
-    entries = Enum.concat([before, [original], later])
-    questions = for plugin <- State.plugins(state), entry <- entries, do: {plugin, entry}
+    questions =
+      for plugin <- State.plugins(state), entry <- [original | added], do: {plugin, entry}
 
     verdict =
       Enum.reduce_while(questions, :ok, fn {plugin, entry}, verdict ->
@@ -154,16 +146,10 @@ defmodule Shifu.Kernel.Gate do
     do: PluginConfig.call(plugin, callback, [Session.view(state.session, plugin.module), entry])
 
   # What is written if everybody lets it pass.
-  defp group(draft, {before, original, later}) do
-    beside = Draft.next_position(draft) + length(before)
-    custom = &put_in(&1.data.beside, beside)
-
-    Enum.concat([
-      Enum.map(before, custom),
-      [original],
-      background(draft.state, original, beside),
-      Enum.map(later, custom)
-    ])
+  defp group(draft, {original, added}) do
+    position = Draft.next_position(draft)
+    added = Enum.map(added, &put_in(&1.data.beside, position))
+    Enum.concat([[original], background(draft.state, original, position), added])
   end
 
   # The Session doesn't wait for some tools.
