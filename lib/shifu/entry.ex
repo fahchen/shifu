@@ -60,6 +60,8 @@ defmodule Shifu.Entry do
   | `:result_denied` | `%{was: :ok \| :error, reason: reason}` | a plugin denied the result, which is not written |
   """
 
+  use TypedStructor
+
   @types [
     :input_received,
     :call_requested,
@@ -73,8 +75,14 @@ defmodule Shifu.Entry do
   @outcomes [:ok, :error, :denied, :result_denied, :cancelled, :unknown]
 
   @derive {Inspect, except: [:mark]}
-  @enforce_keys [:type]
-  defstruct [:position, :at, :type, :mark, version: 1, data: %{}]
+  typed_structor do
+    field :position, position()
+    field :at, DateTime.t()
+    field :type, type(), enforce: true
+    field :mark, reference()
+    field :version, pos_integer(), default: 1
+    field :data, map(), default: %{}
+  end
 
   @type position :: pos_integer()
 
@@ -105,15 +113,6 @@ defmodule Shifu.Entry do
 
   @typedoc "What a stop applies to: the open Run, or one call."
   @type target :: :run | call_id()
-
-  @type t :: %__MODULE__{
-          position: position() | nil,
-          at: DateTime.t() | nil,
-          type: type(),
-          version: pos_integer(),
-          data: map(),
-          mark: reference() | nil
-        }
 
   @doc "All entry types."
   @spec types() :: [type()]
