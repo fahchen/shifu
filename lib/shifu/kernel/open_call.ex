@@ -17,18 +17,17 @@ defmodule Shifu.Kernel.OpenCall do
     * `timer` - until the worker has taken too long
   """
 
+  use TypedStructor
+
   alias Shifu.Entry
   alias Shifu.Session
 
-  @enforce_keys [:id, :status]
-  defstruct [:id, :status, :request, :result, :worker, :timer]
-
-  @type t :: %__MODULE__{
-          id: Entry.call_id(),
-          status: :requested | :running | :finished,
-          request: Session.t() | nil,
-          result: Entry.t() | nil,
-          worker: {pid(), reference()} | nil,
-          timer: reference() | nil
-        }
+  typed_structor do
+    field :id, Entry.call_id(), enforce: true
+    field :status, :requested | :running | :finished, enforce: true
+    field :request, Session.t()
+    field :result, Entry.t()
+    field :worker, {pid(), reference()}
+    field :timer, reference()
+  end
 end
