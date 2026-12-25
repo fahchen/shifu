@@ -1,0 +1,94 @@
+# Tape
+
+Tape 只记录发生过的事实，没有消费进度，也没有 Ack。（已定，[TDR-0003](../tdr/tape/TDR-0003-log-of-facts-without-cursor.md)）Session 总是对应整条 Tape。
+
+- **收到。** `input_received` 只表示收到了，不表示处理完了。检查后马上写入，然后回复。（已定）
+- **是否处理过。** 从状态推导，重启后也一样。（已定）怎样算处理过由 Loop 定义，内核不判断。
+- **撤回。** 写入后不能悄悄撤回，要撤回得再写一条 Entry。
+
+## 八种 Entry
+
+| Entry | 记录什么 | 谁写 |
+| --- | --- | --- |
+| `input_received` | 输入 ID、内容。没有 Run 时开始一个，有就加入当前 Run | 应用发来，或插件提议 |
+| `call_requested` | 工具的名字、参数、来源。没有 Run 时开始一个 | 插件提议，或应用发来 |
+| `call_deferred` | 调用 ID。从这里起归 Session | 插件提议，应用发来，或工具或调用写了 `background: true` 时由内核写 |
+| `call_finished` | 调用 ID、结局、内容，见[每个调用只有一个结局](calls.md#每个调用只有一个结局) | 内核 |
+| `stop_requested` | 停当前 Run 还是只停一个调用。应用发来的带停止 ID | 应用发来，或插件提议。插件只能提议停一个调用 |
+| `run_finished` | 结束原因 | 插件提议，停止时由内核写 |
+| `assigned` | 谁写的、`assigns` 里的新值，见[改 `assigns`](state.md#改-assigns) | 工具随结果带来，插件提议或附加，或应用发来 |
+| `custom` | 谁写的、名称、数据 | 插件提议或附加，或应用发来 |
+
+## 结构
+
+只有一个词，Entry，写入前后是同一个结构。`position` 和 `written_at` 在写入前是 `nil`，只有内核能填。（已定，[TDR-0004](../tdr/tape/TDR-0004-one-word-entry.md)）其余字段：（已定）
+
+```elixir
+%Shifu.Entry{
+  position: 4,
+  written_at: ~U[2026-12-23 12:30:00Z],
+  type: :call_requested,
+  version: 1,
+  data: %{
+    tool: "edit_file",
+    args: %{"path" => "lib/a.ex", "old" => "1", "new" => "2"},
+    source: {3, 1},
+    meta: %{}
+  }
+}
+```
+
+- **`written_at`。** 写进 Tape 的时间。同一组的 Entries 时间一样。
+- **`source`。** 谁要求了这个调用。`{3, 1}` 是位置 3 的模型响应里的第 1 个工具。插件自己提议的，由内核填插件的模块名。（已定）
+- **`by` 和 `beside`。** `custom` 和 `assigned` 才有。`by` 是谁写的，`beside` 是它附加在哪条后面，单独写的是 `nil`。都由内核填，所以插件不能冒充应用。（已定）
+- **`meta`。** 附加信息，每种 Entry 都能带，比如输入来自哪个频道、谁按的停止。内核只保存，不解释。转到后台时带的附加信息会合并进来。（已定）
+- **`version`。** `data` 的格式版本。`custom` 的归写它的人管。读取旧格式时要先转换。（已定）
+
+还没写入的不会被当成事实：（已定）
+
+- 应用、订阅者和工具只会收到写入后的 Entry。读写 Tape 时，位置是 `nil` 或不连续就拒绝。
+- 插件自己填了 `position` 或 `written_at`，内核会丢掉。
+- 回调里新的 Entry 的 `position` 是 `nil`。Elixir 里 `nil` 比任何数字都大，拿它比大小不会报错，只会悄悄把它当成最新的。
+
+框架里的结构，比如 `Shifu.Entry`、`Shifu.Tool` 和 `Shifu.Session`，都用 typed_structor 定义。（已定，[TDR-0005](../tdr/architecture/TDR-0005-typed-structor.md)）
+
+## 写入前的检查
+
+违反下面任何一条，整组都不写：（已定）
+
+- 每个调用只有一条 `call_finished`，以 Tape 上的第一条为准。
+- 前台调用没结束时，不能写 `run_finished`。后台调用不影响。
+- 停止之后，这个 Run 不能再有新的调用，也不能再把调用转到后台。
+- 同一个输入 ID、停止 ID 只写一次，应用发来的 `custom` 和 `assigned` 也一样。
+
+## 去重
+
+应用发来的输入、停止、`custom` 和 `assigned` 都带 ID。没收到 `:ok`，就用同一个 ID 再发，不会写两次。收过的 ID 全部留在 Session 的 `ids` 里，不丢旧的，所以多久以后重发都认得出。（已定，[TDR-0006](../tdr/tape/TDR-0006-application-ids-for-deduplication.md)）
+
+输入、停止和 `custom` 各算各的，模型和工具的结果不算在内。同一个 ID 发了不同的内容，第二份不写，应用收到的仍是 `:ok`。
+
+## 存储
+
+存储只需要按期望位置追加、从某个位置读取、存取 Snapshot，写成 `Shifu.Tape` 的四个回调。（已定）
+
+- **整组写入。** 一组要么全写，要么都不写，写到一半断电也一样。（已定）
+- **期望的位置。** 末尾不在期望的位置，说明有别人在写，什么都不写，回 `{:error, :conflict}`。检查和写入是一步。
+- **超时或出错。** 不知道写没写成，以 Tape 上实际有的为准，见[写入失败](kernel.md#写入失败)。
+
+自带两种：`Shifu.Tape.Memory` 放在内存里，给测试和试用。`Shifu.Tape.Jsonl` 写文件。
+
+### 文件存储
+
+`Shifu.Tape.Jsonl` 一行写一条 Entry，里面有给人看的 JSON 字段和压缩过的 Erlang term（base64）。读的时候只认 term，JSON 只用来看，或给 `jq` 搜索。编码和解码都只在它里面，内核和存储的接口不知道 JSON。（已定，[TDR-0007](../tdr/tape/TDR-0007-jsonl-with-erlang-term.md)）
+
+- **校验在一组的最后一行。** 没有它，整组都不算。它还记着这一组该从文件的哪个字节开始。别人先写了，位置就对不上，这组不算，写的人收到冲突。更早的内容坏了会报错，说出缺了哪个位置。（已定）
+- **Snapshot 写进同一个文件。** 它自己占一行，不是 Entry，没有位置，插件也看不到。文件又长了上一份那么大，才写新的。（已定）
+- **不要手改。** 改了校验就不对。
+
+### Snapshot
+
+Snapshot 只是为了省时间，丢了可以从头重建。
+
+- **存整个 Session，只用最新的一份。** 恢复时读它，再读它后面的 Entries。它坏了就从头重建，`Shifu.Tape.Jsonl` 会先往前找更早的一份。
+- **对不上就不用。** 它只对同样的插件、顺序、参数和代码有效。插件的版本用模块的 md5 加上参数的哈希。插件调用的别的模块改了看不出来，要顺手改一下插件的参数，才会从头重建。（已定）
+- **存储可以不收新的。** 手上那份还够用，就留着它，照样回答 `:ok`。每种存储自己决定怎么存。（已定）
