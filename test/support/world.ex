@@ -21,6 +21,7 @@ defmodule Shifu.World do
       requests and posts fail, how many posts have an unknown outcome and how
       many lints find something
     * `:secrets` - how many results contain one, for `Shifu.Examples.Guard`
+      and `Shifu.Examples.Redactor`
     * `:unknowns` - how many tools can't tell what they did
     * `:crashes` - how many tools break, before or after they did it
     * `:answers` - what the user says to a call that needs approval
@@ -227,25 +228,26 @@ defmodule Shifu.World do
     [{:ok, :posted}] ++
       if(values(entries, offline) < scenario.post_errors, do: [{:error, offline}], else: []) ++
       if(unknowns < scenario.post_unknowns, do: [{:unknown, :no_answer}], else: []) ++
-      secret(scenario, entries, :secret) ++
-      if(scenario.post_errors > 0, do: secret(scenario, entries, :secret, :error), else: [])
+      secret(scenario, entries, "secret") ++
+      if(scenario.post_errors > 0, do: secret(scenario, entries, "secret", :error), else: [])
   end
 
   defp results_of(%Call{}, scenario, entries),
-    do: [{:ok, :done} | secret(scenario, entries, :secret) ++ unclear(scenario, entries)]
+    do: [{:ok, :done} | secret(scenario, entries, "secret") ++ unclear(scenario, entries)]
 
   defp secret(scenario, entries, value, outcome \\ :ok) do
-    denied =
-      Enum.count(entries, fn entry ->
-        entry.data[:outcome] == :result_denied or match?({:denied, _reason}, entry.data[:value])
+    kept_out =
+      Enum.count(entries, fn %{data: data} ->
+        data[:outcome] == :result_denied or match?({:denied, _reason}, data[:value]) or
+          data[:name] == "redacted"
       end)
 
-    if denied < scenario.secrets, do: [{outcome, value}], else: []
+    if kept_out < scenario.secrets, do: [{outcome, value}], else: []
   end
 
   # What a tool can't tell may hold a secret as well.
   defp unclear(%{unknowns: 0}, _entries), do: []
-  defp unclear(scenario, entries), do: secret(scenario, entries, :secret, :unknown)
+  defp unclear(scenario, entries), do: secret(scenario, entries, "secret", :unknown)
 
   defp answer(scenario, entries) do
     count = length(answers(entries))

@@ -10,6 +10,7 @@ defmodule Shifu.InvariantsTest do
   alias Shifu.Examples.Backup
   alias Shifu.Examples.Budget
   alias Shifu.Examples.Guard
+  alias Shifu.Examples.Redactor
   alias Shifu.Examples.SlackBridge
   alias Shifu.Invariants
 
@@ -234,6 +235,21 @@ defmodule Shifu.InvariantsTest do
     entries = [tool("read", 9), call_finished(1, :unknown, "a secret")]
     assert "a secret is on the Tape (1)" in check(entries, [Guard])
     assert "a secret is on the Tape (1)" not in check([tool("read", 9), ok(1)], [Guard])
+    assert "a secret is on the Tape (2)" in check([input(), custom("a", "secret")], [Redactor])
+  end
+
+  test "of what plugins add" do
+    beside = &put_in(custom("a", nil).data.beside, &1)
+    problem = "what a plugin added is in the wrong place"
+    call = call_requested("run_tests", %{}, source: 1)
+
+    fine = [input(), beside.(1), beside.(2), beside.(1), call, call_deferred(5), beside.(5)]
+    refute Enum.any?(check(fine), &(&1 =~ problem))
+
+    assert "#{problem} (1)" in check([beside.(1)])
+    assert "#{problem} (3)" in check([input(), input("m2"), beside.(1)])
+    assert "#{problem} (4)" in check([input(), input("m2"), beside.(2), beside.(1)])
+    assert "#{problem} (4)" in check([call, input(), call_deferred(1), beside.(1)])
   end
 
   describe "of the answers that are posted:" do

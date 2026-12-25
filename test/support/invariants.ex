@@ -15,6 +15,7 @@ defmodule Shifu.Invariants do
   alias Shifu.Examples.Backup
   alias Shifu.Examples.Budget
   alias Shifu.Examples.Guard
+  alias Shifu.Examples.Redactor
   alias Shifu.Examples.SlackBridge
 
   @tools ["edit_file", "deploy", "run_tests", "backup", "slack_post"]
@@ -42,6 +43,7 @@ defmodule Shifu.Invariants do
               {Backup, &backup/1},
               {Budget, &budget/1},
               {Guard, &secrets/1},
+              {Redactor, &redacted/1},
               {SlackBridge, &posts/1}
             ],
             plugin in plugins,
@@ -124,6 +126,10 @@ defmodule Shifu.Invariants do
     [{positions == Enum.to_list(1..length(positions)), 0, "a position is missing"}] ++
       for(call <- tape.calls, do: {call.ends <= 1, call.id, "a call has two outcomes"}) ++
       for(call <- tape.calls, do: {call.moves <= 1, call.id, "a call is moved twice"}) ++
+      for %{position: at, data: %{beside: beside}} when beside != nil <- tape.entries do
+        {beside < at and together?(tape.entries, beside, at), at,
+         "what a plugin added is in the wrong place"}
+      end ++
       for run <- tape.runs, run.end != nil do
         {foreground(tape, run.end) == [], run.end, "a Run ends before its calls"}
       end ++
@@ -134,6 +140,17 @@ defmodule Shifu.Invariants do
           call.id < run.end do
         {false, call.id, "a call starts in a Run that is being stopped"}
       end
+  end
+
+  # Nothing but what was added to the same entry stands between the two.
+  defp together?(entries, beside, at) do
+    entries
+    |> Enum.slice(beside, at - beside - 1)
+    |> Enum.all?(fn
+      %{type: :custom, data: data} -> data.beside >= beside
+      %{type: :call_deferred, position: position} -> position == beside + 1
+      _other -> false
+    end)
   end
 
   defp open_at(tape, position),
@@ -433,6 +450,11 @@ defmodule Shifu.Invariants do
   defp secrets(tape) do
     for call <- tape.calls,
         do: {not (inspect(call.value) =~ "secret"), call.id, "a secret is on the Tape"}
+  end
+
+  defp redacted(tape) do
+    for entry <- tape.entries,
+        do: {not (inspect(entry.data) =~ "secret"), entry.position, "a secret is on the Tape"}
   end
 
   # The model asked for a change, and nothing was stopped since.

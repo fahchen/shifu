@@ -10,6 +10,17 @@ defmodule Shifu.Examples.RedactorTest do
 
   @redactor {Redactor, secrets: {__MODULE__, :secrets, []}}
 
+  defmodule Quote do
+    @moduledoc "Adds a copy of every result that is a text."
+    use Shifu.Plugin
+
+    def prepare_entry(_session, %{type: :call_finished, data: %{value: text}} = entry)
+        when is_binary(text),
+        do: {entry, [custom("quoted", {:ok, [text]})]}
+
+    def prepare_entry(_session, entry), do: entry
+  end
+
   # The model reads a file with a secret in it.
   defp read(context, plugins, opts \\ []) do
     model = fn _args, %{session: %{assigns: %{messages: messages}}} ->
@@ -36,7 +47,7 @@ defmodule Shifu.Examples.RedactorTest do
 
   test "a result is written without the secrets", context do
     assert read(context, [@redactor]).data.value ==
-             "a [secret] and a [secret]"
+             "a *** and a ***"
 
     assert %Entry{type: :custom, data: %{name: "redacted", beside: 5, data: %{count: 2}}} =
              Enum.at(entries(context), 5)
@@ -49,6 +60,45 @@ defmodule Shifu.Examples.RedactorTest do
     assert Redactor.prepare_entry(session, entry) == entry
   end
 
+  test "nor does what another plugin adds have them, wherever that one stands", context do
+    finished = read(context, [@redactor, Quote])
+    assert finished.data.value == "a *** and a ***"
+
+    # The copy is of what was written.
+    assert [
+             %{position: 6, data: %{name: "redacted", beside: 5, by: Redactor}},
+             %{position: 7, data: %{name: "quoted", beside: 5, data: {:ok, ["a *** and a ***"]}}},
+             %{type: :call_requested}
+           ] = context |> entries() |> Enum.slice(5, 3)
+  end
+
+  test "a copy that was made too early is cleaned as well", context do
+    read(context, [Quote, @redactor])
+
+    assert [
+             %{position: 6, data: %{name: "quoted", beside: 5, data: {:ok, ["a *** and a ***"]}}},
+             %{position: 7, data: %{name: "redacted", beside: 6, data: %{count: 2}}},
+             %{position: 8, data: %{name: "redacted", beside: 5, data: %{count: 2}}},
+             %{type: :call_requested}
+           ] = context |> entries() |> Enum.slice(5, 4)
+  end
+
+  test "secrets are found in maps, too" do
+    %{private: private} = Redactor.init(Shifu.agent("s_1"), elem(@redactor, 1))
+    session = %{Shifu.Session.new("s_1") | private: private}
+
+    value = %{
+      text: "sk-1",
+      tools: [%{name: "a", args: %{"key" => "my secret"}}],
+      at: ~D[2026-12-25]
+    }
+
+    assert {%{data: %{value: clean}}, [%{data: %{data: %{count: 2}}}]} =
+             Redactor.prepare_entry(session, Entry.call_finished(1, :ok, value))
+
+    assert clean == %{value | text: "***", tools: [%{name: "a", args: %{"key" => "my ***"}}]}
+  end
+
   test "nor is a secret in a snapshot", context do
     read(context, [@redactor], snapshot_every: 1)
     {:ok, snapshot} = Shifu.Tape.load_snapshot(context.tape)
@@ -56,7 +106,7 @@ defmodule Shifu.Examples.RedactorTest do
     assert position > 5
 
     stored = :erlang.term_to_binary(snapshot)
-    assert stored =~ "[secret]"
+    assert stored =~ "***"
     refute stored =~ "and a secret"
     refute stored =~ "sk-1"
   end
