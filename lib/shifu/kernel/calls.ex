@@ -22,7 +22,7 @@ defmodule Shifu.Kernel.Calls do
   typed_structor do
     @typedoc """
       * `open` - every call without an outcome
-      * `kept` - results nobody else has, while the Session is computed again
+      * `kept` - results that are here, while the Session is computed again
     """
 
     field :session_id, String.t(), enforce: true
@@ -131,13 +131,15 @@ defmodule Shifu.Kernel.Calls do
 
   @doc """
   Takes back a call from before a restart, if a worker still runs it or keeps its
-  result, or if this process does.
+  result, or if this process has that.
   """
   @spec take_back(t(), Entry.call_id()) :: {:ok, t()} | :lost
   def take_back(%__MODULE__{} = calls, id) do
     case {calls.kept, Worker.find(name(calls, id))} do
-      {%{^id => result}, _worker} ->
-        {:ok, put(calls, %OpenCall{id: id, status: :finished, result: result})}
+      {%{^id => result}, found} ->
+        worker = with {pid, _stage} <- found, do: {pid, Process.monitor(pid)}
+        open = %OpenCall{id: id, status: :finished, result: result, worker: worker}
+        {:ok, put(calls, open)}
 
       {_kept, {pid, {deadline, stage}}} ->
         calls = running(calls, %OpenCall{id: id, status: :requested}, pid, deadline)
@@ -166,7 +168,8 @@ defmodule Shifu.Kernel.Calls do
   @doc """
   Forgets every call, because the Session is computed again.
 
-  Workers go on and are found again with `take_back/2`.
+  Workers go on and are found again with `take_back/2`. Results stay here, because
+  the worker of one may be gone without this process having heard of it.
   """
   @spec forget(t()) :: t()
   def forget(%__MODULE__{} = calls) do
@@ -176,9 +179,9 @@ defmodule Shifu.Kernel.Calls do
     end)
 
     kept =
-      for {id, %{result: result, worker: nil}} when result != nil <- calls.open, do: {id, result}
+      for {id, %{result: result}} when result != nil <- calls.open, into: %{}, do: {id, result}
 
-    %{calls | open: %{}, kept: Map.merge(calls.kept, Map.new(kept))}
+    %{calls | open: %{}, kept: Map.merge(calls.kept, kept)}
   end
 
   defp close(calls, id) do
