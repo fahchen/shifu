@@ -19,8 +19,6 @@ defmodule Shifu.Examples.BudgetTest do
     @impl Shifu.Plugin
     def prepare_entry(_session, %{type: :call_finished} = entry),
       do: {entry, [custom("budget_reset", nil)]}
-
-    def prepare_entry(_session, entry), do: entry
   end
 
   @plugins [{Budget, max: 2}, Approval, AutoLint, BackgroundTests, DefaultLoop]

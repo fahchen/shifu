@@ -12,6 +12,4 @@ defmodule Shifu.Examples.Guard do
   @impl Shifu.Plugin
   def check_entry(_session, %{type: :call_finished, data: data}),
     do: if(inspect(data.value) =~ "secret", do: {:deny, "it has a password in it"}, else: :ok)
-
-  def check_entry(_session, _entry), do: :ok
 end

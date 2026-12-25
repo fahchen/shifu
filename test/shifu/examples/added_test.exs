@@ -12,8 +12,6 @@ defmodule Shifu.Examples.AddedTest do
 
     def prepare_entry(_session, %{type: :call_finished, data: data} = entry),
       do: {entry, [custom("quoted", data.value)]}
-
-    def prepare_entry(_session, entry), do: entry
   end
 
   defmodule Audit do
@@ -31,8 +29,6 @@ defmodule Shifu.Examples.AddedTest do
     def prepare_entry(_session, %{type: :custom, data: %{name: "seen", data: data}} = entry)
         when not is_map_key(data, :by),
         do: {entry, [custom("answer", nil)]}
-
-    def prepare_entry(_session, entry), do: entry
   end
 
   def secrets, do: ["secret"]

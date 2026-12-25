@@ -48,8 +48,6 @@ defmodule Shifu.Examples.Files do
     end
   end
 
-  def check_entry(_session, _entry), do: :ok
-
   defp schema(fields) do
     %{
       type: "object",

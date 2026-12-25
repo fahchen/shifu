@@ -53,8 +53,6 @@ defmodule Shifu.Examples.Backup do
       else: session
   end
 
-  def apply_entry(session, _entry), do: session
-
   @impl Shifu.Plugin
   def propose(session) do
     if session.private.backup == :needed and session.run != nil,
@@ -70,8 +68,6 @@ defmodule Shifu.Examples.Backup do
       _not_yet -> {:hold, :needs_backup}
     end
   end
-
-  def check_entry(_session, _entry), do: :ok
 
   # It is there, even if nobody may see what the tool returned.
   defp saved?(%{outcome: :ok}), do: true

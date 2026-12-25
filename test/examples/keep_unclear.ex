@@ -22,8 +22,6 @@ defmodule Shifu.Examples.KeepUnclear do
   def apply_entry(session, %{type: type}) when type in [:input_received, :run_finished],
     do: put_private(session, :unclear, [])
 
-  def apply_entry(session, _entry), do: session
-
   @impl Shifu.Plugin
   def propose(%{private: %{unclear: []}}), do: :pass
   def propose(session), do: {:wait, {:unknown_outcome, session.private.unclear}}

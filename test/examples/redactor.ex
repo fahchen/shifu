@@ -22,7 +22,6 @@ defmodule Shifu.Examples.Redactor do
     do: redact(session, entry, :value)
 
   def prepare_entry(session, %{type: :custom} = entry), do: redact(session, entry, :data)
-  def prepare_entry(_session, entry), do: entry
 
   defp redact(session, entry, key) do
     {module, function, args} = session.private.secrets

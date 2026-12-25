@@ -49,8 +49,6 @@ defmodule Shifu.Examples.BackgroundTests do
     end
   end
 
-  def apply_entry(session, _entry), do: session
-
   @impl Shifu.Plugin
   def propose(%{run: nil}), do: :pass
 

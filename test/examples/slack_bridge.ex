@@ -60,8 +60,6 @@ defmodule Shifu.Examples.SlackBridge do
     end
   end
 
-  def apply_entry(session, _entry), do: session
-
   @impl Shifu.Plugin
   def propose(%{private: %{sending: nil, queue: [{text, _tries} | _rest]}}),
     do: {:ok, [call("slack_post", %{"text" => text}, wake: false)]}

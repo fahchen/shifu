@@ -18,11 +18,7 @@ defmodule Shifu.Examples.Pause do
   def apply_entry(session, %{type: :custom, data: %{by: :app, name: "resumed"}}),
     do: put_private(session, :paused, false)
 
-  def apply_entry(session, _entry), do: session
-
   @impl Shifu.Plugin
   def check_entry(session, %{type: :call_requested}),
     do: if(session.private.paused, do: {:hold, :paused}, else: :ok)
-
-  def check_entry(_session, _entry), do: :ok
 end

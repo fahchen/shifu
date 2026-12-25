@@ -60,8 +60,6 @@ defmodule Shifu.Examples.AutoLint do
     end
   end
 
-  def apply_entry(session, _entry), do: session
-
   @impl Shifu.Plugin
   def propose(session) do
     if session.private.dirty and session.run != nil and not busy?(session),

@@ -25,8 +25,6 @@ defmodule Shifu.Examples.Budget do
   def check_entry(%{private: private}, %{type: :call_requested, data: %{tool: "model"}}),
     do: if(private.used >= private.max, do: {:hold, :over_budget}, else: :ok)
 
-  def check_entry(_session, _entry), do: :ok
-
   @impl Shifu.Plugin
   def apply_entry(session, %{type: :call_requested, data: %{tool: "model"}}),
     do: put_private(session, :used, session.private.used + 1)
@@ -40,6 +38,4 @@ defmodule Shifu.Examples.Budget do
 
   def apply_entry(session, %{type: :custom, data: %{by: :app, name: "budget_reset"}}),
     do: put_private(session, :used, 0)
-
-  def apply_entry(session, _entry), do: session
 end

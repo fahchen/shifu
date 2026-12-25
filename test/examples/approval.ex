@@ -22,8 +22,6 @@ defmodule Shifu.Examples.Approval do
     put_private(session, :decisions, decisions)
   end
 
-  def apply_entry(session, _entry), do: session
-
   @impl Shifu.Plugin
   def check_entry(session, %{type: :call_requested, data: %{tool: "deploy"} = data}) do
     case {decision(session, data), session.assigns[:lint]} do
@@ -38,8 +36,6 @@ defmodule Shifu.Examples.Approval do
   # Nothing changes while it is being deployed.
   def check_entry(session, %{type: :call_requested, data: %{tool: "edit_file"}}),
     do: if(running?(session, "deploy"), do: {:hold, :deploying}, else: :ok)
-
-  def check_entry(_session, _entry), do: :ok
 
   defp decision(session, data) do
     case session.private.decisions[data.source] do

@@ -17,8 +17,6 @@ defmodule Shifu.Examples.RedactorTest do
     def prepare_entry(_session, %{type: :call_finished, data: %{value: text}} = entry)
         when is_binary(text),
         do: {entry, [custom("quoted", {:ok, [text]})]}
-
-    def prepare_entry(_session, entry), do: entry
   end
 
   # The model reads a file with a secret in it.
