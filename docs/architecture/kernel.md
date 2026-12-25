@@ -32,7 +32,7 @@ Mailbox 里的一条消息（输入、应用的 Entry、调用结果、:advance�
 
 - **一条消息，一组写入。** 一轮从一条消息开始，到一次追加结束，中间没有任何外部动作。（已定，[TDR-0003](../tdr/tape/TDR-0003-log-of-facts-without-cursor.md)）
 - **轮到时才启动。** `:advance` 排在 Mailbox 末尾，所以已经到达的停止和消息会先处理，轮到调用意图时再启动。（已定，[TDR-0010](../tdr/calls/TDR-0010-ask-before-writing-the-intent.md)）
-- **先在草稿上算。** `apply_entry` 用的是将要得到的位置。整组写成了，草稿才生效。没写成就整个丢掉，外面看不到。所以调用 ID 在追加之前就算得出来，写成后不会变。（已定）
+- **先在草稿上算。** `apply_entry` 用的是将要得到的位置。整组写成了，草稿才生效。没写成就整个丢掉，外面看不到。所以调用 ID 在追加之前就算得出来，写成后不会变。没写成的话，这个位置以后会给别的 Entry。不会弄混，因为调用在写入之后才启动，外面没人见过这个 ID。（已定）
 
 进程退出时，Mailbox 里丢掉的消息都有办法补回来：
 
@@ -74,6 +74,7 @@ SessionSupervisor            one_for_one
 
 - **Agent 崩溃时本地任务接着跑。** 重启后按调用 ID 找回，不会有两份同时跑。任务先留着结果，等 Agent 写进 Tape 才退出。（已定）调用活不过它的节点，见[外面的工作](tools.md#外面的工作)。
 - **插件自带的进程放在单独的 Supervisor 下。** 反复崩溃也不影响 Session，内核通知应用。（已定，[TDR-0014](../tdr/plugins/TDR-0014-no-lifecycle-hooks.md)）
+- **为什么要多一层。** 插件的 Supervisor 直接排在 Agent 后面会有两种问题：普通重启时，插件反复崩溃最后会停掉整个 Session，连本地任务一起停；设成 `temporary` 时，Agent 崩溃一次，插件的进程就停了，不会再启动。分成两层后都没有。
 - **Agent 重启时，插件的进程继续活着。** 所以它要监视 Agent，等 Agent 回来后从上次的位置重新订阅。
 - **所有 Session 共用一个 `Registry`。** 它的名字必须是 atom，每个 Session 建一个，这些 atom 永远不会释放。代价是它一崩溃，这个节点上的 Session 和本地任务全停，要由应用重新启动。（已定）
 - **反复崩溃的 Session 会被放弃。** 免得拖垮别的 Session。应用想让它自动重启，就放在自己的 Supervisor 下。（已定）
