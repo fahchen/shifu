@@ -27,7 +27,7 @@ defmodule Shifu.Entry do
   | `:call_finished` | `call_id`, `outcome`, `value` |
   | `:stop_requested` | `stop_id`, `target` |
   | `:run_finished` | `reason` |
-  | `:assigned` | `entry_id`, `by`, `assigns`, `beside` |
+  | `:assigned` | `entry_id`, `by`, `assigns`, `beside`, `meta` |
   | `:custom` | `entry_id`, `by`, `name`, `data`, `beside` |
 
   A call is identified by the position of its `:call_requested` entry.
@@ -167,8 +167,12 @@ defmodule Shifu.Entry do
   @doc """
   New values for `assigns` of the Session, which the kernel puts in there.
 
-  What isn't named stays as it is. `:entry_id` is the ID the application sends it
-  under.
+  What isn't named stays as it is.
+
+  ## Options
+
+    * `:entry_id` - the ID the application sends it under
+    * `:meta` - a map that the kernel stores and never interprets
 
       iex> Shifu.Entry.assigned(%{title: "Fix the build", mode: :plan}).data.assigns
       %{title: "Fix the build", mode: :plan}
@@ -179,7 +183,8 @@ defmodule Shifu.Entry do
       entry_id: opts[:entry_id],
       by: nil,
       assigns: Map.new(assigns),
-      beside: nil
+      beside: nil,
+      meta: Keyword.get(opts, :meta, %{})
     })
   end
 

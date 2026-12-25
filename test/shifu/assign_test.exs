@@ -55,17 +55,17 @@ defmodule Shifu.AssignTest do
       assert assigns(context) == %{mode: :plan, title: "Fix it"}
 
       assert [%{type: :assigned, data: data}, _title] = entries(context)
-      assert data == %{entry_id: nil, by: :app, assigns: %{mode: :plan}, beside: nil}
+      assert data == %{entry_id: nil, by: :app, assigns: %{mode: :plan}, beside: nil, meta: %{}}
     end
 
     test "sets several at once, and sends them again without writing them twice", context do
       agent = start(context)
-      entry = Entry.assigned(%{mode: :plan, title: "Fix it"})
+      entry = Entry.assigned(%{mode: :plan, title: "Fix it"}, meta: %{channel: "web"})
       assert Shifu.append(agent, "a1", entry) == :ok
       assert Shifu.assign(agent, :mode, :act) == :ok
       assert Shifu.append(agent, "a1", entry) == :ok
       assert assigns(context) == %{mode: :act, title: "Fix it"}
-      assert types(context) == [:assigned, :assigned]
+      assert [%{data: %{meta: %{channel: "web"}}}, %{data: %{meta: %{}}}] = entries(context)
     end
 
     test "opens no Run and takes part in none", context do

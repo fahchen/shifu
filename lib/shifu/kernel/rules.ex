@@ -34,7 +34,7 @@ defmodule Shifu.Kernel.Rules do
     call_finished: [:call_id, :outcome, :value],
     stop_requested: [:stop_id, :target],
     run_finished: [:reason],
-    assigned: [:assigns, :beside, :by, :entry_id],
+    assigned: [:assigns, :beside, :by, :entry_id, :meta],
     custom: [:beside, :by, :data, :entry_id, :name]
   }
 
