@@ -105,7 +105,13 @@ defmodule Shifu do
   @spec agent(String.t()) :: agent()
   def agent(id), do: Names.via({:agent, id})
 
-  @doc "Sends an input. It opens a Run if there is none."
+  @doc """
+  Sends an input. It opens a Run if there is none.
+
+  The ID makes it safe to send an input again, when the answer was an error or got
+  lost. Only the ID counts: a second input with the same one is `:ok` and isn't
+  written, even if its content is another. So every new input needs a new ID.
+  """
   @spec send_input(agent(), input_id :: term(), content :: term()) :: reply()
   def send_input(agent, input_id, content),
     do: call(agent, {:take, Entry.input_received(input_id, content)})
@@ -114,6 +120,9 @@ defmodule Shifu do
   Writes a custom entry, for the plugins to act on, or values for `assigns`.
 
       Shifu.append(agent, "a_1", Shifu.Entry.custom("approved", %{source: {3, 1}}))
+
+  As with `send_input/3`, a second entry with the same ID is `:ok` and isn't written,
+  whatever is in it.
   """
   @spec append(agent(), entry_id :: term(), Entry.t()) :: reply()
   def append(agent, entry_id, %Entry{type: type} = entry) when type in [:custom, :assigned],

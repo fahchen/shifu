@@ -133,6 +133,8 @@ defmodule Shifu.Plugin do
       `assigns` it wrote stay as they are, so a plugin that waits for them to
       change may wait forever. Whether that is safe is up to the application.
 
+  `c:init/2` doesn't get these, so a plugin needs other names for options of its own.
+
   A module can be configured once per Session.
   """
 
