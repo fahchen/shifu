@@ -315,7 +315,8 @@ defmodule Shifu.DefaultLoopTest do
                ask_for(s, "tests", %{}, :denied, {:keeps_failing, 3})
 
       assert message.content == {:denied, reason}
-      assert message.note =~ "failed 3 times"
+      assert message.note =~ "The last 3 calls"
+      assert message.note =~ "had their result refused"
 
       # Other arguments, the user, or something that worked: it may be different now.
       assert {:ok, _message, _s} = ask_for(s, "tests", %{"only" => "a"}, :ok, "green")
