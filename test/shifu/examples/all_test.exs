@@ -61,4 +61,10 @@ defmodule Shifu.Examples.AllTest do
   test "a bit of everything, with snapshots" do
     assert break_everywhere(@plugins, [snapshot_every: 4] ++ @everything) == []
   end
+
+  @tag :tmp_dir
+  test "a bit of everything, with files and snapshots", %{tmp_dir: dir} do
+    scenario = [tape: {Shifu.Tape.Jsonl, dir: dir}, snapshot_every: 4] ++ @everything
+    assert break_everywhere(@plugins, scenario) == []
+  end
 end
