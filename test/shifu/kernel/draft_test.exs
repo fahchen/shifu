@@ -49,7 +49,9 @@ defmodule Shifu.Kernel.DraftTest do
     assert {:ok, draft} = Draft.put(draft, @input)
     assert {:ok, draft} = Draft.put(draft, %{@lint | position: 9})
 
-    assert [%Entry{position: 1, at: @at}, %Entry{position: 2, at: @at}] = Draft.entries(draft)
+    assert [%Entry{position: 1, written_at: @at}, %Entry{position: 2, written_at: @at}] =
+             Draft.entries(draft)
+
     assert Draft.next_position(draft) == 3
     assert draft.state.session.assigns.count == 2
   end

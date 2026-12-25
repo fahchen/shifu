@@ -58,7 +58,7 @@ defmodule Shifu.TapeTest do
 
   test "entries that are not ready to be written never reach the adapter" do
     marked = %{entry(1) | mark: make_ref()}
-    undated = %{entry(1) | at: nil}
+    undated = %{entry(1) | written_at: nil}
     unwritten = Entry.run_finished(:done)
 
     for entries <- [[unwritten], [entry(2)], [entry(1), entry(3)], [marked], [undated]] do

@@ -36,7 +36,7 @@ defmodule Shifu.Kernel.Gate do
   @doc "Takes an entry through the plugins and adds it, with their custom entries."
   @spec put(Draft.t(), Entry.t()) :: result()
   def put(%Draft{state: state} = draft, %Entry{} = entry) do
-    entry = %{entry | position: nil, at: nil, mark: nil}
+    entry = %{entry | position: nil, written_at: nil, mark: nil}
 
     with :ok <- registered(state, entry),
          {:ok, {_before, prepared, _after} = group} <- prepare(state, entry),
@@ -90,7 +90,7 @@ defmodule Shifu.Kernel.Gate do
     with [original | later] <- rest,
          true <- Rules.well_formed?(original) and Rules.same_identity?(original, entry),
          true <- Enum.all?(before, &custom?/1) and Enum.all?(later, &custom?/1) do
-      own = &put_in(%{&1 | position: nil, at: nil}.data.by, plugin.module)
+      own = &put_in(%{&1 | position: nil, written_at: nil}.data.by, plugin.module)
       {:ok, {Enum.map(before, own), %{original | mark: nil}, Enum.map(later, own)}}
     else
       _mistake -> PluginConfig.wrong_answer(plugin, :prepare_entry, {:invalid_answer, answer})

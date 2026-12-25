@@ -347,7 +347,7 @@ defmodule Shifu.CallsTest do
       worker = await(fn -> Names.whereis({:call, context.id, 2}) end)
       assert Names.whereis({:call, context.id, 3}) == nil
       Process.exit(worker, :kill)
-      await(fn -> Names.whereis({:call, context.id, 2}) == nil end)
+      await(fn -> :sys.get_state(agent).runtime.calls.open[2].worker == nil end)
       FaultyTape.break(context.faults, :append, :error)
       assert {:error, _reason} = Shifu.append(agent, "a1", Entry.custom("note", nil))
 
@@ -357,6 +357,36 @@ defmodule Shifu.CallsTest do
       finished = for %{type: :call_finished, data: data} <- entries(context), do: data
       outcomes = Map.new(finished, &{&1.call_id, {&1.outcome, &1.value}})
       assert outcomes == %{2 => {:ok, 1}, 3 => {:error, :timeout}}
+    end
+
+    # The agent has the result, and the storage breaks before it hears that nobody
+    # else does any more.
+    test "is kept as well if its worker is gone at the same time", context do
+      broken = start_supervised!({Agent, fn -> true end})
+
+      look = fn _session, entry ->
+        if entry.type == :call_finished and Agent.get(broken, & &1), do: raise("oops"), else: :ok
+      end
+
+      lint = %{"lint" => [run: fn _args, _context -> {:ok, 1} end]}
+      agent = run(context, [{"lint", []}], lint, plugins: [{Gate, check_entry: look}])
+      notice(:plugin_crashed)
+      worker = Names.whereis({:call, context.id, 2})
+
+      :ok = :sys.suspend(agent)
+      FaultyTape.break(context.faults, :append, :error)
+      note = Task.async(fn -> Shifu.append(agent, "a1", Entry.custom("note", nil)) end)
+      await(fn -> Process.info(pid(context), :message_queue_len) == {:message_queue_len, 1} end)
+      Process.exit(worker, :kill)
+      await(fn -> Process.info(pid(context), :message_queue_len) == {:message_queue_len, 2} end)
+      :ok = :sys.resume(agent)
+      assert {:error, _reason} = Task.await(note)
+
+      Agent.update(broken, &not/1)
+      await(fn -> Shifu.ask_again(agent) == :ok end)
+      await(fn -> List.last(types(context)) == :run_finished end)
+      finished = Enum.find(entries(context), &(&1.type == :call_finished))
+      assert %{call_id: 2, outcome: :ok, value: 1} = finished.data
     end
 
     # However the call ends, what a plugin refuses isn't on the Tape.
