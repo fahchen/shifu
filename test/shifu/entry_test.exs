@@ -17,7 +17,11 @@ defmodule Shifu.EntryTest do
     ]
 
     assert Enum.map(entries, & &1.type) == Entry.types()
-    assert Enum.all?(entries, &match?(%Entry{position: nil, at: nil, mark: nil, version: 1}, &1))
+
+    assert Enum.all?(
+             entries,
+             &match?(%Entry{position: nil, written_at: nil, mark: nil, version: 1}, &1)
+           )
   end
 
   test "a call without a source or metadata" do
@@ -52,9 +56,9 @@ defmodule Shifu.EntryTest do
 
   test "writing replaces a forged position and drops the mark" do
     at = ~U[2026-12-23 12:30:00Z]
-    forged = %{Entry.run_finished(:done) | position: 99, at: :mine, mark: make_ref()}
+    forged = %{Entry.run_finished(:done) | position: 99, written_at: :mine, mark: make_ref()}
 
-    assert %Entry{position: 4, at: ^at, mark: nil} = Entry.put_position(forged, 4, at)
+    assert %Entry{position: 4, written_at: ^at, mark: nil} = Entry.put_position(forged, 4, at)
   end
 
   test "the mark doesn't show up when an entry is inspected" do

@@ -116,7 +116,7 @@ defmodule Shifu.Tape do
     entries
     |> Enum.with_index(from)
     |> Enum.find_value(fn {entry, position} ->
-      if entry.position != position or entry.at == nil or entry.mark != nil, do: position
+      if entry.position != position or entry.written_at == nil or entry.mark != nil, do: position
     end)
   end
 end
