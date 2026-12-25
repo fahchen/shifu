@@ -146,13 +146,12 @@ defmodule Shifu.Plugin do
   Changes an entry before it is checked and written.
 
   It returns the entry, possibly with other content. Change it with
-  `%{entry | data: data}`: a new struct counts as a crash. Arguments, content,
-  values and metadata may change. The type, tool, source, IDs, outcome and name
-  may not.
+  `%{entry | data: data}`. Arguments, content, values and metadata may change. The
+  type, tool, source, IDs, outcome and name may not.
 
-  With a list it adds custom entries before or after the original. They are
-  written together or not at all. Other plugins don't get to prepare them, but
-  they check them.
+  With `{entry, added}` it adds custom entries, which come right after the entry.
+  They are written together or not at all. Other plugins don't get to prepare
+  them, but they check them.
 
   For the same call it has to give the same: a call that is held is prepared
   again each time it is proposed. If the arguments change each time, nobody can
@@ -160,7 +159,7 @@ defmodule Shifu.Plugin do
 
   `entry.position` is `nil` here.
   """
-  @callback prepare_entry(Session.t(), Entry.t()) :: Entry.t() | [Entry.t(), ...]
+  @callback prepare_entry(Session.t(), Entry.t()) :: Entry.t() | {Entry.t(), added :: [Entry.t()]}
 
   @doc """
   Says whether an entry may be written.
