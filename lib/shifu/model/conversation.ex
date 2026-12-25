@@ -13,6 +13,9 @@ defmodule Shifu.Model.Conversation do
     * The same goes for calls the model didn't ask for, such as those of plugins,
       and for results whose answer another plugin has removed.
 
+  A result says what happened. Where that needs an explanation, the `note` of the
+  message follows, so its words are up to the loop.
+
   What the model has seen stays as it was in later requests, so services can
   reuse what they computed for it.
   """
@@ -74,7 +77,7 @@ defmodule Shifu.Model.Conversation do
 
   defp add(%{role: :tool, source: source} = message, state) do
     if asked_for?(state, source),
-      do: put_in(state.answer.results[source], result(message.content)),
+      do: put_in(state.answer.results[source], result(message)),
       else: put_turn(state, {:note, note(message, state.tools[source])})
   end
 
@@ -111,34 +114,45 @@ defmodule Shifu.Model.Conversation do
 
   defp note(message, tool) do
     call = if tool, do: "#{message.name} #{text(tool.args)}", else: message.name
-    "Result of #{call}:\n#{result(message.content)}"
+    "Result of #{call}:\n#{result(message)}"
   end
 
-  defp result({:running, note}),
-    do: detail("Running in the background, the result comes later.", note)
+  # What happened, and on a line of its own what the loop says that this means.
+  defp result(%{content: content} = message) do
+    case message[:note] do
+      nil -> outcome(content)
+      note -> "#{outcome(content)}\n#{note}"
+    end
+  end
 
-  defp result({:ok, value}), do: text(value)
-  defp result({:error, reason}), do: "Error: #{text(reason)}"
+  defp outcome({:running, note}), do: detail("Running", note)
+  defp outcome({:ok, value}), do: text(value)
+  # From the kernel. The text says what broke.
+  defp outcome({:error, {:exit, text}}), do: detail("Error", text)
+
+  defp outcome({:error, {:invalid_output, [_error | _more] = errors}}),
+    do: "Error: the output is wrong:\n#{lines(errors)}"
+
+  defp outcome({:error, reason}), do: detail("Error", reason)
 
   # From the loop, and from the kernel.
-  defp result({:denied, reason}) when reason in [:unknown_tool, :not_registered],
+  defp outcome({:denied, reason}) when reason in [:unknown_tool, :not_registered],
     do: "Not done, there is no such tool."
 
-  defp result({:denied, {:invalid_args, [_error | _more] = errors}}),
-    do: "Not done, the arguments are wrong:\n#{Enum.map_join(errors, "\n", &text/1)}"
+  defp outcome({:denied, {:invalid_args, [_error | _more] = errors}}),
+    do: "Not done, the arguments are wrong:\n#{lines(errors)}"
 
-  defp result({:denied, reason}), do: detail("Not done, it was denied:", reason)
+  # The note says it all.
+  defp outcome({:denied, {:keeps_failing, _times}}), do: "Not done."
+  defp outcome({:denied, reason}), do: detail("Not done, it was denied", reason)
+  defp outcome({:result_denied, %{reason: reason}}), do: detail("The result was denied", reason)
+  defp outcome({:cancelled, value}), do: detail("Cancelled", value)
+  defp outcome({:unknown, reason}), do: detail("The outcome is unknown", reason)
 
-  defp result({:result_denied, %{was: was, reason: reason}}) do
-    how = if was == :ok, do: "It was done", else: "It was tried and failed"
-    detail("#{how}, but its result can't be shown:", reason)
-  end
+  defp lines(errors), do: Enum.map_join(errors, "\n", &text/1)
 
-  defp result({:cancelled, value}), do: detail("Cancelled.", value)
-  defp result({:unknown, value}), do: detail("It is not known whether this was done.", value)
-
-  defp detail(sentence, nil), do: sentence
-  defp detail(sentence, detail), do: "#{sentence} #{text(detail)}"
+  defp detail(what, nil), do: "#{what}."
+  defp detail(what, detail), do: "#{what}: #{text(detail)}"
 
   @doc """
   A term as text for a model: text as it is, other data as JSON, and what JSON

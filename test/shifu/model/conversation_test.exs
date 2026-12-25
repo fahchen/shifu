@@ -82,7 +82,7 @@ defmodule Shifu.Model.ConversationTest do
         request()
       ]
 
-      running = "Running in the background, the result comes later. job 7"
+      running = "Running: job 7\nIt goes on in the background. Its result comes later."
       result = {:note, ~s(Result of a {"x":1}:\ndone)}
 
       # The result comes after the model answered
@@ -121,12 +121,22 @@ defmodule Shifu.Model.ConversationTest do
              ]
     end
 
-    test "tell how a call ended" do
-      assert result(:error, "no such file") == "Error: no such file"
-      assert result(:error, {:exit, 2}) == "Error: {:exit, 2}"
-      assert result(:cancelled, nil) == "Cancelled."
-      assert result(:unknown, nil) == "It is not known whether this was done."
-      assert result(:unknown, "ask Phil") == "It is not known whether this was done. ask Phil"
+    test "tell how a call ended, and what the loop says about that" do
+      again = "Look before you do it again."
+
+      for {outcome, value, expected} <- [
+            {:error, "no such file", "Error: no such file"},
+            {:error, {:code, 2}, "Error: {:code, 2}"},
+            {:error, {:exit, "** (RuntimeError) oops"},
+             "Error: ** (RuntimeError) oops\nIt broke, and part of it may have been done. #{again}"},
+            {:error, {:invalid_output, ["#/q: is missing", "#: is wrong"]},
+             "Error: the output is wrong:\n#/q: is missing\n#: is wrong\n" <>
+               "It ran, but what it returned can't be used. It may have been done. #{again}"},
+            {:cancelled, nil, "Cancelled.\nIt was stopped. Part of it may have been done."},
+            {:unknown, "no answer",
+             "The outcome is unknown: no answer\nNobody knows whether it was done. #{again}"}
+          ],
+          do: assert(result(outcome, value) == expected)
     end
 
     test "tell why a call was not done, or its result is missing" do
@@ -137,11 +147,22 @@ defmodule Shifu.Model.ConversationTest do
       assert result(:denied, {:invalid_args, ["#/q: is missing", "#: is wrong"]}) ==
                "Not done, the arguments are wrong:\n#/q: is missing\n#: is wrong"
 
-      assert result(:result_denied, %{was: :ok, reason: "a secret"}) ==
-               "It was done, but its result can't be shown: a secret"
+      assert "Not done.\nThe last 3 calls with these arguments failed" <> _more =
+               result(:denied, {:keeps_failing, 3})
 
-      assert result(:result_denied, %{was: :error, reason: "a secret"}) ==
-               "It was tried and failed, but its result can't be shown: a secret"
+      assert result(:result_denied, %{was: :ok, reason: "a secret"}) ==
+               "The result was denied: a secret\nIt was done, but its result can't be shown."
+    end
+
+    test "say so if a stop kept a tool from starting" do
+      entries = [
+        input("hi"),
+        request(),
+        answer(nil, [tool("a")]),
+        Entry.stop_requested(:run, "s1")
+      ]
+
+      assert [_input, {:assistant, _answer, ["Cancelled.\nIt never started."]}] = turns(entries)
     end
 
     test "keep content that has parts, and turn other data into text" do
