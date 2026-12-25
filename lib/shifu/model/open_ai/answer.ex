@@ -19,18 +19,18 @@ defmodule Shifu.Model.OpenAI.Answer do
   Not kept is what Mistral's models think, which comes as parts of the content.
   """
 
+  use TypedStructor
+
   alias Shifu.DefaultLoop
   alias Shifu.Model.Provider
 
-  defstruct text: [], reasoning: %{}, tools: [], finish_reason: nil, usage: nil
-
-  @opaque t :: %__MODULE__{
-            text: iodata(),
-            reasoning: %{optional(String.t()) => iodata()},
-            tools: [map()],
-            finish_reason: String.t() | nil,
-            usage: map() | nil
-          }
+  typed_structor type_kind: :opaque do
+    field :text, iodata(), default: []
+    field :reasoning, %{optional(String.t()) => iodata()}, default: %{}
+    field :tools, [map()], default: []
+    field :finish_reason, String.t()
+    field :usage, map()
+  end
 
   @text ["content", "refusal"]
   @reasoning ["reasoning", "reasoning_content"]

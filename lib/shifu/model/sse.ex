@@ -6,10 +6,14 @@ defmodule Shifu.Model.SSE do
   connection open, and other fields are skipped.
   """
 
-  defstruct rest: "", data: []
+  use TypedStructor
 
-  @typedoc "What has come in of an event that isn't complete."
-  @type t :: %__MODULE__{rest: binary(), data: [String.t()]}
+  typed_structor do
+    @typedoc "What has come in of an event that isn't complete."
+
+    field :rest, binary(), default: ""
+    field :data, [String.t()], default: []
+  end
 
   @doc "The data of the events that are complete with this piece."
   @spec parse(t(), binary()) :: {[String.t()], t()}
