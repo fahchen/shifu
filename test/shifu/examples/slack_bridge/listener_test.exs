@@ -17,7 +17,7 @@ defmodule Shifu.Examples.SlackBridge.ListenerTest do
     end
 
     # The post comes back as a message of the chat.
-    post = fn %{text: text}, context ->
+    post = fn %{"text" => text}, context ->
       send(test, {:posted, text})
       Chat.say(channel, "post #{context.call_id}", text, from_me: true)
       {:ok, nil}

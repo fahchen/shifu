@@ -39,8 +39,12 @@ defmodule Shifu.Examples.AllTest do
     "an edit and a deploy at once" => [plan: [["edit_file", "deploy"]]],
     "an edit and a stop" => [plan: [["edit_file"]], stops: 1],
     "a bit of everything" => @everything,
-    "a bit of everything, and a model that keeps its answers" => [
-      {:drop_on_stop, false} | @everything
+    "a bit of everything, and a model that answers when it is stopped" => [
+      {:late, true} | @everything
+    ],
+    "a bit of everything, and tools that break" => [
+      {:crashes, 2},
+      {:unknowns, 1} | @everything
     ]
   }
 

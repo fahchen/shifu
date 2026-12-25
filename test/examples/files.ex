@@ -3,10 +3,8 @@ defmodule Shifu.Examples.Files do
   Lets a model create and change files below a directory, the option `:root`.
 
   `"new_file"` creates a file, `"edit_file"` replaces a text in one. Neither gets
-  near a `.env`.
-
-  Both can tell afterwards whether they were done, so a crash in between leaves no
-  question open.
+  near a `.env`. An edit is there as a whole or not at all, so whoever has to know
+  what became of one can look.
   """
 
   use Shifu.Plugin
@@ -22,17 +20,17 @@ defmodule Shifu.Examples.Files do
     new = %Tool{
       name: "new_file",
       description: "Creates a file. Fails if it exists.",
-      schema: schema(["path", "content"]),
-      run: fn args, _context -> new(path(root, args), args["content"]) end,
-      recover: fn args, _ref, _context -> created(path(root, args), args["content"]) end
+      input_schema: schema(["path", "content"]),
+      output_schema: %{type: "string"},
+      run: fn args, _context -> new(path(root, args), args["content"]) end
     }
 
     edit = %Tool{
       name: "edit_file",
       description: "Replaces a text that is in the file exactly once.",
-      schema: schema(["path", "old", "new"]),
-      run: fn args, _context -> edit(path(root, args), args["old"], args["new"]) end,
-      recover: fn args, _ref, _context -> edited(path(root, args), args["old"], args["new"]) end
+      input_schema: schema(["path", "old", "new"]),
+      output_schema: %{type: "string"},
+      run: fn args, _context -> edit(path(root, args), args["old"], args["new"]) end
     }
 
     %{tools: [new, edit]}
@@ -69,14 +67,6 @@ defmodule Shifu.Examples.Files do
          do: {:ok, "created"}
   end
 
-  defp created(path, content) do
-    case File.read(path) do
-      {:ok, ^content} -> {:ok, "created"}
-      {:error, :enoent} -> :retry
-      _somebody_elses_or_half_done -> :unknown
-    end
-  end
-
   # Writes a copy first, so there is never half a file.
   defp edit(path, old, new) do
     with {:ok, content} <- File.read(path),
@@ -87,16 +77,6 @@ defmodule Shifu.Examples.Files do
     else
       {:error, reason} -> {:error, reason}
       parts -> {:error, "the text is there #{length(parts) - 1} times"}
-    end
-  end
-
-  defp edited(path, old, new) do
-    with {:ok, content} <- File.read(path) do
-      case {String.contains?(content, old), String.contains?(content, new)} do
-        {true, false} -> :retry
-        {false, true} -> {:ok, "edited"}
-        _cannot_tell -> :unknown
-      end
     end
   end
 end

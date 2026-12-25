@@ -32,7 +32,7 @@ defmodule Shifu.Examples.SlackBridgeTest do
       post_errors: 1,
       stops: 1
     ],
-    "a model that keeps its answers, and two stops" => [inputs: 2, stops: 2, drop_on_stop: false],
+    "a model that answers when it is stopped, and two stops" => [inputs: 2, stops: 2, late: true],
     "a tool, another input and two stops" => [plan: [["search"]], inputs: 2, stops: 2]
   }
 
@@ -52,7 +52,7 @@ defmodule Shifu.Examples.SlackBridgeTest do
           Entry.input_received("m1", "hello"),
           Entry.call_requested("model", %{}, source: DefaultLoop),
           Entry.call_finished(2, :ok, %{text: "hi", tools: []}),
-          Entry.call_requested("slack_post", %{text: "hi"}, source: SlackBridge, wake: false)
+          Entry.call_requested("slack_post", %{"text" => "hi"}, source: SlackBridge, wake: false)
         ])
 
       %{session: session, plugins: plugins}
@@ -66,12 +66,12 @@ defmodule Shifu.Examples.SlackBridgeTest do
     end
 
     test "is tried again", context do
-      assert {:ok, [%Entry{data: %{args: %{text: "hi"}}}]} =
-               propose(context, [Entry.call_finished(4, :error, :offline)])
+      assert {:ok, [%Entry{data: %{args: %{"text" => "hi"}}}]} =
+               propose(context, [Entry.call_finished(4, :error, {:not_posted, :offline})])
     end
 
     test "is not tried again if it was stopped", context do
-      failed = Entry.call_finished(4, :error, :offline)
+      failed = Entry.call_finished(4, :error, {:not_posted, :offline})
       assert propose(context, [Entry.stop_requested(4, "s1"), failed]) == :pass
 
       assert propose(context, [
@@ -83,8 +83,14 @@ defmodule Shifu.Examples.SlackBridgeTest do
 
     test "doesn't take a try from the next answer", context do
       ask = Entry.call_requested("model", %{}, source: DefaultLoop)
-      post = Entry.call_requested("slack_post", %{text: "yo"}, source: SlackBridge, wake: false)
-      dropped = [Entry.call_finished(4, :error, :offline), Entry.stop_requested(:run, "s1")]
+
+      post =
+        Entry.call_requested("slack_post", %{"text" => "yo"}, source: SlackBridge, wake: false)
+
+      dropped = [
+        Entry.call_finished(4, :error, {:not_posted, :offline}),
+        Entry.stop_requested(:run, "s1")
+      ]
 
       next = [
         Entry.run_finished(:stopped),
@@ -92,13 +98,12 @@ defmodule Shifu.Examples.SlackBridgeTest do
         ask,
         Entry.call_finished(9, :ok, %{text: "yo", tools: []}),
         post,
-        Entry.call_finished(11, :error, :offline),
+        Entry.call_finished(11, :error, {:not_posted, :offline}),
         post,
-        Entry.call_finished(13, :error, :offline)
+        Entry.call_finished(13, :error, {:not_posted, :offline})
       ]
 
-      assert {:ok, [%Entry{data: %{args: %{text: "yo"}}}]} =
-               propose(context, dropped ++ next)
+      assert {:ok, [%Entry{data: %{args: %{"text" => "yo"}}}]} = propose(context, dropped ++ next)
     end
   end
 end

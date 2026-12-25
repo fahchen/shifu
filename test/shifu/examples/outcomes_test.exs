@@ -22,15 +22,25 @@ defmodule Shifu.Examples.OutcomesTest do
   @scenarios %{
     "posts that nobody may see" => {[Guard, @slack], [inputs: 2, secrets: 2, post_errors: 2]},
     "posts that can't tell" => {[@slack], [inputs: 2, unknowns: 2, stops: 1]},
-    "posts that can be found" => {[@slack], [inputs: 2, unknowns: 2, finds_out: true, stops: 1]},
+    "posts that break" => {[@slack], [inputs: 2, crashes: 2, post_errors: 1, stops: 1]},
     "a backup that nobody may see or that can't tell" =>
       {[Guard, Backup], [plan: @edits, secrets: 1, unknowns: 1, stops: 1]},
     "an edit without a backup" =>
       {[Guard, Approval, Backup, AutoLint], [plan: @edits, unknowns: 2]},
-    "tests" => {[Guard, BackgroundTests], [plan: @edits, secrets: 1, unknowns: 2, stops: 1]},
+    "tests" =>
+      {[Guard, BackgroundTests], [plan: @edits, secrets: 1, unknowns: 1, crashes: 1, stops: 1]},
     "everything" =>
       {[Guard, Approval, Backup, AutoLint, BackgroundTests, @slack],
-       [plan: @edits, inputs: 2, secrets: 2, unknowns: 2, stops: 1, moves: 1, post_errors: 1]}
+       [
+         plan: @edits,
+         inputs: 2,
+         secrets: 2,
+         unknowns: 1,
+         crashes: 1,
+         stops: 1,
+         moves: 1,
+         post_errors: 1
+       ]}
   }
 
   for {name, {plugins, scenario}} <- @scenarios do

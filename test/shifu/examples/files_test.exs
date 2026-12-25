@@ -85,7 +85,8 @@ defmodule Shifu.Examples.FilesTest do
 
   # Two calls, so ten groups: the input, three times the model, and the end.
   for what <- [:agent, :session], group <- 1..11 do
-    test "the Tape says what is in the directory: #{what} dies after group #{group}", context do
+    test "the model finds out what is in the directory: #{what} dies after group #{group}",
+         context do
       FaultyTape.after_group(context.faults, unquote(group), fn ->
         if unquote(what) == :session,
           do: Process.exit(Names.whereis({:session, context.id}), :kill)
@@ -93,20 +94,9 @@ defmodule Shifu.Examples.FilesTest do
         Process.exit(self(), :kill)
       end)
 
-      model = fn _args, %{session: %{assigns: %{messages: messages}}} ->
-        tools =
-          case Enum.count(messages, &(&1.role == :assistant)) do
-            0 -> [{"new_file", %{"path" => "a", "content" => "one"}}]
-            1 -> [{"edit_file", %{"path" => "a", "old" => "one", "new" => "two"}}]
-            2 -> []
-          end
-
-        {:ok, %{text: "", tools: for({name, args} <- tools, do: %{name: name, args: args})}}
-      end
-
       opts = [
         plugins: [{Files, root: context.tmp_dir}, DefaultLoop],
-        toolbox: %{"model" => [run: model, recover: :retry]}
+        toolbox: %{"model" => [run: &careful/2]}
       ]
 
       agent = start(context, opts)
@@ -116,44 +106,31 @@ defmodule Shifu.Examples.FilesTest do
         Shifu.send_input(agent, "m1", "go") == :ok and List.last(types(context)) == :run_finished
       end)
 
-      values = for %{type: :call_finished, data: data} <- entries(context), do: data.value
-      assert ["created", "edited"] = Enum.filter(values, &is_binary/1)
       assert File.read!(Path.join(context.tmp_dir, "a")) == "two"
+      finished = for %{type: :call_finished, data: data} <- entries(context), do: data
+      lost = Enum.count(finished, &(&1.outcome == :unknown))
+      # At most the one that was going on then, or about to start.
+      assert lost <= 1
     end
   end
 
-  # After a crash the name may still be taken for a moment.
-  defp start_again(context, opts) do
-    start(context, opts)
-  rescue
-    MatchError -> :not_yet
-  end
+  # Tries again what may not have been done. The answer to that says whether it was.
+  defp careful(_args, %{session: %{assigns: %{messages: messages}}}) do
+    results = for %{role: :tool, name: name, content: content} <- messages, do: {name, content}
+    missing = "the text is there 0 times"
 
-  describe "after a crash" do
-    setup %{tmp_dir: dir} do
-      %{tools: tools} = Files.init(Shifu.agent("s_1"), root: dir)
-      %{path: Path.join(dir, "a"), recover: Map.new(tools, &{&1.name, &1.recover})}
-    end
+    tools =
+      cond do
+        {"edit_file", {:ok, "edited"}} in results or {"edit_file", {:error, missing}} in results ->
+          []
 
-    test "a new file is there or not", %{path: file, recover: recover} do
-      created = fn -> recover["new_file"].(%{"path" => "a", "content" => "one"}, nil, nil) end
-      assert created.() == :retry
-      File.write!(file, "one")
-      assert created.() == {:ok, "created"}
-      File.write!(file, "on")
-      assert created.() == :unknown
-    end
+        {"new_file", {:ok, "created"}} in results or {"new_file", {:error, :eexist}} in results ->
+          [{"edit_file", %{"path" => "a", "old" => "one", "new" => "two"}}]
 
-    test "an edit is there or not", %{path: file, recover: recover} do
-      args = %{"path" => "a", "old" => "one", "new" => "two"}
-      edited = fn -> recover["edit_file"].(args, nil, nil) end
-      assert edited.() == {:error, :enoent}
-      File.write!(file, "one")
-      assert edited.() == :retry
-      File.write!(file, "two")
-      assert edited.() == {:ok, "edited"}
-      File.write!(file, "one two")
-      assert edited.() == :unknown
-    end
+        true ->
+          [{"new_file", %{"path" => "a", "content" => "one"}}]
+      end
+
+    {:ok, %{text: "", tools: for({name, args} <- tools, do: %{name: name, args: args})}}
   end
 end

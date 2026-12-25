@@ -20,11 +20,13 @@ defmodule Shifu.Plugin do
 
           edit = %Shifu.Tool{
             name: "edit_file",
-            schema: %{
+            description: "Writes a file.",
+            input_schema: %{
               type: "object",
               properties: %{path: %{type: "string"}, content: %{type: "string"}},
               required: ["path", "content"]
             },
+            output_schema: %{type: "string"},
             run: fn args, _context -> write(root, args) end
           }
 
@@ -47,7 +49,8 @@ defmodule Shifu.Plugin do
     1. The first plugin whose `c:propose/1` has entries decides.
     2. Every `c:prepare_entry/2` runs, in the order of the plugins. Each gets the
        entry as the one before left it.
-    3. The kernel checks the arguments of a call against the schema of its tool.
+    3. The kernel checks the arguments of a call against the input schema of
+       its tool.
     4. Every `c:check_entry/2` sees what would be written. The strictest answer
        wins, so their order doesn't matter.
     5. It is written, and `c:apply_entry/2` runs.
@@ -171,12 +174,16 @@ defmodule Shifu.Plugin do
     * `{:hold, reason}` is for new calls only. The call is not written, and is
       asked about again when it is proposed again.
     * `{:deny, reason}` rejects it. A call is written with the outcome `:denied`
-      and never starts. A result is written as `:result_denied`, which says that
-      the call did run. There is no result to deny if it was cancelled or is
-      unknown. Anything else is not written.
+      and never starts, and its arguments stay. A result is written as
+      `:result_denied`, which says that the call did run, and what it returned is
+      not. An unknown outcome stays unknown, with `{:denied, reason}` in place of
+      what the tool says. There is nothing to deny if a call was cancelled.
+      Anything else is not written.
 
-  `entry.position` is `nil`, except when a call is about to run again whose
-  outcome is unknown.
+  `entry.position` is `nil` here.
+
+  This is about the Tape. What a tool streams with `emit`, and the message of an
+  exception in the log, don't come through here.
   """
   @callback check_entry(Session.t(), Entry.t()) ::
               :ok | {:hold, reason :: term()} | {:deny, reason :: term()}
@@ -245,9 +252,9 @@ defmodule Shifu.Plugin do
   The name for a process a plugin brings along.
 
       def init(agent, _opts),
-        do: %{children: [{Task.Supervisor, name: name(agent, MyApp.Jobs)}]}
+        do: %{children: [{MyApp.Browser, name: name(agent, MyApp.Browser)}]}
 
-  Tools reach it with `name(context.agent, MyApp.Jobs)`. `key` has to be unique in
+  Tools reach it with `name(context.agent, MyApp.Browser)`. `key` has to be unique in
   the Session.
   """
   @spec name(Shifu.agent(), term()) :: GenServer.name()
@@ -300,7 +307,7 @@ defmodule Shifu.Plugin do
 
   @doc "Proposes to move a call to the background."
   @spec defer(Entry.call_id(), map()) :: Entry.t()
-  def defer(call_id, meta \\ %{}), do: Entry.call_deferred(call_id, nil, meta)
+  def defer(call_id, meta \\ %{}), do: Entry.call_deferred(call_id, meta)
 
   @doc "Proposes an input, for instance one that was kept waiting."
   @spec input(term()) :: Entry.t()

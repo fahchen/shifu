@@ -8,6 +8,7 @@ defmodule Shifu.InvariantsTest do
   alias Shifu.Examples.AutoLint
   alias Shifu.Examples.BackgroundTests
   alias Shifu.Examples.Backup
+  alias Shifu.Examples.Guard
   alias Shifu.Examples.SlackBridge
   alias Shifu.Invariants
 
@@ -19,20 +20,14 @@ defmodule Shifu.InvariantsTest do
 
     status = Map.merge(@rest, Map.new(opts[:status] || []))
 
-    played = %{
-      entries: entries,
-      status: status,
-      runs: opts[:runs] || %{},
-      drop_on_stop: Keyword.get(opts, :drop_on_stop, true)
-    }
-
-    Invariants.check(played, plugins)
+    Invariants.check(%{entries: entries, status: status, runs: opts[:runs] || %{}}, plugins)
   end
 
   defp input(id \\ "m1"), do: input_received(id, "go")
   defp ask, do: call_requested("model", %{}, source: DefaultLoop)
   defp ok(id), do: call_finished(id, :ok, :done)
   defp failed(id), do: call_finished(id, :error, :broken)
+  defp not_posted(id), do: call_finished(id, :error, {:not_posted, :offline})
   defp cancelled(id), do: call_finished(id, :cancelled, nil)
   defp tool(name, answer, index \\ 1), do: call_requested(name, %{}, source: {answer, index})
   defp done, do: run_finished(:done)
@@ -49,7 +44,7 @@ defmodule Shifu.InvariantsTest do
     do: put_in(custom(name, %{source: source, args: %{}}).data.by, :app)
 
   defp post(text),
-    do: call_requested("slack_post", %{text: text}, source: SlackBridge, wake: false)
+    do: call_requested("slack_post", %{"text" => text}, source: SlackBridge, wake: false)
 
   test "nothing is wrong with a Run that ends by itself, or by a stop" do
     assert check([
@@ -82,7 +77,7 @@ defmodule Shifu.InvariantsTest do
   test "of the kernel" do
     assert "a call has two outcomes (1)" in check([tool("a", 9), ok(1), ok(1)])
 
-    moves = [call_deferred(1, nil), call_deferred(1, nil)]
+    moves = [call_deferred(1), call_deferred(1)]
     assert "a call is moved twice (1)" in check([tool("a", 9)] ++ moves)
     assert "a Run ends before its calls (2)" in check([tool("a", 9), done()])
 
@@ -93,7 +88,7 @@ defmodule Shifu.InvariantsTest do
            ])
 
     entries = [%{input() | position: 2}]
-    played = %{entries: entries, status: @rest, runs: %{}, drop_on_stop: true}
+    played = %{entries: entries, status: @rest, runs: %{}}
     result = Invariants.check(played, [])
     assert "a position is missing (0)" in result
   end
@@ -102,35 +97,51 @@ defmodule Shifu.InvariantsTest do
     entries = [
       tool("deploy", 9),
       ok(1),
-      tool("lint", 9, 2),
+      tool("run_tests", 9, 2),
       ok(3),
       tool("a", 9, 3),
       call_finished(5, :denied, 1)
     ]
 
-    runs = %{{"s", 1} => 2, {"s", 3} => 2, {"s", 5} => 1, {:unanswered, [{3, 1}]} => 1}
+    runs = %{{"s", 1} => 2, {"s", 5} => 1, {:unanswered, [{3, 1}]} => 1}
     result = check(entries, [], runs: runs)
     assert "deploy runs again (1)" in result
-    refute "lint runs again (3)" in result
     assert "a runs again (5)" in result
+    assert "tests are in the foreground (3)" in result
     assert "the model is asked without the results of its tools ([{3, 1}])" in result
+  end
+
+  test "of what a tool did" do
+    entries = [tool("deploy", 9), ok(1), tool("deploy", 9, 2), not_posted(3)]
+    entries = entries ++ [tool("deploy", 9, 3), failed(5)]
+    lies = check(entries, [], runs: %{{:done, 3} => 1, {:done, 5} => 1})
+    assert "the Tape says what isn't true (1)" in lies
+    assert "the Tape says what isn't true (3)" in lies
+    refute "the Tape says what isn't true (5)" in lies
+  end
+
+  test "of tools that keep failing" do
+    fails = for turn <- 1..3, entry <- [tool("a", 9, turn), failed(2 * turn - 1)], do: entry
+    denied = [tool("a", 9, 4), call_finished(7, :denied, {:keeps_failing, 3})]
+    assert "a tool keeps failing (7)" in check(Enum.concat(fails, [tool("a", 9, 4)]))
+    refute "a tool keeps failing (8)" in check(fails ++ [input(), tool("a", 9, 4)])
+    refute "a tool is denied too early (7)" in check(fails ++ denied)
+    early = [tool("a", 9), call_finished(1, :denied, {:keeps_failing, 3})]
+    assert "a tool is denied too early (1)" in check(early)
   end
 
   test "of the loop" do
     assert "two model requests at once (3)" in check([input(), ask(), ask()])
     assert "the model is asked with nothing new (1)" in check([ask()])
-    assert "a request in the background (1)" in check([ask(), call_deferred(1, nil)])
+    assert "a request in the background (1)" in check([ask(), call_deferred(1)])
     assert "a Run ends with news for the model (2)" in check([input(), done()])
 
-    fails = [input(), ask(), failed(2), ask(), failed(4), ask(), failed(6)]
+    fails = [input() | Enum.flat_map(1..4, &[ask(), failed(2 * &1)])]
     assert check(fails, [], status: [run: %{}]) == []
-    assert "the model is asked after too many failures (8)" in check(Enum.concat(fails, [ask()]))
-
-    assert "a model answers after a stop (2)" in check([input(), ask(), stop(:run), answer(2)])
-    assert "a model answers after a stop (2)" in check([input(), ask(), stop(2), answer(2)])
+    assert "the model is asked after too many failures (10)" in check(Enum.concat(fails, [ask()]))
 
     kept = [input(), ask(), stop(:run), answer(2), run_finished(:stopped)]
-    assert check(kept, [], drop_on_stop: false) == []
+    assert check(kept) == []
 
     asked = [input(), ask(), answer(2, ["a"])]
     assert "a tool starts twice ({3, 1})" in check(asked ++ [tool("a", 3), tool("a", 3)])
@@ -202,6 +213,12 @@ defmodule Shifu.InvariantsTest do
     assert "a backup nobody needs (7)" in check(stopped, plugins)
   end
 
+  test "of secrets" do
+    entries = [tool("read", 9), call_finished(1, :unknown, "a secret")]
+    assert "a secret is on the Tape (1)" in check(entries, [Guard])
+    assert "a secret is on the Tape (1)" not in check([tool("read", 9), ok(1)], [Guard])
+  end
+
   describe "of the answers that are posted:" do
     defp posted(entries), do: check([input(), ask(), answer(2) | entries], [SlackBridge])
 
@@ -217,13 +234,13 @@ defmodule Shifu.InvariantsTest do
 
     test "none that came after a stop" do
       late = [input(), ask(), stop(:run), answer(2), run_finished(:stopped)]
-      result = check(Enum.concat(late, [post("answer 2")]), [SlackBridge], drop_on_stop: false)
+      result = check(Enum.concat(late, [post("answer 2")]), [SlackBridge])
       assert "an answer that came after a stop is posted (6)" in result
     end
 
     test "each once, unless it certainly failed" do
       tries = fn count ->
-        Enum.flat_map(1..count, &[post("answer 2"), failed(2 * &1 + 2)])
+        Enum.flat_map(1..count, &[post("answer 2"), not_posted(2 * &1 + 2)])
       end
 
       assert "an answer is tried too often (3)" in posted(tries.(4))
@@ -233,6 +250,8 @@ defmodule Shifu.InvariantsTest do
 
       twice = [post("answer 2"), ok(4), post("answer 2")]
       assert "an answer may be posted twice (3)" in posted(twice)
+      crashed = [post("answer 2"), failed(4), post("answer 2")]
+      assert "an answer may be posted twice (3)" in posted(crashed)
     end
 
     test "one at a time, in order" do

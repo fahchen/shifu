@@ -17,8 +17,10 @@ defmodule Shifu.Examples.AutoLint do
 
     lint = %Shifu.Tool{
       name: "lint",
-      run: fn _args, _context -> {:ok, find_problems.()} end,
-      recover: :retry
+      description: "Looks for problems in the files.",
+      input_schema: %{type: "object"},
+      output_schema: %{type: "array", items: %{type: "string"}},
+      run: fn _args, _context -> {:ok, find_problems.()} end
     }
 
     %{tools: [lint], private: %{dirty: false, latest: nil, before: nil}}
@@ -44,8 +46,9 @@ defmodule Shifu.Examples.AutoLint do
       "edit_file" ->
         need_lint(session)
 
-      # Interrupted by a stop. The next Run does it.
-      "lint" when interrupted? ->
+      # Interrupted by a stop, or its node went down. It only reads, so another one
+      # does no harm.
+      "lint" when interrupted? or data.outcome == :unknown ->
         need_lint(session)
 
       # An older lint may end later if it was moved to the background.

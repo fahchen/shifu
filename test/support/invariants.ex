@@ -13,10 +13,12 @@ defmodule Shifu.Invariants do
   alias Shifu.Examples.AutoLint
   alias Shifu.Examples.BackgroundTests
   alias Shifu.Examples.Backup
+  alias Shifu.Examples.Guard
   alias Shifu.Examples.SlackBridge
 
-  @unsafe ["edit_file", "deploy", "run_tests", "backup", "slack_post"]
-  @max_failures 3
+  @tools ["edit_file", "deploy", "run_tests", "backup", "slack_post"]
+  @max_retries 3
+  @max_repeats 3
   @max_tries 3
 
   @doc """
@@ -24,21 +26,18 @@ defmodule Shifu.Invariants do
 
   Takes what `Shifu.World.play/1` returns, and the plugins the Session had.
   """
-  @spec check(
-          %{entries: [Entry.t()], status: map(), runs: map(), drop_on_stop: boolean()},
-          [module()]
-        ) :: [String.t()]
-  def check(%{entries: entries, status: status, runs: runs} = played, plugins) do
+  @spec check(%{entries: [Entry.t()], status: map(), runs: map()}, [module()]) :: [String.t()]
+  def check(%{entries: entries, status: status, runs: runs}, plugins) do
     tape = read(entries)
 
     rules =
       [&kernel/1, &loop/1, &rest(&1, status), &runs_of_calls(&1, runs), &truth(&1, runs)] ++
-        if(played.drop_on_stop, do: [&dropped/1], else: []) ++
         for {plugin, rule} <- [
               {AutoLint, &lint/1},
               {Approval, &approval/1},
               {BackgroundTests, &tests/1},
               {Backup, &backup/1},
+              {Guard, &secrets/1},
               {SlackBridge, &posts/1}
             ],
             plugin in plugins,
@@ -158,10 +157,10 @@ defmodule Shifu.Invariants do
       {false, inspect(tools), "the model is asked without the results of its tools"}
     end ++
       for call <- tape.calls, count = started[call.id] do
-        again = Map.get(runs, {:retried, call.id}, 0)
-
-        {not call.denied and (count <= 1 + again or call.name not in @unsafe), call.id,
-         "#{call.name} runs again"}
+        {not call.denied and count == 1, call.id, "#{call.name} runs again"}
+      end ++
+      for %{name: "run_tests", denied: false} = call <- tape.calls do
+        {call.moved == call.id + 1, call.id, "tests are in the foreground"}
       end
   end
 
@@ -170,20 +169,25 @@ defmodule Shifu.Invariants do
   defp truth(tape, runs) do
     done = for {{:done, id}, _count} <- runs, into: MapSet.new(), do: id
 
-    for %{name: name} = call when name in @unsafe <- tape.calls,
+    for %{name: name} = call when name in @tools <- tape.calls,
         done != MapSet.new(),
-        said = call.was in [:ok, :error, :denied] do
-      {said and call.was == :ok == call.id in done, call.id, "the Tape says what isn't true"}
+        says = says(call) do
+      {says == :done == call.id in done, call.id, "the Tape says what isn't true"}
     end ++
       for {text, count} <- posted(tape, done) do
         {count == 1, inspect(text), "an answer is there twice"}
       end
   end
 
+  defp says(%{was: :ok}), do: :done
+  defp says(%{outcome: :denied}), do: :not_done
+  defp says(%{outcome: :error, value: {:not_posted, _reason}}), do: :not_done
+  defp says(_call), do: nil
+
   defp posted(tape, done) do
     tape.calls
     |> Enum.filter(&(&1.source == SlackBridge and &1.id in done))
-    |> Enum.frequencies_by(& &1.args.text)
+    |> Enum.frequencies_by(& &1.args["text"])
   end
 
   # The loop
@@ -198,7 +202,7 @@ defmodule Shifu.Invariants do
         {news(tape, request.id) != [], request.id, "the model is asked with nothing new"}
       end ++
       for request <- requests do
-        {failures(tape, request.id) < @max_failures, request.id,
+        {failures(tape, request.id) <= @max_retries, request.id,
          "the model is asked after too many failures"}
       end ++
       for(
@@ -208,13 +212,6 @@ defmodule Shifu.Invariants do
       for run <- tape.runs, run.end != nil, run.stop > run.end do
         {news(tape, run.end) == [], run.end, "a Run ends with news for the model"}
       end ++ tools(tape)
-  end
-
-  # Only if the model gives up its answers to a stop.
-  defp dropped(tape) do
-    for request <- requests(tape), stopped?(tape, request) do
-      {request.outcome == :cancelled, request.id, "a model answers after a stop"}
-    end
   end
 
   defp requests(tape), do: Enum.filter(tape.calls, &(&1.source == DefaultLoop))
@@ -281,13 +278,34 @@ defmodule Shifu.Invariants do
 
         {Enum.all?(loop_stops(tape, tool.id), &(&1 < request.id)), tool.id,
          "a tool starts after a stop"}
+      end ++
+      for %{denied: false} = tool <- tools do
+        {repeats(tools, inputs(tape), tool) < @max_repeats, tool.id, "a tool keeps failing"}
+      end ++
+      for %{value: {:keeps_failing, count}} = tool <- tools do
+        {repeats(tools, inputs(tape), tool) == count, tool.id, "a tool is denied too early"}
       end
+  end
+
+  defp inputs(tape),
+    do: for(%{type: :input_received, position: position} <- tape.entries, do: position)
+
+  # How often it failed with these arguments since something succeeded.
+  defp repeats(tools, inputs, tool) do
+    ended = Enum.filter(tools, &(&1.end < tool.id))
+    succeeded = for %{outcome: :ok, end: at} <- ended, do: at
+    since = Enum.max(succeeded ++ Enum.filter(inputs, &(&1 < tool.id)), fn -> 0 end)
+
+    Enum.count(ended, fn call ->
+      call.end > since and call.outcome in [:error, :unknown, :result_denied] and
+        {call.name, call.args} == {tool.name, tool.args}
+    end)
   end
 
   # Nothing is left to do.
   defp rest(tape, status) do
     last = length(tape.entries) + 1
-    failed? = failures(tape, last) >= @max_failures
+    failed? = failures(tape, last) > @max_retries
 
     [
       {status.held == [], last, "a call is held for ever"},
@@ -318,9 +336,12 @@ defmodule Shifu.Invariants do
     for %{type: :run_finished, position: at, data: %{reason: :done}} <- tape.entries,
         edit = last_edit(tape, at),
         edit > 0 and edit < at,
-        not Enum.any?(calls, &(&1.id > edit and &1.id < at and not stopped_with_run?(tape, &1))),
+        not Enum.any?(calls, &(&1.id > edit and &1.id < at and looked?(tape, &1, at))),
         do: at
   end
+
+  defp looked?(tape, call, at),
+    do: not stopped_with_run?(tape, call) and not (call.outcome == :unknown and call.end < at)
 
   defp lint(tape) do
     lints = Enum.filter(tape.calls, &(&1.name == "lint"))
@@ -391,6 +412,11 @@ defmodule Shifu.Invariants do
       end
   end
 
+  defp secrets(tape) do
+    for call <- tape.calls,
+        do: {not (inspect(call.value) =~ "secret"), call.id, "a secret is on the Tape"}
+  end
+
   # The model asked for a change, and nothing was stopped since.
   defp wanted?(tape, position) do
     Enum.any?(requests(tape), fn request ->
@@ -418,7 +444,7 @@ defmodule Shifu.Invariants do
     late = Enum.map(late, & &1.value.text)
     answers = Enum.map(answers, &{&1.end, &1.value.text})
 
-    order = posts |> Enum.map(& &1.args.text) |> Enum.reject(&(&1 in late)) |> Enum.dedup()
+    order = posts |> Enum.map(& &1.args["text"]) |> Enum.reject(&(&1 in late)) |> Enum.dedup()
 
     [
       {order == for({_at, text} <- answers, text in order, do: text), last,
@@ -428,10 +454,10 @@ defmodule Shifu.Invariants do
         {open_at(tape, post.id, "slack_post") == [], post.id, "two answers are posted at once"}
       end ++
       for post <- posts do
-        {post.args.text not in late, post.id, "an answer that came after a stop is posted"}
+        {post.args["text"] not in late, post.id, "an answer that came after a stop is posted"}
       end ++
       for {at, text} <- answers,
-          problem = post_problem(tape, at, Enum.filter(posts, &(&1.args.text == text))) do
+          problem = post_problem(tape, at, Enum.filter(posts, &(&1.args["text"] == text))) do
         {false, at, problem}
       end
   end
@@ -448,7 +474,7 @@ defmodule Shifu.Invariants do
       [
         {Enum.any?(stops, &(&1 < first.id)), "an answer is posted after a stop"},
         {length(posts) > @max_tries, "an answer is tried too often"},
-        {Enum.any?(again, &(&1.was != :error or stopped?(tape, &1))),
+        {Enum.any?(again, &(says(&1) != :not_done or stopped?(tape, &1))),
          "an answer may be posted twice"},
         {length(posts) < @max_tries and given_up?(tape, last), "an answer is given up too early"}
       ],
@@ -458,7 +484,7 @@ defmodule Shifu.Invariants do
 
   # It failed, and nobody stopped anything, then or since.
   defp given_up?(tape, post) do
-    post.was == :error and not stopped?(tape, post) and not stopping_at?(tape, post.end) and
+    says(post) == :not_done and not stopped?(tape, post) and not stopping_at?(tape, post.end) and
       not Enum.any?(run_stops(tape), &(&1 > post.end))
   end
 end

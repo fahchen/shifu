@@ -8,7 +8,7 @@ defmodule Shifu.World do
   finish with that. A seed picks what happens.
 
   Whatever breaks in between, it goes on like an application would: it sends
-  again what wasn't answered and settles unknown outcomes.
+  again what wasn't answered.
 
   ## Options
 
@@ -21,14 +21,13 @@ defmodule Shifu.World do
       requests and posts fail, how many posts have an unknown outcome and how
       many lints find something
     * `:secrets` - how many results contain one, for `Shifu.Examples.Guard`
-    * `:unknowns` - how many tools can't tell what they did. The application
-      looks, and says what is true or that it can't find out.
-    * `:finds_out` - whether the tools can tell afterwards
+    * `:unknowns` - how many tools can't tell what they did
+    * `:crashes` - how many tools break, before or after they did it
     * `:answers` - what the user says to a call that needs approval
-    * `:drop_on_stop` - whether the model gives up its answer to a stop. By
-      default it does.
+    * `:late` - whether the model answers just when a stop comes in
   """
 
+  alias Shifu.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Kernel.Names
   alias Shifu.Session.Call
@@ -46,27 +45,19 @@ defmodule Shifu.World do
     findings: 0,
     secrets: 0,
     unknowns: 0,
-    finds_out: false,
+    crashes: 0,
     answers: ["approved", "denied"],
-    drop_on_stop: true
+    late: false
   ]
 
-  # Safe to run again if the result is lost.
-  @safe ["lint", "search"]
-  @unsafe ["edit_file", "deploy", "run_tests", "backup", "slack_post"]
+  @tools ["lint", "search", "edit_file", "deploy", "backup", "slack_post"]
 
   @doc """
   Plays until nothing is left to do.
 
-  Returns the entries on the Tape, the last status, how often each call ran and
-  whether the model gives up its answer to a stop.
+  Returns the entries on the Tape, the last status and how often each call ran.
   """
-  @spec play(keyword()) :: %{
-          entries: [Entry.t()],
-          status: map(),
-          runs: map(),
-          drop_on_stop: boolean()
-        }
+  @spec play(keyword()) :: %{entries: [Entry.t()], status: map(), runs: map()}
   def play(opts) do
     {session, scenario} = Keyword.split(opts, [:id, :tape, :plugins, :snapshot_every])
     {seed, scenario} = Keyword.pop(scenario, :seed, 0)
@@ -78,7 +69,7 @@ defmodule Shifu.World do
     world = %{
       agent: Shifu.agent(session[:id]),
       id: session[:id],
-      options: options(session, tools(runs, scenario, tape)),
+      options: options(session, tools(runs)),
       scenario: scenario,
       runs: runs,
       tape: tape
@@ -91,12 +82,7 @@ defmodule Shifu.World do
     # Gone already if it broke in the end.
     _closed = Shifu.close_session(world.id)
 
-    %{
-      entries: entries,
-      status: status,
-      runs: Agent.get(runs, & &1),
-      drop_on_stop: scenario.drop_on_stop
-    }
+    %{entries: entries, status: status, runs: Agent.get(runs, & &1)}
   end
 
   # The world decides what tools do, also those that plugins bring.
@@ -108,40 +94,13 @@ defmodule Shifu.World do
     |> Keyword.put(:tools, Map.new(names, &{&1, Toolbox}))
   end
 
-  defp tools(runs, scenario, tape) do
-    answer = fn -> answer(scenario, entries(%{tape: tape})) end
-    model = [run: &ask(&1, &2, runs), recover: :retry]
-    model = model ++ if(scenario.drop_on_stop, do: [drop_on_stop: true], else: late(answer))
-    recover = if scenario.finds_out, do: &look(&1, &2, &3, runs), else: :unknown
+  defp tools(runs) do
+    run = [run: fn _args, context -> run(context, runs) end]
 
-    safe = for name <- @safe, do: {name, tool(runs, :retry)}
-    unsafe = for name <- @unsafe, do: {name, tool(runs, recover)}
-    background = [run: &run_in_background(&1, &2, runs)]
-
-    [{"model", model} | safe ++ unsafe]
-    |> Map.new()
-    |> Map.update!("run_tests", &Keyword.merge(&1, background))
-  end
-
-  defp tool(runs, recover) do
-    [
-      run: fn _args, context -> run(context, runs) end,
-      recover: recover,
-      cancel: fn _ref, _context -> :cancelled end
-    ]
-  end
-
-  # A model that keeps its answer. It is always done just before it is cancelled.
-  defp late(answer) do
-    [
-      cancel: fn _ref, context ->
-        with worker when worker != nil <-
-               Names.whereis({:call, context.session_id, context.call_id}),
-             do: return(worker, answer.())
-
-        :cancelled
-      end
-    ]
+    @tools
+    |> Map.new(&{&1, run})
+    |> Map.put("model", run: &ask(&1, &2, runs), output_schema: DefaultLoop.answer_schema())
+    |> Map.put("run_tests", [background: true] ++ run)
   end
 
   # Counts how often a call runs, and returns what the world tells it to.
@@ -150,17 +109,11 @@ defmodule Shifu.World do
     wait(context, runs)
   end
 
-  defp run_in_background(_args, context, runs) do
-    count(runs, {context.session_id, context.call_id})
-    note = %{note: "the tests run in the background"}
-    Shifu.background(context, note, fn -> wait(context, runs) end)
-  end
-
   defp wait(context, runs) do
     receive do
       {:world, result, done?} ->
         if done?, do: count(runs, {:done, context.call_id})
-        result
+        if result == :break, do: raise("oops"), else: result
     end
   end
 
@@ -178,18 +131,12 @@ defmodule Shifu.World do
     run(context, runs)
   end
 
-  defp look(_args, _ref, context, runs) do
-    if Agent.get(runs, &is_map_key(&1, {:done, context.call_id})),
-      do: {:ok, :found},
-      else: {:error, :not_there}
-  end
-
   defp count(runs, key),
     do: Agent.update(runs, &Map.update(&1, key, 1, fn count -> count + 1 end))
 
   # Has a running call return, and waits until that is written. A plugin that broke
   # on the result has to be asked again.
-  defp return(worker, result, done? \\ false, ask_again \\ fn -> :ok end) do
+  defp return(worker, result, done?, ask_again) do
     monitor = Process.monitor(worker)
     send(worker, {:world, result, done?})
     left(worker, monitor, ask_again)
@@ -241,30 +188,19 @@ defmodule Shifu.World do
     seen = Agent.get(world.runs, & &1)
 
     Enum.flat_map(status.calls, fn {id, call} ->
-      if is_map_key(status.unknown, id),
-        do: settle_unknown(id, is_map_key(seen, {:done, id})),
-        else: unsure(id, call, world.scenario, seen) ++ returns(id, call, world.scenario, entries)
+      unsure(id, call, world.scenario, seen) ++ returns(id, call, world.scenario, entries)
     end)
   end
 
-  # The application looks, and may not find out.
-  defp settle_unknown(id, true), do: [{:finish, id, {:ok, :found}}, {:finish, id, :unknown}]
-
-  defp settle_unknown(id, false),
-    do: [{:finish, id, {:error, :not_there}}, {:finish, id, :unknown}, {:retry, id}]
-
   defp unsure(id, call, scenario, seen) do
-    if call.tool != "model" and Map.get(seen, :unknowns, 0) < scenario.unknowns,
-      do: [{:unsure, id, true}, {:unsure, id, false}],
-      else: []
+    for {what, count} <- [unknowns: scenario.unknowns, crashes: scenario.crashes],
+        call.tool != "model" and Map.get(seen, what, 0) < count,
+        done? <- [true, false],
+        do: {what, id, done?}
   end
 
   defp returns(id, call, scenario, entries) do
-    Enum.map(results_of(call, scenario, entries), fn
-      # The application says so while it still runs.
-      :unknown -> {:finish, id, :unknown}
-      result -> {:return, id, result}
-    end)
+    for result <- results_of(call, scenario, entries), do: {:return, id, result}
   end
 
   defp results_of(%Call{tool: "model"}, scenario, entries) do
@@ -284,29 +220,38 @@ defmodule Shifu.World do
   end
 
   defp results_of(%Call{tool: "slack_post"}, scenario, entries) do
-    unknowns = Enum.count(entries, &(&1.data[:outcome] == :unknown))
+    unknowns = values(entries, :no_answer)
+    offline = {:not_posted, :offline}
 
     [{:ok, :posted}] ++
-      if(values(entries, :offline) < scenario.post_errors, do: [{:error, :offline}], else: []) ++
-      if(unknowns < scenario.post_unknowns, do: [:unknown], else: []) ++
+      if(values(entries, offline) < scenario.post_errors, do: [{:error, offline}], else: []) ++
+      if(unknowns < scenario.post_unknowns, do: [{:unknown, :no_answer}], else: []) ++
       secret(scenario, entries, :secret) ++
       if(scenario.post_errors > 0, do: secret(scenario, entries, :secret, :error), else: [])
   end
 
   defp results_of(%Call{}, scenario, entries),
-    do: [{:ok, :done} | secret(scenario, entries, :secret)]
+    do: [{:ok, :done} | secret(scenario, entries, :secret) ++ unclear(scenario, entries)]
 
   defp secret(scenario, entries, value, outcome \\ :ok) do
-    denied = Enum.count(entries, &(&1.data[:outcome] == :result_denied))
+    denied =
+      Enum.count(entries, fn entry ->
+        entry.data[:outcome] == :result_denied or match?({:denied, _reason}, entry.data[:value])
+      end)
+
     if denied < scenario.secrets, do: [{outcome, value}], else: []
   end
 
+  # What a tool can't tell may hold a secret as well.
+  defp unclear(%{unknowns: 0}, _entries), do: []
+  defp unclear(scenario, entries), do: secret(scenario, entries, :secret, :unknown)
+
   defp answer(scenario, entries) do
     count = length(answers(entries))
-    {:ok, %{text: "answer #{count}", tools: tools(Enum.at(scenario.plan, count, []))}}
+    {:ok, %{text: "answer #{count}", tools: asked_for(Enum.at(scenario.plan, count, []))}}
   end
 
-  defp tools(names), do: Enum.map(names, &%{name: &1, args: %{}})
+  defp asked_for(names), do: Enum.map(names, &%{name: &1, args: %{}})
 
   defp answers(entries),
     do: for(%{data: %{value: %{tools: _tools} = answer}} <- entries, do: answer)
@@ -316,11 +261,7 @@ defmodule Shifu.World do
   defp from_user(scenario, status, entries) do
     inputs = for %{type: :input_received, data: %{input_id: "input" <> _id}} <- entries, do: 1
     stops = for %{type: :stop_requested, data: %{stop_id: id}} when id != nil <- entries, do: 1
-    # A plugin moves calls with a note, the user without.
-    moves =
-      for %{type: :call_deferred, data: %{meta: meta}} when not is_map_key(meta, :note) <-
-            entries,
-          do: 1
+    moves = for %{type: :call_deferred, data: %{meta: %{by: :user}}} <- entries, do: 1
 
     List.flatten([
       if(length(inputs) < scenario.inputs, do: [{:input, length(inputs) + 1}], else: []),
@@ -339,7 +280,7 @@ defmodule Shifu.World do
   defp moves(status) do
     for {id, %{mode: :foreground, stopping: false, tool: tool}} <- status.calls,
         tool != "model",
-        meta <- [%{}, %{wake: false}],
+        meta <- [%{by: :user}, %{by: :user, wake: false}],
         do: {:move, id, meta}
   end
 
@@ -358,24 +299,45 @@ defmodule Shifu.World do
          do: return(worker, result, match?({:ok, _value}, result), fn -> mend(world) end)
   end
 
-  defp happen({:unsure, id, done?}, world) do
+  defp happen({what, id, done?}, world) when what in [:unknowns, :crashes] do
     with worker when worker != nil <- Names.whereis({:call, world.id, id}) do
-      note(world, :unknowns)
-      return(worker, :unknown, done?, fn -> mend(world) end)
+      count(world.runs, what)
+      result = if what == :unknowns, do: {:unknown, :no_answer}, else: :break
+      return(worker, result, done?, fn -> mend(world) end)
     end
   end
 
-  # Without an answer it may be running already, so it is not asked for twice.
-  defp happen({:retry, id}, world) do
-    note(world, {:retried, id})
-    Shifu.retry(world.agent, id)
+  defp happen({:stop, _number, _target} = event, %{scenario: %{late: true}} = world) do
+    answer_after(world, fn -> tell(world.agent, event) end)
+    # It may not have got through.
+    send_until(world, fn -> tell(world.agent, event) end)
   end
 
   defp happen(event, world), do: send_until(world, fn -> tell(world.agent, event) end)
 
-  defp note(world, key), do: count(world.runs, key)
+  # The stop is first in the queue of the agent, and the answer is right behind.
+  defp answer_after(world, stop) do
+    agent = Names.whereis({:agent, world.id})
+    %{calls: calls} = Shifu.status(world.agent)
+    entries = entries(world)
+    :ok = :sys.suspend(agent)
+    task = Task.async(stop)
+    queued(agent, 1)
 
-  defp tell(agent, {:finish, id, result}), do: Shifu.finish(agent, id, result)
+    for {id, %{tool: "model"}} <- calls,
+        worker = Names.whereis({:call, world.id, id}),
+        do: send(worker, {:world, answer(world.scenario, entries), false})
+
+    :ok = :sys.resume(agent)
+    Task.await(task)
+  catch
+    _kind, _broken -> :ok
+  end
+
+  defp queued(agent, count) do
+    {:message_queue_len, waiting} = Process.info(agent, :message_queue_len)
+    if waiting < count, do: queued(agent, count)
+  end
 
   defp tell(agent, {:input, number}),
     do: Shifu.send_input(agent, "input #{number}", "do #{number}")
@@ -425,9 +387,7 @@ defmodule Shifu.World do
     %{runtime: runtime} = :sys.get_state(agent)
 
     not runtime.advancing? and runtime.kernel != nil and runtime.later == nil and
-      Enum.all?(runtime.calls.open, fn {_id, open} ->
-        open.status in [:running, :unknown, :retrying]
-      end)
+      Enum.all?(runtime.calls.open, fn {_id, open} -> open.status == :running end)
   catch
     :exit, _gone -> false
   end

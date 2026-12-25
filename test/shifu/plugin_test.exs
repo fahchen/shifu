@@ -92,8 +92,8 @@ defmodule Shifu.PluginTest do
                Entry.call_requested("post", %{text: "hi"}, source: {3, 1}, wake: false)
 
       assert Plugin.stop_call(4) == Entry.stop_requested(4)
-      assert Plugin.defer(4) == Entry.call_deferred(4, nil)
-      assert Plugin.defer(4, %{note: "n"}) == Entry.call_deferred(4, nil, %{note: "n"})
+      assert Plugin.defer(4) == Entry.call_deferred(4)
+      assert Plugin.defer(4, %{note: "n"}) == Entry.call_deferred(4, %{note: "n"})
     end
 
     test "a plugin can only stop a single call" do

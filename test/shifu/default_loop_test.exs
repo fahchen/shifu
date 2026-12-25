@@ -83,6 +83,9 @@ defmodule Shifu.DefaultLoopTest do
   describe "a request that fails" do
     test "is sent again, up to three times in a row", %{session: s} do
       s = s |> fold([Entry.input_received("m1", "hi")]) |> fail() |> fail()
+      # Lost with its node.
+      s = ask(s)
+      s = fold(s, [Entry.call_finished(s.position, :unknown, :lost)])
       assert {:ok, [_request]} = next(s)
 
       s = fail(s)
@@ -112,12 +115,13 @@ defmodule Shifu.DefaultLoopTest do
         |> fold([answer(s.position, "hello"), Entry.input_received("m2", "thanks")])
         |> fail()
         |> fail()
+        |> fail()
 
       assert {:ok, [_request]} = next(s)
     end
 
     test "is counted from zero in the next Run", %{session: s} do
-      s = s |> fold([Entry.input_received("m1", "hi")]) |> fail() |> fail() |> fail()
+      s = s |> fold([Entry.input_received("m1", "hi")]) |> fail() |> fail() |> fail() |> fail()
 
       s =
         fold(s, [
@@ -130,12 +134,12 @@ defmodule Shifu.DefaultLoopTest do
     end
 
     test "is counted from zero when the application says so", %{session: s} do
-      s = s |> fold([Entry.input_received("m1", "hi")]) |> fail() |> fail() |> fail()
+      s = s |> fold([Entry.input_received("m1", "hi")]) |> fail() |> fail() |> fail() |> fail()
       assert {:ok, [_request]} = s |> fold([DefaultLoop.retry_model()]) |> next()
     end
 
-    test "may fail as often as configured" do
-      s = Fold.new([{DefaultLoop, max_failures: 1}])
+    test "is sent again as often as configured" do
+      s = Fold.new([{DefaultLoop, max_retries: 0}])
 
       assert s |> fold([Entry.input_received("m1", "hi")]) |> fail() |> next() ==
                {:wait, :model_failed}
@@ -188,13 +192,21 @@ defmodule Shifu.DefaultLoopTest do
       assert {:ok, [%{data: %{tool: "model"}}]} = next(s)
 
       assert Enum.drop(s.assigns.messages, 2) == [
-               %{role: :tool, position: 6, source: {3, 2}, name: "read", content: {:ok, "B"}},
+               %{
+                 role: :tool,
+                 position: 6,
+                 source: {3, 2},
+                 name: "read",
+                 content: {:ok, "B"},
+                 note: nil
+               },
                %{
                  role: :tool,
                  position: 7,
                  source: {3, 1},
                  name: "read",
-                 content: {:error, :enoent}
+                 content: {:error, :enoent},
+                 note: nil
                }
              ]
     end
@@ -221,7 +233,13 @@ defmodule Shifu.DefaultLoopTest do
     end
 
     test "are denied unless they are for the model", %{session: s} do
-      s = %{s | tools: %{"read" => %{description: "Reads a file.", schema: %{}}}}
+      s = %{
+        s
+        | tools: %{
+            "read" => %{description: "Reads a file.", input_schema: %{}, output_schema: %{}}
+          }
+      }
+
       s = fold(s, [answer(2, nil, [{"read", %{}}, {"slack_post", %{}}])])
       assert {:ok, [read, post]} = next(s)
 
@@ -250,6 +268,75 @@ defmodule Shifu.DefaultLoopTest do
     end
   end
 
+  describe "a tool that fails" do
+    setup %{session: s} do
+      %{session: s |> fold([Entry.input_received("m1", "fix it")]) |> ask()}
+    end
+
+    # The model asks for it, and this is what becomes of it.
+    defp ask_for(session, tool, args, outcome, value) do
+      session = %{session | tools: %{tool => %{}}}
+      session = fold(session, [answer(session.position, nil, [{tool, args}])])
+      {:ok, [call]} = next(session)
+      verdict = check(session, call)
+      call_id = session.position + 1
+      session = fold(session, [call, Entry.call_finished(call_id, outcome, value)])
+      {verdict, List.last(session.assigns.messages), ask(session)}
+    end
+
+    test "tells the model where something may have been done", %{session: s} do
+      for {outcome, value, words} <- [
+            {:error, {:exit, "** (RuntimeError) oops"}, "broke"},
+            {:error, :timeout, "too long"},
+            {:error, {:invalid_output, ["#: no"]}, "can't be used"},
+            {:result_denied, %{was: :error, reason: :secret}, "can't be shown"},
+            {:unknown, :lost, "Nobody knows"}
+          ] do
+        assert {:ok, message, _session} = ask_for(s, "deploy", %{}, outcome, value)
+        assert message.content == {outcome, value}
+        assert message.note =~ words
+        assert message.note =~ "Look before you do it again."
+      end
+
+      refused = %{was: :ok, reason: :secret}
+      assert {:ok, %{note: note}, _session} = ask_for(s, "deploy", %{}, :result_denied, refused)
+      assert note == "It was done, but its result can't be shown."
+      assert {:ok, %{note: nil}, _session} = ask_for(s, "deploy", %{}, :error, "no disk")
+    end
+
+    test "again and again is denied", %{session: s} do
+      {:ok, _message, s} = ask_for(s, "tests", %{}, :error, "red")
+      refused = %{was: :ok, reason: :secret}
+      {:ok, _message, s} = ask_for(s, "tests", %{}, :result_denied, refused)
+      {:ok, _message, s} = ask_for(s, "tests", %{"only" => "a"}, :error, "red")
+      {:ok, _message, s} = ask_for(s, "tests", %{}, :error, :timeout)
+
+      assert {{:deny, {:keeps_failing, 3} = reason}, message, s} =
+               ask_for(s, "tests", %{}, :denied, {:keeps_failing, 3})
+
+      assert message.content == {:denied, reason}
+      assert message.note =~ "failed 3 times"
+
+      # Other arguments, the user, or something that worked: it may be different now.
+      assert {:ok, _message, _s} = ask_for(s, "tests", %{"only" => "a"}, :ok, "green")
+      asked = s |> fold([answer(s.position, "no"), Entry.input_received("m2", "again")]) |> ask()
+      assert {:ok, _message, _s} = ask_for(asked, "tests", %{}, :ok, "green")
+      {:ok, _message, s} = ask_for(s, "edit", %{}, :ok, "done")
+      assert {:ok, _message, _s} = ask_for(s, "tests", %{}, :ok, "green")
+    end
+
+    test "may do so as often as configured" do
+      s = Fold.new([{DefaultLoop, max_repeats: 1}])
+      s = s |> fold([Entry.input_received("m1", "fix it")]) |> ask()
+      {:ok, _message, s} = ask_for(s, "tests", %{}, :error, "red")
+      assert {{:deny, _reason}, _message, _s} = ask_for(s, "tests", %{}, :denied, :no)
+    end
+  end
+
+  test "the schema of an answer asks for what the loop needs" do
+    assert %{type: "object", required: ["text", "tools"]} = DefaultLoop.answer_schema()
+  end
+
   describe "background calls" do
     setup %{session: s} do
       s =
@@ -263,7 +350,7 @@ defmodule Shifu.DefaultLoopTest do
     end
 
     test "show the model a note first, and their result opens a new Run", %{session: s} do
-      s = s |> fold([Entry.call_deferred(4, "job-7", %{note: "job 7"})]) |> ask()
+      s = s |> fold([Entry.call_deferred(4, %{note: "job 7"})]) |> ask()
       assert %{source: {3, 1}, content: {:running, "job 7"}} = List.last(s.assigns.messages)
 
       s = fold(s, [answer(6, "they are running")])
@@ -279,7 +366,7 @@ defmodule Shifu.DefaultLoopTest do
     end
 
     test "with wake: false don't wake the model", %{session: s} do
-      s = s |> fold([Entry.call_deferred(4, "job-7", %{wake: false})]) |> ask()
+      s = s |> fold([Entry.call_deferred(4, %{wake: false})]) |> ask()
 
       s =
         fold(s, [
@@ -293,11 +380,11 @@ defmodule Shifu.DefaultLoopTest do
     end
 
     test "can't be model requests", %{session: s} do
-      assert check(s, Entry.call_deferred(4, "job-7")) == :ok
+      assert check(s, Entry.call_deferred(4)) == :ok
       assert check(s, Entry.input_received("m2", "hi")) == :ok
 
       s = s |> fold([Entry.call_finished(4, :ok, "passed")]) |> ask()
-      deferred = Entry.call_deferred(s.position, "request-1")
+      deferred = Entry.call_deferred(s.position)
       assert check(s, deferred) == {:deny, :model_in_background}
     end
   end
@@ -325,14 +412,16 @@ defmodule Shifu.DefaultLoopTest do
                  position: 5,
                  source: {3, 2},
                  name: "deploy",
-                 content: {:cancelled, nil}
+                 content: {:cancelled, nil},
+                 note: "It never started."
                },
                %{
                  role: :tool,
                  position: 6,
                  source: {3, 1},
                  name: "edit",
-                 content: {:cancelled, nil}
+                 content: {:cancelled, nil},
+                 note: "It was stopped. Part of it may have been done."
                }
              ]
     end
@@ -355,7 +444,7 @@ defmodule Shifu.DefaultLoopTest do
         |> fold([
           answer(2, nil, [{"tests", %{}}]),
           Entry.call_requested("tests", %{}, source: {3, 1}),
-          Entry.call_deferred(4, "job-7")
+          Entry.call_deferred(4)
         ])
         |> ask()
         |> fold([
@@ -408,7 +497,7 @@ defmodule Shifu.DefaultLoopTest do
         |> fold([
           answer(2, nil, [{"server", %{}}]),
           Entry.call_requested("server", %{}, source: {3, 1}),
-          Entry.call_deferred(4, "port-4000")
+          Entry.call_deferred(4)
         ])
         |> ask()
 

@@ -9,9 +9,9 @@ defmodule Shifu.Examples.SlackBridge do
   call of `"slack_post"`: both that it is to be posted and that it was are on
   the Tape. This plugin brings that tool, too.
 
-  Answers are posted one at a time and in order. The tool returns an error
-  only if it is certain that nothing was posted, and then it is tried again, up
-  to 3 times. An unknown outcome is not, or the answer might be there twice.
+  Answers are posted one at a time and in order. Where the tool itself says
+  `{:not_posted, reason}`, it is tried again, up to 3 times. After anything else,
+  such as a crash, a second one might be one too many.
   """
 
   use Shifu.Plugin
@@ -24,7 +24,10 @@ defmodule Shifu.Examples.SlackBridge do
 
     post = %Shifu.Tool{
       name: "slack_post",
-      run: fn args, _context -> slack.post(channel, args.text) end
+      input_schema: %{type: "object", required: ["text"]},
+      output_schema: %{},
+      run: fn args, _context -> post(slack, channel, args["text"]) end,
+      internal: true
     }
 
     %{
@@ -61,14 +64,16 @@ defmodule Shifu.Examples.SlackBridge do
 
   @impl Shifu.Plugin
   def propose(%{private: %{sending: nil, queue: [{text, _tries} | _rest]}}),
-    do: {:ok, [call("slack_post", %{text: text}, wake: false)]}
+    do: {:ok, [call("slack_post", %{"text" => text}, wake: false)]}
 
   def propose(_session), do: :pass
 
-  # The post is certainly not there. If that is unknown, a second one may be one
-  # too many.
-  defp failed?(%{outcome: :error}), do: true
-  defp failed?(%{outcome: :result_denied, value: %{was: :error}}), do: true
+  # Says so in a way that can't be taken for a crash.
+  defp post(slack, channel, text) do
+    with {:error, reason} <- slack.post(channel, text), do: {:error, {:not_posted, reason}}
+  end
+
+  defp failed?(%{outcome: :error, value: {:not_posted, _reason}}), do: true
   defp failed?(_data), do: false
 
   defp sent(session, call, failed?, {_text, tries} = answer) do
@@ -80,8 +85,8 @@ defmodule Shifu.Examples.SlackBridge do
       else: session
   end
 
-  # The last word of the model, which asks for no tool. A model that keeps its
-  # answers may still give one after a stop.
+  # The last word of the model, which asks for no tool. It may still have answered
+  # before it was stopped.
   defp answer?(call, data) do
     call.tool == "model" and data.outcome == :ok and data.value.tools == [] and
       not call.stopping

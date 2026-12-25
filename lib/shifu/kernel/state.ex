@@ -28,9 +28,9 @@ defmodule Shifu.Kernel.State do
   @spec new(Config.t(), String.t(), %{optional(module()) => map()}) :: t()
   def new(%Config{} = config, session_id, private) do
     tools =
-      for {name, {%Tool{schema: schema} = tool, _root}} when schema != nil <- config.tools,
+      for {name, {%Tool{internal: false} = tool, _input, _output}} <- config.tools,
           into: %{},
-          do: {name, %{description: tool.description, schema: schema}}
+          do: {name, Map.take(tool, [:description, :input_schema, :output_schema])}
 
     session = %{Session.new(session_id) | tools: tools, private: private}
     %__MODULE__{config: config, session: session}
@@ -40,25 +40,6 @@ defmodule Shifu.Kernel.State do
   @spec plugins(t()) :: [PluginConfig.t()]
   def plugins(%__MODULE__{skipped: skipped} = state),
     do: Enum.reject(state.config.plugins, &is_map_key(skipped, &1.module))
-
-  @doc """
-  What is written for an entry that nobody prevents: itself, and with a stop the
-  end of the calls that give up their results to it.
-
-  It is one group, so whatever breaks, such a result can't get in between.
-  """
-  @spec with_consequences(t(), Entry.t()) :: [Entry.t()]
-  def with_consequences(%__MODULE__{} = state, %Entry{type: :stop_requested, data: data} = stop) do
-    dropped =
-      for {id, %{outcome: nil} = call} <- state.session.calls,
-          data.target == id or (data.target == :run and call.mode == :foreground),
-          call.tool in state.config.drop_on_stop,
-          do: id
-
-    [stop | dropped |> Enum.sort() |> Enum.map(&Entry.call_finished(&1, :cancelled, nil))]
-  end
-
-  def with_consequences(%__MODULE__{}, %Entry{} = entry), do: [entry]
 
   @doc "Leaves out the plugin of a crash from here on."
   @spec skip(t(), PluginCrash.t()) :: t()

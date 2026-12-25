@@ -13,7 +13,15 @@ defmodule Shifu.Examples.Backup do
   @impl Shifu.Plugin
   def init(_agent, opts) do
     save = Keyword.get(opts, :save, fn -> {:ok, :saved} end)
-    backup = %Shifu.Tool{name: "backup", run: fn _args, _context -> save.() end}
+
+    backup = %Shifu.Tool{
+      name: "backup",
+      input_schema: %{type: "object"},
+      output_schema: %{},
+      run: fn _args, _context -> save.() end,
+      internal: true
+    }
+
     %{tools: [backup], private: %{backup: :none}}
   end
 
@@ -22,7 +30,7 @@ defmodule Shifu.Examples.Backup do
     call = session.calls[id]
 
     cond do
-      # A model that keeps its answers may still give one after a stop.
+      # The model may still have answered before it was stopped.
       call.tool == "model" and data.outcome == :ok and not call.stopping and
           Enum.any?(data.value.tools, &(&1.name == "edit_file")) ->
         put_private(session, :backup, :needed)

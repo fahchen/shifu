@@ -12,12 +12,14 @@ defmodule Shifu.Examples.BackgroundTests do
   @impl Shifu.Plugin
   def init(_agent, opts) do
     test = Keyword.get(opts, :test, fn -> {:ok, :passed} end)
-    note = %{note: "the tests run in the background"}
 
     tests = %Shifu.Tool{
       name: "run_tests",
-      schema: %{type: "object"},
-      run: fn _args, context -> Shifu.background(context, note, test) end
+      description: "Runs the tests.",
+      input_schema: %{type: "object"},
+      output_schema: %{type: "string"},
+      run: fn _args, _context -> test.() end,
+      background: true
     }
 
     %{tools: [tests], private: %{needed: false, id: nil}}
@@ -32,9 +34,8 @@ defmodule Shifu.Examples.BackgroundTests do
     mine? = id == session.private.id
 
     cond do
-      # The Run was stopped before they were in the background. The next one runs
-      # them.
-      mine? and call.mode == :foreground and stopping?(session) ->
+      # Their node went down. They do no harm, so they run again.
+      mine? and call.outcome == :unknown ->
         session |> put_private(:id, nil) |> put_private(:needed, true)
 
       mine? ->

@@ -5,7 +5,7 @@ defmodule Shifu do
   Every fact about a Session is an entry on its Tape, and the Session is what
   you get by applying those entries in order. Three layers build on that:
 
-    * the kernel writes entries, runs calls and recovers them after a crash
+    * the kernel writes entries, and runs calls from beginning to end
     * a loop plugin decides when to ask the model and when a Run is over
     * the application adds pausing, approval and the like
 
@@ -34,10 +34,6 @@ defmodule Shifu do
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginTask
   alias Shifu.Kernel.SessionSupervisor
-  alias Shifu.Tool.Context
-
-  # Between two tries to reach a Session that restarts.
-  @pause 50
 
   @typedoc """
   The registered name of the process that owns a Session.
@@ -55,8 +51,6 @@ defmodule Shifu do
           | {:plugins, [Shifu.Plugin.spec()]}
           | {:tools, %{optional(String.t()) => module()}}
           | {:snapshot_every, pos_integer()}
-          | {:recover_timeout, timeout()}
-          | {:cancel_timeout, timeout()}
 
   @doc """
   Starts a Session, or continues the one that is on the Tape.
@@ -70,9 +64,6 @@ defmodule Shifu do
     * `:tools` - which plugin a tool is from if several bring one of that name, as
       `%{"search" => MyApp.Search}`. Without it such a Session doesn't start.
     * `:snapshot_every` - number of entries between two snapshots, 100 by default
-    * `:recover_timeout`, `:cancel_timeout` - how long a tool may take for
-      these functions, in milliseconds. 15 and 5 seconds by default. After that
-      the answer counts as `:unknown`. For `run` the tool itself has a limit.
 
   The Session runs under a supervisor of Shifu and isn't linked to the caller.
   If it keeps crashing it is given up, and has to be started again. To have it
@@ -127,71 +118,24 @@ defmodule Shifu do
   Stops the open Run, or one call.
 
   Answers once the stop is on the Tape. From then on no new call starts, and the
-  ones it covers are cancelled one by one. One that finishes first keeps its
-  result, unless its tool gives it up, see
-  `Shifu.Tool`. No plugin can prevent a stop. Stopping the
-  Run leaves calls in the background alone. An input after the stop starts the
-  next Run.
+  processes of the ones it covers are killed. One that has its result by then
+  keeps it. No plugin can prevent a stop. Stopping the Run leaves calls in the
+  background alone. An input after the stop starts the next Run.
   """
   @spec stop(agent(), stop_id :: term(), Entry.target()) :: reply()
   def stop(agent, stop_id, target),
     do: call(agent, {:stop, Entry.stop_requested(target, stop_id)})
 
   @doc """
-  Moves a foreground call to the background. The call itself just goes on.
+  Moves a foreground call to the background. The call itself just goes on, and the
+  Run no longer waits for it.
 
-  The metadata is merged with that of the call.
-
-  A tool does the same for the call it runs with `background(context, meta, fun)`.
-  The Run no longer waits for it then, and what the function returns is the result:
-
-      run: fn args, context ->
-        Shifu.background(context, %{note: "The tests are running."}, fn ->
-          MyApp.Tests.run(args)
-        end)
-      end
-
-  If the call has been stopped by then, the function doesn't run.
+  The metadata is merged with that of the call. A tool that always belongs there
+  has `background: true`.
   """
   @spec background(agent(), Entry.call_id(), map()) :: reply()
-  @spec background(Context.t(), map(), (-> result)) :: result | {:error, :stopped}
-        when result: term()
-  def background(agent, call_id, meta \\ %{})
-
-  def background(%Context{} = context, meta, fun) when is_map(meta) and is_function(fun, 0) do
-    case background(context.agent, context.call_id, meta) do
-      {:rejected, reason} when reason in [:stopping, :not_open] ->
-        {:error, :stopped}
-
-      {:error, _nobody_knows} ->
-        Process.sleep(@pause)
-        background(context, meta, fun)
-
-      _in_the_background_or_kept_in_the_foreground ->
-        fun.()
-    end
-  end
-
-  def background(agent, call_id, meta) when is_map(meta),
+  def background(agent, call_id, meta \\ %{}) when is_map(meta),
     do: call(agent, {:background, call_id, meta})
-
-  @doc """
-  Reports the outcome of a call.
-
-  For work that goes on outside of this node, or when the application found out
-  what became of a call whose outcome is unknown. The first outcome counts.
-  """
-  @spec finish(agent(), Entry.call_id(), outcome) :: reply()
-        when outcome: {:ok, term()} | {:error, term()} | :cancelled | :unknown
-  def finish(agent, call_id, outcome), do: call(agent, {:finish, call_id, outcome})
-
-  @doc """
-  Has a call run again whose outcome is unknown.
-
-  Plugins are asked first and may hold it.
-  """
-  @spec retry(agent(), Entry.call_id()) :: reply()
-  def retry(agent, call_id), do: call(agent, {:retry, call_id})
 
   @doc "Has the plugins asked again what to do next."
   @spec ask_again(agent()) :: :ok | {:error, term()}
@@ -208,11 +152,6 @@ defmodule Shifu do
     * `run` - the open Run, or `nil`
     * `calls` - what is not finished, in the background too
     * `held` - calls that a plugin holds, with the reason
-    * `unknown` - calls whose outcome nobody can tell, with what happened: they
-      crashed, took too long, said so themselves or were cut off by a restart. The
-      Run waits until `finish/3`, `retry/2` or `stop/3` settles them.
-    * `retrying` - calls that would run again if a plugin didn't hold them, with
-      the reason
     * `wait` - what the plugins wait for
     * `broken` - the plugin that broke last and holds everything up, and the ones
       that are skipped, as `t:Shifu.PluginCrash.t/0`
@@ -236,12 +175,6 @@ defmodule Shifu do
   ## Notices
 
     * `{:plugin_crashed, crash}` - see `Shifu.PluginCrash`
-    * `{:unknown_outcome, call_id, reason}` - the application has to decide, see
-      `status/1`
-    * `{:invalid_result, call_id, result}` - a tool returned something it may
-      not. What the call did is unknown.
-    * `{:late_result, call_id, result}` - it came after the call had its outcome,
-      and is not on the Tape
     * `{:unchecked_result, call_id, result}` - a plugin crashed on it, and then the
       call was stopped. The Tape says that there was a result, but not which.
     * `{:output, call_id, chunk}` - what a tool streams

@@ -1,0 +1,190 @@
+defmodule Shifu.Examples.BuildsTest do
+  use Shifu.SessionCase, async: true
+
+  alias Shifu.BuildService
+  alias Shifu.DefaultLoop
+  alias Shifu.Entry
+  alias Shifu.Examples.Builds
+  alias Shifu.FaultyTape
+  alias Shifu.Kernel.Names
+
+  # Starts a build when it is asked to, and says what it was told last.
+  defp model(_args, %{session: %{assigns: %{messages: messages}}} = context) do
+    :ok = context.emit.("...")
+
+    case List.last(messages) do
+      %{role: :user, content: "build"} ->
+        {:ok, %{text: nil, tools: [%{name: "start_build", args: %{}}]}}
+
+      %{role: :user, content: "build " <> branch} ->
+        {:ok, %{text: nil, tools: [%{name: "start_build", args: %{"branch" => branch}}]}}
+
+      %{content: content} ->
+        {:ok, %{text: inspect(content), tools: []}}
+    end
+  end
+
+  setup context do
+    service = start_supervised!(BuildService)
+
+    opts = [
+      plugins: [{Builds, service: {BuildService, service}}, DefaultLoop],
+      toolbox: %{"model" => [run: &model/2]}
+    ]
+
+    %{agent: start(context, opts), service: service, opts: opts}
+  end
+
+  defp idle(context, count),
+    do: await(fn -> Enum.count(types(context), &(&1 == :run_finished)) == count end)
+
+  defp outcome(context, tool) do
+    ids =
+      for %{type: :call_requested, data: %{tool: ^tool}} = e <- entries(context), do: e.position
+
+    for %{type: :call_finished, data: %{call_id: id} = data} <- entries(context),
+        id in ids,
+        do: {data.outcome, data.value}
+  end
+
+  defp results(context) do
+    for %{type: :input_received, data: %{input_id: {:build, _build}} = data} <- entries(context),
+        do: data.content
+  end
+
+  defp watcher(context) do
+    [{_id, pid, _type, _modules}] =
+      Supervisor.which_children(Names.via({:plugin, context.id, Builds}))
+
+    pid
+  end
+
+  test "a build goes on after its call and its Run, and its result wakes the model", context do
+    :ok = Shifu.send_input(context.agent, "m1", "build main")
+    idle(context, 1)
+    assert outcome(context, "start_build") == [ok: %{build: 1}]
+    assert BuildService.builds(context.service) == [{"main", nil}]
+
+    # The watcher has to listen to the next agent.
+    crash(context)
+    :ok = Shifu.send_input(context.agent, "m2", "build next")
+    idle(context, 2)
+
+    :ok = BuildService.finish(context.service, 2, "red")
+    :ok = BuildService.finish(context.service, 1, "green")
+    await(fn -> length(results(context)) == 2 end)
+    assert Enum.sort(results(context)) == ["Build 1 is over: green", "Build 2 is over: red"]
+  end
+
+  test "a stop of the Run leaves a build alone that has started", context do
+    :ok = Shifu.send_input(context.agent, "m1", "build main")
+    idle(context, 1)
+    :ok = Shifu.send_input(context.agent, "m2", "hello")
+    :ok = Shifu.stop(context.agent, "s1", :run)
+    assert BuildService.builds(context.service) == [{"main", nil}]
+  end
+
+  test "nobody is needed who was there when it began", context do
+    :ok = Shifu.send_input(context.agent, "m1", "build main")
+    idle(context, 1)
+
+    # The watcher and the agent first, then everything.
+    Process.exit(watcher(context), :kill)
+    crash(context)
+    :ok = Shifu.close_session(context.id)
+    :ok = BuildService.finish(context.service, 1, "green")
+    start(context, context.opts)
+    idle(context, 2)
+
+    # Told twice, written once.
+    Process.exit(watcher(context), :kill)
+    crash(context)
+    :ok = Shifu.append(context.agent, "a1", Entry.custom("later", nil))
+    assert results(context) == ["Build 1 is over: green"]
+  end
+
+  test "one whose answer got lost is found again", context do
+    :ok = BuildService.after_start(context.service, fn -> {:error, :no_answer} end)
+    :ok = Shifu.send_input(context.agent, "m1", "build main")
+    idle(context, 1)
+    assert outcome(context, "start_build") == [unknown: :no_answer]
+    :ok = BuildService.finish(context.service, 1, "green")
+    idle(context, 2)
+    assert results(context) == ["Build 1 is over: green"]
+  end
+
+  test "one whose node went down before it was written is found again", context do
+    gone? = fn -> Names.whereis({:call, context.id, 4}) == nil end
+
+    node = fn ->
+      Process.exit(Names.whereis({:session, context.id}), :kill)
+      await(gone?)
+      {:ok, 1}
+    end
+
+    :ok = BuildService.after_start(context.service, node)
+    :ok = Shifu.send_input(context.agent, "m1", "build main")
+    await(gone?)
+    start_again(context, context.opts)
+    idle(context, 1)
+    assert outcome(context, "start_build") == [unknown: :lost]
+    :ok = BuildService.finish(context.service, 1, "green")
+    idle(context, 2)
+    assert results(context) == ["Build 1 is over: green"]
+  end
+
+  test "one that was stopped while it started is stopped at the service", context do
+    test = self()
+
+    :ok =
+      BuildService.after_start(context.service, fn ->
+        send(test, :started)
+        receive(do: (:go_on -> {:ok, 1}))
+      end)
+
+    :ok = Shifu.send_input(context.agent, "m1", "build main")
+    assert_receive :started
+    assert Shifu.stop(context.agent, "s1", :run) == :ok
+    idle(context, 1)
+    assert outcome(context, "start_build") == [cancelled: nil]
+    send(context.service, :go_on)
+    await(fn -> BuildService.builds(context.service) == [{"main", "stopped"}] end)
+    assert results(context) == []
+  end
+
+  test "one that couldn't be started is left to the model", context do
+    :ok = BuildService.after_start(context.service, fn -> {:error, :refused} end)
+    :ok = Shifu.send_input(context.agent, "m1", "build main")
+    idle(context, 1)
+    :ok = Shifu.send_input(context.agent, "m2", "build")
+    idle(context, 2)
+    assert [error: :refused, denied: {:invalid_args, _errors}] = outcome(context, "start_build")
+    assert BuildService.builds(context.service) == []
+  end
+
+  test "a watcher that is there before the agent waits for it", context do
+    id = context.id <> " later"
+    on_exit(fn -> Shifu.close_session(id) end)
+    {:ok, 1} = BuildService.start(context.service, "main", "key")
+    :ok = BuildService.finish(context.service, 1, "green")
+
+    start_supervised!(
+      {Builds.Watcher, agent: Shifu.agent(id), service: {BuildService, context.service}}
+    )
+
+    started = [run: fn _args, _context -> {:ok, %{build: 1}} end]
+    toolbox = %{"model" => [run: &model/2], "start_build" => started}
+    agent = start(%{context | id: id}, plugins: [DefaultLoop], toolbox: toolbox)
+    :ok = Shifu.send_input(agent, "m1", "build main")
+    await(fn -> results(%{context | id: id}) == ["Build 1 is over: green"] end)
+  end
+
+  test "a result waits until the Tape works again", context do
+    :ok = Shifu.send_input(context.agent, "m1", "build main")
+    idle(context, 1)
+    for _time <- 1..2, do: FaultyTape.break(context.faults, :append, :error)
+    :ok = BuildService.finish(context.service, 1, "green")
+    idle(context, 2)
+    assert results(context) == ["Build 1 is over: green"]
+  end
+end
