@@ -57,7 +57,7 @@ defmodule Shifu.PluginTest do
            ]
 
     assert Gate.check_entry(session, entry) == {:deny, :closed}
-    %{private: private} = Counter.init(:agent, from: 1)
+    %{private: private} = Counter.init(Shifu.agent("s_1"), from: 1)
     counted = Counter.apply_entry(%{session | private: private}, entry)
     assert Counter.propose(counted) == {:wait, 2}
   end
@@ -75,6 +75,14 @@ defmodule Shifu.PluginTest do
     {_modules, [warning]} = Code.with_diagnostics(fn -> Code.compile_string(code) end)
     assert warning.message =~ "chek_entry/2"
     assert warning.message =~ "@impl"
+  end
+
+  test "a process of a plugin has a name that only depends on the Session" do
+    name = fn id -> id |> Shifu.agent() |> Plugin.name(:jobs) end
+    start = {Agent, :start_link, [fn -> :here end, [name: name.("s_1")]]}
+    start_supervised!(%{id: :jobs, start: start})
+    assert Agent.get(name.("s_1"), & &1) == :here
+    assert GenServer.whereis(name.("s_2")) == nil
   end
 
   test "what no clause is for stays as it is, passes and changes nothing", context do

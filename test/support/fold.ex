@@ -24,7 +24,7 @@ defmodule Shifu.Fold do
   end
 
   defp init(plugin, opts),
-    do: if(has?(plugin, :init), do: plugin.init(:agent, opts), else: %{})
+    do: if(has?(plugin, :init), do: plugin.init(Shifu.agent("s_1"), opts), else: %{})
 
   defp has?(plugin, callback) do
     arity = Keyword.fetch!(Plugin.callbacks(), callback)
