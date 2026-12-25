@@ -17,6 +17,8 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
   use Supervisor, restart: :temporary
 
+  require Logger
+
   alias Shifu.Kernel.Agent
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginSupervisor
@@ -41,7 +43,19 @@ defmodule Shifu.Kernel.SessionSupervisor do
   def prepare(opts) do
     opts = Keyword.validate!(opts, @required ++ @defaults)
     _tape = Keyword.fetch!(opts, :tape)
-    with {:ok, setup} <- Setup.new(opts), do: {:ok, {:prepared, setup, opts}}
+
+    with {:ok, setup} <- Setup.new(opts) do
+      if setup.state.config.pipeline.propose == [], do: warn(setup.id)
+      {:ok, {:prepared, setup, opts}}
+    end
+  end
+
+  # That may be what somebody wants, but more likely a plugin is missing.
+  defp warn(id) do
+    Logger.warning(
+      "no plugin of the shifu Session #{id} has a propose/1: " <>
+        "it records what it is sent, and does nothing by itself"
+    )
   end
 
   @doc "Starts a Session. See `Shifu.start_session/1` for the options."
