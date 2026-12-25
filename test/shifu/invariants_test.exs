@@ -161,10 +161,8 @@ defmodule Shifu.InvariantsTest do
     refute "a request too many (6)" in check(Enum.concat(used, [ask()]))
     refute "a request too many (7)" in check(used ++ [reset, ask()], [Budget])
 
-    stopped = used ++ [stop(:run), input("m2"), run_finished(:stopped), ask()]
-    refute "a request too many (9)" in check(stopped, [Budget])
-    woken = used ++ [done(), custom("woken", nil), ask()]
-    assert "a request too many (8)" in check(woken, [Budget])
+    pretended = put_in(reset.data.by, SomePlugin)
+    assert "a request too many (7)" in check(used ++ [pretended, ask()], [Budget])
     denied = [input() | failing.([2])] ++ [ask(), call_finished(4, :denied, "no"), ask()]
     refute "a request too many (6)" in check(denied, [Budget])
   end

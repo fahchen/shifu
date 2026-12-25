@@ -3,12 +3,14 @@ defmodule Shifu.Examples.BudgetTest do
 
   import Shifu.ExampleCase, only: [break_everywhere: 2]
 
+  alias Shifu.BuildService
   alias Shifu.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Examples.Approval
   alias Shifu.Examples.AutoLint
   alias Shifu.Examples.BackgroundTests
   alias Shifu.Examples.Budget
+  alias Shifu.Examples.Builds
 
   @plugins [{Budget, max: 2}, Approval, AutoLint, BackgroundTests, DefaultLoop]
 
@@ -104,18 +106,32 @@ defmodule Shifu.Examples.BudgetTest do
     assert asked(context) == 3
   end
 
-  test "a stop ends the Run, and the next one has all of it again", context do
+  test "a stop ends the Run, and the next one is held as well", context do
     agent = start_with(context, "nothing")
     :ok = Shifu.send_input(agent, "m1", "go")
     over_budget(agent)
 
     :ok = Shifu.stop(agent, "s1", :run)
-
     status(agent, &(&1.run == nil and &1.held == []))
-
     :ok = Shifu.send_input(agent, "m2", "once more")
     over_budget(agent)
-    assert asked(context) == 6
+    assert asked(context) == 3
+  end
+
+  test "an application may agree with each message of a person", context do
+    agent = start_with(context, "nothing")
+
+    for {id, count} <- [{"m1", 3}, {"m2", 6}, {"m3", 9}] do
+      # The second and the third come while a request is held. Twice is once.
+      for _again <- 1..2 do
+        :ok = allow(agent, {:budget, id})
+        :ok = Shifu.send_input(agent, id, "go")
+      end
+
+      await(fn -> asked(context) == count end)
+      over_budget(agent)
+      assert asked(context) == count
+    end
   end
 
   test "counts on when a call in the background wakes the model", context do
@@ -146,5 +162,33 @@ defmodule Shifu.Examples.BudgetTest do
     over_budget(agent)
     assert Enum.count(types(context), &(&1 == :run_finished)) > 1
     assert asked(context) == 7
+  end
+
+  test "counts on when a build is over", context do
+    service = start_supervised!(BuildService)
+
+    # Starts another build whenever one is over.
+    model = fn _args, %{session: %{assigns: %{messages: messages}}} ->
+      build = %{name: "start_build", args: %{"branch" => "main"}}
+      tools = if List.last(messages).role == :user, do: [build], else: []
+      {:ok, %{text: "done", tools: tools}}
+    end
+
+    agent =
+      start(context,
+        plugins: [{Budget, max: 5}, {Builds, service: {BuildService, service}}, DefaultLoop],
+        toolbox: %{"model" => [run: model]}
+      )
+
+    :ok = Shifu.send_input(agent, "m1", "go")
+
+    for build <- 1..2 do
+      await(fn -> Enum.count(types(context), &(&1 == :run_finished)) == build end)
+      :ok = BuildService.finish(service, build, "red")
+    end
+
+    over_budget(agent)
+    assert asked(context) == 5
+    assert BuildService.builds(service) == [{"main", "red"}, {"main", "red"}, {"main", nil}]
   end
 end
