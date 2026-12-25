@@ -610,13 +610,40 @@ defmodule Shifu.Kernel.RoundTest do
 
     test "are JSON" do
       for {tool, args} <- [
-            {"edit", %{path: "a"}},
+            {"edit", %{path: :a}},
             {"edit", {:path, "a"}},
-            {"strict", %{path: "a"}}
+            {"strict", %{path: "a"}},
+            {"strict", %{:path => "a", "path" => "b"}}
           ] do
         assert {:write, draft} = Round.next(state([{First, propose([call(tool, args)])}]), @at)
         assert [_request, {2, :call_finished, %{outcome: :denied}}] = written(draft)
       end
+    end
+
+    test "have strings as keys for everybody, whoever wrote them" do
+      test = self()
+
+      look = fn _session, entry ->
+        send(test, {:seen, entry.data.args})
+        entry
+      end
+
+      put = fn key -> fn _session, entry -> put_in(entry.data.args[key], %{line: 1}) end end
+      check = fn _session, entry -> look.(nil, entry) && :ok end
+
+      plugins = [
+        {First, prepare(look) ++ revise(look) ++ check(check)},
+        {Second, prepare(put.(:from)) ++ revise(put.(:to))},
+        {Watcher, propose([call("edit", %{path: "a"})])}
+      ]
+
+      assert {:write, draft} = Round.next(state(plugins), @at)
+      args = %{"path" => "a", "from" => %{"line" => 1}, "to" => %{"line" => 1}}
+      assert [{1, :call_requested, %{args: ^args}}] = written(draft)
+      assert_received {:seen, %{"path" => "a"} = first} when map_size(first) == 1
+      assert_received {:seen, ^args}
+      assert_received {:seen, ^args}
+      refute_received {:seen, _args}
     end
 
     test "can be anything without a schema" do

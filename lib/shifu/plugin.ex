@@ -196,6 +196,16 @@ defmodule Shifu.Plugin do
   `%{entry | data: data}`. Arguments, content, values and metadata may change. The
   type, tool, source, IDs, outcome and name may not.
 
+  A model that gets the name of a tool wrong is corrected in its answer, before
+  anything comes of it. Then the calls, the results and the conversation all have the
+  right name, and the model knows its call again:
+
+      def prepare_entry(_session, %{data: %{value: %{tools: [_first | _more]}}} = entry),
+        do: update_in(entry.data.value.tools, fn tools -> Enum.map(tools, &rename/1) end)
+
+      defp rename(%{name: "Edit"} = tool), do: %{tool | name: "edit_file"}
+      defp rename(tool), do: tool
+
   With `{entry, added}` it adds custom entries and values for `assigns`, which come
   right after the entry. They are written together or not at all.
 
@@ -379,6 +389,9 @@ defmodule Shifu.Plugin do
 
   @doc """
   Proposes a call.
+
+  The keys of the arguments may be atoms if the tool has a schema for them: they are
+  written as strings.
 
   Without a `:source` the kernel fills in the plugin that proposed it. See
   `Shifu.Entry.call_requested/3` for the options.

@@ -22,6 +22,27 @@ defmodule Shifu.Kernel.Schema do
   def build(_schema), do: {:error, :not_a_map}
 
   @doc """
+  Gives arguments the keys they have as JSON: strings in place of atoms.
+
+  Everything else stays, for `check_input/2` to look at. So does a map that would
+  lose a key, and all that a tool without a schema gets.
+  """
+  @spec string_keys(t(), term()) :: term()
+  def string_keys(:any, args), do: args
+  def string_keys(_root, args), do: string_keys(args)
+
+  defp string_keys(map) when is_map(map) and not is_struct(map) do
+    plain = Map.new(map, fn {key, value} -> {string_key(key), string_keys(value)} end)
+    if map_size(plain) == map_size(map), do: plain, else: map
+  end
+
+  defp string_keys([first | rest]), do: [string_keys(first) | string_keys(rest)]
+  defp string_keys(other), do: other
+
+  defp string_key(key) when is_atom(key), do: Atom.to_string(key)
+  defp string_key(key), do: key
+
+  @doc """
   Checks the arguments of a call.
 
   They are JSON, with strings as keys. The tool gets them as they are, whatever

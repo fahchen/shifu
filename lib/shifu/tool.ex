@@ -21,7 +21,8 @@ defmodule Shifu.Tool do
     * `:name` - what calls use, and all that is written to the Tape
     * `:run` - does the work, see `t:run/0`
     * `:input_schema` - a JSON Schema for the arguments. They are checked before the
-      call is written, and are JSON with strings as keys. Models learn from it what to
+      call is written, and are JSON with strings as keys. Atoms as keys, as a
+      plugin may write them, are turned into strings before that. Models learn from it what to
       send, so a Session with a tool that has none doesn't start. An `:internal` tool
       doesn't need one, and then takes any arguments.
 
