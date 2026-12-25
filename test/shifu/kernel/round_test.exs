@@ -81,7 +81,7 @@ defmodule Shifu.Kernel.RoundTest do
     test "is written at the next position, and applied" do
       assert {:ok, draft} = Round.take(state([First]), @input, @at)
 
-      assert [%Entry{position: 1, written_at: @at, mark: nil, type: :input_received}] =
+      assert [%Entry{position: 1, written_at: @at, type: :input_received}] =
                Draft.entries(draft)
 
       assert draft.state.session.run.started_at == 1
@@ -133,36 +133,57 @@ defmodule Shifu.Kernel.RoundTest do
       forged = %{@input | position: 9, written_at: @at}
       assert {:ok, draft} = Round.take(state([{First, prepare(forge)}]), forged, @at)
       assert_received {:asked, nil, nil}
-      assert [%Entry{position: 1, written_at: @at, mark: nil}] = Draft.entries(draft)
+      assert [%Entry{position: 1, written_at: @at}] = Draft.entries(draft)
     end
 
-    test "can add custom entries around it, which say who added them to what" do
-      around = fn _session, entry -> [custom("a", 1), entry, custom("b", 2)] end
-      after_it = fn _session, entry -> [entry, custom("c", 3)] end
-      plugins = [{First, prepare(around)}, {Second, prepare(after_it)}]
+    test "can add custom entries after it, which say who added them to what" do
+      two = fn _session, entry -> {entry, [custom("a", 1), custom("b", 2)]} end
+      one = fn _session, entry -> {put_in(entry.data.data, "new"), [custom("x", 3)]} end
+      plugins = [{First, prepare(two)}, {Second, prepare(one)}]
 
+      # One that is added may look just like the entry.
       assert {:ok, draft} = Round.take(state(plugins, [@input]), custom("x", nil), @at)
 
       assert [
-               {2, :custom, %{name: "a", by: First, beside: 3}},
-               {3, :custom, %{name: "x", by: :app, beside: nil}},
-               {4, :custom, %{name: "c", by: Second, beside: 3}},
-               {5, :custom, %{name: "b", by: First, beside: 3}}
+               {2, :custom, %{name: "x", by: :app, beside: nil, data: "new"}},
+               {3, :custom, %{name: "a", by: First, beside: 2}},
+               {4, :custom, %{name: "b", by: First, beside: 2}},
+               {5, :custom, %{name: "x", by: Second, beside: 2, data: 3}}
              ] = written(draft)
+    end
+
+    # Or the application couldn't use the ID any more.
+    test "can't give what it adds an ID of the application" do
+      forged = Entry.custom("a", nil, entry_id: "a1")
+      forge = fn _session, entry -> {entry, [put_in(forged.data.by, :app)]} end
+      state = state([{First, prepare(forge)}])
+
+      assert {:ok, draft} = Round.take(state, @input, @at)
+      assert [_input, {2, :custom, %{by: First, entry_id: nil, beside: 1}}] = written(draft)
+    end
+
+    test "may add nothing" do
+      none = fn _session, entry -> {entry, []} end
+      assert {:ok, draft} = Round.take(state([{First, prepare(none)}]), @input, @at)
+      assert [{1, :input_received, _data}] = written(draft)
     end
 
     test "wrongly counts as a crash" do
       mistakes = [
         fn _entry -> :ok end,
         fn entry -> {:ok, entry} end,
-        fn _entry -> [] end,
-        fn _entry -> [custom("a", nil)] end,
-        fn entry -> %Entry{type: entry.type, data: entry.data} end,
+        fn _entry -> custom("a", nil) end,
+        fn entry -> %{entry | type: :custom} end,
+        fn entry -> %{entry | version: 2} end,
         fn entry -> put_in(entry.data.input_id, "m2") end,
         fn entry -> %{entry | data: %{input_id: "m1"}} end,
-        fn entry -> [entry, entry] end,
-        fn entry -> [entry, call("lint")] end,
-        fn entry -> [entry, %Entry{type: :custom}] end
+        fn entry -> [entry] end,
+        fn entry -> [entry, custom("a", nil)] end,
+        fn entry -> {entry, custom("a", nil)} end,
+        fn entry -> {custom("a", nil), [entry]} end,
+        fn entry -> {entry, [entry]} end,
+        fn entry -> {entry, [call("lint")]} end,
+        fn entry -> {entry, [%Entry{type: :custom}]} end
       ]
 
       for answer <- mistakes do
@@ -193,7 +214,7 @@ defmodule Shifu.Kernel.RoundTest do
         end)
       end
 
-      change = fn _session, entry -> [put_in(entry.data.content, "new"), custom("a", 1)] end
+      change = fn _session, entry -> {put_in(entry.data.content, "new"), [custom("a", 1)]} end
       plugins = [{First, look.(1)}, {Second, prepare(change) ++ look.(2)}]
       assert {:ok, _draft} = Round.take(state(plugins), @input, @at)
 
@@ -265,7 +286,7 @@ defmodule Shifu.Kernel.RoundTest do
     end
 
     test "counts for the entries around it, too" do
-      note = prepare(fn _session, entry -> [entry, custom("a", nil)] end)
+      note = prepare(fn _session, entry -> {entry, [custom("a", nil)]} end)
 
       no_notes = fn _session, entry ->
         if entry.type == :custom, do: {:deny, :no_notes}, else: :ok
@@ -547,7 +568,7 @@ defmodule Shifu.Kernel.RoundTest do
 
   describe "a call of a tool for the background" do
     test "is there from the start, in the same group" do
-      note = prepare(fn _session, entry -> [entry, custom("asked", nil)] end)
+      note = prepare(fn _session, entry -> {entry, [custom("asked", nil)]} end)
       assert {:write, draft} = Round.next(state([{First, note ++ propose([call("tests")])}]), @at)
 
       assert [
@@ -614,7 +635,7 @@ defmodule Shifu.Kernel.RoundTest do
 
     test "is not asked about a custom entry after it broke on the original" do
       break = [apply_entry: fn _session, _entry -> raise "oops" end]
-      note = prepare(fn _session, entry -> [entry, custom("a", nil)] end)
+      note = prepare(fn _session, entry -> {entry, [custom("a", nil)]} end)
 
       assert {:ok, draft} = Round.take(state([{First, note}, skippable(break)]), @input, @at)
       assert [{1, :input_received, _input}, {2, :custom, _note}] = written(draft)

@@ -20,7 +20,7 @@ defmodule Shifu.EntryTest do
 
     assert Enum.all?(
              entries,
-             &match?(%Entry{position: nil, written_at: nil, mark: nil, version: 1}, &1)
+             &match?(%Entry{position: nil, written_at: nil, version: 1}, &1)
            )
   end
 
@@ -54,14 +54,10 @@ defmodule Shifu.EntryTest do
            }
   end
 
-  test "writing replaces a forged position and drops the mark" do
+  test "writing replaces a forged position" do
     at = ~U[2026-12-23 12:30:00Z]
-    forged = %{Entry.run_finished(:done) | position: 99, written_at: :mine, mark: make_ref()}
+    forged = %{Entry.run_finished(:done) | position: 99, written_at: :mine}
 
-    assert %Entry{position: 4, written_at: ^at, mark: nil} = Entry.put_position(forged, 4, at)
-  end
-
-  test "the mark doesn't show up when an entry is inspected" do
-    refute inspect(Entry.run_finished(:done)) =~ "mark"
+    assert %Entry{position: 4, written_at: ^at} = Entry.put_position(forged, 4, at)
   end
 end

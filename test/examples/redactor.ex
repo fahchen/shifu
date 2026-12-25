@@ -23,7 +23,7 @@ defmodule Shifu.Examples.Redactor do
 
       count ->
         value = String.replace(text, secrets, "[secret]")
-        [%{entry | data: %{data | value: value}}, custom("redacted", %{count: count})]
+        {%{entry | data: %{data | value: value}}, [custom("redacted", %{count: count})]}
     end
   end
 
