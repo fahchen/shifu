@@ -70,8 +70,8 @@ defmodule Shifu.Kernel.Round do
   Decides what to do next.
 
   Plugins are asked in order, and the first one with an answer decides. If its
-  proposal is denied as a whole or isn't allowed, the next one is asked. None is while the Run is
-  being stopped.
+  proposal is denied as a whole or isn't allowed, the next one is asked. None is
+  while the Run is being stopped.
   """
   @spec next(State.t(), DateTime.t()) :: {:write, Draft.t()} | {:idle, idle(), Draft.t()}
   def next(%State{} = state, at) do

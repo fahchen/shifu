@@ -628,7 +628,13 @@ defmodule Shifu.Kernel.RoundTest do
         entry
       end
 
-      put = fn key -> fn _session, entry -> put_in(entry.data.args[key], %{line: 1}) end end
+      put = fn key ->
+        fn session, entry ->
+          entry = look.(session, entry)
+          put_in(entry.data.args[key], %{line: 1})
+        end
+      end
+
       check = fn _session, entry -> look.(nil, entry) && :ok end
 
       plugins = [
@@ -640,9 +646,13 @@ defmodule Shifu.Kernel.RoundTest do
       assert {:write, draft} = Round.next(state(plugins), @at)
       args = %{"path" => "a", "from" => %{"line" => 1}, "to" => %{"line" => 1}}
       assert [{1, :call_requested, %{args: ^args}}] = written(draft)
-      assert_received {:seen, %{"path" => "a"} = first} when map_size(first) == 1
-      assert_received {:seen, ^args}
-      assert_received {:seen, ^args}
+
+      # Twice while it is prepared, twice while it is revised, once when it is checked.
+      for keys <- [["path"], ["path"], ["from", "path"], Map.keys(args), Map.keys(args)] do
+        assert_received {:seen, seen}
+        assert seen == Map.take(args, keys)
+      end
+
       refute_received {:seen, _args}
     end
 
