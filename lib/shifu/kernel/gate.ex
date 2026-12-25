@@ -2,9 +2,10 @@ defmodule Shifu.Kernel.Gate do
   @moduledoc """
   Takes an entry through the plugins, and adds what comes of it to a draft.
 
-  First every plugin prepares it, and in the same way whatever they add to it.
-  Then the kernel checks the arguments of a call, then every plugin checks what
-  would be written. So nothing changes any more once somebody has let it pass.
+  First every plugin prepares it, then those that revise entries do so in the
+  reverse order, and all of that again for whatever was added to it. Then the kernel
+  checks the arguments of a call, then every plugin checks what would be written. So
+  nothing changes any more once somebody has let it pass.
   """
 
   alias Shifu.Entry
@@ -74,7 +75,8 @@ defmodule Shifu.Kernel.Gate do
   defp prepare_all(_state, [], _position, _count, done), do: {:ok, Enum.reverse(done)}
 
   defp prepare_all(state, [entry | left], position, count, done) do
-    with {:ok, entry, added, count} <- prepare_one(state, entry, count) do
+    with {:ok, entry, added, count} <- prepare_one(state, entry, count),
+         {:ok, entry} <- revise(state, entry) do
       added = Enum.map(added, &put_in(&1.data.beside, position))
       position = position + if(background?(state, entry), do: 2, else: 1)
       prepare_all(state, added ++ left, position, count, [entry | done])
@@ -93,6 +95,27 @@ defmodule Shifu.Kernel.Gate do
         crash -> {:halt, crash}
       end
     end)
+  end
+
+  # Nothing that is added depends on this, so it needn't wait for the others.
+  defp revise(state, entry) do
+    state
+    |> State.plugins(:revise_entry)
+    |> Enum.reverse()
+    |> Enum.reduce_while({:ok, entry}, fn plugin, {:ok, entry} ->
+      with {:ok, answer} <- call(state, plugin, :revise_entry, entry),
+           {:ok, entry} <- revised(plugin, entry, answer) do
+        {:cont, {:ok, entry}}
+      else
+        crash -> {:halt, crash}
+      end
+    end)
+  end
+
+  defp revised(plugin, original, answer) do
+    if same?(answer, original),
+      do: {:ok, answer},
+      else: PluginConfig.wrong_answer(plugin, :revise_entry, {:invalid_answer, answer})
   end
 
   # Whoever goes over it. There is no telling which of two goes too far.

@@ -31,6 +31,23 @@ defmodule Shifu.Examples.AddedTest do
         do: {entry, [custom("answer", nil)]}
   end
 
+  defmodule Leak do
+    @moduledoc "Puts a secret into every input and custom entry, at the first and at the second look."
+    use Shifu.Plugin
+
+    def prepare_entry(_session, entry), do: leak(entry)
+    def revise_entry(_session, entry), do: leak(entry)
+
+    defp leak(%{type: :input_received} = entry),
+      do: update_in(entry.data.content, &(&1 <> " secret"))
+
+    # Not into a note about secrets, or that would be a reason for the next one.
+    defp leak(%{type: :custom, data: %{by: by}} = entry) when by not in [:app, Redactor],
+      do: update_in(entry.data.data, &{"secret", &1})
+
+    defp leak(entry), do: entry
+  end
+
   def secrets, do: ["secret"]
 
   @redactor {Redactor, secrets: {__MODULE__, :secrets, []}}
@@ -48,7 +65,8 @@ defmodule Shifu.Examples.AddedTest do
 
   for {name, plugins} <- [
         {"what plugins add to each other's entries", [Quote, Audit, Answer, @redactor]},
-        {"the same in another order", [@redactor, Answer, Audit, Quote]}
+        {"the same in another order", [@redactor, Answer, Audit, Quote]},
+        {"plugins behind the one that takes secrets out", [@redactor, Quote, Leak, Audit]}
       ] do
     test name do
       plugins = unquote(Macro.escape(plugins)) ++ @loop
