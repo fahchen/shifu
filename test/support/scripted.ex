@@ -7,7 +7,7 @@ defmodule Shifu.Scripted do
   otherwise changes nothing.
   """
 
-  @callbacks [:propose, :prepare_entry, :check_entry, :apply_entry]
+  @callbacks [:propose, :prepare_entry, :revise_entry, :check_entry, :apply_entry]
 
   defmacro __using__(opts) do
     only = Keyword.get(opts, :only, @callbacks)
@@ -38,6 +38,13 @@ defmodule Shifu.Scripted do
     quote do
       def prepare_entry(session, entry),
         do: script(session, :prepare_entry, fn _session, entry -> entry end).(session, entry)
+    end
+  end
+
+  defp callback(:revise_entry) do
+    quote do
+      def revise_entry(session, entry),
+        do: script(session, :revise_entry, fn _session, entry -> entry end).(session, entry)
     end
   end
 

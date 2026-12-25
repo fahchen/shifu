@@ -144,7 +144,8 @@ defmodule Shifu.Kernel.Round do
         {:hold, %{plugin: plugin.module, entry: entry, reason: reason}, draft}
 
       {:crash, %PluginCrash{callback: callback} = crash, crashed}
-      when callback in [:prepare_entry, :check_entry] and entry.type == :call_requested ->
+      when callback in [:prepare_entry, :revise_entry, :check_entry] and
+             entry.type == :call_requested ->
         kept = %{draft | notices: crashed.notices}
         {:hold, %{plugin: plugin.module, entry: entry, reason: {:plugin_crashed, crash}}, kept}
 

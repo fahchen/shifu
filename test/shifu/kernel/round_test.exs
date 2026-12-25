@@ -68,6 +68,7 @@ defmodule Shifu.Kernel.RoundTest do
   defp crashes(draft), do: for({:plugin_crashed, crash} <- draft.notices, do: crash)
 
   defp prepare(fun), do: [prepare_entry: fun]
+  defp revise(fun), do: [revise_entry: fun]
 
   # Not to what is added itself.
   defp add(entries, content \\ & &1) do
@@ -362,6 +363,125 @@ defmodule Shifu.Kernel.RoundTest do
     end
   end
 
+  describe "revising an entry" do
+    defp sign(entry, text), do: update_in(entry.data.content, &(&1 <> text))
+
+    test "comes after every plugin has prepared it, in the reverse order" do
+      plugin = fn name ->
+        prepare(fn _session, entry -> sign(entry, " p#{name}") end) ++
+          revise(fn _session, entry -> sign(entry, " r#{name}") end)
+      end
+
+      test = self()
+
+      look =
+        check(fn _session, entry ->
+          send(test, {:checked, entry.data.content})
+          :ok
+        end)
+
+      # Watcher has none.
+      plugins = [{First, plugin.(1) ++ look}, {Watcher, []}, {Second, plugin.(2)}]
+      assert {:ok, draft} = Round.take(state(plugins), @input, @at)
+      assert [{1, :input_received, %{content: "hi p1 p2 r2 r1"}}] = written(draft)
+      assert_received {:checked, "hi p1 p2 r2 r1"}
+    end
+
+    test "is for what plugins add, too, and each only once" do
+      test = self()
+
+      look = fn who ->
+        revise(fn _session, entry ->
+          send(test, {who, entry.type, entry.position, entry.data[:beside]})
+          if entry.type == :custom, do: update_in(entry.data.data, &(&1 <> who)), else: entry
+        end)
+      end
+
+      plugins = [
+        {First, look.("1")},
+        {Second, add_to(%{nil => ["a", "b"], "a" => ["c"]}) ++ look.("2")}
+      ]
+
+      assert {:ok, draft} = Round.take(state(plugins), @input, @at)
+
+      assert [
+               {1, :input_received, _input},
+               {2, :custom, %{name: "a", data: "secret21", beside: 1, by: Second}},
+               {3, :custom, %{name: "c", data: "secret21", beside: 2, by: Second}},
+               {4, :custom, %{name: "b", data: "secret21", beside: 1, by: Second}}
+             ] = written(draft)
+
+      for who <- ["2", "1"] do
+        assert_received {^who, :input_received, nil, nil}
+        for beside <- [1, 2, 1], do: assert_received({^who, :custom, nil, ^beside})
+        refute_received {^who, _type, _position, _beside}
+      end
+    end
+
+    test "sees what a plugin behind it put into the entry or added to it" do
+      leak = fn
+        _session, %{type: :custom} = entry -> entry
+        _session, entry -> {sign(entry, " secret"), [custom("copy", "secret")]}
+      end
+
+      clean = fn
+        _session, %{type: :custom} = entry -> put_in(entry.data.data, "***")
+        _session, entry -> update_in(entry.data.content, &String.replace(&1, "secret", "***"))
+      end
+
+      plugins = [{First, revise(clean)}, {Second, prepare(leak)}]
+      assert {:ok, draft} = Round.take(state(plugins), @input, @at)
+
+      assert [{1, _input, %{content: "hi ***"}}, {2, :custom, %{name: "copy", data: "***"}}] =
+               written(draft)
+    end
+
+    test "can't add entries, and may change as little as before" do
+      mistakes = [
+        fn _entry -> nil end,
+        fn entry -> {entry, []} end,
+        fn entry -> {entry, [custom("a", nil)]} end,
+        fn _entry -> custom("a", nil) end,
+        fn entry -> put_in(entry.data.input_id, "m2") end
+      ]
+
+      for answer <- mistakes do
+        plugins = [{First, revise(fn _session, entry -> answer.(entry) end)}]
+        assert {{:crash, crash}, draft} = Round.take(state(plugins), @input, @at)
+
+        assert %PluginCrash{plugin: First, callback: :revise_entry} = crash
+        assert {:invalid_answer, _answer} = crash.reason
+        assert crashes(draft) == [crash]
+        assert draft.entries == []
+      end
+
+      for change <- [&put_in(&1.data.by, :app), &put_in(&1.data.beside, 7)] do
+        forge = fn _session, entry ->
+          if entry.type == :custom, do: change.(entry), else: entry
+        end
+
+        plugins = [{First, revise(forge)}, {Second, add([custom("a", nil)])}]
+        assert {{:crash, %{plugin: First}}, _draft} = Round.take(state(plugins), @input, @at)
+      end
+    end
+
+    test "holds a call if it breaks, and is left out if the plugin may be skipped" do
+      oops = revise(fn _session, _entry -> raise "oops" end)
+      plugins = [{First, oops}, {Second, propose([call("lint")])}]
+
+      assert {:idle, %{held: [%{reason: {:plugin_crashed, crash}}]}, draft} =
+               Round.next(state(plugins), @at)
+
+      assert %PluginCrash{plugin: First, callback: :revise_entry} = crash
+      assert crashes(draft) == [crash]
+
+      changes = prepare(fn _session, entry -> sign(entry, " lost") end)
+      plugins = [{First, [on_crash: :skip] ++ changes ++ oops}, {Second, add([custom("a", 1)])}]
+      assert {:ok, draft} = Round.take(state(plugins), @input, @at)
+      assert [{1, _input, %{content: "hi"}}, {2, :custom, %{name: "a"}}] = written(draft)
+    end
+  end
+
   describe "checking an entry" do
     test "shows every plugin what would be written, wherever it stands" do
       test = self()
@@ -509,6 +629,16 @@ defmodule Shifu.Kernel.RoundTest do
     test "are checked as they are after every plugin prepared them" do
       fix = prepare(fn _session, entry -> put_in(entry.data.args, %{"path" => "a"}) end)
       break = prepare(fn _session, entry -> put_in(entry.data.args, %{}) end)
+      assert {:write, draft} = edit(%{}, fix)
+      assert [{1, :call_requested, %{args: %{"path" => "a"}}}] = written(draft)
+
+      assert {:write, draft} = edit(%{"path" => "a"}, break)
+      assert [_request, {2, :call_finished, %{value: {:invalid_args, _errors}}}] = written(draft)
+    end
+
+    test "are checked after every plugin revised them as well" do
+      fix = revise(fn _session, entry -> put_in(entry.data.args, %{"path" => "a"}) end)
+      break = revise(fn _session, entry -> put_in(entry.data.args, %{}) end)
       assert {:write, draft} = edit(%{}, fix)
       assert [{1, :call_requested, %{args: %{"path" => "a"}}}] = written(draft)
 

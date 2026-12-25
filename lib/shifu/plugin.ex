@@ -51,6 +51,7 @@ defmodule Shifu.Plugin do
   | `c:init/2` | it brings no tools, no state and no processes |
   | `c:propose/1` | it proposes nothing |
   | `c:prepare_entry/2` | entries stay as they are |
+  | `c:revise_entry/2` | they stay as they were prepared |
   | `c:check_entry/2` | everything may be written |
   | `c:apply_entry/2` | its state stays as it is |
 
@@ -75,11 +76,15 @@ defmodule Shifu.Plugin do
     1. The first plugin whose `c:propose/1` has entries decides.
     2. Every `c:prepare_entry/2` runs, in the order of the plugins. Each gets the
        entry as the one before left it. What they add starts here as well.
-    3. The kernel checks the arguments of a call against the input schema of
+    3. Every `c:revise_entry/2` runs, in the reverse order. Few plugins have one.
+    4. The kernel checks the arguments of a call against the input schema of
        its tool.
-    4. Every `c:check_entry/2` sees what would be written. The strictest answer
+    5. Every `c:check_entry/2` sees what would be written. The strictest answer
        wins, so their order doesn't matter.
-    5. It is written, and `c:apply_entry/2` runs.
+    6. It is written, and `c:apply_entry/2` runs.
+
+  The order of the plugins is the one the application configures, and it is the
+  same for every entry.
 
   What comes from outside, like inputs and results, starts at 2. A stop from the
   user or the application is only applied: nobody can prevent it.
@@ -198,6 +203,22 @@ defmodule Shifu.Plugin do
   @callback prepare_entry(Session.t(), Entry.t()) :: Entry.t() | {Entry.t(), added :: [Entry.t()]}
 
   @doc """
+  Changes an entry once more, after every plugin has prepared it.
+
+  The plugins that have it are asked in the reverse order, each once for an entry.
+  So the first plugin has the last word: one that takes secrets out can stand first,
+  and also sees what those behind it put in.
+
+      def revise_entry(_session, %{type: :custom} = entry),
+        do: update_in(entry.data.data, &without_secrets/1)
+
+  The rules are those of `c:prepare_entry/2`, but it returns nothing except the
+  entry. It can't add any: they would have to be prepared again. What was added
+  before is revised as well, each entry by itself.
+  """
+  @callback revise_entry(Session.t(), Entry.t()) :: Entry.t()
+
+  @doc """
   Says whether an entry may be written.
 
   It sees exactly what would be, also the custom entries that come with it. An
@@ -231,7 +252,14 @@ defmodule Shifu.Plugin do
   """
   @callback apply_entry(Session.t(), Entry.t()) :: Session.t()
 
-  @callbacks [init: 2, propose: 1, prepare_entry: 2, check_entry: 2, apply_entry: 2]
+  @callbacks [
+    init: 2,
+    propose: 1,
+    prepare_entry: 2,
+    revise_entry: 2,
+    check_entry: 2,
+    apply_entry: 2
+  ]
   @optional_callbacks @callbacks
 
   @doc false
@@ -261,6 +289,7 @@ defmodule Shifu.Plugin do
     [
       {{:prepare_entry, 2},
        quote(@generated, do: def(prepare_entry(_session, entry), do: entry))},
+      {{:revise_entry, 2}, quote(@generated, do: def(revise_entry(_session, entry), do: entry))},
       {{:check_entry, 2}, quote(@generated, do: def(check_entry(_session, _entry), do: :ok))},
       {{:apply_entry, 2}, quote(@generated, do: def(apply_entry(session, _entry), do: session))}
     ]

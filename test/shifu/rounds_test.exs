@@ -242,6 +242,10 @@ defmodule Shifu.RoundsTest do
       use Shifu.Scripted, only: [:prepare_entry]
     end
 
+    defmodule Reviser do
+      use Shifu.Scripted, only: [:revise_entry]
+    end
+
     defmodule Checker do
       use Shifu.Scripted, only: [:check_entry]
     end
@@ -282,6 +286,7 @@ defmodule Shifu.RoundsTest do
       # One for the input, one for what to do next.
       assert processes(context, [Bad]) == 2
       assert processes(context, [Preparer]) == 1
+      assert processes(context, [Reviser]) == 1
       assert processes(context, [Checker]) == 1
       assert processes(context, [Keeper]) == 1
       assert processes(context, [Proposer]) == 1
