@@ -10,6 +10,7 @@ defmodule Shifu.FaultyTape do
     * `:error` - answers with an error and does nothing
     * `:exit` - exits like a timeout and does nothing
     * `:lost_answer` - does its work, then exits like a timeout
+    * `{:after, function}` - does its work, then runs the function
     * a function - gets the arguments and runs before the work is done
   """
 
@@ -26,6 +27,13 @@ defmodule Shifu.FaultyTape do
   @spec break(pid(), atom(), term()) :: :ok
   def break(faults, callback, fault),
     do: Agent.update(faults, &Enum.concat(&1, [{callback, fault}]))
+
+  @doc "Runs the function in the agent, right after it has written that many groups."
+  @spec after_group(pid(), pos_integer(), (-> term())) :: :ok
+  def after_group(faults, group, fun) do
+    for _earlier <- 2..group//1, do: break(faults, :append, {:after, fn -> :ok end})
+    break(faults, :append, {:after, fun})
+  end
 
   @impl Shifu.Tape
   def append(id, expected, entries, opts), do: run(:append, [id, expected, entries, opts])
@@ -56,6 +64,11 @@ defmodule Shifu.FaultyTape do
       :lost_answer ->
         apply(adapter, callback, args)
         exit(:timeout)
+
+      {:after, fun} ->
+        result = apply(adapter, callback, args)
+        fun.()
+        result
 
       fun ->
         apply(fun, args)
