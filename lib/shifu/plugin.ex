@@ -283,7 +283,7 @@ defmodule Shifu.Plugin do
 
   @doc "Proposes to move a call to the background."
   @spec defer(Entry.call_id(), map()) :: Entry.t()
-  def defer(call_id, meta \\ %{}), do: Entry.call_deferred(call_id, nil, meta)
+  def defer(call_id, meta \\ %{}), do: Entry.call_deferred(call_id, meta)
 
   @doc "Proposes an input, for instance one that was kept waiting."
   @spec input(term()) :: Entry.t()

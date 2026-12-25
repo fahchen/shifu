@@ -164,7 +164,7 @@ defmodule Shifu.Session do
 
   defp update(session, :call_deferred, data) do
     update_call(session, data.call_id, fn call ->
-      %{call | mode: :background, ref: data.ref, meta: Map.merge(call.meta, data.meta)}
+      %{call | mode: :background, meta: Map.merge(call.meta, data.meta)}
     end)
   end
 
