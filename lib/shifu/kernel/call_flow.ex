@@ -183,7 +183,8 @@ defmodule Shifu.Kernel.CallFlow do
         {_error, runtime} -> runtime
       end
     else
-      runtime
+      calls = runtime.calls
+      %{runtime | calls: Calls.put(calls, %{calls.open[id] | crash: crash})}
     end
   end
 
