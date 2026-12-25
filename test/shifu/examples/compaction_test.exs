@@ -11,6 +11,8 @@ defmodule Shifu.Examples.CompactionTest do
   alias Shifu.Examples.Budget
   alias Shifu.Examples.Compaction
   alias Shifu.Examples.Redactor
+  alias Shifu.Fold
+  alias Shifu.Session
   alias Shifu.World
 
   @plugins [
@@ -265,6 +267,102 @@ defmodule Shifu.Examples.CompactionTest do
     assert List.starts_with?(conversation(agent), texts(before.messages))
     # The Run goes on, but doesn't ask for another one.
     assert length(asked(:model)) == 4
+  end
+
+  describe "it waits" do
+    # A conversation of two messages that the model has seen, in a Run that is over.
+    # Everything is too long, and nothing has to stay.
+    setup do
+      plugins = [{Compaction, summarize: &World.summarize/1, max_tokens: 1, keep: 0}, DefaultLoop]
+      %{plugins: plugins, session: plugins |> Fold.new() |> Fold.apply_entries(plugins, turn(0))}
+    end
+
+    # An input at the position after this, and the answer to it.
+    defp turn(position, answer \\ %{text: "a", tools: []}) do
+      [
+        Entry.input_received(nil, "one"),
+        request(),
+        Entry.call_finished(position + 2, :ok, answer),
+        Entry.run_finished(:done)
+      ]
+    end
+
+    defp request, do: Entry.call_requested("model", %{}, source: DefaultLoop)
+    defp next(session), do: session |> Session.view(Compaction) |> Compaction.propose()
+
+    test "for an input after a stop", %{plugins: plugins, session: session} do
+      stopped = [
+        Entry.input_received(nil, "two"),
+        request(),
+        Entry.stop_requested(:run),
+        Entry.call_finished(6, :cancelled, nil),
+        Entry.run_finished(:stopped)
+      ]
+
+      assert next(session) == :pass
+      session = Fold.apply_entries(session, plugins, stopped)
+      assert List.last(session.assigns.messages).content == "two"
+      assert next(session) == :pass
+      session = Fold.apply_entries(session, plugins, [Entry.input_received(nil, "three")])
+      assert {:ok, [%{data: %{tool: "compact", args: %{upto: 2}}}]} = next(session)
+    end
+
+    test "until the tools of an answer are done", %{plugins: plugins, session: session} do
+      tools = [%{name: "a", args: %{}}, %{name: "b", args: %{}}]
+
+      # 5 an input, 6 a request, 7 its answer, 8 and 9 the tools
+      running =
+        4
+        |> turn(%{text: nil, tools: tools})
+        |> Enum.take(3)
+        |> Enum.concat([
+          Entry.call_requested("a", %{}, source: {7, 1}),
+          Entry.call_requested("b", %{}, source: {7, 2}),
+          Entry.call_finished(8, :ok, 1)
+        ])
+
+      session = Fold.apply_entries(session, plugins, running)
+      assert next(session) == :pass
+      session = Fold.apply_entries(session, plugins, [Entry.call_finished(9, :ok, 2)])
+      assert {:ok, [%{data: %{tool: "compact"}}]} = next(session)
+    end
+
+    test "for the next answer before it trusts what the model counted" do
+      opts = [summarize: &World.summarize/1, max_tokens: 1_000, keep: 1]
+      plugins = [{Compaction, opts}, DefaultLoop]
+
+      counted = %{text: "a", tools: [], usage: %{"total_tokens" => 9_000}}
+      long = Entry.input_received(nil, String.duplicate("long ", 400))
+
+      entries =
+        Enum.concat([turn(0, counted), [long | tl(turn(4))], [Entry.input_received(nil, "two")]])
+
+      session = plugins |> Fold.new() |> Fold.apply_entries(plugins, entries)
+      assert {:ok, [%{data: %{tool: "compact"}}]} = next(session)
+
+      # The answer with the count is still there, because this summary leaves it.
+      session = Fold.apply_entries(session, plugins, [DefaultLoop.compacted(1, "short")])
+      assert [%{summary: true}, %{content: ^counted} | _later] = session.assigns.messages
+      assert next(session) == :pass
+    end
+
+    test "for ever if the loop doesn't know summaries", %{session: session} do
+      only = [{Compaction, summarize: &World.summarize/1, max_tokens: 1, keep: 0}]
+      entries = [Entry.input_received(nil, "two")]
+      session = Fold.apply_entries(session, only, entries)
+
+      session = %{
+        session
+        | assigns: %{messages: Enum.concat(session.assigns.messages, [user(5)])}
+      }
+
+      assert {:ok, [%{data: %{args: %{upto: upto}}}]} = next(session)
+
+      session = Fold.apply_entries(session, only, [DefaultLoop.compacted(upto, "short")])
+      assert next(session) == :pass
+    end
+
+    defp user(position), do: %{role: :user, position: position, content: "two"}
   end
 
   test "it stands behind a Redactor, and counts for a Budget", context do

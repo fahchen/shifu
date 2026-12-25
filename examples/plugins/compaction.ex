@@ -62,7 +62,7 @@ defmodule Shifu.Examples.Compaction do
   #   :seen    position of the last request that the model answered
   #   :from    position of the last summary. What a model counted before is out of date
   #   :upto    what the last summary includes. The next one has to get further, or
-  #            a summary that doesn't help would be asked for again and again
+  #            a loop that doesn't know summaries would have it write them for ever
   #   :ended   where the last Run ended
   #   :failed  how many tries failed in a row
   #   :asked   whether the application asked for a summary

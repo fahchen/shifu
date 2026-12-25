@@ -325,7 +325,7 @@ defmodule Shifu.DefaultLoop do
       when is_integer(upto) and is_binary(summary) do
     {old, rest} = split_messages(session, min(upto, session.private.seen))
 
-    if old == [] or Enum.any?(rest, &is_map_key(&1, :summary)) do
+    if old == [] do
       session
     else
       position = old |> Enum.map(& &1.position) |> Enum.max()
