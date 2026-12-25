@@ -8,6 +8,8 @@ defmodule Shifu.Kernel.Setup do
 
   use TypedStructor
 
+  require Logger
+
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginConfig
@@ -60,10 +62,22 @@ defmodule Shifu.Kernel.Setup do
     task = PluginTask.start(fn -> Enum.reduce_while(plugins, {:ok, []}, &init(&1, &2, agent)) end)
 
     case PluginTask.await(task) do
-      {{:done, {:ok, parts}}, _task} -> {:ok, Enum.reverse(parts)}
+      {{:done, {:ok, parts}}, task} -> {:ok, warn(task.notices, Enum.reverse(parts))}
       {{:done, {:crash, crash}}, _task} -> {:error, crash}
       {{:crash, crash}, _task} -> {:error, crash}
     end
+  end
+
+  # Nobody follows the Session yet.
+  defp warn(notices, parts) do
+    for {:left_processes, module, _init} <- notices do
+      Logger.warning(
+        "#{inspect(module)}.init left linked processes, which were ended. " <>
+          "Those that have to stay belong in :children"
+      )
+    end
+
+    parts
   end
 
   defp init(plugin, {:ok, parts}, agent) do

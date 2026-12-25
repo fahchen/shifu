@@ -115,7 +115,9 @@ defmodule Shifu.Plugin do
   the entry. The other callbacks may look outside, but don't count on being
   asked once. What has to last goes on the Tape, as a custom entry.
 
-  They must not call the Session they run for: it waits for them.
+  They must not call the Session they run for: it waits for them. A process that a
+  callback starts and links to doesn't outlive it. What has to go on is a call, or a
+  process in `:children`.
 
   ## Options
 

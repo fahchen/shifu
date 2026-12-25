@@ -1,6 +1,8 @@
 defmodule Shifu.Kernel.ConfigTest do
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.Setup
@@ -96,6 +98,26 @@ defmodule Shifu.Kernel.ConfigTest do
 
         assert reason == {:invalid_answer, wrong}
       end
+    end
+
+    test "may leave linked processes, which are ended" do
+      test = self()
+
+      leave = fn _agent ->
+        send(test, {:left, spawn_link(fn -> Process.sleep(:infinity) end)})
+        %{private: %{count: 1}}
+      end
+
+      log =
+        capture_log(fn ->
+          assert {:ok, state, []} = started([Plain, {Lint, init: leave}])
+          assert state.session.private[Lint] == %{count: 1}
+        end)
+
+      assert log =~ "ConfigTest.Lint.init left linked processes"
+      assert_receive {:left, pid}
+      monitor = Process.monitor(pid)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, _reason}
     end
 
     test "keeps the Session from starting if it takes too long, or breaks" do

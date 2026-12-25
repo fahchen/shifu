@@ -18,7 +18,7 @@ defmodule Shifu.RoundsTest do
   end
 
   @callbacks [:propose, :prepare_entry, :revise_entry, :check_entry, :apply_entry]
-  @ways [:raise, :throw, :exit, :kill, :loop, :wait, :die_with, :leave_behind]
+  @ways [:raise, :throw, :exit, :kill, :loop, :wait, :die_with]
 
   # Only what hangs has to wait for it.
   defp timeout(way) when way in [:loop, :wait], do: 100
@@ -62,8 +62,6 @@ defmodule Shifu.RoundsTest do
     misbehave(:wait)
   end
 
-  defp misbehave(:leave_behind), do: spawn_link(fn -> misbehave(:wait) end)
-
   defp switch(on?) do
     {:ok, switch} = Agent.start_link(fn -> on? end)
     switch
@@ -93,6 +91,45 @@ defmodule Shifu.RoundsTest do
   end
 
   defp seen(context), do: for(%{data: data} <- entries(context), do: data[:input_id])
+
+  describe "a process that a plugin leaves linked" do
+    for callback <- @callbacks do
+      test "in #{callback} is ended, and the answer counts", context do
+        test = self()
+
+        leave = fn answer ->
+          send(test, {:left, spawn_link(fn -> misbehave(:wait) end)})
+          answer
+        end
+
+        # Not before the test listens.
+        propose = fn session -> if session.position == 0, do: :pass, else: leave.(:pass) end
+
+        script =
+          case unquote(callback) do
+            :propose -> [propose: propose]
+            :check_entry -> [check_entry: fn _session, _entry -> leave.(:ok) end]
+            :apply_entry -> [apply_entry: fn session, _entry -> leave.(session) end]
+            other -> [{other, fn _session, entry -> leave.(entry) end}]
+          end
+
+        agent = start(context, plugins: [{Bad, script}, Last])
+        :ok = Shifu.subscribe(agent)
+
+        for id <- ["m1", "m2"], do: assert(Shifu.send_input(agent, id, "hi") == :ok)
+        assert seen(context) == ["m1", "m2"]
+        assert_receive {:shifu, _id, {:notice, {:left_processes, Bad, unquote(callback)}}}
+
+        assert_receive {:left, pid}
+        await(fn -> not Process.alive?(pid) end)
+        assert Shifu.status(agent).broken == []
+
+        # Once is enough.
+        assert_receive {:left, _another}
+        refute_received {:shifu, _id, {:notice, _notice}}
+      end
+    end
+  end
 
   describe "a plugin that breaks" do
     for callback <- @callbacks, way <- @ways do

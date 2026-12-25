@@ -58,6 +58,7 @@ defmodule Shifu.Kernel.Runtime do
       * `steps` - proposals since the last message
       * `failures` - of the storage, since the last group that was written
       * `advancing?` - an `:advance` is on its way
+      * `told` - notices that are sent only once
       * `last` - the Session before the Tape failed, `nil` if there was none
       * `stops` - what to write first once the Tape works again
     """
@@ -77,6 +78,7 @@ defmodule Shifu.Kernel.Runtime do
     field :steps, non_neg_integer(), default: 0
     field :failures, non_neg_integer(), default: 0
     field :advancing?, boolean(), default: false
+    field :told, MapSet.t(), default: MapSet.new()
     field :last, Session.t()
     field :stops, [Entry.t()], default: []
   end
@@ -298,6 +300,14 @@ defmodule Shifu.Kernel.Runtime do
     log(runtime, notice)
     :ok = Subscribers.send_notice(runtime.subscribers, notice)
     runtime
+  end
+
+  @doc "The same, unless they have been told already."
+  @spec notify_once(t(), term()) :: t()
+  def notify_once(%__MODULE__{told: told} = runtime, notice) do
+    if notice in told,
+      do: runtime,
+      else: notify(%{runtime | told: MapSet.put(told, notice)}, notice)
   end
 
   @doc "Adds a subscriber and sends it what is there already."
