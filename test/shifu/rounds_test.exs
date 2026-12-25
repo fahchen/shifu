@@ -17,7 +17,7 @@ defmodule Shifu.RoundsTest do
     use Shifu.Scripted
   end
 
-  @callbacks [:propose, :prepare_entry, :check_entry, :apply_entry]
+  @callbacks [:propose, :prepare_entry, :revise_entry, :check_entry, :apply_entry]
   @ways [:raise, :throw, :exit, :kill, :loop, :wait, :die_with, :leave_behind]
 
   # Only what hangs has to wait for it.
@@ -27,6 +27,7 @@ defmodule Shifu.RoundsTest do
   # What a callback does without breaking anything.
   defp fine(:propose), do: :pass
   defp fine(:prepare_entry), do: nil
+  defp fine(:revise_entry), do: nil
   defp fine(:check_entry), do: :ok
   defp fine(:apply_entry), do: nil
 
@@ -340,6 +341,37 @@ defmodule Shifu.RoundsTest do
       assert Task.await(input) == :ok
       await(fn -> List.last(types(context)) == :run_finished end)
       assert seen(context) == ["m1", nil, "m2", nil]
+    end
+
+    test "a stop cuts off a second look, which starts over with the first", context do
+      hang = hangs(self(), &(&1.data[:input_id] == "m2"))
+
+      add = fn text ->
+        fn _session, entry ->
+          if text == "r", do: hang.(entry)
+          if entry.data[:content], do: update_in(entry.data.content, &(&1 <> text)), else: entry
+        end
+      end
+
+      plugins = [{Bad, prepare_entry: add.("p"), revise_entry: add.("r")}]
+      agent = start(context, plugins: plugins)
+      :ok = Shifu.send_input(agent, "m1", "")
+      input = Task.async(fn -> Shifu.send_input(agent, "m2", "") end)
+      first = hanging()
+      assert Shifu.stop(agent, "s1", :run) == :ok
+      refute Process.alive?(first)
+      assert types(context) == [:input_received, :stop_requested]
+
+      send(hanging(), :go_on)
+      assert Task.await(input) == :ok
+      contents = fn -> for %{data: %{content: text}} <- entries(context), do: text end
+      assert contents.() == ["pr", "pr"]
+
+      # What is on the Tape is applied after a restart, and not revised again.
+      Process.exit(pid(context), :kill)
+      await(fn -> match?(%{state: :ready, behind: 0}, Shifu.status(agent)) end)
+      assert contents.() == ["pr", "pr"]
+      refute_received {:hanging, _pid}
     end
 
     test "messages keep their order", context do
