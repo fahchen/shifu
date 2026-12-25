@@ -170,7 +170,10 @@ defmodule Shifu.AssignTest do
     test "sets nothing if it is stopped first", context do
       agent = run(context, [{"a", []}], %{"a" => [run: waits()]})
       worker = running(2)
+      monitor = Process.monitor(worker)
       :ok = Shifu.stop(agent, "s1", :run)
+      # Until then its result would still count.
+      assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}, 2_000
       send(worker, {:return, {:ok, 1, assigns: %{a: 1}}})
       finished(context)
       assert assigns(context) == %{}
