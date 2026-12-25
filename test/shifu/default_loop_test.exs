@@ -315,7 +315,8 @@ defmodule Shifu.DefaultLoopTest do
                ask_for(s, "tests", %{}, :denied, {:keeps_failing, 3})
 
       assert message.content == {:denied, reason}
-      assert message.note =~ "failed 3 times"
+      assert message.note =~ "The last 3 calls"
+      assert message.note =~ "had their result refused"
 
       # Other arguments, the user, or something that worked: it may be different now.
       assert {:ok, _message, _s} = ask_for(s, "tests", %{"only" => "a"}, :ok, "green")
@@ -323,6 +324,19 @@ defmodule Shifu.DefaultLoopTest do
       assert {:ok, _message, _s} = ask_for(asked, "tests", %{}, :ok, "green")
       {:ok, _message, s} = ask_for(s, "edit", %{}, :ok, "done")
       assert {:ok, _message, _s} = ask_for(s, "tests", %{}, :ok, "green")
+    end
+
+    test "is not helped by what plugins call", %{session: s} do
+      red = &ask_for(&1, "tests", %{}, :error, "red")
+      {:ok, _message, s} = red.(s)
+      {:ok, _message, s} = red.(s)
+      {:ok, _message, s} = red.(s)
+
+      format = Entry.call_requested("format", %{}, source: {SomePlugin, 1})
+      done = Entry.call_finished(s.position + 1, :ok, "done")
+      s = s |> fold([format, done, answer(s.position, "let me see")]) |> ask()
+
+      assert {{:deny, {:keeps_failing, 3}}, _message, _s} = red.(s)
     end
 
     test "may do so as often as configured" do
