@@ -407,6 +407,34 @@ defmodule Shifu.DefaultLoopTest do
     end
   end
 
+  describe "an entry for the loop" do
+    test "is rejected if the application got it wrong", %{session: s} do
+      right = [
+        DefaultLoop.retract_input("m1"),
+        DefaultLoop.retract_input(nil),
+        DefaultLoop.compacted(3, "They said hi."),
+        DefaultLoop.retry_model()
+      ]
+
+      by = fn entry, who -> put_in(entry.data.by, who) end
+      for entry <- right, do: assert(check(s, by.(entry, :app)) == :ok)
+
+      wrong = [
+        {"retract_input", [nil, "m1", [], [input_id: "m1"], %{}, %{id: "m1"}]},
+        {"retract_input", [%{input_id: "m1", why: "typo"}, %{"input_id" => "m1"}]},
+        {"compacted", [nil, "all", %{upto: 3}, %{summary: "all"}, %{upto: 3, summary: nil}]},
+        {"compacted", [%{upto: "3", summary: "all"}, %{upto: 3, summary: "all", keep: 1}]}
+      ]
+
+      for {name, datas} <- wrong, data <- datas do
+        entry = Entry.custom(name, data)
+        assert check(s, by.(entry, :app)) == {:deny, {:invalid_data, name}}
+        # A plugin that gets it wrong must not hold up what it was added to.
+        assert check(s, by.(entry, Other)) == :ok
+      end
+    end
+  end
+
   describe "background calls" do
     setup %{session: s} do
       s =

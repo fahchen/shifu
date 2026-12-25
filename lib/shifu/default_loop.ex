@@ -193,7 +193,8 @@ defmodule Shifu.DefaultLoop do
   running, that request decides: the input stays if it succeeds. An input the
   model has seen, or an ID that is not on the Tape, changes nothing.
 
-  The application appends the entry. An input proposed by a plugin has no ID and
+  The application appends the entry. One that it built in another form is rejected with
+  `{:invalid_data, "retract_input"}`. An input proposed by a plugin has no ID and
   can't be taken back.
   """
   @spec retract_input(term()) :: Entry.t()
@@ -217,6 +218,9 @@ defmodule Shifu.DefaultLoop do
 
   If there is nothing to replace, it changes nothing. The same goes for a summary
   that ends before the one that is there already. Every entry stays on the Tape.
+
+  One that the application built in another form is rejected with
+  `{:invalid_data, "compacted"}`.
   """
   @spec compacted(Entry.position(), String.t()) :: Entry.t()
   def compacted(upto, summary) when is_integer(upto) and is_binary(summary),
@@ -392,6 +396,19 @@ defmodule Shifu.DefaultLoop do
       do: check_tool(session, data),
       else: :ok
   end
+
+  # Nobody else would tell the application. One of a plugin does nothing instead: to deny
+  # it is to deny the entry it was added to, such as an input.
+  def check_entry(_session, %{type: :custom, data: %{by: :app, name: name, data: data}})
+      when name in [@retract_input, @compacted],
+      do: if(valid?(name, data), do: :ok, else: {:deny, {:invalid_data, name}})
+
+  defp valid?(@retract_input, %{input_id: _id} = data), do: map_size(data) == 1
+
+  defp valid?(@compacted, %{upto: upto, summary: summary} = data),
+    do: map_size(data) == 2 and is_integer(upto) and is_binary(summary)
+
+  defp valid?(_name, _data), do: false
 
   defp check_tool(%{private: private} = session, %{tool: tool, args: args}) do
     failed = Map.get(private.repeats, {tool, args}, 0)
