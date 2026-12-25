@@ -21,6 +21,9 @@ defmodule Shifu.Tool.Context do
   long or is stopped, and it may get lost. The model doesn't see it. Plugins don't
   either, so one that takes secrets out of results can't take them out of here.
 
+  A piece that arrives when the call isn't running any more is dropped. So nobody
+  gets one after the entry with the outcome, whoever sends it.
+
   What has to stay belongs into the result. There are two ways to keep what there is
   of a call that doesn't get to its end:
 

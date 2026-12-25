@@ -36,19 +36,26 @@ defmodule Shifu.Plugin do
         def check_entry(_session, %{type: :call_requested, data: %{tool: "edit_file"} = data}) do
           if Path.basename(data.args["path"]) == ".env", do: {:deny, "off limits"}, else: :ok
         end
-
-        def check_entry(_session, _entry), do: :ok
       end
 
   `use Shifu.Plugin` imports the functions of this module and fills in the
   callbacks a plugin leaves out: they bring nothing, propose nothing, let
   everything pass and keep the state as it is.
 
+  The three callbacks that get an entry also get such a last clause if the plugin
+  has clauses of its own. An entry that none of them is for stays as it is, may be
+  written and changes no state. So a plugin only names what it is about, and isn't
+  broken by the custom entries of others.
+
+  That goes for a case somebody forgot in `c:check_entry/2`, too: it passes, and
+  nothing says so. A plugin that guards something had better name every case, or
+  end with a clause that denies the calls it doesn't know.
+
   ## From a proposal to the Tape
 
     1. The first plugin whose `c:propose/1` has entries decides.
     2. Every `c:prepare_entry/2` runs, in the order of the plugins. Each gets the
-       entry as the one before left it.
+       entry as the one before left it. What they add starts here as well.
     3. The kernel checks the arguments of a call against the input schema of
        its tool.
     4. Every `c:check_entry/2` sees what would be written. The strictest answer
@@ -145,13 +152,22 @@ defmodule Shifu.Plugin do
   Changes an entry before it is checked and written.
 
   It returns the entry, possibly with other content. Change it with
-  `%{entry | data: data}`: a new struct counts as a crash. Arguments, content,
-  values and metadata may change. The type, tool, source, IDs, outcome and name
-  may not.
+  `%{entry | data: data}`. Arguments, content, values and metadata may change. The
+  type, tool, source, IDs, outcome and name may not.
 
-  With a list it adds custom entries before or after the original. They are
-  written together or not at all. Other plugins don't get to prepare them, but
-  they check them.
+  With `{entry, added}` it adds custom entries, which come right after the entry.
+  They are written together or not at all.
+
+  Each added entry is prepared as well, by all plugins from the first to the
+  last. So one that removes secrets gets to see it wherever it stands, and any
+  may add more. That includes the plugin that added it. If it adds to every
+  entry, it has to leave out its own:
+
+      def prepare_entry(_session, %{data: %{by: __MODULE__}} = entry), do: entry
+      def prepare_entry(_session, entry), do: {entry, [custom("seen", entry.type)]}
+
+  An added entry says in `beside` where the one stands that it was added to. More
+  than 100 for one entry count as a crash of the plugin that added the last.
 
   For the same call it has to give the same: a call that is held is prepared
   again each time it is proposed. If the arguments change each time, nobody can
@@ -159,7 +175,7 @@ defmodule Shifu.Plugin do
 
   `entry.position` is `nil` here.
   """
-  @callback prepare_entry(Session.t(), Entry.t()) :: Entry.t() | [Entry.t(), ...]
+  @callback prepare_entry(Session.t(), Entry.t()) :: Entry.t() | {Entry.t(), added :: [Entry.t()]}
 
   @doc """
   Says whether an entry may be written.
@@ -167,7 +183,7 @@ defmodule Shifu.Plugin do
   It sees exactly what would be, also the custom entries that come with it. An
   answer counts for all of them, and the strictest one wins: deny, then hold.
   Every entry comes through here, also custom ones of plugins this one doesn't
-  know, so the last clause should answer `:ok` to anything.
+  know. With `use Shifu.Plugin`, what no clause is for passes.
 
     * `:ok` lets it pass
     * `{:hold, reason}` is for new calls only. The call is not written, and is
@@ -204,40 +220,33 @@ defmodule Shifu.Plugin do
     end
   end
 
+  # These get their default as the last clause, too.
+  @for_entries [prepare_entry: 2, check_entry: 2, apply_entry: 2]
+
+  # Without a line, or they would count as untested code of the plugin. Generated,
+  # because a plugin may have clauses that cover everything.
+  @generated [line: 0, generated: true]
+
   # At the end, when it is known which callbacks the plugin has.
   @doc false
   defmacro __before_compile__(env) do
-    for {callback, default} <- defaults(), not Module.defines?(env.module, callback), do: default
+    for {callback, default} <- defaults() do
+      cond do
+        not Module.defines?(env.module, callback) -> [quote(do: @impl(Shifu.Plugin)), default]
+        callback in @for_entries -> default
+        true -> nil
+      end
+    end
   end
 
-  # Without a line, or they would count as untested code of the plugin.
   defp defaults do
     [
-      {{:init, 2},
-       quote line: 0 do
-         @impl Shifu.Plugin
-         def init(_agent, _opts), do: %{}
-       end},
-      {{:propose, 1},
-       quote line: 0 do
-         @impl Shifu.Plugin
-         def propose(_session), do: :pass
-       end},
+      {{:init, 2}, quote(@generated, do: def(init(_agent, _opts), do: %{}))},
+      {{:propose, 1}, quote(@generated, do: def(propose(_session), do: :pass))},
       {{:prepare_entry, 2},
-       quote line: 0 do
-         @impl Shifu.Plugin
-         def prepare_entry(_session, entry), do: entry
-       end},
-      {{:check_entry, 2},
-       quote line: 0 do
-         @impl Shifu.Plugin
-         def check_entry(_session, _entry), do: :ok
-       end},
-      {{:apply_entry, 2},
-       quote line: 0 do
-         @impl Shifu.Plugin
-         def apply_entry(session, _entry), do: session
-       end}
+       quote(@generated, do: def(prepare_entry(_session, entry), do: entry))},
+      {{:check_entry, 2}, quote(@generated, do: def(check_entry(_session, _entry), do: :ok))},
+      {{:apply_entry, 2}, quote(@generated, do: def(apply_entry(session, _entry), do: session))}
     ]
   end
 
