@@ -351,8 +351,9 @@ defmodule Shifu.DefaultLoop do
     |> put_private(:failed_at, entry.at)
   end
 
-  # Only what the model asked for has such a source.
-  defp count_repeats(session, %Call{source: {_position, _index}} = call) do
+  # The position of an answer: the model asked for it. Plugins may use pairs, too.
+  defp count_repeats(session, %Call{source: {position, _index}} = call)
+       when is_integer(position) do
     repeats = session.private.repeats
 
     case call.outcome do

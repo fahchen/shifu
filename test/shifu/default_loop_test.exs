@@ -325,6 +325,19 @@ defmodule Shifu.DefaultLoopTest do
       assert {:ok, _message, _s} = ask_for(s, "tests", %{}, :ok, "green")
     end
 
+    test "is not helped by what plugins call", %{session: s} do
+      red = &ask_for(&1, "tests", %{}, :error, "red")
+      {:ok, _message, s} = red.(s)
+      {:ok, _message, s} = red.(s)
+      {:ok, _message, s} = red.(s)
+
+      format = Entry.call_requested("format", %{}, source: {SomePlugin, 1})
+      done = Entry.call_finished(s.position + 1, :ok, "done")
+      s = s |> fold([format, done, answer(s.position, "let me see")]) |> ask()
+
+      assert {{:deny, {:keeps_failing, 3}}, _message, _s} = red.(s)
+    end
+
     test "may do so as often as configured" do
       s = Fold.new([{DefaultLoop, max_repeats: 1}])
       s = s |> fold([Entry.input_received("m1", "fix it")]) |> ask()
