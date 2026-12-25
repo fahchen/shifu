@@ -16,8 +16,8 @@ defmodule Shifu.Tape.JsonlTest do
     for id <- ids, do: assert(Tape.read(Tape.new(id, storage)) == {:ok, [entry(1, id)]})
 
     names = File.ls!(dir)
-    assert "a.tape" in names
-    assert "%2E%2E%2Fa.tape" in names
+    assert "a.jsonl" in names
+    assert "%2E%2E%2Fa.jsonl" in names
     assert names |> Enum.uniq_by(&String.downcase/1) |> length() == length(ids)
   end
 
@@ -62,10 +62,10 @@ defmodule Shifu.Tape.JsonlTest do
       ends =
         for [%{position: first} | _rest] = group <- groups do
           :ok = Tape.append(tape, first - 1, group)
-          File.stat!(Path.join(dir, "s_1.tape")).size
+          File.stat!(Path.join(dir, "s_1.jsonl")).size
         end
 
-      %{path: Path.join(dir, "s_1.tape"), groups: groups, ends: ends}
+      %{path: Path.join(dir, "s_1.jsonl"), groups: groups, ends: ends}
     end
 
     test "a write that stopped at any byte leaves the groups before it", context do

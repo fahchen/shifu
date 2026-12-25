@@ -28,7 +28,7 @@ defmodule Shifu.Tape.Jsonl do
   A damaged snapshot is an error too. The Tape has everything that was in it, so
   the Session can be computed from the start instead.
 
-  A Session has two files, `<id>.tape` and `<id>.snapshot`. In the names,
+  A Session has two files, `<id>.jsonl` and `<id>.snapshot`. In the names,
   everything but `a-z`, `0-9`, `-` and `_` is percent-encoded, so that IDs stay
   apart where file names ignore case. An ID whose name gets too long for the
   file system is an error.
@@ -44,10 +44,10 @@ defmodule Shifu.Tape.Jsonl do
 
   @impl Shifu.Tape
   def append(session_id, expected, entries, opts),
-    do: session_id |> path("tape", opts) |> Log.append(expected, entries)
+    do: session_id |> path("jsonl", opts) |> Log.append(expected, entries)
 
   @impl Shifu.Tape
-  def read(session_id, from, opts), do: session_id |> path("tape", opts) |> Log.read(from)
+  def read(session_id, from, opts), do: session_id |> path("jsonl", opts) |> Log.read(from)
 
   @impl Shifu.Tape
   def save_snapshot(session_id, snapshot, opts) do

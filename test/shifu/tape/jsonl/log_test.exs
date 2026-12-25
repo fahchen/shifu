@@ -94,15 +94,15 @@ defmodule Shifu.Tape.Jsonl.LogTest do
 
     opened(path, fn file ->
       {:ok, tail} = Log.tail(file)
-      record = Format.encode(tail.marker, tail.size, [entry(2, "other")])
-      half = div(byte_size(record), 2)
+      lines = Format.encode([entry(2, "other")], tail.size)
+      half = div(byte_size(lines), 2)
 
       # This writer sees the first half only and takes it for unfinished.
-      :ok = :file.write(file, binary_part(record, 0, half))
+      :ok = :file.write(file, binary_part(lines, 0, half))
       {:ok, seen} = Log.tail(file)
       assert %{last: 1} = seen
 
-      :ok = :file.write(file, binary_part(record, half, byte_size(record) - half))
+      :ok = :file.write(file, binary_part(lines, half, byte_size(lines) - half))
       assert Log.write(file, seen, [entry(2, "mine")]) == {:error, :conflict}
     end)
 
