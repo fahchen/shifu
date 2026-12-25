@@ -1,9 +1,9 @@
-defmodule Shifu.Tape.File.FormatTest do
+defmodule Shifu.Tape.Jsonl.FormatTest do
   use ExUnit.Case, async: true
 
   import Shifu.TapeContract, only: [entry: 2]
 
-  alias Shifu.Tape.File.Format
+  alias Shifu.Tape.Jsonl.Format
 
   setup do
     header = Format.new_header()

@@ -1,4 +1,4 @@
-defmodule Shifu.Tape.File.Format do
+defmodule Shifu.Tape.Jsonl.Format do
   @moduledoc """
   The bytes of a Tape file: a header, then one record for each group.
 

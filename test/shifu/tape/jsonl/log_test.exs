@@ -1,10 +1,10 @@
-defmodule Shifu.Tape.File.LogTest do
+defmodule Shifu.Tape.Jsonl.LogTest do
   use ExUnit.Case, async: true
 
   import Shifu.TapeContract, only: [entry: 2]
 
-  alias Shifu.Tape.File.Format
-  alias Shifu.Tape.File.Log
+  alias Shifu.Tape.Jsonl.Format
+  alias Shifu.Tape.Jsonl.Log
 
   @moduletag :tmp_dir
 

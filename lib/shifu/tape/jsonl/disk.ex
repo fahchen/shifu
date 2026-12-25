@@ -1,4 +1,4 @@
-defmodule Shifu.Tape.File.Disk do
+defmodule Shifu.Tape.Jsonl.Disk do
   @moduledoc """
   Puts files on the disk whole, so that a crash never leaves half of one.
 

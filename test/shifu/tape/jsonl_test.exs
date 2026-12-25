@@ -1,10 +1,10 @@
-defmodule Shifu.Tape.FileTest do
+defmodule Shifu.Tape.JsonlTest do
   use ExUnit.Case, async: true
 
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
-    %{storage: {Shifu.Tape.File, dir: dir}}
+    %{storage: {Shifu.Tape.Jsonl, dir: dir}}
   end
 
   use Shifu.TapeContract
@@ -47,7 +47,7 @@ defmodule Shifu.Tape.FileTest do
   end
 
   test "a missing directory is an error", %{tmp_dir: dir} do
-    tape = Tape.new("s_1", {Shifu.Tape.File, dir: Path.join(dir, "missing")})
+    tape = Tape.new("s_1", {Shifu.Tape.Jsonl, dir: Path.join(dir, "missing")})
 
     assert Tape.append(tape, 0, [entry(1, "a")]) == {:error, :enoent}
     assert Tape.read(tape) == {:error, :enoent}

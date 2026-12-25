@@ -1,7 +1,7 @@
-defmodule Shifu.Tape.File.DiskTest do
+defmodule Shifu.Tape.Jsonl.DiskTest do
   use ExUnit.Case, async: true
 
-  alias Shifu.Tape.File.Disk
+  alias Shifu.Tape.Jsonl.Disk
 
   @moduletag :tmp_dir
 

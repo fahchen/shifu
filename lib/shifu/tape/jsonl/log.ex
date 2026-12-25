@@ -1,4 +1,4 @@
-defmodule Shifu.Tape.File.Log do
+defmodule Shifu.Tape.Jsonl.Log do
   @moduledoc """
   Appends groups to one Tape file and reads them back.
 
@@ -11,8 +11,8 @@ defmodule Shifu.Tape.File.Log do
   """
 
   alias Shifu.Entry
-  alias Shifu.Tape.File.Disk
-  alias Shifu.Tape.File.Format
+  alias Shifu.Tape.Jsonl.Disk
+  alias Shifu.Tape.Jsonl.Format
 
   @typedoc "What a writer saw at the end of the file."
   @type tail :: %{marker: Format.marker(), size: pos_integer(), last: non_neg_integer()}

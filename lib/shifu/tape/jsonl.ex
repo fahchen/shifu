@@ -1,8 +1,8 @@
-defmodule Shifu.Tape.File do
+defmodule Shifu.Tape.Jsonl do
   @moduledoc """
   Keeps each Tape in a file, in a directory of your choice.
 
-      Shifu.Tape.new("s_1", {Shifu.Tape.File, dir: "/var/lib/my_app/tapes"})
+      Shifu.Tape.new("s_1", {Shifu.Tape.Jsonl, dir: "/var/lib/my_app/tapes"})
 
   The directory has to exist. It isn't created, because a volume that isn't
   mounted would otherwise look like a Session that was never written to.
@@ -36,8 +36,8 @@ defmodule Shifu.Tape.File do
 
   @behaviour Shifu.Tape
 
-  alias Shifu.Tape.File.Disk
-  alias Shifu.Tape.File.Log
+  alias Shifu.Tape.Jsonl.Disk
+  alias Shifu.Tape.Jsonl.Log
 
   @snapshot_magic "shifu.snapshot"
   @snapshot_version 1
