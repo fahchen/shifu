@@ -83,6 +83,11 @@ defmodule Shifu.Kernel.Agent do
 
   def handle_call(:status, _from, agent), do: {:reply, Status.of(agent.runtime), agent}
 
+  def handle_call({:stop, entry}, _from, agent) do
+    {reply, runtime} = Runtime.stop(%{agent.runtime | steps: 0}, entry)
+    {:reply, reply, %{agent | runtime: runtime}}
+  end
+
   def handle_call(_request, _from, %{runtime: %{kernel: nil}} = agent),
     do: {:reply, {:error, :rebuilding}, agent}
 
@@ -135,7 +140,6 @@ defmodule Shifu.Kernel.Agent do
   end
 
   defp request({:take, entry}, runtime), do: Runtime.take(runtime, entry)
-  defp request({:stop, entry}, runtime), do: Runtime.stop(runtime, entry)
 
   defp request({:background, call_id, meta}, runtime),
     do: CallFlow.background(runtime, call_id, meta)

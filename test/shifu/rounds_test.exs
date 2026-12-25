@@ -638,9 +638,9 @@ defmodule Shifu.RoundsTest do
     FaultyTape.break(context.faults, :append, :error)
     assert Shifu.stop(agent, "s1", :run) == {:error, :broken}
     refute Process.alive?(first)
-    hanging()
+    await(fn -> types(context) == [:input_received, :stop_requested, :run_finished] end)
     assert Shifu.stop(agent, "s1", :run) == :ok
-    await(fn -> List.last(types(context)) == :run_finished end)
+    refute_received {:hanging, _pid}
   end
 
   test "a round that writes comes back to what was asked after a stop", context do

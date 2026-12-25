@@ -121,6 +121,13 @@ defmodule Shifu do
   processes of the ones it covers are killed. One that has its result by then
   keeps it. No plugin can prevent a stop. Stopping the Run leaves calls in the
   background alone. An input after the stop starts the next Run.
+
+  With an error the stop isn't on the Tape yet, or nobody can tell. The processes are
+  killed all the same, and it is written once the storage works again. Only an agent
+  that has just started and couldn't read the Tape so far kills those of a Run later,
+  once it knows them. If the agent crashes before the stop is written, it is
+  forgotten, so send it again until the answer is `:ok`. With the same ID it is
+  written once.
   """
   @spec stop(agent(), stop_id :: term(), Entry.target()) :: reply()
   def stop(agent, stop_id, target),
