@@ -9,7 +9,10 @@ defmodule Shifu.DefaultLoop.AnswerSchemaTest do
     tool = %{id: "t1", name: "read", args: %{"path" => "a"}}
     assert Schema.check_output(schema, %{text: nil, tools: [tool], usage: %{input: 3}}) == :ok
 
-    for wrong <- [%{text: "hi"}, %{text: 1, tools: []}, %{text: nil, tools: [%{name: "read"}]}],
+    for less <- [%{text: "hi"}, %{tools: [tool]}, %{}],
+        do: assert(Schema.check_output(schema, less) == :ok)
+
+    for wrong <- [%{text: 1}, %{tools: nil}, %{tools: [%{name: "read"}]}, "hi", []],
         do: assert({:error, [_error | _more]} = Schema.check_output(schema, wrong))
   end
 end

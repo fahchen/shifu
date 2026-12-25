@@ -38,6 +38,31 @@ defmodule Shifu.DefaultLoopTest do
              ]
     end
 
+    test "gets by with half an answer, or an empty one", %{session: s} do
+      s = s |> fold([Entry.input_received("m1", "hi")]) |> ask()
+      tool = %{name: "read", args: %{}}
+
+      for {given, answer} <- [
+            {%{text: "hello"}, %{text: "hello", tools: []}},
+            {%{tools: [tool], id: 1}, %{text: nil, tools: [tool], id: 1}},
+            {%{}, %{text: nil, tools: []}}
+          ] do
+        written = write(s, Entry.call_finished(2, :ok, given))
+        assert List.last(written.assigns.messages).content == answer
+
+        case next(written) do
+          {:ok, [%{data: %{tool: "read"}}]} -> assert answer.tools == [tool]
+          {:ok, [%{type: :run_finished}]} -> assert answer.tools == []
+        end
+      end
+    end
+
+    test "leaves what other calls return as it is", %{session: s} do
+      s = fold(s, [Entry.call_requested("model", %{}, source: Other)])
+      entry = Entry.call_finished(1, :ok, %{id: 1})
+      assert prepare(s, entry) == entry
+    end
+
     test "uses the arguments from the options" do
       plugins = [{DefaultLoop, request: %{model: "large"}}]
 
@@ -122,6 +147,24 @@ defmodule Shifu.DefaultLoopTest do
 
       refused = Entry.call_finished(2, :result_denied, %{was: :ok, reason: :secret})
       assert {:ok, [_request]} = s |> fold([refused]) |> next()
+    end
+
+    test "is also one with an answer that the loop can't read", %{session: s} do
+      s = s |> fold([Entry.input_received("m1", "hi")]) |> ask()
+
+      for wrong <- [
+            "hello",
+            nil,
+            %{"text" => "hello", "tools" => []},
+            %{text: "hello", tools: nil},
+            %{text: "hello", tools: ["read"]},
+            %{text: "hello", tools: [%{name: "read"}]}
+          ] do
+        failed = write(s, Entry.call_finished(2, :ok, wrong))
+        assert {:ok, [%{data: %{tool: "model"}}]} = next(failed)
+        assert failed.private[DefaultLoop].failures == 1
+        assert Enum.map(failed.assigns.messages, & &1.role) == [:user]
+      end
     end
 
     test "is counted from zero after an answer", %{session: s} do
@@ -362,10 +405,6 @@ defmodule Shifu.DefaultLoopTest do
       {:ok, _message, s} = ask_for(s, "tests", %{}, :error, "red")
       assert {{:deny, _reason}, _message, _s} = ask_for(s, "tests", %{}, :denied, :no)
     end
-  end
-
-  test "the schema of an answer asks for what the loop needs" do
-    assert %{type: "object", required: ["text", "tools"]} = DefaultLoop.answer_schema()
   end
 
   describe "background calls" do
@@ -730,6 +769,11 @@ defmodule Shifu.DefaultLoopTest do
 
   defp check(session, entry),
     do: session |> Session.view(DefaultLoop) |> DefaultLoop.check_entry(entry)
+
+  defp prepare(session, entry),
+    do: session |> Session.view(DefaultLoop) |> DefaultLoop.prepare_entry(entry)
+
+  defp write(session, entry), do: fold(session, [prepare(session, entry)])
 
   # Writes the model request the loop asks for.
   defp ask(session) do

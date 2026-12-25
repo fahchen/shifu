@@ -48,7 +48,8 @@ defmodule Shifu.DefaultLoop do
   With the `:model` option it is `Shifu.Model`. Otherwise another plugin has to bring
   the tool, or the Session doesn't start. A tool of your own has to be
   `internal: true`, or the model is offered itself, and should use
-  `answer_schema/0`: an answer that doesn't fit then counts as a failed request.
+  `answer_schema/0`. An answer that doesn't fit counts as a failed request. So does one
+  with strings as keys, which the schema allows and the loop can't read.
 
   A request that is stopped is cancelled. If the answer was there first, it stays in
   the conversation, but the tools it asks for don't start.
@@ -125,8 +126,7 @@ defmodule Shifu.DefaultLoop do
           required: ["name", "args"]
         }
       }
-    },
-    required: ["text", "tools"]
+    }
   }
 
   @look_first "Look before you do it again."
@@ -134,12 +134,13 @@ defmodule Shifu.DefaultLoop do
   @typedoc """
   What the `"model"` tool returns for a request that succeeded.
 
-  It may have more keys, such as the provider's own IDs of the tool calls. They
+  It may leave out `text` or `tools`. The loop fills them in before the answer is
+  written, so whoever reads one finds both. It may have more keys, such as the provider's own IDs of the tool calls. They
   are kept in the conversation.
   """
   @type answer :: %{
-          required(:text) => String.t() | nil,
-          required(:tools) => [%{required(:name) => String.t(), required(:args) => term()}],
+          optional(:text) => String.t() | nil,
+          optional(:tools) => [%{required(:name) => String.t(), required(:args) => term()}],
           optional(term()) => term()
         }
 
@@ -273,6 +274,15 @@ defmodule Shifu.DefaultLoop do
 
     parts = %{private: private, needs: [@model]}
     if model, do: Map.put(parts, :tools, [Model.tool(model)]), else: parts
+  end
+
+  # The answer of the model has both keys, for everybody who reads it.
+  @impl Shifu.Plugin
+  def prepare_entry(session, %{type: :call_finished, data: %{outcome: :ok} = data} = entry) do
+    if model_request?(session.calls[data.call_id]) and is_map(data.value) and
+         not Enum.any?(["text", "tools"], &is_map_key(data.value, &1)),
+       do: put_in(entry.data.value, Map.merge(%{text: nil, tools: []}, data.value)),
+       else: entry
   end
 
   @impl Shifu.Plugin
@@ -421,7 +431,31 @@ defmodule Shifu.DefaultLoop do
     Enum.any?(calls, fn {_id, call} -> model_request?(call) and call.outcome == nil end)
   end
 
-  defp finish_request(session, call, %{data: %{outcome: :ok} = data} = entry) do
+  defp finish_request(session, call, %{data: data} = entry) do
+    cond do
+      data.outcome == :ok and answer?(data.value) ->
+        answered(session, call, entry)
+
+      # Stopping a request is not a failure of the model.
+      call.stopping ->
+        session
+
+      # The same request would be denied again.
+      data.outcome == :denied ->
+        count_failures(session, session.private.opts.max_retries + 1, entry)
+
+      true ->
+        count_failures(session, session.private.failures + 1, entry)
+    end
+  end
+
+  # Without the schema, anything may come back.
+  defp answer?(%{text: _text, tools: tools}) when is_list(tools),
+    do: Enum.all?(tools, &match?(%{name: _name, args: _args}, &1))
+
+  defp answer?(_other), do: false
+
+  defp answered(session, call, %{data: data} = entry) do
     session =
       session
       |> say(entry, %{role: :assistant, request: data.call_id, content: data.value})
@@ -432,16 +466,6 @@ defmodule Shifu.DefaultLoop do
 
     if call.stopping, do: cancel_todo(session, entry), else: session
   end
-
-  # Stopping a request is not a failure of the model.
-  defp finish_request(session, %Call{stopping: true}, _entry), do: session
-
-  # The same request would be denied again.
-  defp finish_request(session, _call, %{data: %{outcome: :denied}} = entry),
-    do: count_failures(session, session.private.opts.max_retries + 1, entry)
-
-  defp finish_request(session, _call, entry),
-    do: count_failures(session, session.private.failures + 1, entry)
 
   defp count_failures(session, failures, entry) do
     session
