@@ -1,36 +1,31 @@
 defmodule Shifu.Model.HTTP do
   @moduledoc """
-  Sends a request to a service and reads the answer while it comes in.
+  Sends a request to a service with `Req`, and reads the answer while it comes in.
 
-  It uses `:httpc` of Erlang, with a profile named `:shifu`. A proxy is set
-  there:
+  The options are those of `Req.new/1`. Some have other defaults here, because a model
+  may think for a while, and what to do about a failure is up to the loop:
 
-      :inets.start(:httpc, profile: :shifu)
-      :httpc.set_options([https_proxy: {{~c"proxy.local", 8080}, []}], :shifu)
+    * `receive_timeout: 600_000` - how long nothing may come in, in milliseconds
+    * `retry: false` - a request that is sent again would repeat its pieces
+    * `redirect: false` - a redirect is an error
+    * `finch: [pool_timeout: :infinity]` - a request waits for a free connection. Every
+      running request needs one, and there are 50 for each service. For more, use
+      `finch: [size: 200]`. With `:connect_options`, which `Req` doesn't allow beside
+      this one, a request fails after 5 seconds without a connection.
 
-  Every request has a connection of its own. Otherwise `:httpc` may put it behind
-  an answer that is still coming in. The connection is closed as soon as the
-  calling process is gone, even if it was killed, so that the service doesn't
-  go on with an answer that nobody reads.
-
-  Redirects are not followed, because the key would go along, and nothing is
-  tried again: that is up to the loop.
+  The connection is closed as soon as the calling process is gone, even if it was
+  killed, so that the service doesn't go on with an answer that nobody reads.
   """
 
-  @profile :shifu
+  @defaults [
+    receive_timeout: 600_000,
+    retry: false,
+    redirect: false
+  ]
 
-  @typedoc """
-    * `connect_timeout` - in milliseconds
-    * `idle_timeout` - how long nothing may come in, in milliseconds
-    * `ssl` - options for TLS. The certificate of the service is always checked
-      unless they say otherwise.
-  """
-  @type opts :: %{connect_timeout: timeout(), idle_timeout: timeout(), ssl: keyword()}
+  @wait [pool_timeout: :infinity]
 
-  @type reason ::
-          {:http_status, pos_integer(), body :: binary()}
-          | {:connection, term()}
-          | :idle_timeout
+  @type reason :: {:http_status, pos_integer(), body :: binary()} | {:connection, term()}
 
   @doc """
   Posts JSON and reduces the pieces of the answer.
@@ -38,12 +33,12 @@ defmodule Shifu.Model.HTTP do
   The function returns `{:halt, acc}` when it has seen enough. An error comes
   with what there was until then.
   """
-  @spec post(String.t(), [{String.t(), String.t()}], iodata(), opts(), acc, fun) ::
+  @spec post(String.t(), [{String.t(), String.t()}], iodata(), keyword(), acc, fun) ::
           {:ok, acc} | {:error, reason(), acc}
         when acc: term(), fun: (binary(), acc -> {:cont, acc} | {:halt, acc})
-  def post(url, headers, body, opts, acc, fun) do
+  def post(url, headers, body, options, acc, fun) do
     case Enum.find(headers, fn {_name, value} -> not header_value?(value) end) do
-      nil -> post_checked(url, headers, body, opts, acc, fun)
+      nil -> url |> request(headers, body, options) |> Req.post() |> answer(acc, fun)
       {name, _value} -> {:error, {:connection, {:invalid_header, name}}, acc}
     end
   end
@@ -51,109 +46,62 @@ defmodule Shifu.Model.HTTP do
   @doc """
   Whether something can be the value of a header: text of printable ASCII characters.
 
-  `:httpc` refuses or sends other values, and its errors show them, also if they are
-  secret.
+  The error for another one would show it, also if it is secret.
   """
   @spec header_value?(term()) :: boolean()
   def header_value?(value), do: is_binary(value) and value =~ ~r/\A[\t -~]*\z/
 
-  defp post_checked(url, headers, body, opts, acc, fun) do
-    headers = for {name, value} <- [{"connection", "close"} | headers], do: header(name, value)
-    request = {to_charlist(url), headers, ~c"application/json", IO.iodata_to_binary(body)}
-    caller = self()
-    guard = spawn(fn -> guard(caller, request, opts) end)
+  @doc "Checks options. It raises if there is one that `Req` doesn't know."
+  @spec new([option]) :: Req.Request.t() when option: {atom(), term()}
+  def new(options) do
+    options = Keyword.merge(@defaults, options)
 
-    receive do
-      {^guard, {:ok, id}} ->
-        result = read(id, opts.idle_timeout, acc, fun)
-        send(guard, {:done, caller})
-        result
-
-      {^guard, {:error, reason}} ->
-        {:error, {:connection, reason}, acc}
-    end
+    if options[:connect_options],
+      do: Req.new(options),
+      else: Req.new(Keyword.update(options, :finch, @wait, &Keyword.merge(@wait, &1)))
   end
 
-  defp header(name, value), do: {to_charlist(name), to_charlist(value)}
+  defp request(url, headers, body, options) do
+    options
+    |> new()
+    |> Req.merge(url: url, headers: headers, body: body, into: :self, raw: true)
+    |> Req.Request.put_header("content-type", "application/json")
+  end
 
-  # Makes the request on behalf of the caller, and cancels it once the caller is
-  # done or gone. A request that is over doesn't mind.
-  defp guard(caller, request, opts) do
-    monitor = Process.monitor(caller)
-    result = start(caller, request, opts)
-    send(caller, {self(), result})
+  defp answer({:ok, %{status: 200} = response}, acc, fun), do: read(response, acc, fun)
 
-    with {:ok, id} <- result do
-      receive do
-        {:done, ^caller} -> :ok
-        {:DOWN, ^monitor, :process, ^caller, _reason} -> :ok
+  defp answer({:ok, %{status: status} = response}, acc, _fun) do
+    body =
+      case read(response, [], &{:cont, [&2 | &1]}) do
+        {:ok, body} -> body
+        # The status says more than that the rest is missing.
+        {:error, _reason, body} -> body
       end
 
-      :httpc.cancel_request(id, @profile)
-    end
+    {:error, {:http_status, status, IO.iodata_to_binary(body)}, acc}
   end
 
-  defp start(caller, request, opts) do
-    # It is most likely running already.
-    _started = :inets.start(:httpc, profile: @profile)
+  defp answer({:error, error}, acc, _fun), do: {:error, {:connection, reason(error)}, acc}
 
-    http_opts =
-      [
-        timeout: :infinity,
-        connect_timeout: opts.connect_timeout,
-        autoredirect: false,
-        autoretry: 0
-      ] ++
-        tls(opts.ssl)
-
-    opts = [sync: false, stream: {:self, :once}, body_format: :binary, receiver: caller]
-    :httpc.request(:post, request, http_opts, opts, @profile)
-  catch
-    # The reason holds the request, and so the key.
-    :exit, _reason -> {:error, :client_not_running}
-  end
-
-  # Without options of our own :httpc checks the certificate.
-  defp tls([]), do: []
-
-  defp tls(ssl) do
-    match = :public_key.pkix_verify_hostname_match_fun(:https)
-    defaults = [verify: :verify_peer, customize_hostname_check: [match_fun: match]]
-    [ssl: Keyword.merge(defaults, ssl)]
-  end
-
-  # The handler sends the next piece when it is asked to, so that a fast service
-  # doesn't fill the mailbox.
-  defp read(id, timeout, acc, fun, handler \\ nil) do
+  # Not with `Enum.reduce_while/3`, which would lose what there was before an error.
+  defp read(%{body: %{ref: ref}} = response, acc, fun) do
     receive do
-      {:http, {^id, :stream_start, _headers, handler}} ->
-        :ok = :httpc.stream_next(handler)
-        read(id, timeout, acc, fun, handler)
-
-      {:http, {^id, :stream, piece}} ->
-        case fun.(piece, acc) do
-          {:cont, acc} ->
-            :ok = :httpc.stream_next(handler)
-            read(id, timeout, acc, fun, handler)
-
-          {:halt, acc} ->
-            {:ok, acc}
+      {^ref, _part} = message ->
+        case Req.parse_message(response, message) do
+          {:ok, [:done]} -> {:ok, acc}
+          {:ok, [data: piece]} -> next(response, fun.(piece, acc), fun)
+          {:ok, _trailers} -> read(response, acc, fun)
+          {:error, error} -> {:error, {:connection, reason(error)}, acc}
         end
-
-      {:http, {^id, :stream_end, _headers}} ->
-        {:ok, acc}
-
-      {:http, {^id, {:error, reason}}} ->
-        {:error, {:connection, reason(reason)}, acc}
-
-      {:http, {^id, {{_version, status, _phrase}, _headers, body}}} ->
-        {:error, {:http_status, status, body}, acc}
-    after
-      timeout -> {:error, :idle_timeout, acc}
     end
   end
 
-  # Through a proxy it also holds the TLS options, and maybe a private key.
-  defp reason({:failed_connect, info}), do: {:failed_connect, info |> List.last() |> elem(2)}
-  defp reason(reason), do: reason
+  defp next(response, {:cont, acc}, fun), do: read(response, acc, fun)
+
+  defp next(response, {:halt, acc}, _fun) do
+    :ok = Req.cancel_async_response(response)
+    {:ok, acc}
+  end
+
+  defp reason(error), do: Map.get(error, :reason, error.__struct__)
 end

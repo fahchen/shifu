@@ -208,7 +208,7 @@ defmodule Shifu.Model.OpenAITest do
     end
 
     test "is no connection" do
-      assert {:error, {:connection, {:failed_connect, :econnrefused}}} =
+      assert {:error, {:connection, :econnrefused}} =
                request(%{}, base_url: "http://localhost:1")
     end
 
@@ -238,7 +238,7 @@ defmodule Shifu.Model.OpenAITest do
     url = [base_url: "http://localhost:1"]
 
     for {opts, message} <- [
-          {[], "Shifu.Model.OpenAI needs a :base_url"},
+          {[], "Shifu.Model.OpenAI needs a :base_url with http:// or https://"},
           {[key: @key] ++ url, "unknown options for Shifu.Model.OpenAI: [:key]"},
           {[api_key: @key] ++ url, ":api_key has to be a function that returns the key"}
         ],

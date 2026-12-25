@@ -17,11 +17,18 @@ defmodule Shifu.Model.OpenAI do
       because options show up in the log when a process crashes.
     * `:headers` - more headers as `{name, value}`, or a function that returns them
       if they are secret
-    * `:connect_timeout` - in milliseconds, 10 seconds by default
-    * `:idle_timeout` - how long the service may say nothing, in milliseconds. 10
-      minutes by default, because a model may load or think before it answers.
-    * `:ssl` - options for TLS, such as `cacertfile: path` for a certificate of
-      your own. They replace the system's certificates.
+    * `:req_options` - options for `Req`, which sends the requests. See
+      `Shifu.Model.HTTP` for what is different by default. Some examples:
+
+          # Answers have to go on within a minute, not ten
+          [receive_timeout: 60_000]
+          # More than 50 requests at a time
+          [finch: [size: 200]]
+          # A proxy, and a certificate of your own
+          [finch: [conn_opts: [
+            proxy: {:http, "proxy.local", 8080, []},
+            transport_opts: [cacertfile: "ca.pem"]
+          ]]]
 
   ## Parameters
 
@@ -46,7 +53,7 @@ defmodule Shifu.Model.OpenAI do
 
     * `{:http_status, status, error}` - the service refused the request
     * `{:service, error}` - it gave up in the middle of the answer
-    * `{:connection, reason}` and `:idle_timeout`
+    * `{:connection, reason}` - with the reason `:timeout` if nothing came for too long
     * `:cut_off` - the answer ended too early
     * `:not_a_stream` - there was an answer, but no events. The `:base_url` may be
       wrong.
@@ -71,9 +78,7 @@ defmodule Shifu.Model.OpenAI do
     base_url: nil,
     api_key: nil,
     headers: [],
-    connect_timeout: 10_000,
-    idle_timeout: 600_000,
-    ssl: []
+    req_options: []
   ]
 
   # Longer error messages are cut. They are written to the Tape.
@@ -93,13 +98,14 @@ defmodule Shifu.Model.OpenAI do
       unknown != [] ->
         raise ArgumentError, "unknown options for Shifu.Model.OpenAI: #{inspect(unknown)}"
 
-      not is_binary(opts.base_url) ->
-        raise ArgumentError, "Shifu.Model.OpenAI needs a :base_url"
+      not (is_binary(opts.base_url) and opts.base_url =~ ~r{\Ahttps?://}) ->
+        raise ArgumentError, "Shifu.Model.OpenAI needs a :base_url with http:// or https://"
 
       opts.api_key != nil and not is_function(opts.api_key, 0) ->
         raise ArgumentError, ":api_key has to be a function that returns the key"
 
       true ->
+        _request = HTTP.new(opts.req_options)
         opts
     end
   end
@@ -109,11 +115,10 @@ defmodule Shifu.Model.OpenAI do
     with {:ok, headers, secrets} <- headers(opts) do
       url = String.trim_trailing(opts.base_url, "/") <> "/chat/completions"
       body = request |> body() |> JSON.encode_to_iodata!()
-      connection = Map.take(opts, [:connect_timeout, :idle_timeout, :ssl])
       state = %{events: %SSE{}, answer: %Answer{}, seen?: false, error: nil}
 
       url
-      |> HTTP.post(headers, body, connection, state, &read(&1, &2, emit, secrets))
+      |> HTTP.post(headers, body, opts.req_options, state, &read(&1, &2, emit, secrets))
       |> result(secrets)
     end
   end

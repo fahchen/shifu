@@ -1,23 +1,22 @@
 defmodule Shifu.Model.HTTPTest do
-  # One test kills the client that all requests share.
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   import Shifu.FakeService, only: [respond: 3, stream: 0]
 
   alias Shifu.FakeService
   alias Shifu.Model.HTTP
 
-  @opts %{connect_timeout: 5_000, idle_timeout: 5_000, ssl: []}
   @chunked {:send, "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n"}
 
-  test "posts JSON on a connection of its own" do
+  test "posts JSON" do
     url = FakeService.start([[stream(), {:send, "ok"}]])
     assert post(url <> "/v1/x", [{"authorization", "Bearer k"}]) == {:ok, "ok"}
 
     assert_receive {:request, 1, request}
     assert %{method: "POST", path: "/v1/x", body: "{}", headers: headers} = request
     assert %{"authorization" => "Bearer k", "content-type" => "application/json"} = headers
-    assert headers["connection"] == "close"
+    # The pieces are read as they come, so nothing may be compressed
+    refute is_map_key(headers, "accept-encoding")
   end
 
   test "reads chunks, however many there are" do
@@ -25,7 +24,11 @@ defmodule Shifu.Model.HTTPTest do
     chunks = Enum.map(pieces, &chunk/1)
 
     for steps <- [[{:send, chunks}], Enum.map(chunks, &{:send, &1})] do
-      url = FakeService.start([Enum.concat([[@chunked], steps, [{:send, "0\r\n\r\n"}]])])
+      url =
+        FakeService.start([
+          Enum.concat([[@chunked], steps, [{:send, "0\r\nx-checksum: 1\r\n\r\n"}]])
+        ])
+
       assert post(url) == {:ok, Enum.join(pieces)}
     end
   end
@@ -38,7 +41,7 @@ defmodule Shifu.Model.HTTPTest do
       {if(byte_size(acc) < 4, do: :cont, else: :halt), acc}
     end
 
-    assert {:ok, "aaaa" <> _more} = post(url, [], @opts, enough)
+    assert {:ok, "aaaa" <> _more} = post(url, [], [], enough)
     assert_receive {:closed, 1}
   end
 
@@ -56,10 +59,29 @@ defmodule Shifu.Model.HTTPTest do
   test "doesn't wait for another answer from the same service" do
     url = FakeService.start([[stream(), {:repeat, "a"}], [stream(), {:send, "b"}]])
     first = spawn_post(url)
-    # The client reuses a connection only after an answer has started
     assert_receive {:piece, "a" <> _more}
     assert post(url) == {:ok, "b"}
     Process.exit(first, :kill)
+  end
+
+  test "waits if there are too many requests to a service" do
+    url = FakeService.start([[stream(), {:repeat, "a"}], [stream(), {:send, "b"}]])
+    one_at_a_time = [finch: [size: 1]]
+    first = spawn_post(url, one_at_a_time)
+    assert_receive {:piece, "a" <> _more}
+    spawn_post(url, one_at_a_time)
+    refute_receive {:request, 2, _request}, 50
+    Process.exit(first, :kill)
+    assert_receive {:result, {:ok, "b"}}
+  end
+
+  test "takes the options of Req" do
+    for options <- [[connect_options: [timeout: 1_000]], [finch: [conn_max_idle_time: 1_000]]] do
+      url = FakeService.start([[stream(), {:send, "ok"}]])
+      assert post(url, [], options) == {:ok, "ok"}
+    end
+
+    assert_raise ArgumentError, ~r/unknown option :timeout/, fn -> HTTP.new(timeout: 1) end
   end
 
   describe "an error" do
@@ -70,6 +92,9 @@ defmodule Shifu.Model.HTTPTest do
         assert post(url) == {:error, {:http_status, status, "no"}, ""}
         assert_receive {:request, 1, _request}
       end
+
+      cut_off = {:send, "HTTP/1.1 500 No\r\ncontent-length: 9\r\n\r\nno"}
+      assert post(FakeService.start([[cut_off]])) == {:error, {:http_status, 500, "no"}, ""}
     end
 
     test "is a redirect, so the key doesn't go elsewhere" do
@@ -89,7 +114,7 @@ defmodule Shifu.Model.HTTPTest do
 
     test "is a service that says nothing" do
       url = FakeService.start([[stream(), :until_closed]])
-      assert post(url, [], %{@opts | idle_timeout: 50}) == {:error, :idle_timeout, ""}
+      assert post(url, [], receive_timeout: 50) == {:error, {:connection, :timeout}, ""}
       assert_receive {:closed, 1}
     end
 
@@ -105,19 +130,7 @@ defmodule Shifu.Model.HTTPTest do
       assert {:error, {:connection, _reason}, ""} = post(url)
 
       assert post("http://localhost:1") ==
-               {:error, {:connection, {:failed_connect, :econnrefused}}, ""}
-
-      assert {:error, {:connection, _reason}, ""} = post("localhost")
-    end
-
-    test "doesn't show the request if the client breaks" do
-      :inets.start(:httpc, profile: :shifu)
-      client = Process.whereis(:httpc_shifu)
-      :ok = :sys.suspend(client)
-      spawn_post("http://localhost:1")
-      wait_for_request(client)
-      Process.exit(client, :kill)
-      assert_receive {:result, {:error, {:connection, :client_not_running}, ""}}
+               {:error, {:connection, :econnrefused}, ""}
     end
   end
 
@@ -135,7 +148,7 @@ defmodule Shifu.Model.HTTPTest do
     end
 
     test "works with a certificate that is trusted", %{url: url, trusted: trusted} do
-      assert post(url, [], %{@opts | ssl: [cacerts: trusted]}) == {:ok, "ok"}
+      assert post(url, [], tls(cacerts: trusted)) == {:ok, "ok"}
     end
 
     @tag :capture_log
@@ -143,21 +156,20 @@ defmodule Shifu.Model.HTTPTest do
       assert inspect(post(url)) =~ "unknown_ca"
 
       other = String.replace(url, "localhost", "127.0.0.1")
-      trusting = %{@opts | ssl: [cacerts: trusted]}
-      assert inspect(post(other, [], trusting)) =~ "hostname_check_failed"
+      assert inspect(post(other, [], tls(cacerts: trusted))) =~ "hostname_check_failed"
     end
   end
 
-  defp post(url, headers \\ [], opts \\ @opts, fun \\ &{:cont, &2 <> &1}),
+  defp post(url, headers \\ [], opts \\ [], fun \\ &{:cont, &2 <> &1}),
     do: HTTP.post(url, headers, "{}", opts, "", fun)
 
   # Tells the test about each piece and the result.
-  defp spawn_post(url) do
+  defp spawn_post(url, options \\ []) do
     test = self()
 
     spawn(fn ->
       result =
-        post(url, [], @opts, fn piece, acc ->
+        post(url, [], options, fn piece, acc ->
           send(test, {:piece, piece})
           {:cont, acc <> piece}
         end)
@@ -168,11 +180,5 @@ defmodule Shifu.Model.HTTPTest do
 
   defp chunk(piece), do: [Integer.to_string(byte_size(piece), 16), "\r\n", piece, "\r\n"]
 
-  # Other messages may come first, to cancel the requests of earlier tests.
-  defp wait_for_request(client) do
-    {:messages, messages} = Process.info(client, :messages)
-
-    if not Enum.any?(messages, &match?({:"$gen_call", _from, {:request, _request}}, &1)),
-      do: wait_for_request(client)
-  end
+  defp tls(options), do: [finch: [conn_opts: [transport_opts: options]]]
 end

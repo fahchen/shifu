@@ -23,7 +23,7 @@ defmodule Shifu.MixProject do
 
   def application do
     [
-      extra_applications: [:logger, :inets, :ssl],
+      extra_applications: [:logger],
       mod: {Shifu.Application, []}
     ]
   end
@@ -34,6 +34,7 @@ defmodule Shifu.MixProject do
   defp deps do
     [
       {:jsv, "~> 0.29"},
+      {:req, "~> 0.7.5"},
       # Only writes code: nothing of it is there at runtime.
       {:typed_structor, "~> 0.6.1", runtime: false},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
