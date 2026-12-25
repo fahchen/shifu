@@ -8,6 +8,8 @@ defmodule Shifu.Kernel.State do
       They are not called any more until the Session is started again.
   """
 
+  use TypedStructor
+
   alias Shifu.Entry
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.PluginConfig
@@ -15,14 +17,11 @@ defmodule Shifu.Kernel.State do
   alias Shifu.Session
   alias Shifu.Tool
 
-  @enforce_keys [:config, :session]
-  defstruct [:config, :session, skipped: %{}]
-
-  @type t :: %__MODULE__{
-          config: Config.t(),
-          session: Session.t(),
-          skipped: %{optional(module()) => PluginCrash.t()}
-        }
+  typed_structor do
+    field :config, Config.t(), enforce: true
+    field :session, Session.t(), enforce: true
+    field :skipped, %{optional(module()) => PluginCrash.t()}, default: %{}
+  end
 
   @doc "The state for an empty Tape, with what each plugin starts from."
   @spec new(Config.t(), String.t(), %{optional(module()) => map()}) :: t()

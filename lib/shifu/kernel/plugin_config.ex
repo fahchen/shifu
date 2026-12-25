@@ -3,19 +3,18 @@ defmodule Shifu.Kernel.PluginConfig do
   A plugin as it is configured for one Session.
   """
 
+  use TypedStructor
+
   alias Shifu.Kernel.Crash
   alias Shifu.Kernel.PluginTask
   alias Shifu.PluginCrash
 
-  @enforce_keys [:module]
-  defstruct [:module, opts: [], on_crash: :stop, timeout: 5_000]
-
-  @type t :: %__MODULE__{
-          module: module(),
-          opts: keyword(),
-          on_crash: :stop | :skip,
-          timeout: timeout()
-        }
+  typed_structor do
+    field :module, module(), enforce: true
+    field :opts, keyword(), default: []
+    field :on_crash, :stop | :skip, default: :stop
+    field :timeout, timeout(), default: 5_000
+  end
 
   @doc """
   Calls a callback and turns anything but a normal return into a crash.

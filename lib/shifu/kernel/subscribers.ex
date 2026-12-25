@@ -6,16 +6,15 @@ defmodule Shifu.Kernel.Subscribers do
   is not an entry is sent to whoever is there, and never again.
   """
 
+  use TypedStructor
+
   alias Shifu.Entry
 
-  @enforce_keys [:session_id]
-  defstruct [:session_id, next: %{}, monitors: %{}]
-
-  @type t :: %__MODULE__{
-          session_id: String.t(),
-          next: %{optional(pid()) => Entry.position()},
-          monitors: %{optional(pid()) => reference()}
-        }
+  typed_structor do
+    field :session_id, String.t(), enforce: true
+    field :next, %{optional(pid()) => Entry.position()}, default: %{}
+    field :monitors, %{optional(pid()) => reference()}, default: %{}
+  end
 
   @doc "Nobody follows the Session yet."
   @spec new(String.t()) :: t()

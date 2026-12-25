@@ -13,19 +13,18 @@ defmodule Shifu.Tool.Context do
   arguments: those are written to the Tape.
   """
 
+  use TypedStructor
+
   alias Shifu.Entry
   alias Shifu.Session
 
-  @enforce_keys [:session_id, :call_id, :agent, :session, :emit]
-  defstruct [:session_id, :call_id, :agent, :session, :emit]
-
-  @type t :: %__MODULE__{
-          session_id: String.t(),
-          call_id: Entry.call_id(),
-          agent: Shifu.agent(),
-          session: Session.t(),
-          emit: (term() -> :ok)
-        }
+  typed_structor do
+    field :session_id, String.t(), enforce: true
+    field :call_id, Entry.call_id(), enforce: true
+    field :agent, Shifu.agent(), enforce: true
+    field :session, Session.t(), enforce: true
+    field :emit, (term() -> :ok), enforce: true
+  end
 
   @doc """
   A key that names this call across all Sessions.
