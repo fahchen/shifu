@@ -86,9 +86,6 @@ defmodule Shifu.Kernel.PluginTask do
       {^ref, :at, plugin, callback} ->
         await(%{task | at: {plugin, callback}, deadline: deadline(plugin.timeout)}, opts)
 
-      {^ref, :kernel} ->
-        await(%{task | at: nil, deadline: :infinity}, opts)
-
       {^ref, :done, result} ->
         Process.demonitor(ref, [:flush])
         {{:done, result}, task}
@@ -118,7 +115,6 @@ defmodule Shifu.Kernel.PluginTask do
 
   defp flush(ref) do
     receive do
-      {^ref, _news} -> flush(ref)
       {^ref, _news, _more} -> flush(ref)
       {^ref, _news, _more, _still_more} -> flush(ref)
     after
@@ -156,13 +152,6 @@ defmodule Shifu.Kernel.PluginTask do
         send(ref, {ref, :at, %{plugin | opts: []}, callback})
         :ok
     end
-  end
-
-  @doc "Says that the kernel does something that may take longer, like reading the Tape."
-  @spec leave() :: :ok
-  def leave do
-    with {ref, _known} <- Process.get(__MODULE__), do: send(ref, {ref, :kernel})
-    :ok
   end
 
   @doc "Whether this process is such a task, so the Session waits for it."

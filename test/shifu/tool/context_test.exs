@@ -8,6 +8,7 @@ defmodule Shifu.Tool.ContextTest do
       session_id: "s_1",
       call_id: 4,
       agent: :agent,
+      session: nil,
       emit: fn _chunk -> :ok end
     }
 

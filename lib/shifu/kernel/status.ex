@@ -3,7 +3,6 @@ defmodule Shifu.Kernel.Status do
   What `Shifu.status/1` answers.
   """
 
-  alias Shifu.Kernel.CallFlow
   alias Shifu.Kernel.Runtime
 
   @doc "The status, also while a round is going on."
@@ -11,7 +10,7 @@ defmodule Shifu.Kernel.Status do
   def of(%Runtime{kernel: nil}), do: %{state: :rebuilding}
 
   def of(%Runtime{kernel: %{session: session} = kernel} = runtime) do
-    Map.merge(CallFlow.status(runtime), %{
+    %{
       state: :ready,
       position: session.position,
       behind: behind(runtime.behind),
@@ -21,7 +20,7 @@ defmodule Shifu.Kernel.Status do
       wait: runtime.idle.wait,
       broken: List.wrap(runtime.crash) ++ Map.values(kernel.skipped),
       assigns: session.assigns
-    })
+    }
   end
 
   defp behind(nil), do: 0

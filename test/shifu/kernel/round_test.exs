@@ -5,10 +5,8 @@ defmodule Shifu.Kernel.RoundTest do
 
   alias Shifu.Entry
   alias Shifu.Kernel.Draft
-  alias Shifu.Kernel.Gate
   alias Shifu.Kernel.Round
   alias Shifu.Kernel.Setup
-  alias Shifu.Kernel.State
   alias Shifu.PluginCrash
   alias Shifu.Toolbox
 
@@ -29,10 +27,17 @@ defmodule Shifu.Kernel.RoundTest do
   @tools %{
     "lint" => @run,
     "deploy" => @run,
-    "model" => [drop_on_stop: true] ++ @run,
-    "strict" => [schema: %{type: "object", additionalProperties: false}] ++ @run,
+    "model" => @run,
+    "tests" => [background: true] ++ @run,
+    "strict" => [input_schema: %{type: "object", additionalProperties: false}] ++ @run,
     "edit" =>
-      [schema: %{type: "object", required: ["path"], properties: %{path: %{type: "string"}}}] ++
+      [
+        input_schema: %{
+          type: "object",
+          required: ["path"],
+          properties: %{path: %{type: "string"}}
+        }
+      ] ++
         @run
   }
 
@@ -50,12 +55,8 @@ defmodule Shifu.Kernel.RoundTest do
   # Writes what nobody can prevent, and has the plugins apply it.
   defp force(state, entries) do
     Enum.reduce(entries, Draft.new(state, @at), fn entry, draft ->
-      draft.state
-      |> State.with_consequences(entry)
-      |> Enum.reduce(draft, fn entry, draft ->
-        {:ok, draft} = Draft.put(draft, entry)
-        draft
-      end)
+      {:ok, draft} = Draft.put(draft, entry)
+      draft
     end)
   end
 
@@ -381,7 +382,7 @@ defmodule Shifu.Kernel.RoundTest do
     deny = answer({:deny, :model})
 
     assert {{:rejected, :model}, draft} =
-             Round.take(state([{First, deny}], @open), Entry.call_deferred(2, nil), @at)
+             Round.take(state([{First, deny}], @open), Entry.call_deferred(2), @at)
 
     assert draft.state.session.calls[2].mode == :foreground
   end
@@ -537,42 +538,26 @@ defmodule Shifu.Kernel.RoundTest do
     end
   end
 
-  describe "a call that gives up its result to a stop" do
-    @calls [
-      @input,
-      Entry.call_requested("deploy", %{}, source: First),
-      Entry.call_requested("model", %{}, source: First)
-    ]
-
-    test "ends together with the stop of the Run, and others don't" do
-      draft = force(state([First], @calls), [Entry.stop_requested(:run, "s1")])
+  describe "a call of a tool for the background" do
+    test "is there from the start, in the same group" do
+      note = prepare(fn _session, entry -> [entry, custom("asked", nil)] end)
+      assert {:write, draft} = Round.next(state([{First, note ++ propose([call("tests")])}]), @at)
 
       assert [
-               {4, :stop_requested, %{target: :run}},
-               {5, :call_finished, %{call_id: 3, outcome: :cancelled, value: nil}}
+               {1, :call_requested, _data},
+               {2, :call_deferred, %{call_id: 1, meta: %{}}},
+               {3, :custom, _note}
              ] = written(draft)
 
-      answer = Entry.call_finished(3, :ok, "an answer")
-      assert {{:error, :not_open}, _draft} = Round.take(draft.state, answer, @at)
-      assert {:ok, _draft} = Round.take(draft.state, Entry.call_finished(2, :ok, "live"), @at)
+      assert draft.state.session.calls[1].mode == :background
+      # The tool sees the Session as of the request.
+      assert %{1 => %{position: 1}} = draft.requests
     end
 
-    test "ends together with a stop of its own, whoever asks for it" do
-      for {target, ended} <- [{2, []}, {3, [3]}] do
-        stop = Entry.stop_requested(target)
-        state = state([{First, propose([stop])}], @calls)
-        assert {:write, proposed} = Round.next(state, @at)
-
-        for draft <- [proposed, force(state, [stop])],
-            do:
-              assert(for({_p, :call_finished, data} <- written(draft), do: data.call_id) == ended)
-      end
-    end
-
-    test "goes on in the background when the Run is stopped" do
-      moved = Enum.concat(@calls, [Entry.call_deferred(3, nil)])
-      draft = force(state([First], moved), [Entry.stop_requested(:run, "s1")])
-      assert [{5, :stop_requested, _data}] = written(draft)
+    test "is not moved if it is denied" do
+      plugins = [{First, answer({:deny, :no}) ++ propose([call("tests")])}]
+      assert {:write, draft} = Round.next(state(plugins), @at)
+      assert [{1, :call_requested, _data}, {2, :call_finished, _denied}] = written(draft)
     end
   end
 
@@ -627,37 +612,6 @@ defmodule Shifu.Kernel.RoundTest do
       assert {:ok, draft} = Round.take(state([{First, note}, skippable(break)]), @input, @at)
       assert [{1, :input_received, _input}, {2, :custom, _note}] = written(draft)
       assert [%PluginCrash{plugin: Watcher}] = crashes(draft)
-    end
-  end
-
-  describe "running a call again" do
-    @retried Entry.put_position(Entry.call_requested("deploy", %{to: "prod"}), 2, @at)
-
-    defp ask(plugins), do: plugins |> state(@open) |> Draft.new(@at) |> Gate.ask_retry(@retried)
-
-    test "asks the plugins, who know the call by its position" do
-      test = self()
-
-      look = fn _session, entry ->
-        send(test, {:asked, entry.position})
-        :ok
-      end
-
-      never = prepare(fn _session, _entry -> raise "too late to change it" end)
-      assert {:ok, draft} = ask([{First, check(look) ++ never}])
-      assert_received {:asked, 2}
-      assert draft.entries == []
-
-      hold = answer({:hold, :paused})
-      deny = answer({:deny, :no})
-      assert ask([{First, hold}]) == {:hold, :paused}
-      assert ask([{First, hold}, {Second, deny}]) == {:deny, :no}
-    end
-
-    test "needs every plugin to be working" do
-      broken = check(fn _session, _entry -> raise "oops" end)
-      assert {:crash, crash, draft} = ask([{First, broken}])
-      assert crashes(draft) == [crash]
     end
   end
 end

@@ -43,7 +43,6 @@ defmodule Shifu.Kernel.Agent do
     * `:state` - the state for an empty Tape
     * `:tape` - where the entries are
     * `:snapshot_every` - number of entries between two snapshots
-    * `:timeouts` - for `recover` and `cancel` of a tool
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) do
@@ -56,11 +55,7 @@ defmodule Shifu.Kernel.Agent do
     state = Keyword.fetch!(opts, :state)
     session_id = state.session.id
 
-    calls = %Calls{
-      session_id: session_id,
-      tools: state.config.tools,
-      timeouts: Keyword.fetch!(opts, :timeouts)
-    }
+    calls = %Calls{session_id: session_id, tools: state.config.tools}
 
     runtime = %Runtime{
       initial: state,
@@ -101,11 +96,8 @@ defmodule Shifu.Kernel.Agent do
   # The Session is being computed again. Workers report once more after that.
   def handle_cast(_report, %{runtime: %{kernel: nil}} = agent), do: {:noreply, agent}
 
-  def handle_cast({{:result, call_id}, pid, result}, agent),
-    do: {:noreply, message(agent, &CallFlow.reported(&1, call_id, pid, result))}
-
-  def handle_cast({{_callback, _call_id}, pid, answer}, agent),
-    do: {:noreply, message(agent, &CallFlow.answered(&1, pid, answer))}
+  def handle_cast({:result, pid, result}, agent),
+    do: {:noreply, message(agent, &CallFlow.reported(&1, pid, result))}
 
   @impl GenServer
   def handle_info(:rebuild, agent), do: {:noreply, rebuild(agent)}
@@ -114,9 +106,6 @@ defmodule Shifu.Kernel.Agent do
 
   def handle_info(:advance, agent),
     do: {:noreply, agent |> update(&%{&1 | advancing?: false}) |> step()}
-
-  def handle_info({:helper_timeout, pid}, agent),
-    do: {:noreply, message(agent, &CallFlow.answered(&1, pid, :unknown))}
 
   def handle_info({:run_timeout, pid}, agent),
     do: {:noreply, message(agent, &CallFlow.run_timeout(&1, pid))}
@@ -143,10 +132,6 @@ defmodule Shifu.Kernel.Agent do
 
   defp request({:take, entry}, runtime), do: Runtime.take(runtime, entry)
   defp request({:stop, entry}, runtime), do: Runtime.stop(runtime, entry)
-  defp request({:retry, call_id}, runtime), do: CallFlow.retry(runtime, call_id)
-
-  defp request({:finish, call_id, outcome}, runtime),
-    do: CallFlow.finish(runtime, call_id, outcome)
 
   defp request({:background, call_id, meta}, runtime),
     do: CallFlow.background(runtime, call_id, meta)
@@ -177,15 +162,14 @@ defmodule Shifu.Kernel.Agent do
     end
   end
 
-  # Nothing starts in a Run that is being stopped. It ends here, whatever plugins
-  # do.
+  # Nothing starts in a Run that is being stopped, and by now its calls have ended.
+  # It ends here, whatever plugins do.
   defp finish_stopped(%{runtime: runtime} = agent) do
     entry = Entry.run_finished(:stopped)
 
-    case Rules.check(runtime.kernel.session, entry) do
-      :ok -> %{agent | runtime: runtime |> Runtime.force([entry]) |> elem(1)}
-      {:error, :busy} -> %{agent | runtime: %{runtime | idle: Runtime.idle()}}
-    end
+    :ok = Rules.check(runtime.kernel.session, entry)
+    {_reply, runtime} = Runtime.force(runtime, [entry])
+    %{agent | runtime: runtime}
   end
 
   defp ask_plugins(%{runtime: %{steps: @max_steps}} = agent) do

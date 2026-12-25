@@ -26,9 +26,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
   @defaults [
     plugins: [],
     tools: %{},
-    snapshot_every: 100,
-    recover_timeout: 15_000,
-    cancel_timeout: 5_000
+    snapshot_every: 100
   ]
   @required [:id, :tape]
 
@@ -58,8 +56,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
     agent = [
       state: setup.state,
       tape: Tape.new(id, opts[:tape]),
-      snapshot_every: opts[:snapshot_every],
-      timeouts: %{recover: opts[:recover_timeout], cancel: opts[:cancel_timeout]}
+      snapshot_every: opts[:snapshot_every]
     ]
 
     workers = {DynamicSupervisor, name: Names.via({:workers, id})}

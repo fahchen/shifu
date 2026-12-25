@@ -14,7 +14,7 @@ defmodule Shifu.Toolbox do
   def init(_agent, opts), do: %{tools: Enum.map(opts[:tools], &tool/1)}
 
   defp tool({name, fields}) do
-    schema = if name != "model", do: %{}
-    struct!(Shifu.Tool, Keyword.merge([name: name, schema: schema], fields))
+    defaults = [name: name, input_schema: %{}, output_schema: %{}, internal: name == "model"]
+    struct!(Shifu.Tool, Keyword.merge(defaults, fields))
   end
 end

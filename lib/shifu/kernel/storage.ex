@@ -9,12 +9,8 @@ defmodule Shifu.Kernel.Storage do
   require Logger
 
   alias Shifu.Entry
-  alias Shifu.Kernel.Draft
-  alias Shifu.Kernel.PluginTask
   alias Shifu.Kernel.Snapshot
   alias Shifu.Kernel.State
-  alias Shifu.PluginCrash
-  alias Shifu.Session
   alias Shifu.Tape
 
   @doc """
@@ -29,24 +25,6 @@ defmodule Shifu.Kernel.Storage do
     with :error <- after_snapshot(tape, initial),
          {:ok, entries} <- read(tape, 1),
          do: {:ok, initial, entries}
-  end
-
-  @doc """
-  Computes the Session as it was at `position`, from the start of the Tape.
-
-  It has plugins apply the entries.
-  """
-  @spec session_at(Tape.t(), State.t(), Entry.position(), DateTime.t()) ::
-          {:ok, Session.t()} | {:error, term()} | {:crash, PluginCrash.t()}
-  def session_at(%Tape{} = tape, %State{} = initial, position, at) do
-    :ok = PluginTask.leave()
-
-    with {:ok, entries} <- read(tape, 1) do
-      case initial |> Draft.new(at) |> Draft.catch_up(Enum.take(entries, position)) do
-        {:ok, draft} -> {:ok, draft.state.session}
-        {:crash, crash, _draft} -> {:crash, crash}
-      end
-    end
   end
 
   @doc "Writes the group of a draft."
