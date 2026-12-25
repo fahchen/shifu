@@ -3,6 +3,7 @@ defmodule Shifu.Kernel.Config do
   The plugins and tools of one Session, checked.
 
     * `plugins` - in the order they are asked
+    * `pipeline` - for each callback the plugins that have it, in the same order
     * `tools` - by name, with the schemas ready to check values
   """
 
@@ -15,7 +16,8 @@ defmodule Shifu.Kernel.Config do
   alias Shifu.Tool
 
   typed_structor do
-    field :plugins, [PluginConfig.t()], default: []
+    field :plugins, [PluginConfig.t()], enforce: true
+    field :pipeline, %{required(atom()) => [PluginConfig.t()]}, enforce: true
     field :tools, %{optional(String.t()) => tool()}, default: %{}
   end
 
@@ -24,6 +26,7 @@ defmodule Shifu.Kernel.Config do
 
   @type error ::
           {:not_a_plugin, term()}
+          | {:no_callbacks, module()}
           | {:duplicate_plugin, module()}
           | {:invalid_option, module(), {atom(), term()}}
           | {:invalid_tool, module(), term()}
@@ -36,7 +39,14 @@ defmodule Shifu.Kernel.Config do
   def new(plugins) do
     with {:ok, plugins} <- map_ok(plugins, &plugin/1),
          :ok <- unique(plugins),
-         do: {:ok, %__MODULE__{plugins: plugins}}
+         do: {:ok, %__MODULE__{plugins: plugins, pipeline: pipeline(plugins)}}
+  end
+
+  # Found out once, so that nobody has to look while the Session runs.
+  defp pipeline(plugins) do
+    Map.new(Plugin.callbacks(), fn {name, _arity} = callback ->
+      {name, Enum.filter(plugins, &has?(&1, callback))}
+    end)
   end
 
   @doc """
@@ -62,7 +72,8 @@ defmodule Shifu.Kernel.Config do
     plugin = struct!(%PluginConfig{module: module, opts: opts}, own)
 
     cond do
-      not implements?(module) -> {:error, {:not_a_plugin, module}}
+      not Code.ensure_loaded?(module) -> {:error, {:not_a_plugin, module}}
+      not Enum.any?(Plugin.callbacks(), &has?(plugin, &1)) -> {:error, {:no_callbacks, module}}
       plugin.on_crash not in [:stop, :skip] -> invalid(plugin, :on_crash)
       not timeout?(plugin.timeout) -> invalid(plugin, :timeout)
       true -> {:ok, plugin}
@@ -75,12 +86,9 @@ defmodule Shifu.Kernel.Config do
   defp invalid(plugin, option),
     do: {:error, {:invalid_option, plugin.module, {option, Map.fetch!(plugin, option)}}}
 
-  defp implements?(module) do
-    Code.ensure_loaded?(module) and
-      Enum.all?(Plugin.callbacks(), fn {name, arity} ->
-        function_exported?(module, name, arity)
-      end)
-  end
+  # Only once the module is loaded.
+  defp has?(%PluginConfig{module: module}, {callback, arity}),
+    do: function_exported?(module, callback, arity)
 
   defp timeout?(timeout), do: timeout == :infinity or (is_integer(timeout) and timeout > 0)
 

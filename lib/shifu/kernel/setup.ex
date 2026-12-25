@@ -42,15 +42,19 @@ defmodule Shifu.Kernel.Setup do
     agent = Names.via({:agent, id})
 
     with {:ok, config} <- Config.new(opts[:plugins]),
-         {:ok, parts} <- init(config.plugins, agent),
+         {:ok, parts} <- init(config.pipeline.init, agent),
          {:ok, config} <- Config.with_tools(config, pick(parts, :tools, []), opts[:tools]) do
       children =
         for {_module, [_first | _rest]} = children <- pick(parts, :children, []), do: children
 
-      state = State.new(config, id, Map.new(pick(parts, :private, %{})))
+      nothing = Map.new(config.plugins, &{&1.module, %{}})
+      private = Map.merge(nothing, Map.new(pick(parts, :private, %{})))
+      state = State.new(config, id, private)
       {:ok, %__MODULE__{id: id, state: state, children: children}}
     end
   end
+
+  defp init([], _agent), do: {:ok, []}
 
   defp init(plugins, agent) do
     task = PluginTask.start(fn -> Enum.reduce_while(plugins, {:ok, []}, &init(&1, &2, agent)) end)

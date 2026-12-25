@@ -74,7 +74,7 @@ defmodule Shifu.Kernel.Round do
   """
   @spec next(State.t(), DateTime.t()) :: {:write, Draft.t()} | {:idle, idle(), Draft.t()}
   def next(%State{} = state, at) do
-    plugins = if Plugin.stopping?(state.session), do: [], else: State.plugins(state)
+    plugins = if Plugin.stopping?(state.session), do: [], else: State.plugins(state, :propose)
     ask(Draft.new(state, at), plugins)
   end
 

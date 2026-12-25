@@ -71,7 +71,7 @@ defmodule Shifu.Kernel.Draft do
   def apply_entry(%__MODULE__{} = draft, %Entry{} = entry) do
     draft
     |> record(entry)
-    |> apply_plugins(entry, State.plugins(draft.state))
+    |> apply_plugins(entry, State.plugins(draft.state, :apply_entry))
   end
 
   @doc """

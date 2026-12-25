@@ -43,7 +43,7 @@ defmodule Shifu.SessionProcessTest do
 
   describe "starting" do
     test "needs a valid configuration", context do
-      assert {:error, {:not_a_plugin, Tape}} =
+      assert {:error, {:no_callbacks, Tape}} =
                Shifu.start_session(id: context.id, tape: context.storage, plugins: [Tape])
 
       assert {:error, %PluginCrash{plugin: NoStart, callback: :init}} =
