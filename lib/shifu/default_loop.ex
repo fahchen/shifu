@@ -64,18 +64,24 @@ defmodule Shifu.DefaultLoop do
   ## Conversation
 
   `assigns.messages` holds every `t:message/0`, oldest first. Other plugins can
-  read it, and change it, for instance to shorten a long conversation. It is not
-  there before the first message.
+  read it. It is not there before the first message.
 
   A call that moves to the background has two messages with the same source: a
   note that it is running, and later its result.
+
+  The result of a call with `message: false` in its metadata is not added. That is
+  for what a plugin does behind the scenes, and never wakes the model.
+
+  A conversation that gets too long can be shortened with `compacted/2`, which puts
+  a summary in the place of its older messages. The loop doesn't write one. That is
+  up to a plugin or the application.
 
   ## Results that don't wake the model
 
   These are added to the conversation, but the model is not asked because of
   them:
 
-    * calls with `wake: false` in their metadata
+    * calls with `wake: false` in their metadata, and those above
     * foreground calls that end while their Run is being stopped
     * background calls that were stopped
   """
@@ -89,6 +95,7 @@ defmodule Shifu.DefaultLoop do
   @model "model"
   @retract_input "retract_input"
   @retry_model "retry_model"
+  @compacted "compacted"
 
   @defaults [request: %{}, max_retries: 3, retry_delay: 0, max_repeats: 3]
 
@@ -130,9 +137,16 @@ defmodule Shifu.DefaultLoop do
   and a module is a plugin. The model knows nothing of a call it did not ask
   for, so the tool has to describe such a result in words. `note` explains what
   `content` means to the model, if that needs to be said.
+
+  A `summary` stands for all messages up to its position that aren't there any more.
   """
   @type message ::
-          %{role: :user, position: Entry.position(), content: term()}
+          %{
+            required(:role) => :user,
+            required(:position) => Entry.position(),
+            required(:content) => term(),
+            optional(:summary) => true
+          }
           | %{role: :assistant, position: Entry.position(), content: answer()}
           | %{
               role: :tool,
@@ -168,6 +182,45 @@ defmodule Shifu.DefaultLoop do
   """
   @spec retry_model() :: Entry.t()
   def retry_model, do: custom(@retry_model, nil)
+
+  @doc """
+  An entry that replaces the messages up to a position with a summary of them.
+
+  It can be written at any time, also while the model is being asked. The first
+  messages of `split_messages/2` go, and the summary becomes the first message, as
+  one of a user. What the model hasn't seen yet stays, too, whether it is in the
+  summary or not.
+
+  If there is nothing to replace, it changes nothing. The same goes for a summary
+  that ends before the one that is there already. Every entry stays on the Tape.
+  """
+  @spec compacted(Entry.position(), String.t()) :: Entry.t()
+  def compacted(upto, summary) when is_integer(upto) and is_binary(summary),
+    do: custom(@compacted, %{upto: upto, summary: summary})
+
+  @doc """
+  Splits the conversation into the messages up to a position, which a summary can
+  stand for, and those that have to stay.
+
+  An answer and the results of its tools belong together, or a model refuses the
+  conversation. So these stay up to that position, too:
+
+    * an answer with a result that came later, and its other results
+    * an answer with a tool that still runs in the background
+  """
+  @spec split_messages(Session.t(), Entry.position()) :: {[message()], [message()]}
+  def split_messages(session, upto) do
+    messages = messages(session)
+    open = for {_id, %Call{outcome: nil} = call} <- session.calls, do: answer_of(call)
+    late = for message <- messages, message.position > upto, do: answer_of(message)
+    stay = open |> Enum.concat(late) |> MapSet.new() |> MapSet.delete(nil)
+    Enum.split_with(messages, &(&1.position <= upto and answer_of(&1) not in stay))
+  end
+
+  # The position of the answer that a message or a call belongs to, if any.
+  defp answer_of(%{source: {position, _index}}) when is_integer(position), do: position
+  defp answer_of(%{role: :assistant, position: position}), do: position
+  defp answer_of(_other), do: nil
 
   # Private state:
   #
@@ -210,21 +263,26 @@ defmodule Shifu.DefaultLoop do
   end
 
   def apply_entry(session, %{type: :call_deferred, data: data} = entry) do
-    session
-    |> reply(entry, session.calls[data.call_id], {:running, data.meta[:note]})
-    |> add_news(entry)
+    call = session.calls[data.call_id]
+
+    if hidden?(call),
+      do: session,
+      else: session |> reply(entry, call, {:running, data.meta[:note]}) |> add_news(entry)
   end
 
   def apply_entry(session, %{type: :call_finished, data: data} = entry) do
     call = session.calls[data.call_id]
 
-    if model_request?(call) do
-      session
-      |> finish_request(call, entry)
-      |> remove_retracted()
-    else
-      session = session |> reply(entry, call, {data.outcome, data.value}) |> count_repeats(call)
-      if quiet?(session, call), do: session, else: add_news(session, entry)
+    cond do
+      model_request?(call) ->
+        session |> finish_request(call, entry) |> remove_retracted()
+
+      hidden?(call) ->
+        session
+
+      true ->
+        session = session |> reply(entry, call, {data.outcome, data.value}) |> count_repeats(call)
+        if quiet?(session, call), do: session, else: add_news(session, entry)
     end
   end
 
@@ -253,6 +311,22 @@ defmodule Shifu.DefaultLoop do
       position ->
         session = put_private(session, :retracted, [position | session.private.retracted])
         if request_running?(session), do: session, else: remove_retracted(session)
+    end
+  end
+
+  def apply_entry(session, %{
+        type: :custom,
+        data: %{name: @compacted, data: %{upto: upto, summary: summary}}
+      })
+      when is_integer(upto) and is_binary(summary) do
+    {old, rest} = split_messages(session, min(upto, session.private.seen))
+
+    if old == [] or Enum.any?(rest, &is_map_key(&1, :summary)) do
+      session
+    else
+      position = old |> Enum.map(& &1.position) |> Enum.max()
+      message = %{role: :user, position: position, content: summary, summary: true}
+      assign(session, :messages, [message | rest])
     end
   end
 
@@ -393,6 +467,11 @@ defmodule Shifu.DefaultLoop do
 
   defp input_at?(message, positions),
     do: message[:role] == :user and message[:position] in positions
+
+  # A tool the model asked for needs its result, whatever a plugin did to its
+  # metadata.
+  defp hidden?(%Call{source: {position, _index}}) when is_integer(position), do: false
+  defp hidden?(%Call{meta: meta}), do: meta[:message] == false
 
   # Results that don't wake the model.
   defp quiet?(_session, %Call{meta: %{wake: false}}), do: true
