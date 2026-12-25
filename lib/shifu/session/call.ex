@@ -12,26 +12,17 @@ defmodule Shifu.Session.Call do
     * `outcome` - `nil` until the call is finished
   """
 
+  use TypedStructor
+
   alias Shifu.Entry
 
-  @enforce_keys [:tool]
-  defstruct [
-    :tool,
-    :args,
-    :source,
-    :outcome,
-    mode: :foreground,
-    meta: %{},
-    stopping: false
-  ]
-
-  @type t :: %__MODULE__{
-          tool: String.t(),
-          args: term(),
-          source: term(),
-          mode: :foreground | :background,
-          meta: map(),
-          stopping: boolean(),
-          outcome: Entry.outcome() | nil
-        }
+  typed_structor do
+    field :tool, String.t(), enforce: true
+    field :args, term()
+    field :source, term()
+    field :outcome, Entry.outcome()
+    field :mode, :foreground | :background, default: :foreground
+    field :meta, map(), default: %{}
+    field :stopping, boolean(), default: false
+  end
 end

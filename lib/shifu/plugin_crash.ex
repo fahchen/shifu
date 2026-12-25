@@ -8,13 +8,12 @@ defmodule Shifu.PluginCrash do
       with a wrong answer
   """
 
-  @enforce_keys [:plugin, :callback, :reason]
-  defstruct [:plugin, :callback, :reason, stacktrace: []]
+  use TypedStructor
 
-  @type t :: %__MODULE__{
-          plugin: module(),
-          callback: atom(),
-          reason: term(),
-          stacktrace: Exception.stacktrace()
-        }
+  typed_structor do
+    field :plugin, module(), enforce: true
+    field :callback, atom(), enforce: true
+    field :reason, term(), enforce: true
+    field :stacktrace, Exception.stacktrace(), default: []
+  end
 end

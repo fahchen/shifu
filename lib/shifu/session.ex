@@ -35,34 +35,24 @@ defmodule Shifu.Session do
     3. `prune/2` drops the calls nobody needs any more
   """
 
+  use TypedStructor
+
   alias Shifu.Entry
   alias Shifu.Session.Call
   alias Shifu.Session.Run
 
-  @enforce_keys [:id]
-  defstruct [
-    :id,
-    :run,
-    position: 0,
-    calls: %{},
-    ids: %{},
-    tools: %{},
-    assigns: %{},
-    private: %{}
-  ]
+  typed_structor do
+    field :id, String.t(), enforce: true
+    field :run, Run.t()
+    field :position, non_neg_integer(), default: 0
+    field :calls, %{optional(Entry.call_id()) => Call.t()}, default: %{}
+    field :ids, %{optional({Entry.type(), term()}) => Entry.position()}, default: %{}
+    field :tools, %{optional(String.t()) => tool()}, default: %{}
+    field :assigns, map(), default: %{}
+    field :private, map(), default: %{}
+  end
 
   @type tool :: %{description: String.t() | nil, input_schema: map(), output_schema: map()}
-
-  @type t :: %__MODULE__{
-          id: String.t(),
-          position: non_neg_integer(),
-          run: Run.t() | nil,
-          calls: %{optional(Entry.call_id()) => Call.t()},
-          ids: %{optional({Entry.type(), term()}) => Entry.position()},
-          tools: %{optional(String.t()) => tool()},
-          assigns: map(),
-          private: map()
-        }
 
   @doc "The Session of an empty Tape."
   @spec new(String.t()) :: t()
