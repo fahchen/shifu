@@ -1,0 +1,186 @@
+defmodule Shifu.Kernel.ConfigTest do
+  use ExUnit.Case, async: true
+
+  alias Shifu.Kernel.Config
+  alias Shifu.Kernel.PluginConfig
+  alias Shifu.Kernel.Setup
+  alias Shifu.PluginCrash
+  alias Shifu.Tool
+
+  defmodule Lint do
+    use Shifu.Scripted
+  end
+
+  defmodule OtherLint do
+    use Shifu.Scripted
+  end
+
+  defmodule Empty do
+    use Shifu.Plugin
+  end
+
+  # Without the help of `use Shifu.Plugin`.
+  defmodule Plain do
+    def propose(_session), do: :pass
+    def check_entry(_session, _entry), do: :ok
+  end
+
+  def run(args, _context), do: {:ok, args}
+
+  @tool %Tool{name: "lint", input_schema: %{}, output_schema: %{}, run: &__MODULE__.run/2}
+
+  defp tool(fields \\ []), do: struct!(@tool, fields)
+  defp brings(parts), do: [init: fn _agent -> parts end]
+
+  defp started(plugins, tools \\ %{}) do
+    with {:ok, setup} <- Setup.new(id: "s_1", plugins: plugins, tools: tools),
+         do: {:ok, setup.state, setup.children}
+  end
+
+  test "plugins keep their order, and the kernel's options are not passed on to them" do
+    lint = {Lint, on_crash: :skip, timeout: 50, level: 2}
+    assert {:ok, %Config{} = config} = Config.new([lint, Plain])
+
+    assert config.plugins == [
+             %PluginConfig{module: Lint, opts: [level: 2], on_crash: :skip, timeout: 50},
+             %PluginConfig{module: Plain, opts: [], on_crash: :stop, timeout: 5_000}
+           ]
+  end
+
+  test "each callback is for the plugins that have it" do
+    assert {:ok, config} = Config.new([Plain, Lint])
+
+    assert Map.new(config.pipeline, fn {name, plugins} ->
+             {name, Enum.map(plugins, & &1.module)}
+           end) ==
+             %{
+               init: [Lint],
+               propose: [Plain, Lint],
+               prepare_entry: [Lint],
+               check_entry: [Plain, Lint],
+               apply_entry: [Lint]
+             }
+  end
+
+  test "a plugin has a callback" do
+    for module <- [Empty, Tool],
+        do: assert(Config.new([module]) == {:error, {:no_callbacks, module}})
+  end
+
+  test "a module can be configured once" do
+    assert Config.new([Lint, Plain, {Lint, level: 2}]) == {:error, {:duplicate_plugin, Lint}}
+  end
+
+  test "only a plugin can be configured, with options that make sense" do
+    for wrong <- [Shifu.NoSuchPlugin, "Lint"],
+        do: assert(Config.new([wrong]) == {:error, {:not_a_plugin, wrong}})
+
+    for option <- [on_crash: :ignore, timeout: 0],
+        do: assert(Config.new([{Lint, [option]}]) == {:error, {:invalid_option, Lint, option}})
+  end
+
+  describe "what a plugin brings" do
+    test "is taken over at the start" do
+      parts = %{tools: [tool()], private: %{count: 1}, children: [Agent]}
+      assert {:ok, state, children} = started([{Lint, brings(parts)}, Plain])
+      assert %{"lint" => {%Tool{name: "lint"}, :any, :any}} = state.config.tools
+      assert state.session.private == %{Lint => %{count: 1}, Plain => %{}}
+      assert children == [{Lint, [Agent]}]
+    end
+
+    test "has to be right" do
+      for wrong <- [:ok, %{tool: []}, %{tools: %{}}, %{private: 1}, %{children: 1}] do
+        assert {:error, %PluginCrash{plugin: Empty, callback: :init, reason: reason}} =
+                 answers(wrong)
+
+        assert reason == {:invalid_answer, wrong}
+      end
+    end
+
+    test "keeps the Session from starting if it takes too long, or breaks" do
+      for {answer, timeout, reason} <- [
+            {fn _agent -> Process.sleep(:infinity) end, 50, :timeout},
+            {fn _agent -> Process.exit(self(), :kill) end, 5_000, {:exit, :killed}},
+            {fn _agent -> raise "oops" end, 5_000, %RuntimeError{message: "oops"}}
+          ] do
+        assert {:error, %PluginCrash{plugin: Lint, callback: :init, reason: ^reason}} =
+                 started([Plain, {Lint, init: answer, timeout: timeout}])
+      end
+    end
+
+    defmodule Wrong do
+      use Shifu.Plugin
+      def init(_agent, opts), do: opts[:answer]
+    end
+
+    defp answers(answer) do
+      with {:error, crash} <- started([{Wrong, answer: answer}]),
+           do: {:error, %{crash | plugin: Empty}}
+    end
+  end
+
+  describe "tools" do
+    test "are what a model may ask for, unless they are internal" do
+      schemas = [input_schema: %{type: "object", required: ["path"]}, output_schema: %{}]
+      public = tool([name: "edit", description: "Edits."] ++ schemas)
+      parts = %{tools: [tool(internal: true), public]}
+      assert {:ok, state, []} = started([{Lint, brings(parts)}])
+      offered = Map.new([description: "Edits."] ++ schemas)
+      assert state.session.tools == %{"edit" => offered}
+    end
+
+    test "with the same name are an error, unless the application chooses" do
+      plugins = [
+        {Lint, brings(%{tools: [tool()]})},
+        {OtherLint, brings(%{tools: [tool(background: true)]})}
+      ]
+
+      assert started(plugins) == {:error, {:duplicate_tool, "lint", [Lint, OtherLint]}}
+
+      assert {:ok, state, []} = started(plugins, %{"lint" => OtherLint})
+      assert {%Tool{background: true}, _input, _output} = state.config.tools["lint"]
+      assert {:ok, state, []} = started(plugins, %{"lint" => Lint})
+      assert {%Tool{background: false}, _input, _output} = state.config.tools["lint"]
+
+      assert started(plugins, %{"lint" => Empty}) == {:error, {:no_such_tool, "lint", Empty}}
+    end
+
+    test "have to be right" do
+      for {field, wrong} <- [
+            name: :lint,
+            run: &Function.identity/1,
+            description: :lint,
+            timeout: 0,
+            background: nil,
+            internal: :yes
+          ] do
+        tool = tool([{field, wrong}])
+
+        assert started([{Lint, brings(%{tools: [tool]})}]) ==
+                 {:error, {:invalid_tool, Lint, {tool.name, field}}}
+      end
+
+      assert started([{Lint, brings(%{tools: [:lint]})}]) ==
+               {:error, {:invalid_tool, Lint, :lint}}
+
+      for schema <- [%{type: "objekt"}, %{type: {:a, 1}}, :object, nil],
+          field <- [:input_schema, :output_schema] do
+        assert {:error, {:invalid_tool, Lint, {"lint", ^field, _reason}}} =
+                 started([{Lint, brings(%{tools: [tool([{field, schema}])]})}])
+      end
+    end
+  end
+
+  test "a throw and an exit count as a crash too" do
+    for {kind, function} <- [throw: fn -> throw(:up) end, exit: fn -> exit(:up) end] do
+      assert {:crash, %PluginCrash{reason: {^kind, :up}, stacktrace: [_call | _callers]}} =
+               PluginConfig.call(%PluginConfig{module: Enum}, :map, [
+                 [1],
+                 fn _one -> function.() end
+               ])
+    end
+
+    assert {:crash, %PluginCrash{reason: :bad, stacktrace: []}} =
+             PluginConfig.wrong_answer(%PluginConfig{module: Empty}, :propose, :bad)
+  end
+end

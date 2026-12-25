@@ -17,10 +17,18 @@ defmodule Shifu.Fold do
     private =
       for spec <- plugins, into: %{} do
         {plugin, opts} = with_opts(spec)
-        {plugin, :agent |> plugin.init(opts) |> Map.get(:private, %{})}
+        {plugin, Map.get(init(plugin, opts), :private, %{})}
       end
 
     %{Session.new("s_1") | private: private}
+  end
+
+  defp init(plugin, opts),
+    do: if(has?(plugin, :init), do: plugin.init(:agent, opts), else: %{})
+
+  defp has?(plugin, callback) do
+    arity = Keyword.fetch!(Plugin.callbacks(), callback)
+    Code.ensure_loaded?(plugin) and function_exported?(plugin, callback, arity)
   end
 
   @doc "Applies entries, which get the positions that come next."
@@ -30,6 +38,7 @@ defmodule Shifu.Fold do
       entry = Entry.put_position(entry, session.position + 1, @at)
 
       plugins
+      |> Enum.filter(&(&1 |> with_opts() |> elem(0) |> has?(:apply_entry)))
       |> Enum.reduce(Session.record(session, entry), &apply_plugin(&2, &1, entry))
       |> Session.prune(entry)
     end)

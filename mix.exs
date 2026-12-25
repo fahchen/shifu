@@ -32,6 +32,7 @@ defmodule Shifu.MixProject do
 
   defp deps do
     [
+      {:jsv, "~> 0.29"},
       # Only writes code: nothing of it is there at runtime.
       {:typed_structor, "~> 0.6.1", runtime: false},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
@@ -41,6 +42,8 @@ defmodule Shifu.MixProject do
 
   defp aliases do
     [
+      # Also in the tests: a callback with a wrong name is only a warning.
+      test: "test --warnings-as-errors",
       precommit: [
         "compile --warnings-as-errors",
         "deps.unlock --unused",
