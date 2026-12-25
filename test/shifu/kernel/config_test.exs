@@ -148,7 +148,7 @@ defmodule Shifu.Kernel.ConfigTest do
       assert {:ok, state, []} = started([{Lint, init: slow, timeout: 20}, Plain])
       assert state.session.private[Lint] == %{count: 1}
 
-      # The plugin after it has the usual limit again.
+      # Only for that.
       assert [%PluginConfig{timeout: 20}, %PluginConfig{timeout: 5_000}] = state.config.plugins
     end
 
