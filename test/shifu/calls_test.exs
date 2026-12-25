@@ -404,6 +404,36 @@ defmodule Shifu.CallsTest do
       assert outcomes == %{2 => {:ok, 1}, 3 => {:error, :timeout}}
     end
 
+    test "shows in the status as long as it waits, whatever else goes on", context do
+      broken = start_supervised!({Agent, fn -> true end})
+
+      look = fn _session, entry ->
+        if entry.type == :call_finished and Agent.get(broken, & &1), do: raise("oops"), else: :ok
+      end
+
+      done = [run: fn _args, _context -> {:ok, 1} end]
+      calls = [{"a", []}, {"b", []}]
+
+      agent =
+        run(context, calls, %{"a" => done, "b" => done}, plugins: [{Gate, check_entry: look}])
+
+      notice(:plugin_crashed)
+      notice(:plugin_crashed)
+
+      # Rounds that work in between: the loop is asked, and somebody writes a note.
+      for number <- 1..5 do
+        :ok = Shifu.append(agent, "a#{number}", Entry.custom("note", nil))
+        _state = :sys.get_state(agent)
+        assert %{broken: [crash], wait: :calls} = Shifu.status(agent)
+        assert %{plugin: Gate, callback: :check_entry} = crash
+      end
+
+      Agent.update(broken, &not/1)
+      :ok = Shifu.ask_again(agent)
+      await(fn -> List.last(types(context)) == :run_finished end)
+      assert Shifu.status(agent).broken == []
+    end
+
     # The agent has the result, and the storage breaks before it hears that nobody
     # else does any more.
     test "is kept as well if its worker is gone at the same time", context do
