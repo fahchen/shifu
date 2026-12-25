@@ -276,7 +276,8 @@ defmodule Shifu.Plugin do
               :ok | {:hold, reason :: term()} | {:deny, reason :: term()}
 
   @doc """
-  Updates `assigns` and `private` with an entry.
+  Updates `assigns` and `private` with an entry. A change to anything else in the
+  Session has no effect, and the application gets a notice of the first one.
 
   The kernel has already updated the rest of the Session, so a call can be
   looked up by its ID even if this entry finishes it. The values of an `:assigned`

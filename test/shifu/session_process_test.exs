@@ -20,6 +20,10 @@ defmodule Shifu.SessionProcessTest do
     use Shifu.Scripted
   end
 
+  defmodule Third do
+    use Shifu.Scripted
+  end
+
   # Finishes the Run as soon as it opens.
   defmodule Finisher do
     use Shifu.Plugin
@@ -314,6 +318,44 @@ defmodule Shifu.SessionProcessTest do
 
       assert log =~ "SessionProcessTest.First.propose broke"
       assert log =~ "session_process_test.exs"
+    end
+
+    test "is told once if a plugin changes what is the kernel's, and it has no effect", context do
+      meddle = fn session, entry ->
+        if entry.position < 3,
+          do: %{session | run: :mine},
+          else: %{session | calls: %{}, run: nil}
+      end
+
+      add = fn session, _entry -> %{session | assigns: %{added: session.position}, tools: nil} end
+      fine = fn session, entry -> put_in(session.private[:last], entry.position) end
+
+      plugins = [
+        {First, apply_entry: meddle},
+        {Second, apply_entry: add},
+        {Third, apply_entry: fine}
+      ]
+
+      agent = start(context, plugins: plugins)
+      assert Shifu.subscribe(agent) == :ok
+
+      for id <- 1..4, do: assert(Shifu.send_input(agent, id, "hi") == :ok)
+      assert %{run: %{started_at: 1}, assigns: %{added: 4}} = Shifu.status(agent)
+
+      assert_receive {:shifu, _id, {:notice, {:ignored_change, First, [:run]}}}
+      assert_receive {:shifu, _id, {:notice, {:ignored_change, Second, [:tools]}}}
+      refute_received {:shifu, _id, {:notice, _notice}}
+
+      # Not for what was there before.
+      :ok = Shifu.close_session(context.id)
+
+      log =
+        capture_log(fn ->
+          agent = start_again(context, plugins: plugins)
+          await(fn -> match?(%{behind: 0}, Shifu.status(agent)) end)
+        end)
+
+      refute log =~ "{:ignored_change, Shifu.SessionProcessTest.First"
     end
 
     test "is told of a proposal that isn't allowed, and the log says less", context do

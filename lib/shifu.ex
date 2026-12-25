@@ -207,6 +207,9 @@ defmodule Shifu do
       isn't allowed, so all of its proposal was dropped and the next plugin was asked
     * `{:left_processes, plugin, callback}` - the callback returned and left processes that
       were linked to it, which are killed. Only told the first time.
+    * `{:ignored_change, plugin, fields}` - its `c:Shifu.Plugin.apply_entry/2` changed
+      something of the Session that only the kernel may change, such as `:run`. Only
+      told the first time.
     * `{:unchecked_result, call_id, result}` - a plugin crashed on it, and then the
       call was stopped. The Tape says that there was a result, but not which. What the
       tool wanted in `assigns` is dropped.
