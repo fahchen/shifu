@@ -19,6 +19,12 @@ defmodule Shifu.Kernel.ConfigTest do
     use Shifu.Plugin
   end
 
+  # Without the help of `use Shifu.Plugin`.
+  defmodule Plain do
+    def propose(_session), do: :pass
+    def check_entry(_session, _entry), do: :ok
+  end
+
   def run(args, _context), do: {:ok, args}
 
   @tool %Tool{name: "lint", input_schema: %{}, output_schema: %{}, run: &__MODULE__.run/2}
@@ -33,20 +39,40 @@ defmodule Shifu.Kernel.ConfigTest do
 
   test "plugins keep their order, and the kernel's options are not passed on to them" do
     lint = {Lint, on_crash: :skip, timeout: 50, level: 2}
-    assert {:ok, %Config{} = config} = Config.new([lint, Empty])
+    assert {:ok, %Config{} = config} = Config.new([lint, Plain])
 
     assert config.plugins == [
              %PluginConfig{module: Lint, opts: [level: 2], on_crash: :skip, timeout: 50},
-             %PluginConfig{module: Empty, opts: [], on_crash: :stop, timeout: 5_000}
+             %PluginConfig{module: Plain, opts: [], on_crash: :stop, timeout: 5_000}
            ]
   end
 
+  test "each callback is for the plugins that have it" do
+    assert {:ok, config} = Config.new([Plain, Lint])
+
+    assert Map.new(config.pipeline, fn {name, plugins} ->
+             {name, Enum.map(plugins, & &1.module)}
+           end) ==
+             %{
+               init: [Lint],
+               propose: [Plain, Lint],
+               prepare_entry: [Lint],
+               check_entry: [Plain, Lint],
+               apply_entry: [Lint]
+             }
+  end
+
+  test "a plugin has a callback" do
+    for module <- [Empty, Tool],
+        do: assert(Config.new([module]) == {:error, {:no_callbacks, module}})
+  end
+
   test "a module can be configured once" do
-    assert Config.new([Lint, Empty, {Lint, level: 2}]) == {:error, {:duplicate_plugin, Lint}}
+    assert Config.new([Lint, Plain, {Lint, level: 2}]) == {:error, {:duplicate_plugin, Lint}}
   end
 
   test "only a plugin can be configured, with options that make sense" do
-    for wrong <- [Tool, Shifu.NoSuchPlugin, "Lint"],
+    for wrong <- [Shifu.NoSuchPlugin, "Lint"],
         do: assert(Config.new([wrong]) == {:error, {:not_a_plugin, wrong}})
 
     for option <- [on_crash: :ignore, timeout: 0],
@@ -56,9 +82,9 @@ defmodule Shifu.Kernel.ConfigTest do
   describe "what a plugin brings" do
     test "is taken over at the start" do
       parts = %{tools: [tool()], private: %{count: 1}, children: [Agent]}
-      assert {:ok, state, children} = started([{Lint, brings(parts)}, Empty])
+      assert {:ok, state, children} = started([{Lint, brings(parts)}, Plain])
       assert %{"lint" => {%Tool{name: "lint"}, :any, :any}} = state.config.tools
-      assert state.session.private == %{Lint => %{count: 1}, Empty => %{}}
+      assert state.session.private == %{Lint => %{count: 1}, Plain => %{}}
       assert children == [{Lint, [Agent]}]
     end
 
@@ -78,7 +104,7 @@ defmodule Shifu.Kernel.ConfigTest do
             {fn _agent -> raise "oops" end, 5_000, %RuntimeError{message: "oops"}}
           ] do
         assert {:error, %PluginCrash{plugin: Lint, callback: :init, reason: ^reason}} =
-                 started([Empty, {Lint, init: answer, timeout: timeout}])
+                 started([Plain, {Lint, init: answer, timeout: timeout}])
       end
     end
 

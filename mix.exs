@@ -43,6 +43,8 @@ defmodule Shifu.MixProject do
 
   defp aliases do
     [
+      # Also in the tests: a callback with a wrong name is only a warning.
+      test: "test --warnings-as-errors",
       precommit: [
         "compile --warnings-as-errors",
         "deps.unlock --unused",

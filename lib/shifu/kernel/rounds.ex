@@ -7,6 +7,8 @@ defmodule Shifu.Kernel.Rounds do
   things don't wait: a question for the status, and a stop. A stop is written at
   once and the round starts over after it, with whatever it was about.
 
+  A round that has no plugin to ask needs no process, and runs in the agent.
+
   If a plugin takes the task down, the round also starts over, and that callback
   isn't called again. So a hard crash ends up in the same place as an exception.
   """
@@ -25,20 +27,34 @@ defmodule Shifu.Kernel.Rounds do
   @doc """
   Runs a round.
 
+  `callbacks` are those a round of this kind starts with. If no plugin has one of
+  them, it asks nobody.
+
   If its draft has no entries, the runtime has taken over its state already.
   Otherwise the caller writes it. `:stuck` means that nothing came of the round,
   because the Tape failed meanwhile or a plugin can't catch up with it.
   """
-  @spec run(Runtime.t(), job()) ::
+  @spec run(Runtime.t(), [atom()], job()) ::
           {term(), Draft.t(), Runtime.t()} | {:stuck, reason :: term(), Runtime.t()}
-  def run(%Runtime{} = runtime, job) do
+  def run(%Runtime{} = runtime, callbacks, job) do
     # Plugins may be behind once more after a stop, so this starts over then.
-    case attempt(runtime, if(runtime.behind, do: catch_up(runtime.behind), else: job), %{}) do
-      {:caught_up, _draft, runtime} -> run(runtime, job)
+    first =
+      if runtime.behind,
+        do: start(runtime, [:apply_entry], catch_up(runtime.behind)),
+        else: start(runtime, callbacks, job)
+
+    case first do
+      {:caught_up, _draft, runtime} -> run(runtime, callbacks, job)
       {:stopped, %{kernel: nil} = runtime} -> {:stuck, :rebuilding, runtime}
-      {:stopped, runtime} -> run(runtime, job)
+      {:stopped, runtime} -> run(runtime, callbacks, job)
       result -> result
     end
+  end
+
+  defp start(%{kernel: state} = runtime, callbacks, job) do
+    if Enum.all?(callbacks, &(State.plugins(state, &1) == [])),
+      do: finish(runtime, job.(state, Runtime.now())),
+      else: attempt(runtime, job, %{})
   end
 
   defp catch_up({state, entries}) do
@@ -58,14 +74,8 @@ defmodule Shifu.Kernel.Rounds do
 
   defp await(runtime, job, known, task) do
     case PluginTask.await(task, [:calls]) do
-      {{:done, {{:stuck, crash}, draft}}, _task} ->
-        {:stuck, crash, Runtime.stay_behind(runtime, draft)}
-
-      {{:done, {answer, %Draft{entries: []} = draft}}, _task} ->
-        {answer, draft, Runtime.keep(runtime, draft)}
-
-      {{:done, {answer, draft}}, _task} ->
-        {answer, draft, runtime}
+      {{:done, result}, _task} ->
+        finish(runtime, result)
 
       {{:crash, crash}, _task} ->
         attempt(runtime, job, Map.put(known, {crash.plugin, crash.callback}, crash))
@@ -81,4 +91,12 @@ defmodule Shifu.Kernel.Rounds do
         {:stopped, if(runtime.kernel, do: CallFlow.end_stopped(runtime), else: runtime)}
     end
   end
+
+  defp finish(runtime, {{:stuck, crash}, draft}),
+    do: {:stuck, crash, Runtime.stay_behind(runtime, draft)}
+
+  defp finish(runtime, {answer, %Draft{entries: []} = draft}),
+    do: {answer, draft, Runtime.keep(runtime, draft)}
+
+  defp finish(runtime, {answer, draft}), do: {answer, draft, runtime}
 end

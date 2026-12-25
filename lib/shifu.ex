@@ -60,7 +60,7 @@ defmodule Shifu do
     * `:id` - names the Session. Required.
     * `:tape` - where the entries are stored, see `Shifu.Tape`. Required.
     * `:plugins` - in the order they are asked, see `Shifu.Plugin` for the options
-      each of them has
+      each of them has. If none of them has a `propose/1`, a warning is logged.
     * `:tools` - which plugin a tool is from if several bring one of that name, as
       `%{"search" => MyApp.Search}`. Without it such a Session doesn't start.
     * `:snapshot_every` - number of entries between two snapshots, 100 by default

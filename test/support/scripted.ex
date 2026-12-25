@@ -4,7 +4,7 @@ defmodule Shifu.Scripted do
 
   `use Shifu.Scripted, only: callbacks` defines a plugin module with those
   callbacks. Each looks for a function under its own name in the options and
-  otherwise does what a plugin does by default.
+  otherwise changes nothing.
   """
 
   @callbacks [:propose, :prepare_entry, :check_entry, :apply_entry]
