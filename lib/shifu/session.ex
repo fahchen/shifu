@@ -14,8 +14,9 @@ defmodule Shifu.Session do
     * `calls` - by call ID, every `Shifu.Session.Call` that is not finished and
       the finished ones of the open Run
     * `ids` - which IDs sent by the application are on the Tape, and where
-    * `tools` - what a model may ask for, by name: the `description` and `schema`
-      of every tool that has a schema. Not on the Tape, it comes from the plugins.
+    * `tools` - what a model may ask for, by name: the `description`,
+      `input_schema` and `output_schema` of every tool that isn't internal. Not on
+      the Tape, it comes from the plugins.
       The loop that asks the model has to deny it everything else, because only
       the loop knows which calls are the model's.
     * `assigns` - state shared by the plugins, readable by the application
@@ -50,13 +51,15 @@ defmodule Shifu.Session do
     private: %{}
   ]
 
+  @type tool :: %{description: String.t() | nil, input_schema: map(), output_schema: map()}
+
   @type t :: %__MODULE__{
           id: String.t(),
           position: non_neg_integer(),
           run: Run.t() | nil,
           calls: %{optional(Entry.call_id()) => Call.t()},
           ids: %{optional({Entry.type(), term()}) => Entry.position()},
-          tools: %{optional(String.t()) => %{description: String.t() | nil, schema: map()}},
+          tools: %{optional(String.t()) => tool()},
           assigns: map(),
           private: map()
         }
