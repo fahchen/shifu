@@ -120,6 +120,28 @@ defmodule Shifu.CallsTest do
       refute_received {:shifu, _id, {:notice, {:output, _call_id, _piece}}}
     end
 
+    test "shows none either while its result waits for a plugin", context do
+      test = self()
+
+      break = fn _session, entry ->
+        if entry.type == :call_finished, do: raise("oops"), else: :ok
+      end
+
+      run = fn _args, context ->
+        send(test, {:emit, context.emit})
+        {:ok, 1}
+      end
+
+      agent =
+        run(context, [{"a", []}], %{"a" => [run: run]}, plugins: [{Gate, check_entry: break}])
+
+      assert_receive {:emit, emit}
+      notice(:plugin_crashed)
+      :ok = emit.("late")
+      _state = :sys.get_state(agent)
+      refute_received {:shifu, _id, {:notice, {:output, _call_id, _piece}}}
+    end
+
     test "is known to the agent as long as it has no outcome", context do
       agent = run(context, [{"lint", []}, {"none", []}], %{"lint" => [run: waits()]})
       worker = running(2)
