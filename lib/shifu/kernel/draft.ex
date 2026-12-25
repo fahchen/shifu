@@ -14,23 +14,22 @@ defmodule Shifu.Kernel.Draft do
   dropped and the state before it still holds.
   """
 
+  use TypedStructor
+
   alias Shifu.Entry
   alias Shifu.Kernel.State
   alias Shifu.PluginCrash
   alias Shifu.Session
 
-  @enforce_keys [:state, :at]
-  defstruct [:state, :at, entries: [], requests: %{}, notices: []]
+  typed_structor do
+    field :state, State.t(), enforce: true
+    field :at, DateTime.t(), enforce: true
+    field :entries, [Entry.t()], default: []
+    field :requests, %{optional(Entry.call_id()) => Session.t()}, default: %{}
+    field :notices, [notice()], default: []
+  end
 
   @type notice :: {:plugin_crashed, PluginCrash.t()}
-
-  @type t :: %__MODULE__{
-          state: State.t(),
-          at: DateTime.t(),
-          entries: [Entry.t()],
-          requests: %{optional(Entry.call_id()) => Session.t()},
-          notices: [notice()]
-        }
 
   @doc "An empty group on top of `state`."
   @spec new(State.t(), DateTime.t()) :: t()

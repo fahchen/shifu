@@ -12,11 +12,10 @@ defmodule Shifu.Session.Run do
   stop comes after that input, and so covers it too.
   """
 
-  @enforce_keys [:started_at]
-  defstruct [:started_at, :stopped_at]
+  use TypedStructor
 
-  @type t :: %__MODULE__{
-          started_at: Shifu.Entry.position(),
-          stopped_at: Shifu.Entry.position() | nil
-        }
+  typed_structor do
+    field :started_at, Shifu.Entry.position(), enforce: true
+    field :stopped_at, Shifu.Entry.position()
+  end
 end

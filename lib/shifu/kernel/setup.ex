@@ -6,24 +6,26 @@ defmodule Shifu.Kernel.Setup do
   Session, so a plugin that takes its time holds up nobody else.
   """
 
+  use TypedStructor
+
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.PluginTask
   alias Shifu.Kernel.State
 
-  @enforce_keys [:id, :state, :children]
-  defstruct [:id, :state, :children]
+  typed_structor do
+    @typedoc """
+      * `state` - for an empty Tape
+      * `children` - the processes of each plugin that has any
+    """
 
-  @typedoc """
-    * `state` - for an empty Tape
-    * `children` - the processes of each plugin that has any
-  """
-  @type t :: %__MODULE__{
-          id: String.t(),
-          state: State.t(),
-          children: [{module(), [Supervisor.child_spec() | {module(), term()} | module()]}]
-        }
+    field :id, String.t(), enforce: true
+    field :state, State.t(), enforce: true
+
+    field :children, [{module(), [Supervisor.child_spec() | {module(), term()} | module()]}],
+      enforce: true
+  end
 
   @parts [:tools, :private, :children]
 
