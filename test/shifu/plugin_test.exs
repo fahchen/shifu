@@ -39,6 +39,14 @@ defmodule Shifu.PluginTest do
     def apply_entry(session, %{type: :run_finished}), do: assign(session, :done, true)
   end
 
+  defmodule Reviser do
+    use Shifu.Plugin
+
+    @impl Shifu.Plugin
+    def revise_entry(_session, %{type: :run_finished} = entry),
+      do: %{entry | data: %{reason: :revised}}
+  end
+
   setup do
     %{session: Session.new("s_1"), entry: Entry.input_received("m1", "hi")}
   end
@@ -98,6 +106,15 @@ defmodule Shifu.PluginTest do
     assert Picky.apply_entry(session, entry) == session
   end
 
+  test "an entry that a plugin has nothing to revise in stays as it is", context do
+    %{session: session, entry: entry} = context
+
+    assert Reviser.revise_entry(session, Entry.run_finished(:done)) ==
+             Entry.run_finished(:revised)
+
+    assert Reviser.revise_entry(session, entry) == entry
+  end
+
   test "clauses for everything, functions in between and no @impl are no reason to warn" do
     for {name, impl} <- [{"WithImpl", "@impl Shifu.Plugin"}, {"WithoutImpl", ""}] do
       code = """
@@ -109,6 +126,9 @@ defmodule Shifu.PluginTest do
         def prepare_entry(_session, entry), do: entry
 
         def helper, do: :ok
+
+        #{impl}
+        def revise_entry(_session, entry), do: entry
 
         #{impl}
         def check_entry(_session, _entry), do: {:deny, :closed}

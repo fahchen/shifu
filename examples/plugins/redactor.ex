@@ -1,10 +1,16 @@
 defmodule Shifu.Examples.Redactor do
   @moduledoc """
-  Takes secrets out of results, and out of what other plugins add, before that is
-  written. Notes how many there were.
+  Takes secrets out of inputs and results, and out of what other plugins add,
+  before that is written.
 
-  It belongs behind plugins that change entries: it doesn't see what one after it
-  puts in. What they add comes by wherever it stands.
+  It belongs in front. There it cleans an entry before other plugins get to see it,
+  and once more after all of them have changed it. Nobody has the word after that.
+
+  It notes how many secrets it found at first. What other plugins put in later is
+  taken out without a note, because nothing can be added by then.
+
+  The arguments of a call stay as they are, or the tool would run with something
+  else. A secret doesn't belong there: the tool has to get it by itself.
 
   The option `:secrets` says how to get them, as `{module, function, args}`. The
   plugin doesn't keep them: its state is stored with every snapshot.
@@ -16,24 +22,25 @@ defmodule Shifu.Examples.Redactor do
   def init(_agent, opts), do: %{private: %{secrets: opts[:secrets]}}
 
   @impl Shifu.Plugin
-  def prepare_entry(_session, %{data: %{by: __MODULE__}} = entry), do: entry
+  def prepare_entry(session, entry) do
+    case redact(session, entry) do
+      {entry, 0} -> entry
+      {entry, count} -> {entry, [custom("redacted", %{count: count})]}
+    end
+  end
 
-  def prepare_entry(session, %{type: :call_finished} = entry),
-    do: redact(session, entry, :value)
+  @impl Shifu.Plugin
+  def revise_entry(session, entry), do: session |> redact(entry) |> elem(0)
 
-  def prepare_entry(session, %{type: :custom} = entry), do: redact(session, entry, :data)
+  defp redact(session, %{type: :input_received} = entry), do: redact(session, entry, :content)
+  defp redact(session, %{type: :call_finished} = entry), do: redact(session, entry, :value)
+  defp redact(session, %{type: :custom} = entry), do: redact(session, entry, :data)
+  defp redact(_session, entry), do: {entry, 0}
 
   defp redact(session, entry, key) do
     {module, function, args} = session.private.secrets
-    secrets = apply(module, function, args)
-
-    case replace(entry.data[key], secrets, 0) do
-      {_same, 0} ->
-        entry
-
-      {clean, count} ->
-        {%{entry | data: %{entry.data | key => clean}}, [custom("redacted", %{count: count})]}
-    end
+    {clean, count} = replace(entry.data[key], apply(module, function, args), 0)
+    {%{entry | data: %{entry.data | key => clean}}, count}
   end
 
   defp replace(text, secrets, count) when is_binary(text) do

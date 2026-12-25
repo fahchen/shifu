@@ -24,6 +24,9 @@ defmodule Shifu.Flaky do
   def prepare_entry(session, entry), do: maybe(session, entry)
 
   @impl Shifu.Plugin
+  def revise_entry(session, entry), do: maybe(session, entry)
+
+  @impl Shifu.Plugin
   def check_entry(session, _entry), do: maybe(session, :ok)
 
   @impl Shifu.Plugin

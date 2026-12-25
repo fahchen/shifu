@@ -57,6 +57,7 @@ defmodule Shifu.Kernel.ConfigTest do
                init: [Lint],
                propose: [Plain, Lint],
                prepare_entry: [Lint],
+               revise_entry: [Lint],
                check_entry: [Plain, Lint],
                apply_entry: [Lint]
              }

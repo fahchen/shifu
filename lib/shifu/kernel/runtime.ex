@@ -44,7 +44,7 @@ defmodule Shifu.Kernel.Runtime do
   @last_retry 60_000
   @idle %{held: [], wait: nil, after: nil}
   # Who has a say in what comes from outside.
-  @from_outside [:prepare_entry, :check_entry, :apply_entry]
+  @from_outside [:prepare_entry, :revise_entry, :check_entry, :apply_entry]
 
   typed_structor do
     @typedoc """

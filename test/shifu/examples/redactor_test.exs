@@ -4,7 +4,11 @@ defmodule Shifu.Examples.RedactorTest do
   alias Shifu.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Examples.Guard
+  alias Shifu.Examples.Memory
   alias Shifu.Examples.Redactor
+
+  # Also what Memory knows about the user.
+  def recall(_text), do: ["The token for deploying is sk-1."]
 
   def secrets, do: ["secret", "sk-1"]
 
@@ -79,6 +83,32 @@ defmodule Shifu.Examples.RedactorTest do
              %{position: 8, data: %{name: "redacted", beside: 5, data: %{count: 2}}},
              %{type: :call_requested}
            ] = context |> entries() |> Enum.slice(5, 4)
+  end
+
+  test "it can stand in front of a plugin that puts a secret in", context do
+    memory = {Memory, recall: {__MODULE__, :recall, []}}
+    test = self()
+
+    model = fn _args, %{session: %{assigns: %{messages: messages}}} ->
+      send(test, {:asked, messages})
+      {:ok, %{text: "", tools: []}}
+    end
+
+    agent =
+      start(context,
+        plugins: [@redactor, memory, DefaultLoop],
+        toolbox: %{"model" => [run: model]}
+      )
+
+    :ok = Shifu.send_input(agent, "m1", "Deploy it, my key is sk-1.")
+    await(fn -> List.last(types(context)) == :run_finished end)
+
+    assert [%{data: %{content: text}}, %{data: %{name: "redacted", data: %{count: 1}}} | _rest] =
+             entries(context)
+
+    assert text == "Deploy it, my key is ***.\nThe token for deploying is ***."
+    assert_received {:asked, [%{content: ^text}]}
+    refute inspect(entries(context), limit: :infinity) =~ "sk-1"
   end
 
   test "secrets are found in maps, too" do
