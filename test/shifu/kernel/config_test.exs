@@ -40,12 +40,24 @@ defmodule Shifu.Kernel.ConfigTest do
   end
 
   test "plugins keep their order, and the kernel's options are not passed on to them" do
-    lint = {Lint, on_crash: :skip, timeout: 50, level: 2}
+    lint = {Lint, on_crash: :skip, timeout: 50, init_timeout: 60, level: 2}
     assert {:ok, %Config{} = config} = Config.new([lint, Plain])
 
     assert config.plugins == [
-             %PluginConfig{module: Lint, opts: [level: 2], on_crash: :skip, timeout: 50},
-             %PluginConfig{module: Plain, opts: [], on_crash: :stop, timeout: 5_000}
+             %PluginConfig{
+               module: Lint,
+               opts: [level: 2],
+               on_crash: :skip,
+               timeout: 50,
+               init_timeout: 60
+             },
+             %PluginConfig{
+               module: Plain,
+               opts: [],
+               on_crash: :stop,
+               timeout: 5_000,
+               init_timeout: 30_000
+             }
            ]
   end
 
@@ -78,7 +90,7 @@ defmodule Shifu.Kernel.ConfigTest do
     for wrong <- [Shifu.NoSuchPlugin, "Lint"],
         do: assert(Config.new([wrong]) == {:error, {:not_a_plugin, wrong}})
 
-    for option <- [on_crash: :ignore, timeout: 0],
+    for option <- [on_crash: :ignore, timeout: 0, init_timeout: nil],
         do: assert(Config.new([{Lint, [option]}]) == {:error, {:invalid_option, Lint, option}})
   end
 
@@ -127,8 +139,17 @@ defmodule Shifu.Kernel.ConfigTest do
             {fn _agent -> raise "oops" end, 5_000, %RuntimeError{message: "oops"}}
           ] do
         assert {:error, %PluginCrash{plugin: Lint, callback: :init, reason: ^reason}} =
-                 started([Plain, {Lint, init: answer, timeout: timeout}])
+                 started([Plain, {Lint, init: answer, init_timeout: timeout}])
       end
+    end
+
+    test "has more time than the other callbacks" do
+      slow = fn _agent -> Process.sleep(60) && %{private: %{count: 1}} end
+      assert {:ok, state, []} = started([{Lint, init: slow, timeout: 20}, Plain])
+      assert state.session.private[Lint] == %{count: 1}
+
+      # The plugin after it has the usual limit again.
+      assert [%PluginConfig{timeout: 20}, %PluginConfig{timeout: 5_000}] = state.config.plugins
     end
 
     defmodule Wrong do

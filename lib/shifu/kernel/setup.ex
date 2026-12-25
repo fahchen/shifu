@@ -81,7 +81,10 @@ defmodule Shifu.Kernel.Setup do
   end
 
   defp init(plugin, {:ok, parts}, agent) do
-    with {:ok, brought} <- PluginConfig.call(plugin, :init, [agent, plugin.opts]),
+    # It may fetch what it needs. Only whoever starts the Session waits for it.
+    patient = %{plugin | timeout: plugin.init_timeout}
+
+    with {:ok, brought} <- PluginConfig.call(patient, :init, [agent, plugin.opts]),
          {:ok, brought} <- check(plugin, brought) do
       {:cont, {:ok, [{plugin.module, brought} | parts]}}
     else

@@ -121,10 +121,12 @@ defmodule Shifu.Plugin do
 
   ## Options
 
-  A plugin is configured as a module or as `{module, options}`. Two options are
+  A plugin is configured as a module or as `{module, options}`. Three options are
   for the kernel, the others go to `c:init/2`:
 
     * `:timeout` - how many milliseconds a callback may take, 5000 by default
+    * `:init_timeout` - the same for `c:init/2`, 30000 by default. Nothing waits for it
+      but the start of the Session.
     * `:on_crash` - with `:skip` the Session goes on without the plugin once it
       crashes, until the agent restarts. What the plugin checks is not checked any
       more then: without the one that asks for approval, calls run unapproved.
@@ -173,7 +175,7 @@ defmodule Shifu.Plugin do
 
   @doc """
   Says what the plugin brings along. Asked once, when the Session starts. If it
-  crashes, the Session doesn't start.
+  crashes or takes too long, the Session doesn't start.
   """
   @callback init(Shifu.agent(), opts :: keyword()) :: parts()
 

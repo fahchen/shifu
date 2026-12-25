@@ -14,6 +14,7 @@ defmodule Shifu.Kernel.PluginConfig do
     field :opts, keyword(), default: []
     field :on_crash, :stop | :skip, default: :stop
     field :timeout, timeout(), default: 5_000
+    field :init_timeout, timeout(), default: 30_000
   end
 
   @doc """
