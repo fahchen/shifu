@@ -427,14 +427,12 @@ Shifu.send_input(agent, input_id, content) # 发送输入
 Shifu.append(agent, entry_id, custom)      # 写入自定义 Entry
 Shifu.stop(agent, stop_id, :run | call_id) # 停当前 Run，或只停一个调用
 Shifu.background(agent, call_id, meta)     # 把一个前台调用转到后台
-Shifu.finish(agent, call_id, outcome)      # 给出一个调用的结果
-Shifu.retry(agent, call_id)                # 结果不明时，允许重试
 Shifu.ask_again(agent)                     # 让 Agent 再问一次插件
 Shifu.status(agent)                        # 在等什么，为什么，哪个插件坏了，有哪些没结束的调用
 Shifu.subscribe(agent, from_position)      # 接收新 Entry 和临时通知
 ```
 
-`subscribe` 收到的 Entry 带位置，断开后从上次的位置接着读，不会漏。“结果不明”、迟到的结果、插件坏了和流式输出是临时通知，会漏。其中“结果不明”和坏了的插件可以用 `status` 再查。（提案）
+`subscribe` 收到的 Entry 带位置，断开后从上次的位置接着读，不会漏。插件坏了、没检查过的结果和流式输出是临时通知，会漏。坏了的插件可以用 `status` 再查。Agent 重启后要重新订阅。（提案）
 
 这些能力够应用做出下面的功能：
 
@@ -444,17 +442,22 @@ Shifu.subscribe(agent, from_position)      # 接收新 Entry 和临时通知
 
 ## 待决问题
 
-没有要单独选的问题。标着（提案）的规则没有明显的另一种选择，打算一次确认，代码先按它们写。
+两个问题还没有定，上面没有写进规则：
 
-其中 7 条碰到已定的规则，确认时要留意：
+- **一个 Run 最多请求模型几次。** 现在不限。模型一直要求被拒绝的东西时，每次请求都要花钱。
+- **`use Shifu.Plugin` 要不要自动补上最后一条兜底的子句。** 现在要自己写，漏了插件就会崩溃。自动补上的话，`check_entry` 漏掉的情况会悄悄放行。
+
+其他标着（提案）的规则没有明显的另一种选择，打算一次确认，代码先按它们写。其中 9 条碰到已定的规则，确认时要留意：
 
 1. **共用一个 `Registry`，任务用 `DynamicSupervisor`。** 当时说的是每个 Session 自己的 `Registry` 和 `Task.Supervisor`。任务接着跑、按调用 ID 找回没有变。
-2. **一个插件拒绝、另一个坏了，算“等”。** 已定的是拒绝比等严。
-3. **写 Tape 失败，Agent 原地重建。** 存储恢复之前，停止也收不了。
-4. **被拒绝时，附加的 `custom` 不写。** 已定的是附加的和原来那条一起写。
-5. **插件拒绝不了 `cancelled` 和 `unknown`。** 已定的是结果都要问插件。
-6. **内核走在插件前面。** `assigns` 可能比 Tape 旧几条。
-7. **坏了的插件自动再问。** 已定的只有新的调用都停下。
+2. **去掉 `Shifu.finish` 和 `Shifu.retry`。** 之前定过应用用它们处理结果不明的调用。现在没有调用会停在那里等。
+3. **一个插件拒绝、另一个坏了，算“等”。** 已定的是拒绝比等严。
+4. **写 Tape 失败，Agent 原地重建。** 存储恢复之前，停止也收不了。
+5. **被拒绝时，附加的 `custom` 不写。** 已定的是附加的和原来那条一起写。
+6. **插件改不了 `cancelled` 和 `unknown` 这两种结局。** 已定的是结果都要问插件。`unknown` 的内容可以拒绝，`cancelled` 和 `:lost` 不问。
+7. **内核走在插件前面。** `assigns` 可能比 Tape 旧几条。
+8. **坏了的插件自动再问。** 已定的只有新的调用都停下。
+9. **“连续失败 3 次”从最近一次成功开始数。** 已定的是连续 3 次就拒绝，没说怎么数。
 
 ## 和最初设计的不同
 
@@ -464,10 +467,10 @@ Shifu.subscribe(agent, from_position)      # 接收新 Entry 和临时通知
 | Event 提交后成为 Entry | 只用 Entry 一个词 | 要看 `position` 才知道写没写入 |
 | 按 Run 和 Turn 边界触发的 Hook | `propose` 和 `apply_entry` | 没有现成的 `turn_end` 可挂 |
 | 用 `make_ref()` 生成调用 ID | 用 Tape 上的位置 | 交给外部服务时要带上 Session ID |
-| `interrupted` 和 `aborted` 单独记录，迟到的结果仍写入 | 每个调用一个结局，迟到的结果只通知应用 | 应用不处理的话，模型只知道“结果不明” |
-| 结果不明时由内核暂停 Run | 标记并通知应用，Run 等应用决定 | 应用不处理的话，Run 会一直停着 |
+| `interrupted` 和 `aborted` 单独记录，迟到的结果仍写入 | 每个调用一个结局，停止时结束它的进程，所以没有迟到的结果 | 它在外面启动的东西可能还在跑 |
+| 结果不明时由内核暂停 Run | 记 `unknown`，由 Loop 决定，默认交给模型 | 粗心的模型可能做两遍 |
 | 停止等待全部没结束的工具 | 只停前台调用，后台调用单独停 | 停止 Run 后可能还有任务在跑 |
-| 等待中的调用返回无效结果，就记失败 | 先问 `recover`，说不准就等应用 | 有 bug 又没写 `recover` 的工具，会让 Run 停下来等 |
+| 丢了的结果按意图去查，能重试就由内核重试 | 工具不写怎么恢复，内核不重试 | 要不要再试由模型决定 |
 
 ## 讨论来源
 
