@@ -42,7 +42,8 @@ defmodule Shifu.DefaultLoop do
   the background.
 
   Another plugin brings the tool. It has to be `internal: true`, or the model is
-  offered itself.
+  offered itself, and should use `answer_schema/0`: an answer that doesn't fit then
+  counts as a failed request.
 
   A request that is stopped is cancelled. If the answer was there first, it stays in
   the conversation, but the tools it asks for don't start.
@@ -90,6 +91,22 @@ defmodule Shifu.DefaultLoop do
 
   @defaults [request: %{}, max_retries: 3, retry_delay: 0, max_repeats: 3]
 
+  @answer_schema %{
+    type: "object",
+    properties: %{
+      text: %{type: ["string", "null"]},
+      tools: %{
+        type: "array",
+        items: %{
+          type: "object",
+          properties: %{name: %{type: "string"}},
+          required: ["name", "args"]
+        }
+      }
+    },
+    required: ["text", "tools"]
+  }
+
   @look_first "Look before you do it again."
 
   @typedoc """
@@ -124,6 +141,10 @@ defmodule Shifu.DefaultLoop do
               content: {:running, note :: term()} | {Entry.outcome(), value :: term()},
               note: String.t() | nil
             }
+
+  @doc "The output schema for a `\"model\"` tool, see `t:answer/0`."
+  @spec answer_schema() :: map()
+  def answer_schema, do: @answer_schema
 
   @doc """
   An entry that takes back an input.

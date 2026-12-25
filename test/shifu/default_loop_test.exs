@@ -333,6 +333,10 @@ defmodule Shifu.DefaultLoopTest do
     end
   end
 
+  test "the schema of an answer asks for what the loop needs" do
+    assert %{type: "object", required: ["text", "tools"]} = DefaultLoop.answer_schema()
+  end
+
   describe "background calls" do
     setup %{session: s} do
       s =
