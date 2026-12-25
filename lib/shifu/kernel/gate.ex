@@ -11,6 +11,7 @@ defmodule Shifu.Kernel.Gate do
   alias Shifu.Kernel.Draft
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.Rules
+  alias Shifu.Kernel.Schema
   alias Shifu.Kernel.State
   alias Shifu.PluginCrash
   alias Shifu.Session
@@ -46,26 +47,6 @@ defmodule Shifu.Kernel.Gate do
       {:crash, crash} -> crashed(draft, crash, &put(&1, entry))
       {:hold, reason, prepared} -> {:hold, reason, prepared}
       {:deny, reason, prepared} -> deny(draft, prepared, reason)
-    end
-  end
-
-  @doc """
-  Asks whether a call that is on the Tape already may run again.
-
-  Plugins recognize it by its position. It is only checked: nothing about it can
-  change any more.
-  """
-  @spec ask_retry(Draft.t(), Entry.t()) ::
-          {:ok, Draft.t()}
-          | {:hold, term()}
-          | {:deny, term()}
-          | {:crash, PluginCrash.t(), Draft.t()}
-  def ask_retry(%Draft{state: state} = draft, %Entry{position: position} = entry)
-      when is_integer(position) do
-    case check(state, {[], entry, []}) do
-      :ok -> {:ok, draft}
-      {:crash, crash} -> crashed(draft, crash, &ask_retry(&1, entry))
-      {verdict, reason, _entry} -> {verdict, reason}
     end
   end
 
@@ -123,32 +104,13 @@ defmodule Shifu.Kernel.Gate do
     do: Rules.well_formed?(entry) and entry.type == :custom and entry.mark == nil
 
   defp valid_args(state, %Entry{type: :call_requested, data: data} = entry) do
-    {_tool, root} = Map.fetch!(state.config.tools, data.tool)
+    {_tool, input, _output} = Map.fetch!(state.config.tools, data.tool)
 
-    case root && validate(data.args, root) do
-      nil -> :ok
-      {:ok, _valid} -> :ok
-      {:error, errors} -> {:deny, {:invalid_args, errors}, entry}
-    end
+    with {:error, errors} <- Schema.check_input(input, data.args),
+         do: {:deny, {:invalid_args, errors}, entry}
   end
 
   defp valid_args(_state, _entry), do: :ok
-
-  # The arguments stay as they are, whatever the schema would make of them.
-  defp validate(args, root) do
-    with {:error, error} <- JSV.validate(args, root, cast: false),
-         do: {:error, Enum.flat_map(JSV.normalize_error(error).details, &messages/1)}
-  rescue
-    # It takes nothing but JSON, so for instance no atoms as keys.
-    _error -> {:error, ["the arguments are not JSON"]}
-  end
-
-  # That something further inside is wrong is said there.
-  defp messages(%{instanceLocation: at, errors: errors}) do
-    for %{message: message, kind: kind} <- errors,
-        kind not in [:properties, :additionalProperties, :items],
-        do: "#{at}: #{message}"
-  end
 
   # Everybody is asked, so that what a plugin says doesn't depend on its place.
   @spec check(State.t(), prepared()) ::
@@ -196,9 +158,21 @@ defmodule Shifu.Kernel.Gate do
     beside = Draft.next_position(draft) + length(before)
     custom = &put_in(&1.data.beside, beside)
 
-    Enum.map(before, custom) ++
-      State.with_consequences(draft.state, original) ++ Enum.map(later, custom)
+    Enum.concat([
+      Enum.map(before, custom),
+      [original],
+      background(draft.state, original, beside),
+      Enum.map(later, custom)
+    ])
   end
+
+  # The Session doesn't wait for some tools.
+  defp background(state, %Entry{type: :call_requested, data: data}, position) do
+    {tool, _input, _output} = Map.fetch!(state.config.tools, data.tool)
+    if tool.background, do: [Entry.call_deferred(position)], else: []
+  end
+
+  defp background(_state, _entry, _position), do: []
 
   # Custom entries don't come along: they may hold what was denied.
   defp deny(draft, %Entry{type: :call_requested} = entry, reason) do

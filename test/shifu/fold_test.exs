@@ -79,7 +79,7 @@ defmodule Shifu.FoldTest do
   test "the result of a background call arrives after the Run", %{session: s} do
     late = [
       Entry.call_requested("lint", %{}),
-      Entry.call_deferred(4, "job-7"),
+      Entry.call_deferred(4),
       Entry.run_finished(:done),
       Entry.call_finished(4, :error, ["unused variable"])
     ]

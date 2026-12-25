@@ -21,7 +21,9 @@ defmodule Shifu.Kernel.ConfigTest do
 
   def run(args, _context), do: {:ok, args}
 
-  defp tool(fields \\ []), do: struct!(%Tool{name: "lint", run: &run/2}, fields)
+  @tool %Tool{name: "lint", input_schema: %{}, output_schema: %{}, run: &__MODULE__.run/2}
+
+  defp tool(fields \\ []), do: struct!(@tool, fields)
   defp brings(parts), do: [init: fn _agent -> parts end]
 
   defp started(plugins, tools \\ %{}) do
@@ -55,7 +57,7 @@ defmodule Shifu.Kernel.ConfigTest do
     test "is taken over at the start" do
       parts = %{tools: [tool()], private: %{count: 1}, children: [Agent]}
       assert {:ok, state, children} = started([{Lint, brings(parts)}, Empty])
-      assert %{"lint" => {%Tool{name: "lint"}, nil}} = state.config.tools
+      assert %{"lint" => {%Tool{name: "lint"}, :any, :any}} = state.config.tools
       assert state.session.private == %{Lint => %{count: 1}, Empty => %{}}
       assert children == [{Lint, [Agent]}]
     end
@@ -92,25 +94,27 @@ defmodule Shifu.Kernel.ConfigTest do
   end
 
   describe "tools" do
-    test "with a schema are what a model may ask for" do
-      schema = %{type: "object", required: ["path"]}
-      public = tool(name: "edit", description: "Edits.", schema: schema)
-      assert {:ok, state, []} = started([{Lint, brings(%{tools: [tool(), public]})}])
-      assert state.session.tools == %{"edit" => %{description: "Edits.", schema: schema}}
+    test "are what a model may ask for, unless they are internal" do
+      schemas = [input_schema: %{type: "object", required: ["path"]}, output_schema: %{}]
+      public = tool([name: "edit", description: "Edits."] ++ schemas)
+      parts = %{tools: [tool(internal: true), public]}
+      assert {:ok, state, []} = started([{Lint, brings(parts)}])
+      offered = Map.new([description: "Edits."] ++ schemas)
+      assert state.session.tools == %{"edit" => offered}
     end
 
     test "with the same name are an error, unless the application chooses" do
       plugins = [
         {Lint, brings(%{tools: [tool()]})},
-        {OtherLint, brings(%{tools: [tool(drop_on_stop: true)]})}
+        {OtherLint, brings(%{tools: [tool(background: true)]})}
       ]
 
       assert started(plugins) == {:error, {:duplicate_tool, "lint", [Lint, OtherLint]}}
 
       assert {:ok, state, []} = started(plugins, %{"lint" => OtherLint})
-      assert state.config.drop_on_stop == ["lint"]
+      assert {%Tool{background: true}, _input, _output} = state.config.tools["lint"]
       assert {:ok, state, []} = started(plugins, %{"lint" => Lint})
-      assert state.config.drop_on_stop == []
+      assert {%Tool{background: false}, _input, _output} = state.config.tools["lint"]
 
       assert started(plugins, %{"lint" => Empty}) == {:error, {:no_such_tool, "lint", Empty}}
     end
@@ -120,10 +124,9 @@ defmodule Shifu.Kernel.ConfigTest do
             name: :lint,
             run: &Function.identity/1,
             description: :lint,
-            recover: &run/2,
-            cancel: :kill,
-            drop_on_stop: nil,
-            timeout: 0
+            timeout: 0,
+            background: nil,
+            internal: :yes
           ] do
         tool = tool([{field, wrong}])
 
@@ -134,9 +137,10 @@ defmodule Shifu.Kernel.ConfigTest do
       assert started([{Lint, brings(%{tools: [:lint]})}]) ==
                {:error, {:invalid_tool, Lint, :lint}}
 
-      for schema <- [%{type: "objekt"}, %{type: {:a, 1}}, :object] do
-        assert {:error, {:invalid_tool, Lint, {"lint", :schema, _reason}}} =
-                 started([{Lint, brings(%{tools: [tool(schema: schema)]})}])
+      for schema <- [%{type: "objekt"}, %{type: {:a, 1}}, :object, nil],
+          field <- [:input_schema, :output_schema] do
+        assert {:error, {:invalid_tool, Lint, {"lint", ^field, _reason}}} =
+                 started([{Lint, brings(%{tools: [tool([{field, schema}])]})}])
       end
     end
   end
