@@ -35,10 +35,10 @@ defmodule Shifu.Kernel.State do
     %__MODULE__{config: config, session: session}
   end
 
-  @doc "The plugins to ask, in order: all but the skipped ones."
-  @spec plugins(t()) :: [PluginConfig.t()]
-  def plugins(%__MODULE__{skipped: skipped} = state),
-    do: Enum.reject(state.config.plugins, &is_map_key(skipped, &1.module))
+  @doc "The plugins that have a callback, in order and without the skipped ones."
+  @spec plugins(t(), atom()) :: [PluginConfig.t()]
+  def plugins(%__MODULE__{skipped: skipped, config: config}, callback),
+    do: config.pipeline |> Map.fetch!(callback) |> Enum.reject(&is_map_key(skipped, &1.module))
 
   @doc "Leaves out the plugin of a crash from here on."
   @spec skip(t(), PluginCrash.t()) :: t()

@@ -3,6 +3,7 @@ defmodule Shifu.Kernel.Config do
   The plugins and tools of one Session, checked.
 
     * `plugins` - in the order they are asked
+    * `pipeline` - for each callback the plugins that have it, in the same order
     * `tools` - by name, with the schemas ready to check values
   """
 
@@ -15,7 +16,8 @@ defmodule Shifu.Kernel.Config do
   alias Shifu.Tool
 
   typed_structor do
-    field :plugins, [PluginConfig.t()], default: []
+    field :plugins, [PluginConfig.t()], enforce: true
+    field :pipeline, %{required(atom()) => [PluginConfig.t()]}, enforce: true
     field :tools, %{optional(String.t()) => tool()}, default: %{}
   end
 
@@ -36,7 +38,14 @@ defmodule Shifu.Kernel.Config do
   def new(plugins) do
     with {:ok, plugins} <- map_ok(plugins, &plugin/1),
          :ok <- unique(plugins),
-         do: {:ok, %__MODULE__{plugins: plugins}}
+         do: {:ok, %__MODULE__{plugins: plugins, pipeline: pipeline(plugins)}}
+  end
+
+  # Found out once, so that nobody has to look while the Session runs.
+  defp pipeline(plugins) do
+    Map.new(Plugin.callbacks(), fn {callback, arity} ->
+      {callback, Enum.filter(plugins, &function_exported?(&1.module, callback, arity))}
+    end)
   end
 
   @doc """
