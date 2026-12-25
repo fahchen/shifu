@@ -1,6 +1,8 @@
 defmodule Shifu.DefaultLoopTest do
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias Shifu.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Fold
@@ -417,7 +419,13 @@ defmodule Shifu.DefaultLoopTest do
       ]
 
       by = fn entry, who -> put_in(entry.data.by, who) end
-      for entry <- right, do: assert(check(s, by.(entry, :app)) == :ok)
+
+      log =
+        capture_log(fn ->
+          for entry <- right, who <- [:app, Other], do: assert(check(s, by.(entry, who)) == :ok)
+        end)
+
+      refute log =~ "Other wrote"
 
       wrong = [
         {"retract_input", [nil, "m1", [], [input_id: "m1"], %{}, %{id: "m1"}]},
@@ -430,7 +438,8 @@ defmodule Shifu.DefaultLoopTest do
         entry = Entry.custom(name, data)
         assert check(s, by.(entry, :app)) == {:deny, {:invalid_data, name}}
         # A plugin that gets it wrong must not hold up what it was added to.
-        assert check(s, by.(entry, Other)) == :ok
+        log = capture_log(fn -> assert check(s, by.(entry, Other)) == :ok end)
+        assert log =~ "Other wrote a custom entry \"#{name}\""
       end
     end
   end

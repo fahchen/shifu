@@ -102,6 +102,8 @@ defmodule Shifu.DefaultLoop do
 
   use Shifu.Plugin
 
+  require Logger
+
   alias Shifu.Entry
   alias Shifu.Model
   alias Shifu.Session
@@ -397,11 +399,23 @@ defmodule Shifu.DefaultLoop do
       else: :ok
   end
 
-  # Nobody else would tell the application. One of a plugin does nothing instead: to deny
-  # it is to deny the entry it was added to, such as an input.
-  def check_entry(_session, %{type: :custom, data: %{by: :app, name: name, data: data}})
-      when name in [@retract_input, @compacted],
-      do: if(valid?(name, data), do: :ok, else: {:deny, {:invalid_data, name}})
+  # One that is wrong does nothing, and somebody has to say so.
+  def check_entry(_session, %{type: :custom, data: %{by: by, name: name, data: data}})
+      when name in [@retract_input, @compacted] do
+    cond do
+      valid?(name, data) -> :ok
+      by == :app -> {:deny, {:invalid_data, name}}
+      true -> warn(by, name)
+    end
+  end
+
+  # To deny it is to deny the entry it was added to, which may be an input.
+  defp warn(plugin, name) do
+    Logger.warning(
+      "#{inspect(plugin)} wrote a custom entry #{inspect(name)} that " <>
+        "Shifu.DefaultLoop can't read, so it changes nothing"
+    )
+  end
 
   defp valid?(@retract_input, %{input_id: _id} = data), do: map_size(data) == 1
 
