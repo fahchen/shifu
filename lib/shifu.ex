@@ -160,8 +160,8 @@ defmodule Shifu do
     * `calls` - what is not finished, in the background too
     * `held` - calls that a plugin holds, with the reason
     * `wait` - what the plugins wait for
-    * `broken` - the plugin that broke last and holds everything up, and the ones
-      that are skipped, as `t:Shifu.PluginCrash.t/0`
+    * `broken` - the plugins that broke and hold something up, such as the result of a
+      call, and the ones that are skipped, as `t:Shifu.PluginCrash.t/0`
     * `assigns` - what the plugins share
   """
   @spec status(agent()) :: map() | {:error, term()}
