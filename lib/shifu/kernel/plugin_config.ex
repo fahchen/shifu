@@ -3,6 +3,7 @@ defmodule Shifu.Kernel.PluginConfig do
   A plugin as it is configured for one Session.
   """
 
+  alias Shifu.Kernel.Crash
   alias Shifu.Kernel.PluginTask
   alias Shifu.PluginCrash
 
@@ -43,7 +44,7 @@ defmodule Shifu.Kernel.PluginConfig do
         plugin: module,
         callback: callback,
         reason: normalize(kind, reason, __STACKTRACE__),
-        stacktrace: __STACKTRACE__
+        stacktrace: Crash.without_args(__STACKTRACE__)
       }
 
       {:crash, crash}
