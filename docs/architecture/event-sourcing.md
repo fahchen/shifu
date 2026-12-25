@@ -282,7 +282,7 @@ SessionSupervisor            one_for_one
 - **`init` 只给自己的 `private`，不给 `assigns`。** `assigns` 由 `apply_entry` 写，写之前是 `nil`，读的时候要想到这一点。（已定）
 - **只放数据。** 进程、引用和函数在重启后没有意义。`private` 会存进 Snapshot，不要放密钥。
 - **`run`、`calls` 等字段归内核。** 插件改了不会生效。`run` 只有两个位置，都从 Entry 算出来：`stopped_at` 是最近一次停止，`started_at` 是 Run 的开始，停止之后来了输入就移到那条输入。插件用 `stopping?(session)` 问是不是正在停。`calls` 里有没结束的调用，以及当前 Run 里已经结束的。（提案）
-- **`tools` 列出有 schema 的工具。** 有名字、说明和 schema，来自插件的配置，不在 Tape 上。（提案）
+- **`tools` 列出模型能用的工具。** 就是没有标 `internal` 的，有名字、说明和两个 schema，来自插件的配置，不在 Tape 上。（提案）
 - **自带的进程用 `Shifu.Plugin.name(agent, key)` 起名。** 工具用同一个名字找它，重启后也不变。`key` 在一个 Session 里不能重复。（提案）
 
 ### 写入之前：先改，再查
@@ -378,36 +378,41 @@ SessionSupervisor            one_for_one
 %Shifu.Tool{
   name: "search",                    # 必填。Tape 上只记这个名字
   description: "Searches the docs.", # 写给模型看的说明
-  schema: %{},                       # 参数的 JSON Schema。不写就是内部工具，模型不能要求它
+  input_schema: %{type: "object"},   # 必填。参数的 JSON Schema
+  output_schema: %{type: "array"},   # 必填。结果的 JSON Schema
   run: fn args, context -> ... end,  # 必填
-  recover: :unknown,                 # 结果说不准时：:unknown、:retry 或一个函数
-  cancel: nil,                       # 停止时怎么取消：nil 或一个函数
-  drop_on_stop: false,               # 停止时能不能丢掉结果
-  timeout: :infinity                 # run 最多跑多久，单位毫秒
+  timeout: :infinity,                # run 最多跑多久，单位毫秒
+  background: false,                 # 写 true，一启动就在后台
+  internal: false                    # 写 true，模型看不到，也不能要求它
 }
+
+# run.(args, context) 返回
+{:ok, value}
+{:error, reason}      # 没做成
+{:unknown, reason}    # 真的不知道做没做，比如请求发出去没有回应
 ```
 
-| 函数 | 返回 |
-| --- | --- |
-| `run.(args, context)` | `{:ok, value}`、`{:error, reason}`、`{:background, ref, meta}` 或 `:unknown` |
-| `recover.(args, ref, context)` | 上面四种，以及 `{:running, ref}` 和 `:retry` |
-| `cancel.(ref, context)` | `:cancelled` 或 `:unknown` |
+`run` 是普通函数。工具和它的插件不管理进程，调用从头到尾由内核来跑。字段和返回值已定，`background` 和 `internal` 是提案。
 
-字段和返回值已定，`recover` 和 `cancel` 收什么参数是提案。
-
-- **检查参数。** 有 schema 的，内核在写入前用 JSV 检查，不对就记 `denied`，原因是 `{:invalid_args, errors}`。没有 schema 的不检查，模型要求它就拒绝。schema 本身写错了，Session 启动失败。（已定）
-- **参数是 JSON。** 有 schema 的工具，参数的键是字符串。代价是插件自己提议时也要这样写。没有 schema 的可以用任意数据。（提案）
+- **检查参数。** 内核在写入前用 JSV 对照 `input_schema` 检查，不对就记 `denied`，原因是 `{:invalid_args, errors}`。schema 本身写错了，Session 启动失败。（已定）
+- **检查结果。** `run` 返回的值对照 `output_schema` 检查，不对就记 `error`，原因是 `{:invalid_output, errors}`。（已定）按它转成 JSON 之后的样子查，所以 atom 算字符串，写进 Tape 的仍是原来的值。插件改写结果之后，不再查一次。代价是大的结果要多转一次。（提案）
+- **参数是 JSON。** 键是字符串。代价是插件自己提议时也要这样写。schema 写 `%{}` 的不检查，可以用任意数据，结果也一样。（提案）
 - **重名。** 两个插件带了同名的工具，启动就失败，除非应用用 `:tools` 选项指明用谁的。（已定）
-- **启动时读一次。** 之后工具不变。（已定）Tape 上只存名字，所以换实现不影响旧记录。重启后工具没了，没结束的调用标成“结果不明”。（提案）
+- **启动时读一次。** 之后工具不变。（已定）Tape 上只存名字，所以换实现不影响旧记录。（提案）
 - **没有这个工具。** 记 `denied`，不启动。（已定）原因是 `:not_registered`，也不再问插件。（提案）
-- **转到后台。** 推荐 `Shifu.background(context, meta, fun)`，`fun` 接着在原来的 Task 里跑，结果、崩溃和停止都由内核处理。也可以用插件自己的 `Task.Supervisor`，返回 `{:background, ref, meta}`，跑完再调用 `Shifu.finish`。（已定）代价是第二种要自己上报崩溃，否则调用一直开着，直到有人停止它。
-- **`recover`。** 只读的工具写 `:retry`。有副作用的写一个函数去查，查不到就返回 `:unknown`。可能拖垮整个节点的工具不要用 `:retry`，否则每次重启都会再跑一遍。
-- **`cancel`。** 确定没有东西还在跑，才返回 `:cancelled`。强行结束本地任务不等于没有副作用，所以默认记 `unknown`。（提案）
-- **`drop_on_stop`。** 写 `true` 的调用和停止一起记成 `cancelled`，不问 `cancel`，之后到的结果只通知应用。没有副作用的才能这样。有副作用的工具写错了，做成了也会记成 `cancelled`。默认是 `false`。（已定）
-- **时限。** `run` 默认不限，超过 `timeout` 就结束它，再问 `recover`。（已定）时限也算上 `Shifu.background` 跑的部分，Agent 重启后重新计时。`recover` 默认 15 秒，`cancel` 默认 5 秒，到时当作 `:unknown`。（提案）
-- **幂等键。** `Context.idempotency_key/1` 由 Session ID 和 `call_id` 合成，交给外部服务，用来识别重复的请求。（已定）
+- **时限。** `run` 默认不限，超过 `timeout` 就结束它，记 `error`，原因是 `:timeout`。（已定）Agent 重启不会重新计时，转到后台也一样。（提案）
+- **崩溃的原因是一行文字。** 不带调用栈，因为它会写进 Tape，模型也看得到。调用栈在日志里。（提案）
+- **幂等键。** `Context.idempotency_key/1` 由 Session ID 和 `call_id` 合成，交给外部服务，用来识别重复的请求。（已定）再试一次是新的调用，键也是新的。想让服务认出两次是同一件事，键要从参数里来。
+- **自己重试的插件，要认自己工具的原因。** 崩溃、超时和工具自己说的失败都是 `error`。确定没做成时，工具返回只有自己会写的原因，比如 `{:not_posted, reason}`，插件只在看到它时才重试。
 - **密钥。** 放在 `run` 用到的函数里。参数会写进 Tape，`private` 会存进 Snapshot，插件的配置会出现在 OTP 的崩溃报告里，都不要直接放密钥。
-- **引用不一定在 Tape 上。** 已经在后台的调用又返回引用，或 `recover` 说前台调用还在跑，引用都只留在内存里。重启后 `recover` 拿到 `nil`，要用幂等键去查。（提案）
+
+### 外面的工作
+
+调用活不过它的节点。要跑几个小时，或等人来做的事，由调用启动，马上返回编号，结果以后作为一条输入送进来。（提案）代价是模型看到的是一条消息，不是那次调用的结果。
+
+- **谁来盯着。** 插件在 `children` 里带一个普通的 GenServer。它用 `Shifu.subscribe` 从 Tape 上知道启动了哪些，跑完就调用 `Shifu.send_input`。它不包装也不监视工具的进程。（已定）
+- **怎么对上。** `ok` 的值里有编号。崩溃、丢失或停掉的没有编号，就用 `Context.idempotency_key/2` 去问那个服务。服务要认这样的键才行。（提案）
+- **停止。** 停掉调用，不会停掉它在外面启动的东西。要停，就由这个 GenServer 去停。
 
 ## 应用接口
 
