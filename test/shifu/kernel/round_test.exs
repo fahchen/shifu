@@ -152,6 +152,16 @@ defmodule Shifu.Kernel.RoundTest do
              ] = written(draft)
     end
 
+    # Or the application couldn't use the ID any more.
+    test "can't give what it adds an ID of the application" do
+      forged = Entry.custom("a", nil, entry_id: "a1")
+      forge = fn _session, entry -> {entry, [put_in(forged.data.by, :app)]} end
+      state = state([{First, prepare(forge)}])
+
+      assert {:ok, draft} = Round.take(state, @input, @at)
+      assert [_input, {2, :custom, %{by: First, entry_id: nil, beside: 1}}] = written(draft)
+    end
+
     test "may add nothing" do
       none = fn _session, entry -> {entry, []} end
       assert {:ok, draft} = Round.take(state([{First, prepare(none)}]), @input, @at)

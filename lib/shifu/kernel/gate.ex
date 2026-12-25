@@ -81,14 +81,18 @@ defmodule Shifu.Kernel.Gate do
 
   defp split(plugin, original, {entry, added}) when is_list(added) do
     if same?(entry, original) and Enum.all?(added, &custom?/1) do
-      own = &put_in(%{&1 | position: nil, written_at: nil}.data.by, plugin.module)
-      {:ok, {entry, Enum.map(added, own)}}
+      {:ok, {entry, Enum.map(added, &own(&1, plugin.module))}}
     else
       PluginConfig.wrong_answer(plugin, :prepare_entry, {:invalid_answer, {entry, added}})
     end
   end
 
   defp split(plugin, original, entry), do: split(plugin, original, {entry, []})
+
+  # The ID is for what the application sends.
+  defp own(%Entry{data: data} = entry, module) do
+    %{entry | position: nil, written_at: nil, data: %{data | by: module, entry_id: nil}}
+  end
 
   defp same?(entry, original),
     do: Rules.well_formed?(entry) and Rules.same_identity?(entry, original)
