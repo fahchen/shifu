@@ -22,8 +22,9 @@ defmodule Shifu.DefaultLoop do
 
     * `:request` - the arguments of every model request, such as the name of the
       model. They are written to the Tape, so keep secrets out. `%{}` by default.
-    * `:max_failures` - how many requests in a row may fail before the loop
-      waits for `retry_model/0`. 3 by default. One that is denied is enough.
+    * `:max_retries` - how often a request that failed is sent again before the
+      loop waits for `retry_model/0`. 3 by default. One that is denied is not sent
+      again.
     * `:retry_delay` - how many milliseconds to wait after a failed request
       before the next one. 0 by default.
 
@@ -76,7 +77,7 @@ defmodule Shifu.DefaultLoop do
   @retract_input "retract_input"
   @retry_model "retry_model"
 
-  @defaults [request: %{}, max_failures: 3, retry_delay: 0]
+  @defaults [request: %{}, max_retries: 3, retry_delay: 0]
 
   @typedoc """
   What the `"model"` tool returns for a request that succeeded.
@@ -247,7 +248,7 @@ defmodule Shifu.DefaultLoop do
     delay = remaining_delay(private)
 
     cond do
-      failures >= opts.max_failures -> {:wait, :model_failed}
+      failures > opts.max_retries -> {:wait, :model_failed}
       delay > 0 -> {:wait, :retry_delay, after: delay}
       true -> {:ok, [call(@model, opts.request, source: __MODULE__)]}
     end
@@ -288,7 +289,7 @@ defmodule Shifu.DefaultLoop do
 
   # The same request would be denied again.
   defp finish_request(session, _call, %{data: %{outcome: :denied}} = entry),
-    do: count_failures(session, session.private.opts.max_failures, entry)
+    do: count_failures(session, session.private.opts.max_retries + 1, entry)
 
   defp finish_request(session, _call, entry),
     do: count_failures(session, session.private.failures + 1, entry)

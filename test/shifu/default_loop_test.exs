@@ -83,6 +83,9 @@ defmodule Shifu.DefaultLoopTest do
   describe "a request that fails" do
     test "is sent again, up to three times in a row", %{session: s} do
       s = s |> fold([Entry.input_received("m1", "hi")]) |> fail() |> fail()
+      # Lost with its node.
+      s = ask(s)
+      s = fold(s, [Entry.call_finished(s.position, :unknown, :lost)])
       assert {:ok, [_request]} = next(s)
 
       s = fail(s)
@@ -112,12 +115,13 @@ defmodule Shifu.DefaultLoopTest do
         |> fold([answer(s.position, "hello"), Entry.input_received("m2", "thanks")])
         |> fail()
         |> fail()
+        |> fail()
 
       assert {:ok, [_request]} = next(s)
     end
 
     test "is counted from zero in the next Run", %{session: s} do
-      s = s |> fold([Entry.input_received("m1", "hi")]) |> fail() |> fail() |> fail()
+      s = s |> fold([Entry.input_received("m1", "hi")]) |> fail() |> fail() |> fail() |> fail()
 
       s =
         fold(s, [
@@ -130,12 +134,12 @@ defmodule Shifu.DefaultLoopTest do
     end
 
     test "is counted from zero when the application says so", %{session: s} do
-      s = s |> fold([Entry.input_received("m1", "hi")]) |> fail() |> fail() |> fail()
+      s = s |> fold([Entry.input_received("m1", "hi")]) |> fail() |> fail() |> fail() |> fail()
       assert {:ok, [_request]} = s |> fold([DefaultLoop.retry_model()]) |> next()
     end
 
-    test "may fail as often as configured" do
-      s = Fold.new([{DefaultLoop, max_failures: 1}])
+    test "is sent again as often as configured" do
+      s = Fold.new([{DefaultLoop, max_retries: 0}])
 
       assert s |> fold([Entry.input_received("m1", "hi")]) |> fail() |> next() ==
                {:wait, :model_failed}
