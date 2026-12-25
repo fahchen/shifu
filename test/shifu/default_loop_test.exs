@@ -281,7 +281,7 @@ defmodule Shifu.DefaultLoopTest do
       verdict = check(session, call)
       call_id = session.position + 1
       session = fold(session, [call, Entry.call_finished(call_id, outcome, value)])
-      {verdict, List.last(session.assigns.messages)}
+      {verdict, List.last(session.assigns.messages), ask(session)}
     end
 
     test "tells the model where something may have been done", %{session: s} do
@@ -292,16 +292,44 @@ defmodule Shifu.DefaultLoopTest do
             {:result_denied, %{was: :error, reason: :secret}, "can't be shown"},
             {:unknown, :lost, "Nobody knows"}
           ] do
-        assert {:ok, message} = ask_for(s, "deploy", %{}, outcome, value)
+        assert {:ok, message, _session} = ask_for(s, "deploy", %{}, outcome, value)
         assert message.content == {outcome, value}
         assert message.note =~ words
         assert message.note =~ "Look before you do it again."
       end
 
       refused = %{was: :ok, reason: :secret}
-      assert {:ok, %{note: note}} = ask_for(s, "deploy", %{}, :result_denied, refused)
+      assert {:ok, %{note: note}, _session} = ask_for(s, "deploy", %{}, :result_denied, refused)
       assert note == "It was done, but its result can't be shown."
-      assert {:ok, %{note: nil}} = ask_for(s, "deploy", %{}, :error, "no disk")
+      assert {:ok, %{note: nil}, _session} = ask_for(s, "deploy", %{}, :error, "no disk")
+    end
+
+    test "again and again is denied", %{session: s} do
+      {:ok, _message, s} = ask_for(s, "tests", %{}, :error, "red")
+      refused = %{was: :ok, reason: :secret}
+      {:ok, _message, s} = ask_for(s, "tests", %{}, :result_denied, refused)
+      {:ok, _message, s} = ask_for(s, "tests", %{"only" => "a"}, :error, "red")
+      {:ok, _message, s} = ask_for(s, "tests", %{}, :error, :timeout)
+
+      assert {{:deny, {:keeps_failing, 3} = reason}, message, s} =
+               ask_for(s, "tests", %{}, :denied, {:keeps_failing, 3})
+
+      assert message.content == {:denied, reason}
+      assert message.note =~ "failed 3 times"
+
+      # Other arguments, the user, or something that worked: it may be different now.
+      assert {:ok, _message, _s} = ask_for(s, "tests", %{"only" => "a"}, :ok, "green")
+      asked = s |> fold([answer(s.position, "no"), Entry.input_received("m2", "again")]) |> ask()
+      assert {:ok, _message, _s} = ask_for(asked, "tests", %{}, :ok, "green")
+      {:ok, _message, s} = ask_for(s, "edit", %{}, :ok, "done")
+      assert {:ok, _message, _s} = ask_for(s, "tests", %{}, :ok, "green")
+    end
+
+    test "may do so as often as configured" do
+      s = Fold.new([{DefaultLoop, max_repeats: 1}])
+      s = s |> fold([Entry.input_received("m1", "fix it")]) |> ask()
+      {:ok, _message, s} = ask_for(s, "tests", %{}, :error, "red")
+      assert {{:deny, _reason}, _message, _s} = ask_for(s, "tests", %{}, :denied, :no)
     end
   end
 

@@ -27,6 +27,8 @@ defmodule Shifu.DefaultLoop do
       again.
     * `:retry_delay` - how many milliseconds to wait after a failed request
       before the next one. 0 by default.
+    * `:max_repeats` - how often a tool may fail with the same arguments before the
+      model is told to do something else. 3 by default.
 
   ## The model
 
@@ -53,6 +55,9 @@ defmodule Shifu.DefaultLoop do
   The model gets to see how every call ended, and decides what to do about it. The
   `note` of the message says in words where part of the work may have been done, so
   that it looks before it tries again.
+
+  If the same tool fails with the same arguments again and again, and nothing else
+  succeeds in between, the next one is denied with `{:keeps_failing, times}`.
 
   ## Conversation
 
@@ -83,7 +88,7 @@ defmodule Shifu.DefaultLoop do
   @retract_input "retract_input"
   @retry_model "retry_model"
 
-  @defaults [request: %{}, max_retries: 3, retry_delay: 0]
+  @defaults [request: %{}, max_retries: 3, retry_delay: 0, max_repeats: 3]
 
   @look_first "Look before you do it again."
 
@@ -150,6 +155,8 @@ defmodule Shifu.DefaultLoop do
   #   :retracted  positions of inputs to remove once no request is running
   #   :failures   how many requests failed in a row
   #   :failed_at  when the last one did
+  #   :repeats    how often the model's calls failed, by tool and arguments, since
+  #               one succeeded
   @impl Shifu.Plugin
   def init(_agent, opts) do
     private = %{
@@ -159,7 +166,8 @@ defmodule Shifu.DefaultLoop do
       seen: 0,
       retracted: [],
       failures: 0,
-      failed_at: nil
+      failed_at: nil,
+      repeats: %{}
     }
 
     %{private: private}
@@ -170,6 +178,7 @@ defmodule Shifu.DefaultLoop do
     session
     |> say(entry, %{role: :user, content: data.content})
     |> add_news(entry)
+    |> put_private(:repeats, %{})
   end
 
   # A denied call gets here too: its request is written along with its outcome.
@@ -192,7 +201,7 @@ defmodule Shifu.DefaultLoop do
       |> finish_request(call, entry)
       |> remove_retracted()
     else
-      session = reply(session, entry, call, {data.outcome, data.value})
+      session = session |> reply(entry, call, {data.outcome, data.value}) |> count_repeats(call)
       if quiet?(session, call), do: session, else: add_news(session, entry)
     end
   end
@@ -247,12 +256,23 @@ defmodule Shifu.DefaultLoop do
   end
 
   # A call the model asked for is in :todo until it is written, and nobody else's is.
-  def check_entry(session, %{type: :call_requested, data: %{tool: tool, source: source}}) do
-    asked? = Enum.any?(session.private.todo, &(&1.data.source == source))
-    if asked? and not is_map_key(session.tools, tool), do: {:deny, :unknown_tool}, else: :ok
+  def check_entry(session, %{type: :call_requested, data: %{source: source} = data}) do
+    if Enum.any?(session.private.todo, &(&1.data.source == source)),
+      do: check_tool(session, data),
+      else: :ok
   end
 
   def check_entry(_session, _entry), do: :ok
+
+  defp check_tool(%{private: private} = session, %{tool: tool, args: args}) do
+    failed = Map.get(private.repeats, {tool, args}, 0)
+
+    cond do
+      not is_map_key(session.tools, tool) -> {:deny, :unknown_tool}
+      failed >= private.opts.max_repeats -> {:deny, {:keeps_failing, failed}}
+      true -> :ok
+    end
+  end
 
   defp ask_model(%{failures: failures, opts: opts} = private) do
     delay = remaining_delay(private)
@@ -309,6 +329,25 @@ defmodule Shifu.DefaultLoop do
     |> put_private(:failures, failures)
     |> put_private(:failed_at, entry.at)
   end
+
+  # Only what the model asked for has such a source.
+  defp count_repeats(session, %Call{source: {_position, _index}} = call) do
+    repeats = session.private.repeats
+
+    case call.outcome do
+      :ok ->
+        put_private(session, :repeats, %{})
+
+      failed when failed in [:error, :unknown, :result_denied] ->
+        repeats = Map.update(repeats, {call.tool, call.args}, 1, &(&1 + 1))
+        put_private(session, :repeats, repeats)
+
+      _denied_or_stopped ->
+        session
+    end
+  end
+
+  defp count_repeats(session, _call), do: session
 
   defp tool_calls(%{position: position, data: %{value: %{tools: tools}}}) do
     for {tool, index} <- Enum.with_index(tools, 1),
@@ -367,6 +406,11 @@ defmodule Shifu.DefaultLoop do
 
   defp note({:unknown, _reason}), do: "Nobody knows whether it was done. #{@look_first}"
   defp note({:cancelled, _none}), do: "It was stopped. Part of it may have been done."
+
+  defp note({:denied, {:keeps_failing, times}}) do
+    "It failed #{times} times in a row with these arguments and wasn't tried again. " <>
+      "Do something else, or ask the user."
+  end
 
   defp note(_clear), do: nil
 
