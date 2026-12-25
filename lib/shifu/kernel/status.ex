@@ -1,0 +1,39 @@
+defmodule Shifu.Kernel.Status do
+  @moduledoc """
+  What `Shifu.status/1` answers.
+  """
+
+  alias Shifu.Kernel.Runtime
+
+  @doc "The status, also while a round is going on."
+  @spec of(Runtime.t()) :: map()
+  def of(%Runtime{kernel: nil}), do: %{state: :rebuilding}
+
+  def of(%Runtime{kernel: %{session: session} = kernel} = runtime) do
+    %{
+      state: :ready,
+      position: session.position,
+      behind: behind(runtime.behind),
+      run: session.run,
+      calls: Map.filter(session.calls, fn {_id, call} -> call.outcome == nil end),
+      held: runtime.idle.held,
+      wait: runtime.idle.wait,
+      broken: broken(runtime) ++ Map.values(kernel.skipped),
+      assigns: session.assigns
+    }
+  end
+
+  # A result that a plugin broke on still waits for it, also after rounds in which it
+  # had nothing to do.
+  defp broken(runtime) do
+    waiting = for {_id, %{crash: crash}} when crash != nil <- runtime.calls.open, do: crash
+
+    runtime.crash
+    |> List.wrap()
+    |> Enum.concat(waiting)
+    |> Enum.uniq_by(& &1.plugin)
+  end
+
+  defp behind(nil), do: 0
+  defp behind({_seen, entries}), do: length(entries)
+end

@@ -1,0 +1,196 @@
+defmodule Shifu.Entry do
+  @moduledoc """
+  One record of a Tape.
+
+  The same struct is used before and after writing. `position` is `nil` until
+  the kernel has written the entry, so only an entry with a position is a fact.
+  `nil` sorts after every number in Elixir: never compare a position that may
+  still be `nil`.
+
+  ## Fields
+
+    * `position` - place on the Tape, from 1. Filled in by the kernel.
+    * `written_at` - when it was written. Filled in by the kernel.
+    * `type` - one of the seven types below.
+    * `version` - format of `data`. For `:custom` it belongs to whoever writes
+      the entry, for the other types to the kernel.
+    * `data` - the content, a map. Its keys are fixed for each type, see below. A
+      `:custom` entry has a `data` of its own in there, which may be anything.
+
+  ## Types
+
+  | type | data |
+  | --- | --- |
+  | `:input_received` | `input_id`, `content` |
+  | `:call_requested` | `tool`, `args`, `source`, `meta` |
+  | `:call_deferred` | `call_id`, `meta` |
+  | `:call_finished` | `call_id`, `outcome`, `value` |
+  | `:stop_requested` | `stop_id`, `target` |
+  | `:run_finished` | `reason` |
+  | `:custom` | `entry_id`, `by`, `name`, `data`, `beside` |
+
+  A call is identified by the position of its `:call_requested` entry.
+
+  The IDs an application sends (`input_id`, `stop_id`, `entry_id`) let it send
+  the same thing again without writing it twice. They are `nil` on entries that
+  a plugin proposes, which are never sent again.
+
+  `source`, `by` and `beside` say where an entry comes from. The kernel fills
+  in `by`, `beside` and the `source` a plugin leaves out, so a plugin can't
+  pass its own entry off as the application's.
+
+  ## Values the kernel writes
+
+  A tool returns `:ok`, `:error` or `:unknown` with a value of its own. These come
+  from the kernel:
+
+  | outcome | value | what happened |
+  | --- | --- | --- |
+  | `:error` | `{:exit, text}` | the function or its process broke |
+  | `:error` | `:timeout` | it took too long and was killed |
+  | `:error` | `{:invalid_output, errors}` | it returned something its schema doesn't allow |
+  | `:unknown` | `:lost` | the process is gone, and nobody saw how it ended |
+  | `:unknown` | `{:denied, reason}` | a plugin denied what the tool says about it |
+  | `:unknown` | `{:plugin_crashed, plugin}` | a plugin broke on that, then the call was stopped |
+  | `:cancelled` | `nil` | it was stopped |
+  | `:denied` | `:not_registered` | no tool has that name |
+  | `:denied` | `{:invalid_args, errors}` | the arguments don't match the schema |
+  | `:denied` | the reason of a plugin | the plugin denied the call |
+  | `:result_denied` | `%{was: :ok \| :error, reason: reason}` | a plugin denied the result, which is not written |
+  """
+
+  use TypedStructor
+
+  @types [
+    :input_received,
+    :call_requested,
+    :call_deferred,
+    :call_finished,
+    :stop_requested,
+    :run_finished,
+    :custom
+  ]
+
+  @outcomes [:ok, :error, :denied, :result_denied, :cancelled, :unknown]
+
+  typed_structor do
+    field :position, position()
+    field :written_at, DateTime.t()
+    field :type, type(), enforce: true
+    field :version, pos_integer(), default: 1
+    field :data, map(), default: %{}
+  end
+
+  @type position :: pos_integer()
+
+  @typedoc "The position of the call's `:call_requested` entry."
+  @type call_id :: position()
+
+  @type type ::
+          :input_received
+          | :call_requested
+          | :call_deferred
+          | :call_finished
+          | :stop_requested
+          | :run_finished
+          | :custom
+
+  @typedoc """
+  How a call ended.
+
+    * `:ok` - it succeeded
+    * `:error` - it failed. Part of it may be done.
+    * `:denied` - it never started
+    * `:result_denied` - it ran, but a plugin denied its result
+    * `:cancelled` - it was stopped. Part of it may be done, and what it started
+      outside of its process may go on.
+    * `:unknown` - nobody can tell whether it was done
+  """
+  @type outcome :: :ok | :error | :denied | :result_denied | :cancelled | :unknown
+
+  @typedoc "What a stop applies to: the open Run, or one call."
+  @type target :: :run | call_id()
+
+  @doc "All entry types."
+  @spec types() :: [type()]
+  def types, do: @types
+
+  @doc "Something the user or another system sent to the Session."
+  @spec input_received(term(), term()) :: t()
+  def input_received(input_id, content),
+    do: new(:input_received, %{input_id: input_id, content: content})
+
+  @doc """
+  The intent to run a call.
+
+  `:source` says what asked for it. Every other option ends up in `meta`, which
+  the kernel stores and never interprets.
+
+      iex> entry = Shifu.Entry.call_requested("lint", %{path: "lib"}, source: {3, 1}, wake: false)
+      iex> entry.data
+      %{tool: "lint", args: %{path: "lib"}, source: {3, 1}, meta: %{wake: false}}
+  """
+  @spec call_requested(String.t(), term(), keyword()) :: t()
+  def call_requested(tool, args, opts \\ []) when is_binary(tool) do
+    {source, meta} = Keyword.pop(opts, :source)
+
+    new(:call_requested, %{tool: tool, args: args, source: source, meta: Map.new(meta)})
+  end
+
+  @doc """
+  Moves a call to the background, where it belongs to the Session and no longer
+  to a Run.
+  """
+  @spec call_deferred(call_id(), map()) :: t()
+  def call_deferred(call_id, meta \\ %{}) when is_map(meta),
+    do: new(:call_deferred, %{call_id: call_id, meta: meta})
+
+  @doc "The one outcome of a call."
+  @spec call_finished(call_id(), outcome(), term()) :: t()
+  def call_finished(call_id, outcome, value) when outcome in @outcomes,
+    do: new(:call_finished, %{call_id: call_id, outcome: outcome, value: value})
+
+  @doc "A request to stop the open Run or one call."
+  @spec stop_requested(target(), term()) :: t()
+  def stop_requested(target, stop_id \\ nil)
+      when target == :run or (is_integer(target) and target > 0),
+      do: new(:stop_requested, %{stop_id: stop_id, target: target})
+
+  @doc "The end of a Run."
+  @spec run_finished(term()) :: t()
+  def run_finished(reason), do: new(:run_finished, %{reason: reason})
+
+  @doc """
+  A record that only plugins and the application understand.
+
+  ## Options
+
+    * `:entry_id` - the ID the application sends it under
+    * `:version` - format of `data`, 1 by default
+  """
+  @spec custom(String.t(), term(), keyword()) :: t()
+  def custom(name, data, opts \\ []) when is_binary(name) do
+    entry =
+      new(:custom, %{
+        entry_id: opts[:entry_id],
+        by: nil,
+        name: name,
+        data: data,
+        beside: nil
+      })
+
+    %{entry | version: Keyword.get(opts, :version, 1)}
+  end
+
+  @doc """
+  The entry as it is written at `position`.
+
+  Whatever a plugin put into `position` or `written_at` is replaced.
+  """
+  @spec put_position(t(), position(), DateTime.t()) :: t()
+  def put_position(%__MODULE__{} = entry, position, %DateTime{} = written_at)
+      when is_integer(position) and position > 0,
+      do: %{entry | position: position, written_at: written_at}
+
+  defp new(type, data), do: %__MODULE__{type: type, data: data}
+end

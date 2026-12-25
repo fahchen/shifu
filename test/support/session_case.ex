@@ -1,0 +1,105 @@
+defmodule Shifu.SessionCase do
+  @moduledoc """
+  For tests that run a Session. Each gets storage of its own.
+  """
+
+  use ExUnit.CaseTemplate
+
+  alias Shifu.FaultyTape
+  alias Shifu.Kernel.Names
+  alias Shifu.Tape
+  alias Shifu.Toolbox
+
+  using do
+    quote do
+      import Shifu.SessionCase
+      @moduletag :capture_log
+    end
+  end
+
+  setup context do
+    faults = start_supervised!(FaultyTape)
+    server = start_supervised!(Tape.Memory)
+    id = "#{context.module}.#{context.test}"
+    storage = {FaultyTape, server: server, faults: faults}
+
+    on_exit(fn -> Shifu.close_session(id) end)
+    %{id: id, faults: faults, storage: storage, tape: Tape.new(id, storage)}
+  end
+
+  @doc """
+  Starts the Session of the test.
+
+  Besides the usual options it takes `:toolbox`, the tools for a `Shifu.Toolbox`.
+  """
+  @spec start(map(), keyword()) :: Shifu.agent()
+  def start(context, opts \\ []) do
+    {:ok, agent} = Shifu.start_session(options(context, opts))
+    agent
+  end
+
+  defp options(context, opts) do
+    {toolbox, opts} = Keyword.pop(opts, :toolbox, %{})
+    {plugins, opts} = Keyword.pop(opts, :plugins, [])
+    plugins = Enum.concat(plugins, [{Toolbox, tools: toolbox}])
+    [id: context.id, tape: context.storage, plugins: plugins] ++ opts
+  end
+
+  @doc "Starts the Session again after it broke. Its names may still be taken for a moment."
+  @spec start_again(map(), keyword()) :: Shifu.agent()
+  def start_again(context, opts) do
+    options = options(context, opts)
+    await(fn -> match?({:ok, _pid}, Shifu.start_session(options)) end)
+    Shifu.agent(context.id)
+  end
+
+  @doc "The process that owns the Session of the test."
+  @spec pid(map()) :: pid() | nil
+  def pid(context), do: Names.whereis({:agent, context.id})
+
+  @doc "Kills the agent and waits for the next one."
+  @spec crash(map()) :: :ok
+  def crash(context) do
+    pid = pid(context)
+    Process.exit(pid, :kill)
+    await(fn -> pid(context) not in [nil, pid] end)
+  end
+
+  @doc """
+  Kills the agent that calls it, or everything in its Session.
+
+  The supervisors go first. One that hears that the agent died while it is still
+  alive starts the next agent, which may lose a call of its own before it dies, too.
+  """
+  @spec die(:agent | :session) :: no_return()
+  def die(what) do
+    # The supervisor of the agent, and that of the Session.
+    [core, session | _others] = Process.get(:"$ancestors")
+    if what == :session, do: for(pid <- [session, core], do: Process.exit(pid, :kill))
+    Process.exit(self(), :kill)
+  end
+
+  @doc """
+  Waits until the function returns something that is true, and returns that.
+
+  Fails with a `FunctionClauseError` once it has waited for too long.
+  """
+  @spec await((-> term()), non_neg_integer()) :: term()
+  def await(fun, left \\ 400) when left > 0 do
+    with nothing when nothing in [nil, false] <- fun.() do
+      Process.sleep(5)
+      await(fun, left - 1)
+    end
+  end
+
+  @doc "What is on the Tape."
+  @spec entries(map()) :: [Shifu.Entry.t()]
+  def entries(context) do
+    {:ok, entries} = Tape.Memory.read(context.id, 1, elem(context.storage, 1))
+    entries
+  end
+
+  @doc "The types of the entries on the Tape."
+  @spec types(map()) :: [atom()]
+  def types(context), do: Enum.map(entries(context), & &1.type)
+end

@@ -1,0 +1,413 @@
+defmodule Shifu.World do
+  @moduledoc """
+  Everything around a Session: the model, the tools and the user.
+
+  `play/2` runs a Session until nothing can happen any more. It does one thing at
+  a time: a tool returns, the user sends something, stops, approves, or moves a
+  call to the background. Sometimes the user doesn't wait for the Session to
+  finish with that. A seed picks what happens.
+
+  Whatever breaks in between, it goes on like an application would: it sends
+  again what wasn't answered.
+
+  ## Options
+
+    * `:id`, `:tape`, `:plugins`, `:snapshot_every` - of the Session
+    * `:seed` - picks what happens
+    * `:plan` - the tools the model asks for in each answer. After the last one
+      it asks for none.
+    * `:inputs`, `:stops`, `:moves` - how many there may be
+    * `:model_errors`, `:post_errors`, `:post_unknowns`, `:findings` - how many
+      requests and posts fail, how many posts have an unknown outcome and how
+      many lints find something
+    * `:secrets` - how many results contain one, for `Shifu.Examples.Guard`
+      and `Shifu.Examples.Redactor`
+    * `:unknowns` - how many tools can't tell what they did
+    * `:crashes` - how many tools break, before or after they did it
+    * `:answers` - what the user says to a call that needs approval
+    * `:late` - whether the model answers just when a stop comes in
+  """
+
+  alias Shifu.DefaultLoop
+  alias Shifu.Entry
+  alias Shifu.Kernel.Names
+  alias Shifu.Session.Call
+  alias Shifu.Tape
+  alias Shifu.Toolbox
+
+  @defaults [
+    plan: [],
+    inputs: 1,
+    stops: 0,
+    moves: 0,
+    model_errors: 0,
+    post_errors: 0,
+    post_unknowns: 0,
+    findings: 0,
+    secrets: 0,
+    unknowns: 0,
+    crashes: 0,
+    answers: ["approved", "denied"],
+    late: false
+  ]
+
+  @tools ["lint", "search", "edit_file", "deploy", "backup", "slack_post"]
+
+  @doc """
+  Plays until nothing is left to do.
+
+  Returns the entries on the Tape, the last status and how often each call ran.
+  """
+  @spec play(keyword()) :: %{entries: [Entry.t()], status: map(), runs: map()}
+  def play(opts) do
+    {session, scenario} = Keyword.split(opts, [:id, :tape, :plugins, :snapshot_every])
+    {seed, scenario} = Keyword.pop(scenario, :seed, 0)
+    scenario = @defaults |> Keyword.merge(scenario) |> Map.new()
+    {:ok, runs} = Agent.start_link(fn -> %{} end)
+
+    tape = Tape.new(session[:id], session[:tape])
+
+    world = %{
+      agent: Shifu.agent(session[:id]),
+      id: session[:id],
+      options: options(session, tools(runs)),
+      scenario: scenario,
+      runs: runs,
+      tape: tape
+    }
+
+    :rand.seed(:exsss, seed)
+    send_until(world, fn -> Shifu.send_input(world.agent, "input 1", "do 1") end)
+    status = turns(world)
+    entries = entries(world)
+    # Gone already if it broke in the end.
+    _closed = Shifu.close_session(world.id)
+
+    %{entries: entries, status: status, runs: Agent.get(runs, & &1)}
+  end
+
+  # The world decides what tools do, also those that plugins bring.
+  defp options(session, tools) do
+    names = tools |> Map.delete("model") |> Map.keys()
+
+    session
+    |> Keyword.update!(:plugins, &Enum.concat(&1, [{Toolbox, tools: tools}]))
+    |> Keyword.put(:tools, Map.new(names, &{&1, Toolbox}))
+  end
+
+  defp tools(runs) do
+    run = [run: fn _args, context -> run(context, runs) end]
+
+    @tools
+    |> Map.new(&{&1, run})
+    |> Map.put("model", run: &ask(&1, &2, runs), output_schema: DefaultLoop.answer_schema())
+    |> Map.put("run_tests", [background: true] ++ run)
+  end
+
+  # Counts how often a call runs, and returns what the world tells it to.
+  defp run(context, runs) do
+    count(runs, {context.session_id, context.call_id})
+    wait(context, runs)
+  end
+
+  defp wait(context, runs) do
+    receive do
+      {:world, result, done?} ->
+        if done?, do: count(runs, {:done, context.call_id})
+        if result == :break, do: raise("oops"), else: result
+    end
+  end
+
+  # Models refuse a conversation in which a tool they asked for has no result.
+  defp ask(_args, %{session: %{assigns: %{messages: messages}}} = context, runs) do
+    answered = for %{role: :tool, source: source} <- messages, do: source
+
+    open =
+      for %{role: :assistant, position: position, content: %{tools: tools}} <- messages,
+          {_tool, index} <- Enum.with_index(tools, 1),
+          {position, index} not in answered,
+          do: {position, index}
+
+    if open != [], do: count(runs, {:unanswered, open})
+    run(context, runs)
+  end
+
+  defp count(runs, key),
+    do: Agent.update(runs, &Map.update(&1, key, 1, fn count -> count + 1 end))
+
+  # Has a running call return, and waits until that is written. A plugin that broke
+  # on the result has to be asked again.
+  defp return(worker, result, done?, ask_again) do
+    monitor = Process.monitor(worker)
+    send(worker, {:world, result, done?})
+    left(worker, monitor, ask_again)
+  end
+
+  # It leaves once the result is on the Tape, or because its node died.
+  defp left(worker, monitor, ask_again) do
+    receive do
+      {:DOWN, ^monitor, :process, ^worker, _reason} -> :ok
+    after
+      50 ->
+        ask_again.()
+        left(worker, monitor, ask_again)
+    end
+  end
+
+  defp turns(world) do
+    status = settle(world)
+
+    case events(world, status) do
+      [] ->
+        status
+
+      events ->
+        events |> Enum.random() |> happen(world)
+        if :rand.uniform(3) == 1, do: hurry(events, world)
+        turns(world)
+    end
+  end
+
+  # Users don't wait until the Session has nothing left to do.
+  defp hurry(events, world) do
+    case Enum.filter(events, &(elem(&1, 0) in [:input, :stop, :move])) do
+      [] -> :ok
+      events -> events |> Enum.random() |> happen(world)
+    end
+  end
+
+  # What can happen now
+
+  defp events(world, status) do
+    entries = entries(world)
+
+    results(world, status, entries) ++
+      from_user(world.scenario, status, entries) ++
+      decisions(world.scenario, status) ++ resets(status, entries)
+  end
+
+  defp results(world, status, entries) do
+    seen = Agent.get(world.runs, & &1)
+
+    Enum.flat_map(status.calls, fn {id, call} ->
+      unsure(id, call, world.scenario, seen) ++ returns(id, call, world.scenario, entries)
+    end)
+  end
+
+  defp unsure(id, call, scenario, seen) do
+    for {what, count} <- [unknowns: scenario.unknowns, crashes: scenario.crashes],
+        call.tool != "model" and Map.get(seen, what, 0) < count,
+        done? <- [true, false],
+        do: {what, id, done?}
+  end
+
+  defp returns(id, call, scenario, entries) do
+    for result <- results_of(call, scenario, entries), do: {:return, id, result}
+  end
+
+  defp results_of(%Call{tool: "model"}, scenario, entries) do
+    answer = answer(scenario, entries)
+
+    if(values(entries, :overloaded) < scenario.model_errors,
+      do: [answer, {:error, :overloaded}],
+      else: [answer]
+    ) ++
+      secret(scenario, entries, %{text: "secret #{length(entries)}", tools: []})
+  end
+
+  defp results_of(%Call{tool: "lint"}, scenario, entries) do
+    if values(entries, ["unused variable"]) < scenario.findings,
+      do: [{:ok, []}, {:ok, ["unused variable"]}],
+      else: [{:ok, []}]
+  end
+
+  defp results_of(%Call{tool: "slack_post"}, scenario, entries) do
+    unknowns = values(entries, :no_answer)
+    offline = {:not_posted, :offline}
+
+    [{:ok, :posted}] ++
+      if(values(entries, offline) < scenario.post_errors, do: [{:error, offline}], else: []) ++
+      if(unknowns < scenario.post_unknowns, do: [{:unknown, :no_answer}], else: []) ++
+      secret(scenario, entries, "secret") ++
+      if(scenario.post_errors > 0, do: secret(scenario, entries, "secret", :error), else: [])
+  end
+
+  defp results_of(%Call{}, scenario, entries),
+    do: [{:ok, :done} | secret(scenario, entries, "secret") ++ unclear(scenario, entries)]
+
+  defp secret(scenario, entries, value, outcome \\ :ok) do
+    kept_out =
+      Enum.count(entries, fn %{data: data} ->
+        data[:outcome] == :result_denied or match?({:denied, _reason}, data[:value]) or
+          data[:name] == "redacted"
+      end)
+
+    if kept_out < scenario.secrets, do: [{outcome, value}], else: []
+  end
+
+  # What a tool can't tell may hold a secret as well.
+  defp unclear(%{unknowns: 0}, _entries), do: []
+  defp unclear(scenario, entries), do: secret(scenario, entries, "secret", :unknown)
+
+  defp answer(scenario, entries) do
+    count = length(answers(entries))
+    {:ok, %{text: "answer #{count}", tools: asked_for(Enum.at(scenario.plan, count, []))}}
+  end
+
+  defp asked_for(names), do: Enum.map(names, &%{name: &1, args: %{}})
+
+  defp answers(entries),
+    do: for(%{data: %{value: %{tools: _tools} = answer}} <- entries, do: answer)
+
+  defp values(entries, value), do: Enum.count(entries, &(&1.data[:value] == value))
+
+  defp from_user(scenario, status, entries) do
+    inputs = for %{type: :input_received, data: %{input_id: "input" <> _id}} <- entries, do: 1
+    stops = for %{type: :stop_requested, data: %{stop_id: id}} when id != nil <- entries, do: 1
+    moves = for %{type: :call_deferred, data: %{meta: %{by: :user}}} <- entries, do: 1
+
+    List.flatten([
+      if(length(inputs) < scenario.inputs, do: [{:input, length(inputs) + 1}], else: []),
+      if(length(stops) < scenario.stops, do: stops(status, length(stops) + 1), else: []),
+      if(length(moves) < scenario.moves, do: moves(status), else: [])
+    ])
+  end
+
+  defp stops(status, id) do
+    [
+      {:stop, id, :run}
+      | for({call_id, %{stopping: false}} <- status.calls, do: {:stop, id, call_id})
+    ]
+  end
+
+  defp moves(status) do
+    for {id, %{mode: :foreground, stopping: false, tool: tool}} <- status.calls,
+        tool != "model",
+        meta <- [%{by: :user}, %{by: :user, wake: false}],
+        do: {:move, id, meta}
+  end
+
+  defp decisions(scenario, status) do
+    for %{reason: :needs_approval, entry: %{data: data}} <- status.held,
+        answer <- scenario.answers,
+        do: {:decide, answer, Map.take(data, [:source, :args])}
+  end
+
+  # The application agrees to go on.
+  defp resets(status, entries) do
+    count = Enum.count(entries, &match?(%{data: %{name: "budget_reset"}}, &1))
+    for %{reason: :over_budget} <- status.held, do: {:reset, count + 1}
+  end
+
+  # Having it happen
+
+  # If the worker is gone, something broke since the last look. The next one shows
+  # what is left.
+  defp happen({:return, id, result}, world) do
+    with worker when worker != nil <- Names.whereis({:call, world.id, id}),
+         do: return(worker, result, match?({:ok, _value}, result), fn -> mend(world) end)
+  end
+
+  defp happen({what, id, done?}, world) when what in [:unknowns, :crashes] do
+    with worker when worker != nil <- Names.whereis({:call, world.id, id}) do
+      count(world.runs, what)
+      result = if what == :unknowns, do: {:unknown, :no_answer}, else: :break
+      return(worker, result, done?, fn -> mend(world) end)
+    end
+  end
+
+  defp happen({:stop, _number, _target} = event, %{scenario: %{late: true}} = world) do
+    answer_after(world, fn -> tell(world.agent, event) end)
+    # It may not have got through.
+    send_until(world, fn -> tell(world.agent, event) end)
+  end
+
+  defp happen(event, world), do: send_until(world, fn -> tell(world.agent, event) end)
+
+  # The stop is first in the queue of the agent, and the answer is right behind.
+  defp answer_after(world, stop) do
+    agent = Names.whereis({:agent, world.id})
+    %{calls: calls} = Shifu.status(world.agent)
+    entries = entries(world)
+    :ok = :sys.suspend(agent)
+    task = Task.async(stop)
+    queued(agent, 1)
+
+    for {id, %{tool: "model"}} <- calls,
+        worker = Names.whereis({:call, world.id, id}),
+        do: send(worker, {:world, answer(world.scenario, entries), false})
+
+    :ok = :sys.resume(agent)
+    Task.await(task)
+  catch
+    _kind, _broken -> :ok
+  end
+
+  defp queued(agent, count) do
+    {:message_queue_len, waiting} = Process.info(agent, :message_queue_len)
+    if waiting < count, do: queued(agent, count)
+  end
+
+  defp tell(agent, {:input, number}),
+    do: Shifu.send_input(agent, "input #{number}", "do #{number}")
+
+  defp tell(agent, {:stop, number, target}), do: Shifu.stop(agent, "stop #{number}", target)
+  defp tell(agent, {:move, id, meta}), do: Shifu.background(agent, id, meta)
+
+  defp tell(agent, {:decide, answer, decision}),
+    do: Shifu.append(agent, {answer, decision}, Entry.custom(answer, decision))
+
+  defp tell(agent, {:reset, number}),
+    do: Shifu.append(agent, "reset #{number}", Entry.custom("budget_reset", nil))
+
+  # Without an answer it may or may not have arrived, so it is sent again.
+  defp send_until(world, fun, left \\ 2_000) when left > 0 do
+    with {:error, _reason} <- fun.() do
+      if rem(left, 10) == 0, do: mend(world)
+      restart(world)
+      send_until(world, fun, left - 1)
+    end
+  end
+
+  # Starts the Session if it isn't there. After a crash its name may still be
+  # taken for a moment.
+  defp restart(world) do
+    if Names.whereis({:session, world.id}) == nil, do: Shifu.start_session(world.options)
+    Process.sleep(1)
+  end
+
+  # Faster than waiting until the Session does that by itself.
+  defp mend(world), do: Shifu.ask_again(world.agent)
+
+  # Waits until the Session has done what it can by itself, and returns its
+  # status.
+  defp settle(world, left \\ 2_000) when left > 0 do
+    # The same before and after, or something came in between.
+    with %{state: :ready, broken: []} = status <- Shifu.status(world.agent),
+         true <- quiet?(world),
+         ^status <- Shifu.status(world.agent) do
+      status
+    else
+      _busy ->
+        if rem(left, 10) == 0, do: mend(world)
+        restart(world)
+        settle(world, left - 1)
+    end
+  end
+
+  defp quiet?(%{agent: agent}) do
+    %{runtime: runtime} = :sys.get_state(agent)
+
+    not runtime.advancing? and runtime.kernel != nil and runtime.later == nil and
+      Enum.all?(runtime.calls.open, fn {_id, open} -> open.status == :running end)
+  catch
+    :exit, _gone -> false
+  end
+
+  # Read without the faults that are meant for the Session.
+  defp entries(%{tape: %{opts: opts} = tape}) do
+    adapter = Keyword.get(opts, :adapter, Tape.Memory)
+    {:ok, entries} = Tape.read(%{tape | adapter: adapter})
+    entries
+  end
+end

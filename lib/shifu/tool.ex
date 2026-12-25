@@ -1,0 +1,94 @@
+defmodule Shifu.Tool do
+  @moduledoc """
+  What a call runs. Plugins bring tools, see `c:Shifu.Plugin.init/2`.
+
+      %Shifu.Tool{
+        name: "search",
+        description: "Searches the documentation.",
+        input_schema: %{
+          type: "object",
+          properties: %{query: %{type: "string"}},
+          required: ["query"]
+        },
+        output_schema: %{type: "array", items: %{type: "string"}},
+        run: fn %{"query" => query}, _context -> {:ok, MyApp.Docs.search(query)} end
+      }
+
+  ## Fields
+
+  Required:
+
+    * `:name` - what calls use, and all that is written to the Tape
+    * `:input_schema` - a JSON Schema for the arguments. They are checked before the
+      call is written, and are JSON with strings as keys.
+    * `:output_schema` - a JSON Schema for the value that `run` returns. It is
+      checked in the form it has as JSON, so atoms count as strings. What is
+      written is the value itself.
+    * `:run` - does the work, see `t:run/0`
+
+  Optional:
+
+    * `:description` - what the tool is for, in words for a model
+    * `:timeout` - how many milliseconds `run` may take, `:infinity` by default
+    * `:background` - whether the call belongs to the background from the start, so
+      that no Run waits for it. `false` by default.
+    * `:internal` - whether models don't get to see the tool, `false` by default
+
+  The schema `%{}` allows anything, also what is not JSON. A Session reads its tools
+  once, when it starts.
+
+  ## Running
+
+  `run` is a plain function. The Session runs it in a process of its own and looks
+  after that: it writes how the call ended, also if the function breaks or takes too
+  long, and kills the process if the call is stopped. See `t:Shifu.Entry.outcome/0`.
+
+  A call runs once. Whether there is another try is up to the plugins, and that is a
+  new call.
+
+  The process doesn't outlive its node. What takes longer than that goes on
+  elsewhere: `run` starts it and returns how to find it, and the news come in as an
+  input or a custom entry.
+
+  Processes that `run` starts are its own business. If one crashes, Erlang writes a
+  report to the log, and that may hold the arguments of its functions. The kernel
+  can't prevent it.
+
+  ## Side effects
+
+  A call that failed, was cancelled or has an unknown outcome may have done part of
+  its work. A tool that can tell should say so in the reason.
+
+  A crash and a refusal are both an `:error`. A plugin that wants to call the tool
+  again by itself, because nothing has happened, needs a reason that only the tool
+  uses, such as `{:error, {:not_sent, reason}}`.
+
+  Return `{:unknown, reason}` only where there is no telling, for instance because a
+  request to a service got no answer.
+  """
+
+  use TypedStructor
+
+  alias Shifu.Tool.Context
+
+  @typedoc """
+  Runs a call.
+
+    * `{:ok, value}` - it is done
+    * `{:error, reason}` - it failed
+    * `{:unknown, reason}` - there is no telling whether it was done
+  """
+  @type run ::
+          (args :: term(), Context.t() -> {:ok, term()} | {:error, term()} | {:unknown, term()})
+
+  typed_structor do
+    field :name, String.t(), enforce: true
+    field :description, String.t()
+    field :input_schema, map(), enforce: true
+    field :output_schema, map(), enforce: true
+    field :run, run(), enforce: true
+    field :timeout, timeout(), default: :infinity
+    field :background, boolean(), default: false
+    field :internal, boolean(), default: false
+  end
+end

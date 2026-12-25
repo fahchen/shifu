@@ -1,0 +1,162 @@
+defmodule Shifu.Kernel.Config do
+  @moduledoc """
+  The plugins and tools of one Session, checked.
+
+    * `plugins` - in the order they are asked
+    * `pipeline` - for each callback the plugins that have it, in the same order
+    * `tools` - by name, with the schemas ready to check values
+  """
+
+  use TypedStructor
+
+  alias Shifu.Kernel.PluginConfig
+  alias Shifu.Kernel.Schema
+  alias Shifu.Plugin
+  alias Shifu.PluginCrash
+  alias Shifu.Tool
+
+  typed_structor do
+    field :plugins, [PluginConfig.t()], enforce: true
+    field :pipeline, %{required(atom()) => [PluginConfig.t()]}, enforce: true
+    field :tools, %{optional(String.t()) => tool()}, default: %{}
+  end
+
+  @typedoc "A tool, the schema of its input and that of its output."
+  @type tool :: {Tool.t(), Schema.t(), Schema.t()}
+
+  @type error ::
+          {:not_a_plugin, term()}
+          | {:no_callbacks, module()}
+          | {:duplicate_plugin, module()}
+          | {:invalid_option, module(), {atom(), term()}}
+          | {:invalid_tool, module(), term()}
+          | {:duplicate_tool, String.t(), [module()]}
+          | {:no_such_tool, String.t(), module()}
+          | PluginCrash.t()
+
+  @doc "Checks how the plugins are configured. They have no tools yet."
+  @spec new([Plugin.spec()]) :: {:ok, t()} | {:error, error()}
+  def new(plugins) do
+    with {:ok, plugins} <- map_ok(plugins, &plugin/1),
+         :ok <- unique(plugins),
+         do: {:ok, %__MODULE__{plugins: plugins, pipeline: pipeline(plugins)}}
+  end
+
+  # Found out once, so that nobody has to look while the Session runs.
+  defp pipeline(plugins) do
+    Map.new(Plugin.callbacks(), fn {name, _arity} = callback ->
+      {name, Enum.filter(plugins, &has?(&1, callback))}
+    end)
+  end
+
+  @doc """
+  Adds the tools that plugins bring.
+
+  If several have the same name, `choice` says whose it is.
+  """
+  @spec with_tools(t(), [{module(), [term()]}], %{optional(String.t()) => module()}) ::
+          {:ok, t()} | {:error, error()}
+  def with_tools(%__MODULE__{} = config, brought, choice) do
+    all = for {module, tools} <- brought, tool <- tools, do: {module, tool}
+
+    with {:ok, tools} <- map_ok(all, &tool/1),
+         by_name = Enum.group_by(tools, fn {name, _module, _tool} -> name end),
+         :ok <- chosen(by_name, choice),
+         {:ok, tools} <- map_ok(by_name, &only_one(&1, choice)) do
+      {:ok, %{config | tools: Map.new(tools)}}
+    end
+  end
+
+  defp plugin({module, opts}) when is_atom(module) and is_list(opts) do
+    {own, opts} = Keyword.split(opts, [:on_crash, :timeout])
+    plugin = struct!(%PluginConfig{module: module, opts: opts}, own)
+
+    cond do
+      not Code.ensure_loaded?(module) -> {:error, {:not_a_plugin, module}}
+      not Enum.any?(Plugin.callbacks(), &has?(plugin, &1)) -> {:error, {:no_callbacks, module}}
+      plugin.on_crash not in [:stop, :skip] -> invalid(plugin, :on_crash)
+      not timeout?(plugin.timeout) -> invalid(plugin, :timeout)
+      true -> {:ok, plugin}
+    end
+  end
+
+  defp plugin(module) when is_atom(module), do: plugin({module, []})
+  defp plugin(other), do: {:error, {:not_a_plugin, other}}
+
+  defp invalid(plugin, option),
+    do: {:error, {:invalid_option, plugin.module, {option, Map.fetch!(plugin, option)}}}
+
+  # Only once the module is loaded.
+  defp has?(%PluginConfig{module: module}, {callback, arity}),
+    do: function_exported?(module, callback, arity)
+
+  defp timeout?(timeout), do: timeout == :infinity or (is_integer(timeout) and timeout > 0)
+
+  defp unique(plugins) do
+    modules = Enum.map(plugins, & &1.module)
+
+    case modules -- Enum.uniq(modules) do
+      [] -> :ok
+      [module | _more] -> {:error, {:duplicate_plugin, module}}
+    end
+  end
+
+  defp tool({module, %Tool{} = tool}) do
+    checks = [
+      name: is_binary(tool.name),
+      run: is_function(tool.run, 2),
+      description: tool.description == nil or is_binary(tool.description),
+      timeout: timeout?(tool.timeout),
+      background: is_boolean(tool.background),
+      internal: is_boolean(tool.internal)
+    ]
+
+    with nil <- Enum.find(checks, fn {_field, fine?} -> not fine? end),
+         {:ok, input} <- schema(tool, :input_schema),
+         {:ok, output} <- schema(tool, :output_schema) do
+      {:ok, {tool.name, module, {tool, input, output}}}
+    else
+      {:error, what} -> {:error, {:invalid_tool, module, what}}
+      {field, false} -> {:error, {:invalid_tool, module, {tool.name, field}}}
+    end
+  end
+
+  defp tool({module, other}), do: {:error, {:invalid_tool, module, other}}
+
+  defp schema(tool, field) do
+    with {:error, reason} <- Schema.build(Map.fetch!(tool, field)),
+         do: {:error, {tool.name, field, reason}}
+  end
+
+  defp chosen(by_name, choice) do
+    Enum.find_value(choice, :ok, fn {name, module} ->
+      brought = Map.get(by_name, name, [])
+
+      if List.keymember?(brought, module, 1),
+        do: nil,
+        else: {:error, {:no_such_tool, name, module}}
+    end)
+  end
+
+  defp only_one({name, [{name, _module, tool}]}, _choice), do: {:ok, {name, tool}}
+
+  defp only_one({name, several}, choice) do
+    case List.keyfind(several, choice[name], 1) do
+      {_name, _module, tool} -> {:ok, {name, tool}}
+      nil -> {:error, {:duplicate_tool, name, Enum.map(several, &elem(&1, 1))}}
+    end
+  end
+
+  # Maps as long as the function answers {:ok, value}.
+  defp map_ok(items, fun) do
+    result =
+      Enum.reduce_while(items, [], fn item, done ->
+        case fun.(item) do
+          {:ok, value} -> {:cont, [value | done]}
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
+      end)
+
+    if is_list(result), do: {:ok, Enum.reverse(result)}, else: result
+  end
+end
