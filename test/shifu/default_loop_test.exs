@@ -188,7 +188,13 @@ defmodule Shifu.DefaultLoopTest do
       assert {:ok, [%{data: %{tool: "model"}}]} = next(s)
 
       assert Enum.drop(s.assigns.messages, 2) == [
-               %{role: :tool, position: 6, source: {3, 2}, name: "read", content: {:ok, "B"}},
+               %{
+                 role: :tool,
+                 position: 6,
+                 source: {3, 2},
+                 name: "read",
+                 content: {:ok, "B"}
+               },
                %{
                  role: :tool,
                  position: 7,
@@ -221,7 +227,13 @@ defmodule Shifu.DefaultLoopTest do
     end
 
     test "are denied unless they are for the model", %{session: s} do
-      s = %{s | tools: %{"read" => %{description: "Reads a file.", schema: %{}}}}
+      s = %{
+        s
+        | tools: %{
+            "read" => %{description: "Reads a file.", input_schema: %{}, output_schema: %{}}
+          }
+      }
+
       s = fold(s, [answer(2, nil, [{"read", %{}}, {"slack_post", %{}}])])
       assert {:ok, [read, post]} = next(s)
 
@@ -263,7 +275,7 @@ defmodule Shifu.DefaultLoopTest do
     end
 
     test "show the model a note first, and their result opens a new Run", %{session: s} do
-      s = s |> fold([Entry.call_deferred(4, "job-7", %{note: "job 7"})]) |> ask()
+      s = s |> fold([Entry.call_deferred(4, %{note: "job 7"})]) |> ask()
       assert %{source: {3, 1}, content: {:running, "job 7"}} = List.last(s.assigns.messages)
 
       s = fold(s, [answer(6, "they are running")])
@@ -279,7 +291,7 @@ defmodule Shifu.DefaultLoopTest do
     end
 
     test "with wake: false don't wake the model", %{session: s} do
-      s = s |> fold([Entry.call_deferred(4, "job-7", %{wake: false})]) |> ask()
+      s = s |> fold([Entry.call_deferred(4, %{wake: false})]) |> ask()
 
       s =
         fold(s, [
@@ -293,11 +305,11 @@ defmodule Shifu.DefaultLoopTest do
     end
 
     test "can't be model requests", %{session: s} do
-      assert check(s, Entry.call_deferred(4, "job-7")) == :ok
+      assert check(s, Entry.call_deferred(4)) == :ok
       assert check(s, Entry.input_received("m2", "hi")) == :ok
 
       s = s |> fold([Entry.call_finished(4, :ok, "passed")]) |> ask()
-      deferred = Entry.call_deferred(s.position, "request-1")
+      deferred = Entry.call_deferred(s.position)
       assert check(s, deferred) == {:deny, :model_in_background}
     end
   end
@@ -355,7 +367,7 @@ defmodule Shifu.DefaultLoopTest do
         |> fold([
           answer(2, nil, [{"tests", %{}}]),
           Entry.call_requested("tests", %{}, source: {3, 1}),
-          Entry.call_deferred(4, "job-7")
+          Entry.call_deferred(4)
         ])
         |> ask()
         |> fold([
@@ -408,7 +420,7 @@ defmodule Shifu.DefaultLoopTest do
         |> fold([
           answer(2, nil, [{"server", %{}}]),
           Entry.call_requested("server", %{}, source: {3, 1}),
-          Entry.call_deferred(4, "port-4000")
+          Entry.call_deferred(4)
         ])
         |> ask()
 

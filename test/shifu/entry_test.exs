@@ -9,7 +9,7 @@ defmodule Shifu.EntryTest do
     entries = [
       Entry.input_received("m1", "hi"),
       Entry.call_requested("model", %{}),
-      Entry.call_deferred(2, "job-7"),
+      Entry.call_deferred(2),
       Entry.call_finished(2, :ok, "done"),
       Entry.stop_requested(:run, "s1"),
       Entry.run_finished(:done),

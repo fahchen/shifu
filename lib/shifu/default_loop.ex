@@ -38,13 +38,14 @@ defmodule Shifu.DefaultLoop do
   request that succeeded. There is one request at a time: it can't be moved to
   the background.
 
-  Another plugin brings the tool. It needs no schema, and should say
-  `drop_on_stop: true`, so that a stop ends the request at once. Without it, an
-  answer that beats the stop stays in the conversation, but the tools it asks for
-  are cancelled.
+  Another plugin brings the tool. It has to be `internal: true`, or the model is
+  offered itself.
 
-  The model may ask for the tools in `session.tools`, which are those with a
-  schema. Anything else is denied with `:unknown_tool`, and the model sees that.
+  A request that is stopped is cancelled. If the answer was there first, it stays in
+  the conversation, but the tools it asks for don't start.
+
+  The model may ask for the tools in `session.tools`, which are those that aren't
+  internal. Anything else is denied with `:unknown_tool`, and the model sees that.
 
   ## Conversation
 
@@ -234,8 +235,7 @@ defmodule Shifu.DefaultLoop do
     if model_request?(session.calls[call_id]), do: {:deny, :model_in_background}, else: :ok
   end
 
-  # Tools without a schema are not for the model. A call it asked for is in :todo
-  # until it is written, and nobody else's is.
+  # A call the model asked for is in :todo until it is written, and nobody else's is.
   def check_entry(session, %{type: :call_requested, data: %{tool: tool, source: source}}) do
     asked? = Enum.any?(session.private.todo, &(&1.data.source == source))
     if asked? and not is_map_key(session.tools, tool), do: {:deny, :unknown_tool}, else: :ok
