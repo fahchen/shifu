@@ -352,14 +352,21 @@ defmodule Shifu.Kernel.RoundTest do
              ]
     end
 
-    test "that is none can't be denied" do
-      deny = answer({:deny, :no})
+    test "that can't tell what was done stays unknown, without what it says" do
+      result = Entry.call_finished(2, :unknown, "no answer for sk-1")
+      deny = answer({:deny, :secret})
+      assert {:ok, draft} = Round.take(state([{First, deny}], @open), result, @at)
 
-      for outcome <- [:cancelled, :unknown] do
-        result = Entry.call_finished(2, outcome, nil)
-        assert {:ok, draft} = Round.take(state([{First, deny}], @open), result, @at)
-        assert [{3, :call_finished, %{outcome: ^outcome, value: nil}}] = written(draft)
-      end
+      assert written(draft) == [
+               {3, :call_finished, %{call_id: 2, outcome: :unknown, value: {:denied, :secret}}}
+             ]
+    end
+
+    test "that is none can't be denied" do
+      result = Entry.call_finished(2, :cancelled, nil)
+      deny = answer({:deny, :no})
+      assert {:ok, draft} = Round.take(state([{First, deny}], @open), result, @at)
+      assert [{3, :call_finished, %{outcome: :cancelled, value: nil}}] = written(draft)
     end
 
     test "is not written as long as a plugin breaks on it" do

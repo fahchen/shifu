@@ -4,7 +4,8 @@ defmodule Shifu.PluginCrash do
 
     * `plugin` and `callback` - where it happened
     * `reason` - the exception, or what was wrong with the answer
-    * `stacktrace` - empty if the callback returned, but with a wrong answer
+    * `stacktrace` - without arguments, and empty if the callback returned, but
+      with a wrong answer
   """
 
   @enforce_keys [:plugin, :callback, :reason]

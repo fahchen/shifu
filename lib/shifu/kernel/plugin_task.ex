@@ -10,6 +10,7 @@ defmodule Shifu.Kernel.PluginTask do
   Results that come after the task was given up are dropped.
   """
 
+  alias Shifu.Kernel.Crash
   alias Shifu.Kernel.PluginConfig
   alias Shifu.PluginCrash
 
@@ -91,7 +92,7 @@ defmodule Shifu.Kernel.PluginTask do
         {{:done, result}, task}
 
       {:DOWN, ^ref, :process, _pid, reason} ->
-        {{:crash, crash(task, {:exit, reason})}, task}
+        {{:crash, crash(task, {:exit, Crash.without_args(reason)})}, task}
 
       {:"$gen_call", from, {:stop, _entry} = request} when calls? ->
         {{:asked, from, request}, task}
