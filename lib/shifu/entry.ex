@@ -10,13 +10,15 @@ defmodule Shifu.Entry do
   ## Fields
 
     * `position` - place on the Tape, from 1. Filled in by the kernel.
-    * `at` - when it was written. Filled in by the kernel.
+    * `written_at` - when it was written. Filled in by the kernel.
     * `type` - one of the seven types below.
     * `version` - format of `data`. For `:custom` it belongs to whoever writes
       the entry, for the other types to the kernel.
-    * `data` - the content, a map with the keys listed below.
-    * `mark` - set by the kernel while plugins are asked about the entry, so
-      that it can tell the original from the extras next to it. Never written.
+    * `data` - the content, a map. Its keys are fixed for each type, see below. A
+      `:custom` entry has a `data` of its own in there, which may be anything.
+    * `mark` - only for the kernel, and `nil` anywhere but in
+      `c:Shifu.Plugin.prepare_entry/2`. A plugin may return the entry with others
+      next to it, and the mark tells which one is the original. Never written.
 
   ## Types
 
@@ -77,7 +79,7 @@ defmodule Shifu.Entry do
   @derive {Inspect, except: [:mark]}
   typed_structor do
     field :position, position()
-    field :at, DateTime.t()
+    field :written_at, DateTime.t()
     field :type, type(), enforce: true
     field :mark, reference()
     field :version, pos_integer(), default: 1
@@ -188,12 +190,12 @@ defmodule Shifu.Entry do
   @doc """
   The entry as it is written at `position`.
 
-  Whatever a plugin put into `position`, `at` or `mark` is replaced.
+  Whatever a plugin put into `position`, `written_at` or `mark` is replaced.
   """
   @spec put_position(t(), position(), DateTime.t()) :: t()
-  def put_position(%__MODULE__{} = entry, position, %DateTime{} = at)
+  def put_position(%__MODULE__{} = entry, position, %DateTime{} = written_at)
       when is_integer(position) and position > 0,
-      do: %{entry | position: position, at: at, mark: nil}
+      do: %{entry | position: position, written_at: written_at, mark: nil}
 
   defp new(type, data), do: %__MODULE__{type: type, data: data}
 end

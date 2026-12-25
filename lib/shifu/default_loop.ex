@@ -349,7 +349,7 @@ defmodule Shifu.DefaultLoop do
   defp count_failures(session, failures, entry) do
     session
     |> put_private(:failures, failures)
-    |> put_private(:failed_at, entry.at)
+    |> put_private(:failed_at, entry.written_at)
   end
 
   # The position of an answer: the model asked for it. Plugins may use pairs, too.
