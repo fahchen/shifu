@@ -1,47 +1,75 @@
-defmodule Shifu.Examples.Approval do
-  @moduledoc """
-  Lets nothing be deployed that wasn't linted and approved.
+Code.require_file("support/print_tape.exs", __DIR__)
 
-  It doesn't know the plugin that lints, only `assigns.lint`. The application
-  sees in the status of the Session what waits, and appends `"approved"` or
-  `"denied"` with the source and the arguments of the call. Other arguments need
-  another approval.
-  """
+defmodule Shifu.Examples.ApprovalDemo do
+  @moduledoc "A scripted model and a simulated deployment tool."
 
   use Shifu.Plugin
 
-  @impl Shifu.Plugin
-  def init(_agent, _opts), do: %{private: %{decisions: %{}}}
+  alias Shifu.DefaultLoop
+  alias Shifu.Tool
 
-  # Only the application may decide. Who wrote an entry is filled in by the
-  # kernel, so no plugin can pretend to be the application.
   @impl Shifu.Plugin
-  def apply_entry(session, %{type: :custom, data: %{by: :app, name: name, data: decision}})
-      when name in ["approved", "denied"] do
-    decisions = Map.put(session.private.decisions, decision.source, {name, decision.args})
-    put_private(session, :decisions, decisions)
+  def init(_agent, _opts) do
+    model = %Tool{
+      name: "model",
+      internal: true,
+      input_schema: %{},
+      output_schema: DefaultLoop.answer_schema(),
+      run: &answer/2
+    }
+
+    deploy = %Tool{
+      name: "deploy",
+      input_schema: %{},
+      output_schema: %{},
+      run: fn _args, _context -> {:ok, "Deployment simulated"} end
+    }
+
+    %{tools: [model, deploy]}
   end
 
-  @impl Shifu.Plugin
-  def check_entry(session, %{type: :call_requested, data: %{tool: "deploy"} = data}) do
-    case {decision(session, data), session.assigns[:lint]} do
-      {:denied, _lint} -> {:deny, "denied by the user"}
-      {_decision, :failed} -> {:deny, "the lint found problems"}
-      {_decision, :stale} -> {:hold, :waiting_for_lint}
-      {:approved, _lint} -> :ok
-      {:none, _lint} -> {:hold, :needs_approval}
-    end
-  end
-
-  # Nothing changes while it is being deployed.
-  def check_entry(session, %{type: :call_requested, data: %{tool: "edit_file"}}),
-    do: if(running?(session, "deploy"), do: {:hold, :deploying}, else: :ok)
-
-  defp decision(session, data) do
-    case session.private.decisions[data.source] do
-      {"denied", _args} -> :denied
-      {"approved", args} when args == data.args -> :approved
-      _none_or_for_something_else -> :none
+  defp answer(_args, %{session: %{assigns: %{messages: messages}}}) do
+    case List.last(messages) do
+      %{role: :user} -> {:ok, %{text: nil, tools: [%{name: "deploy", args: %{}}]}}
+      %{role: :tool, content: {:ok, result}} -> {:ok, %{text: result, tools: []}}
     end
   end
 end
+
+alias Shifu.DefaultLoop
+alias Shifu.Entry
+alias Shifu.Examples.Approval
+alias Shifu.Examples.ApprovalDemo
+alias Shifu.Examples.PrintTape
+alias Shifu.Tape
+
+{:ok, server} = Tape.Memory.start_link([])
+id = "approval-demo"
+
+{:ok, agent} =
+  Shifu.start_session(
+    id: id,
+    tape: {Tape.Memory, server: server},
+    plugins: [Approval, ApprovalDemo, DefaultLoop]
+  )
+
+:ok = Shifu.subscribe(agent)
+:ok = Shifu.send_input(agent, "deploy", "Deploy the application")
+
+request =
+  Enum.find_value(1..400, fn _attempt ->
+    Process.sleep(5)
+
+    Enum.find(Shifu.status(agent).held, &(&1.reason == :needs_approval))
+  end)
+
+%{entry: %{data: data}} = request
+decision = Map.take(data, [:source, :args])
+
+# Show why the deploy waits and how the application authorizes it.
+# credo:disable-for-next-line Credo.Check.Warning.IoInspect
+IO.inspect(decision, label: "Deploy held for approval. Approving")
+:ok = Shifu.append(agent, "approve", Entry.custom("approved", decision))
+
+:ok = PrintTape.run(id)
+:ok = Shifu.close_session(id)

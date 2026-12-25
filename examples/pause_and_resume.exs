@@ -1,3 +1,5 @@
+Code.require_file("support/print_tape.exs", __DIR__)
+
 defmodule Shifu.Examples.DemoModel do
   @moduledoc "A deterministic model for this example."
 
@@ -24,6 +26,7 @@ alias Shifu.DefaultLoop
 alias Shifu.Entry
 alias Shifu.Examples.DemoModel
 alias Shifu.Examples.Pause
+alias Shifu.Examples.PrintTape
 alias Shifu.Tape
 
 {:ok, server} = Tape.Memory.start_link([])
@@ -52,20 +55,5 @@ unless held, do: raise("Expected the model call to be paused")
 IO.puts("Model call paused. Resuming now.")
 :ok = Shifu.append(agent, "resume", Entry.custom("resumed", nil))
 
-entries =
-  Stream.repeatedly(fn ->
-    receive do
-      {:shifu, ^id, {:entry, entry}} -> entry
-    after
-      5_000 -> raise "Session did not finish"
-    end
-  end)
-
-Enum.reduce_while(entries, nil, fn entry, _acc ->
-  # Print the Tape so the person running the example can see the lifecycle.
-  # credo:disable-for-next-line Credo.Check.Warning.IoInspect
-  IO.inspect(entry.data, label: "#{entry.position} #{entry.type}")
-  if entry.type == :run_finished, do: {:halt, :ok}, else: {:cont, nil}
-end)
-
+:ok = PrintTape.run(id)
 :ok = Shifu.close_session(id)

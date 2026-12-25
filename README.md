@@ -8,11 +8,12 @@ Shifu is an event-sourced agent runtime design. The agent consumes entries from 
 
 ## Examples
 
-Example plugins live in [`examples/`](examples/). Run the pause/resume demo with a
-deterministic model:
+Runnable examples live in [`examples/`](examples/), with reusable plugin modules
+in [`examples/plugins/`](examples/plugins/). Run the demos with a deterministic model:
 
 ```sh
 mix deps.get
+mix run examples/approval.ex
 mix run examples/pause_and_resume.exs
 ```
 
