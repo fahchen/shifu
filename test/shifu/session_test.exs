@@ -57,6 +57,11 @@ defmodule Shifu.SessionTest do
     end
   end
 
+  test "values that are assigned replace earlier ones, and open no Run" do
+    session = fold([Entry.assigned(a: 1, b: 1), Entry.assigned(%{b: 2, c: nil})])
+    assert %Session{run: nil, assigns: %{a: 1, b: 2, c: nil}} = session
+  end
+
   describe "calls" do
     test "are identified by the position of their request" do
       session = fold([input(), Entry.call_requested("lint", %{path: "lib"}, source: {3, 1})])

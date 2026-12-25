@@ -11,7 +11,7 @@ defmodule Shifu.Entry do
 
     * `position` - place on the Tape, from 1. Filled in by the kernel.
     * `written_at` - when it was written. Filled in by the kernel.
-    * `type` - one of the seven types below.
+    * `type` - one of the eight types below.
     * `version` - format of `data`. For `:custom` it belongs to whoever writes
       the entry, for the other types to the kernel.
     * `data` - the content, a map. Its keys are fixed for each type, see below. A
@@ -27,6 +27,7 @@ defmodule Shifu.Entry do
   | `:call_finished` | `call_id`, `outcome`, `value` |
   | `:stop_requested` | `stop_id`, `target` |
   | `:run_finished` | `reason` |
+  | `:assigned` | `entry_id`, `by`, `assigns`, `beside` |
   | `:custom` | `entry_id`, `by`, `name`, `data`, `beside` |
 
   A call is identified by the position of its `:call_requested` entry.
@@ -37,7 +38,8 @@ defmodule Shifu.Entry do
 
   `source`, `by` and `beside` say where an entry comes from. The kernel fills
   in `by`, `beside` and the `source` a plugin leaves out, so a plugin can't
-  pass its own entry off as the application's.
+  pass its own entry off as the application's. `by` is `:app`, the module of a
+  plugin, or the name of a tool, which is a string.
 
   ## Values the kernel writes
 
@@ -68,6 +70,7 @@ defmodule Shifu.Entry do
     :call_finished,
     :stop_requested,
     :run_finished,
+    :assigned,
     :custom
   ]
 
@@ -93,6 +96,7 @@ defmodule Shifu.Entry do
           | :call_finished
           | :stop_requested
           | :run_finished
+          | :assigned
           | :custom
 
   @typedoc """
@@ -159,6 +163,25 @@ defmodule Shifu.Entry do
   @doc "The end of a Run."
   @spec run_finished(term()) :: t()
   def run_finished(reason), do: new(:run_finished, %{reason: reason})
+
+  @doc """
+  New values for `assigns` of the Session, which the kernel puts in there.
+
+  What isn't named stays as it is. `:entry_id` is the ID the application sends it
+  under.
+
+      iex> Shifu.Entry.assigned(%{title: "Fix the build", mode: :plan}).data.assigns
+      %{title: "Fix the build", mode: :plan}
+  """
+  @spec assigned(Enumerable.t(), keyword()) :: t()
+  def assigned(assigns, opts \\ []) do
+    new(:assigned, %{
+      entry_id: opts[:entry_id],
+      by: nil,
+      assigns: Map.new(assigns),
+      beside: nil
+    })
+  end
 
   @doc """
   A record that only plugins and the application understand.
