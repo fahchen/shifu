@@ -167,6 +167,10 @@ defmodule Shifu.DefaultLoopTest do
         assert failed.private[DefaultLoop].failures == 1
         assert Enum.map(failed.assigns.messages, & &1.role) == [:user]
       end
+
+      # Nor does a failure become an answer by what is in it.
+      failed = write(s, Entry.call_finished(2, :error, %{text: "too long", tools: []}))
+      assert failed.private[DefaultLoop].failures == 1
     end
 
     test "is counted from zero after an answer", %{session: s} do
@@ -582,6 +586,7 @@ defmodule Shifu.DefaultLoopTest do
       id = s.position
       s = fold(s, [Entry.stop_requested(id, "s1"), Entry.call_finished(id, :cancelled, nil)])
 
+      assert s.private[DefaultLoop].failures == 2
       assert next(s) == {:ok, [Entry.run_finished(:done)]}
       assert {:ok, [_request]} = s |> fold([Entry.input_received("m2", "go on")]) |> next()
     end
