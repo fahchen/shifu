@@ -6,11 +6,27 @@ defmodule Shifu.Tool.Context do
       unique within its Session.
     * `agent` - the Session's name, for what goes on after the call
     * `session` - the Session as of the call's request, without `private`
-    * `emit` - sends a piece of streamed output to the subscribers. It is not
-      written to the Tape and may get lost.
+    * `emit` - shows a piece of output while the tool is still working, see below
 
   Keys and other secrets belong into the function of the tool, never into the
   arguments: those are written to the Tape.
+
+  ## Output while it works
+
+  `emit` is for people who watch: the lines of a test run, or an answer word by
+  word. Whoever has subscribed to the Session gets the notice
+  `{:output, call_id, piece}`.
+
+  A piece is never written to the Tape, also not when the call breaks, takes too
+  long or is stopped, and it may get lost. The model doesn't see it. Plugins don't
+  either, so one that takes secrets out of results can't take them out of here.
+
+  What has to stay belongs into the result. There are two ways to keep what there is
+  of a call that doesn't get to its end:
+
+    * the tool gives itself less time than its `timeout`, and returns
+      `{:error, output}` with what it has so far
+    * the application keeps the pieces it gets
   """
 
   use TypedStructor
