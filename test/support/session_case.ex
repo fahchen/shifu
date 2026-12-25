@@ -66,6 +66,20 @@ defmodule Shifu.SessionCase do
   end
 
   @doc """
+  Kills the agent that calls it, or everything in its Session.
+
+  The supervisors go first. One that hears that the agent died while it is still
+  alive starts the next agent, which may lose a call of its own before it dies, too.
+  """
+  @spec die(:agent | :session) :: no_return()
+  def die(what) do
+    # The supervisor of the agent, and that of the Session.
+    [core, session | _others] = Process.get(:"$ancestors")
+    if what == :session, do: for(pid <- [session, core], do: Process.exit(pid, :kill))
+    Process.exit(self(), :kill)
+  end
+
+  @doc """
   Waits until the function returns something that is true, and returns that.
 
   Fails with a `FunctionClauseError` once it has waited for too long.
