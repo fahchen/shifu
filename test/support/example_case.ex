@@ -8,7 +8,7 @@ defmodule Shifu.ExampleCase do
   alias Shifu.FaultyTape
   alias Shifu.Flaky
   alias Shifu.Invariants
-  alias Shifu.Kernel.Names
+  alias Shifu.SessionCase
   alias Shifu.Tape
   alias Shifu.World
 
@@ -80,12 +80,8 @@ defmodule Shifu.ExampleCase do
     do: FaultyTape.after_group(faults, group, fn -> strike(what, id) end)
 
   # Runs in the agent.
-  defp strike(:kill_agent, _id), do: Process.exit(self(), :kill)
-
-  defp strike(:kill_session, id) do
-    Process.exit(Names.whereis({:session, id}), :kill)
-    Process.exit(self(), :kill)
-  end
+  defp strike(:kill_agent, _id), do: SessionCase.die(:agent)
+  defp strike(:kill_session, _id), do: SessionCase.die(:session)
 
   # The stop is there before anything the agent sends itself.
   defp strike(:stop, id) do

@@ -87,12 +87,7 @@ defmodule Shifu.Examples.FilesTest do
   for what <- [:agent, :session], group <- 1..11 do
     test "the model finds out what is in the directory: #{what} dies after group #{group}",
          context do
-      FaultyTape.after_group(context.faults, unquote(group), fn ->
-        if unquote(what) == :session,
-          do: Process.exit(Names.whereis({:session, context.id}), :kill)
-
-        Process.exit(self(), :kill)
-      end)
+      FaultyTape.after_group(context.faults, unquote(group), fn -> die(unquote(what)) end)
 
       opts = [
         plugins: [{Files, root: context.tmp_dir}, DefaultLoop],
