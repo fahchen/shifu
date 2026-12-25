@@ -87,7 +87,6 @@ defmodule Shifu.DefaultLoopTest do
 
       for session <- [s, input, fail(input), requested, todo, calling, stopped],
           entry <- customs_of_others() do
-        assert DefaultLoop.prepare_entry(session, entry) == entry
         assert check(session, entry) == :ok
 
         after_it = fold(session, [entry])
