@@ -91,8 +91,11 @@ defmodule Shifu.Kernel.Round do
       {:ok, {:wait, reason}} ->
         {:idle, %{@idle | wait: reason}, draft}
 
-      {:ok, {:wait, reason, [after: ms]}} when is_integer(ms) and ms > 0 ->
-        {:idle, %{@idle | wait: reason, after: ms}, draft}
+      {:ok, {:wait, reason, [after: ms]}} when is_integer(ms) ->
+        {:idle, %{@idle | wait: reason, after: max(ms, 1)}, draft}
+
+      {:ok, {:ok, []}} ->
+        ask(draft, later)
 
       {:ok, {:ok, [_first | _rest] = entries}} ->
         propose(draft, plugin, later, entries)

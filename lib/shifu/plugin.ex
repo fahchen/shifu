@@ -160,13 +160,14 @@ defmodule Shifu.Plugin do
   `{:ok, entries}` asks the kernel to write entries as one group. `{:wait,
   reason}` keeps later plugins from being asked, and the reason shows up in the
   status of the Session. With `:after`, plugins are asked again after that many
-  milliseconds even if nothing happened.
+  milliseconds even if nothing happened, or right away if that is over already. No
+  entries are the same as `:pass`.
   """
   @type step ::
           :pass
-          | {:ok, [Entry.t(), ...]}
+          | {:ok, [Entry.t()]}
           | {:wait, reason :: term()}
-          | {:wait, reason :: term(), [{:after, pos_integer()}]}
+          | {:wait, reason :: term(), [{:after, integer()}]}
 
   @doc """
   Says what the plugin brings along. Asked once, when the Session starts. If it

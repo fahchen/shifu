@@ -836,8 +836,22 @@ defmodule Shifu.Kernel.RoundTest do
       end
     end
 
+    test "is up to the next plugin if one proposes no entries" do
+      plugins = [{First, propose([])}, {Second, propose([call("lint")])}]
+      assert {:write, draft} = Round.next(state(plugins), @at)
+      assert [{1, :call_requested, %{source: Second}}] = written(draft)
+      assert draft.notices == []
+    end
+
+    test "comes a moment later if the time to wait is over already" do
+      for {given, wait} <- [{5, 5}, {0, 1}, {-20, 1}] do
+        plugins = [{First, step(fn _session -> {:wait, :later, after: given} end)}]
+        assert {:idle, %{wait: :later, after: ^wait}, _draft} = Round.next(state(plugins), @at)
+      end
+    end
+
     test "is nothing after a plugin broke" do
-      for answer <- [fn _session -> raise "oops" end, fn _session -> {:ok, []} end] do
+      for answer <- [fn _session -> raise "oops" end, fn _session -> {:ok, :lint} end] do
         plugins = [{First, step(answer)}, {Second, propose([call("lint")])}]
 
         assert {:idle, _idle, draft} = Round.next(state(plugins), @at)
