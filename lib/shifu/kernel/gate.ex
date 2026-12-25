@@ -2,9 +2,9 @@ defmodule Shifu.Kernel.Gate do
   @moduledoc """
   Takes an entry through the plugins, and adds what comes of it to a draft.
 
-  First every plugin prepares it, then the kernel checks the arguments of a call,
-  then every plugin checks what would be written. So nothing changes any more
-  once somebody has let it pass.
+  First every plugin prepares it, and in the same way whatever they add to it.
+  Then the kernel checks the arguments of a call, then every plugin checks what
+  would be written. So nothing changes any more once somebody has let it pass.
   """
 
   alias Shifu.Entry
@@ -30,8 +30,12 @@ defmodule Shifu.Kernel.Gate do
 
   @typep verdict :: :ok | {:hold, term()} | {:deny, term()}
 
-  # The entry, and the custom entries that plugins add to it.
-  @typep prepared :: {Entry.t(), [Entry.t()]}
+  # The entry, and the custom entries that plugins add to it, in the order of the
+  # Tape.
+  @typep prepared :: [Entry.t(), ...]
+
+  # Far more than plugins need that don't add to each other's entries forever.
+  @max_added 100
 
   @doc "Takes an entry through the plugins and adds it, with their custom entries."
   @spec put(Draft.t(), Entry.t()) :: result()
@@ -39,10 +43,10 @@ defmodule Shifu.Kernel.Gate do
     entry = %{entry | position: nil, written_at: nil}
 
     with :ok <- registered(state, entry),
-         {:ok, {prepared, _added} = group} <- prepare(state, entry),
+         {:ok, [prepared | added] = group} <- prepare(state, entry, Draft.next_position(draft)),
          :ok <- valid_args(state, prepared),
          :ok <- check(state, group) do
-      put_all(draft, group(draft, group))
+      put_all(draft, [prepared | background(draft, prepared) ++ added])
     else
       {:crash, crash} -> crashed(draft, crash, &put(&1, entry))
       {:hold, reason, prepared} -> {:hold, reason, prepared}
@@ -62,26 +66,44 @@ defmodule Shifu.Kernel.Gate do
 
   defp registered(_state, _entry), do: :ok
 
-  @spec prepare(State.t(), Entry.t()) :: {:ok, prepared()} | {:crash, PluginCrash.t()}
-  defp prepare(state, entry) do
+  # What is added comes right after the entry it was added to, before what is left.
+  @spec prepare(State.t(), Entry.t(), Entry.position()) ::
+          {:ok, prepared()} | {:crash, PluginCrash.t()}
+  defp prepare(state, entry, position), do: prepare_all(state, [entry], position, 0, [])
+
+  defp prepare_all(_state, [], _position, _count, done), do: {:ok, Enum.reverse(done)}
+
+  defp prepare_all(state, [entry | left], position, count, done) do
+    with {:ok, entry, added, count} <- prepare_one(state, entry, count) do
+      added = Enum.map(added, &put_in(&1.data.beside, position))
+      position = position + if(background?(state, entry), do: 2, else: 1)
+      prepare_all(state, added ++ left, position, count, [entry | done])
+    end
+  end
+
+  defp prepare_one(state, entry, count) do
     state
     |> State.plugins()
-    |> Enum.reduce_while({:ok, {entry, []}}, fn plugin, {:ok, {entry, added}} ->
-      case prepare(state, plugin, entry) do
-        {:ok, {entry, more}} -> {:cont, {:ok, {entry, added ++ more}}}
+    |> Enum.reduce_while({:ok, entry, [], count}, fn plugin, {:ok, entry, added, count} ->
+      with {:ok, answer} <- call(state, plugin, :prepare_entry, entry),
+           {:ok, entry, more} <- split(plugin, entry, answer),
+           {:ok, count} <- count(plugin, count + length(more)) do
+        {:cont, {:ok, entry, added ++ more, count}}
+      else
         crash -> {:halt, crash}
       end
     end)
   end
 
-  defp prepare(state, plugin, entry) do
-    with {:ok, answer} <- call(state, plugin, :prepare_entry, entry),
-         do: split(plugin, entry, answer)
-  end
+  # Whoever goes over it. There is no telling which of two goes too far.
+  defp count(plugin, count) when count > @max_added,
+    do: PluginConfig.wrong_answer(plugin, :prepare_entry, {:too_many_added, @max_added})
+
+  defp count(_plugin, count), do: {:ok, count}
 
   defp split(plugin, original, {entry, added}) when is_list(added) do
     if same?(entry, original) and Enum.all?(added, &custom?/1) do
-      {:ok, {entry, Enum.map(added, &own(&1, plugin.module))}}
+      {:ok, entry, Enum.map(added, &own(&1, plugin.module))}
     else
       PluginConfig.wrong_answer(plugin, :prepare_entry, {:invalid_answer, {entry, added}})
     end
@@ -111,11 +133,10 @@ defmodule Shifu.Kernel.Gate do
   # Everybody is asked, so that what a plugin says doesn't depend on its place.
   @spec check(State.t(), prepared()) ::
           :ok | {:hold | :deny, term(), Entry.t()} | {:crash, PluginCrash.t()}
-  defp check(state, {original, added}) do
+  defp check(state, [original | _added] = group) do
     holds? = original.type == :call_requested
 
-    questions =
-      for plugin <- State.plugins(state), entry <- [original | added], do: {plugin, entry}
+    questions = for plugin <- State.plugins(state), entry <- group, do: {plugin, entry}
 
     verdict =
       Enum.reduce_while(questions, :ok, fn {plugin, entry}, verdict ->
@@ -149,20 +170,19 @@ defmodule Shifu.Kernel.Gate do
   defp call(state, plugin, callback, entry),
     do: PluginConfig.call(plugin, callback, [Session.view(state.session, plugin.module), entry])
 
-  # What is written if everybody lets it pass.
-  defp group(draft, {original, added}) do
-    position = Draft.next_position(draft)
-    added = Enum.map(added, &put_in(&1.data.beside, position))
-    Enum.concat([[original], background(draft.state, original, position), added])
+  defp background(draft, entry) do
+    if background?(draft.state, entry),
+      do: [Entry.call_deferred(Draft.next_position(draft))],
+      else: []
   end
 
   # The Session doesn't wait for some tools.
-  defp background(state, %Entry{type: :call_requested, data: data}, position) do
+  defp background?(state, %Entry{type: :call_requested, data: data}) do
     {tool, _input, _output} = Map.fetch!(state.config.tools, data.tool)
-    if tool.background, do: [Entry.call_deferred(position)], else: []
+    tool.background
   end
 
-  defp background(_state, _entry, _position), do: []
+  defp background?(_state, _entry), do: false
 
   # Custom entries don't come along: they may hold what was denied.
   defp deny(draft, %Entry{type: :call_requested} = entry, reason) do
