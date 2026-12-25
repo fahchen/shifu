@@ -60,7 +60,8 @@ defmodule Shifu.Examples.AddedTest do
     stops: 1,
     moves: 1,
     crashes: 1,
-    unknowns: 1
+    unknowns: 1,
+    assigns: 2
   ]
 
   for {name, plugins} <- [

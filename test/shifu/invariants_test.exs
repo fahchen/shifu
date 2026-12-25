@@ -252,6 +252,25 @@ defmodule Shifu.InvariantsTest do
     assert "#{problem} (4)" in check([call, input(), call_deferred(1), beside.(1)])
   end
 
+  test "of values that are assigned" do
+    by = &put_in(assigned(%{n: &1}).data.by, "search")
+    after_result = &put_in(by.(1), [Access.key(:data), :beside], &1)
+    ran = [input(), call_requested("search", %{}, source: 1)]
+    given = [status: [assigns: %{n: 1}], runs: %{{:assigns, 2} => 1}]
+    problems = fn entries -> Enum.filter(check(entries, [], given), &(&1 =~ ~r/a value|sets/)) end
+
+    assert problems.(ran ++ [ok(2), after_result.(3)]) == []
+    assert problems.(Enum.concat(ran, [cancelled(2)])) == []
+    assert problems.(Enum.concat(ran, [ok(2)])) == ["what a tool sets is missing (2)"]
+
+    assert problems.([put_in(by.(2), [Access.key(:data), :by], :app)]) == [
+             "a value isn't the last one that was set (:n)"
+           ]
+
+    problem = "a value is set by a tool without a result (4)"
+    assert problems.(ran ++ [cancelled(2), after_result.(3)]) == [problem]
+  end
+
   describe "of the answers that are posted:" do
     defp posted(entries), do: check([input(), ask(), answer(2) | entries], [SlackBridge])
 

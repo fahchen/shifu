@@ -35,6 +35,7 @@ defmodule Shifu.Examples.Redactor do
   defp redact(session, %{type: :input_received} = entry), do: redact(session, entry, :content)
   defp redact(session, %{type: :call_finished} = entry), do: redact(session, entry, :value)
   defp redact(session, %{type: :custom} = entry), do: redact(session, entry, :data)
+  defp redact(session, %{type: :assigned} = entry), do: redact(session, entry, :assigns)
   defp redact(_session, entry), do: {entry, 0}
 
   defp redact(session, entry, key) do

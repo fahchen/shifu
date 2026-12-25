@@ -42,6 +42,10 @@ defmodule Shifu.Examples.AllTest do
     "a bit of everything, and a model that answers when it is stopped" => [
       {:late, true} | @everything
     ],
+    "a bit of everything, and values that tools and the user set" => [
+      {:assigns, 3},
+      {:unknowns, 1} | @everything
+    ],
     "a bit of everything, and tools that break" => [
       {:crashes, 2},
       {:unknowns, 1} | @everything
