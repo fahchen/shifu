@@ -12,6 +12,17 @@ defmodule Shifu.Examples.BudgetTest do
   alias Shifu.Examples.Budget
   alias Shifu.Examples.Builds
 
+  defmodule Generous do
+    @moduledoc false
+    use Shifu.Plugin
+
+    @impl Shifu.Plugin
+    def prepare_entry(_session, %{type: :call_finished} = entry),
+      do: [entry, custom("budget_reset", nil)]
+
+    def prepare_entry(_session, entry), do: entry
+  end
+
   @plugins [{Budget, max: 2}, Approval, AutoLint, BackgroundTests, DefaultLoop]
 
   @scenarios %{
@@ -102,6 +113,13 @@ defmodule Shifu.Examples.BudgetTest do
     :ok = Shifu.send_input(agent, "m2", "and?")
     over_budget(agent)
     crash(context)
+    over_budget(agent)
+    assert asked(context) == 3
+  end
+
+  test "a plugin can't agree in place of the application", context do
+    agent = start_with(context, "nothing", plugins: [Generous])
+    :ok = Shifu.send_input(agent, "m1", "go")
     over_budget(agent)
     assert asked(context) == 3
   end
