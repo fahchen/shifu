@@ -483,18 +483,19 @@ defmodule Shifu.CallsTest do
 
       log =
         ExUnit.CaptureLog.capture_log(fn ->
-          run = fn _args, _context -> {:ok, "secret"} end
+          run = fn _args, _context -> {:ok, "hunter2"} end
 
           agent =
             run(context, [{"a", []}], %{"a" => [run: run]}, plugins: [{Gate, check_entry: break}])
 
           notice(:plugin_crashed)
           assert Shifu.stop(agent, "s1", :run) == :ok
-          assert notice(:unchecked_result) == {:unchecked_result, 2, {:ok, "secret"}}
+          assert notice(:unchecked_result) == {:unchecked_result, 2, {:ok, "hunter2"}}
         end)
 
       assert log =~ "unchecked_result"
-      refute log =~ "secret"
+      # The log has what other tests do at the same time as well.
+      refute log =~ "hunter2"
     end
 
     test "doesn't keep a stop from ending the call", context do

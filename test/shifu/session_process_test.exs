@@ -43,11 +43,19 @@ defmodule Shifu.SessionProcessTest do
 
   describe "starting" do
     test "needs a valid configuration", context do
-      assert {:error, {:not_a_plugin, Tape}} =
+      assert {:error, {:no_callbacks, Tape}} =
                Shifu.start_session(id: context.id, tape: context.storage, plugins: [Tape])
 
       assert {:error, %PluginCrash{plugin: NoStart, callback: :init}} =
                Shifu.start_session(id: context.id, tape: context.storage, plugins: [NoStart])
+    end
+
+    test "warns if no plugin ever proposes anything", context do
+      warning = "Session #{context.id} has a propose/1"
+      assert capture_log(fn -> start(context) end) =~ warning
+      other = %{context | id: context.id <> " 2"}
+      on_exit(fn -> Shifu.close_session(other.id) end)
+      refute capture_log(fn -> start(other, plugins: [Finisher]) end) =~ "2 has a propose/1"
     end
 
     test "a Session that is running already is an error", context do

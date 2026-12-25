@@ -80,7 +80,7 @@ defmodule Shifu.Kernel.DraftTest do
 
     assert {:ok, skipped} = Draft.put(draft, @input)
     assert [plugin_crashed: %PluginCrash{reason: {:not_a_session, :oops}}] = skipped.notices
-    assert State.plugins(skipped.state) == []
+    assert State.plugins(skipped.state, :apply_entry) == []
 
     dropped = Draft.drop(skipped, draft.state)
     assert dropped.state.session == draft.state.session

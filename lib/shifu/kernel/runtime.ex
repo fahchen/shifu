@@ -43,6 +43,8 @@ defmodule Shifu.Kernel.Runtime do
   @first_retry 200
   @last_retry 60_000
   @idle %{held: [], wait: nil, after: nil}
+  # Who has a say in what comes from outside.
+  @from_outside [:prepare_entry, :check_entry, :apply_entry]
 
   typed_structor do
     @typedoc """
@@ -114,7 +116,7 @@ defmodule Shifu.Kernel.Runtime do
   @doc "Takes an entry from outside, see `Shifu.Kernel.Round.take/3`."
   @spec take(t(), Entry.t()) :: {Shifu.reply() | {:refused, term()}, t()}
   def take(%__MODULE__{} = runtime, entry) do
-    case Rounds.run(runtime, &Round.take(&1, entry, &2)) do
+    case Rounds.run(runtime, @from_outside, &Round.take(&1, entry, &2)) do
       {:ok, draft, runtime} -> write(runtime, draft)
       {{:error, {:duplicate, _position}}, _draft, runtime} -> {:ok, runtime}
       {{:error, violation}, _draft, runtime} -> {{:refused, violation}, runtime}

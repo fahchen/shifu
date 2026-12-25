@@ -83,7 +83,7 @@ defmodule Shifu.Kernel.Gate do
 
   defp prepare_one(state, entry, count) do
     state
-    |> State.plugins()
+    |> State.plugins(:prepare_entry)
     |> Enum.reduce_while({:ok, entry, [], count}, fn plugin, {:ok, entry, added, count} ->
       with {:ok, answer} <- call(state, plugin, :prepare_entry, entry),
            {:ok, entry, more} <- split(plugin, entry, answer),
@@ -136,7 +136,8 @@ defmodule Shifu.Kernel.Gate do
   defp check(state, [original | _added] = group) do
     holds? = original.type == :call_requested
 
-    questions = for plugin <- State.plugins(state), entry <- group, do: {plugin, entry}
+    questions =
+      for plugin <- State.plugins(state, :check_entry), entry <- group, do: {plugin, entry}
 
     verdict =
       Enum.reduce_while(questions, :ok, fn {plugin, entry}, verdict ->

@@ -43,25 +43,38 @@ defmodule Shifu.PluginTest do
     %{session: Session.new("s_1"), entry: Entry.input_received("m1", "hi")}
   end
 
-  test "an empty plugin changes nothing and lets everything pass", context do
+  test "a plugin has only the callbacks it defines", context do
     %{session: session, entry: entry} = context
 
-    assert Empty.init(Shifu.agent("s_1"), []) == %{}
-    assert Empty.propose(session) == :pass
-    assert Empty.prepare_entry(session, entry) == entry
-    assert Empty.check_entry(session, entry) == :ok
-    assert Empty.apply_entry(session, entry) == session
-  end
+    has = fn plugin ->
+      for {name, arity} <- Plugin.callbacks(), function_exported?(plugin, name, arity), do: name
+    end
 
-  test "a plugin's own callbacks replace the defaults", context do
-    %{session: session, entry: entry} = context
+    assert Enum.map([Empty, Gate, Counter], has) == [
+             [],
+             [:check_entry],
+             [:init, :propose, :apply_entry]
+           ]
 
     assert Gate.check_entry(session, entry) == {:deny, :closed}
-    assert Gate.propose(session) == :pass
-
     %{private: private} = Counter.init(Shifu.agent("s_1"), from: 1)
     counted = Counter.apply_entry(%{session | private: private}, entry)
     assert Counter.propose(counted) == {:wait, 2}
+  end
+
+  test "a misspelled callback is no plugin's, and @impl true says so" do
+    code = """
+    defmodule Shifu.PluginTest.Misspelled do
+      use Shifu.Plugin
+
+      @impl true
+      def chek_entry(_session, _entry), do: {:deny, :closed}
+    end
+    """
+
+    {_modules, [warning]} = Code.with_diagnostics(fn -> Code.compile_string(code) end)
+    assert warning.message =~ "chek_entry/2"
+    assert warning.message =~ "@impl"
   end
 
   test "a process of a plugin has a name that only depends on the Session" do
@@ -109,7 +122,7 @@ defmodule Shifu.PluginTest do
       assert warnings == []
       assert module.check_entry(nil, nil) == {:deny, :closed}
       assert module.apply_entry(:session, nil) == :session
-      assert module.propose(:session) == :pass
+      refute function_exported?(module, :propose, 1)
     end
   end
 
