@@ -1,0 +1,219 @@
+defmodule Shifu.Kernel.Calls do
+  @moduledoc """
+  The calls without an outcome, and the processes that run them.
+
+  This module starts, finds and ends processes. What to do with a call is
+  decided in `Shifu.Kernel.CallFlow`.
+  """
+
+  use TypedStructor
+
+  alias Shifu.Entry
+  alias Shifu.Kernel.Config
+  alias Shifu.Kernel.Names
+  alias Shifu.Kernel.OpenCall
+  alias Shifu.Kernel.Schema
+  alias Shifu.Kernel.Worker
+  alias Shifu.Session
+  alias Shifu.Session.Call
+  alias Shifu.Tool
+  alias Shifu.Tool.Context
+
+  typed_structor do
+    @typedoc """
+      * `open` - every call without an outcome
+      * `kept` - results that are here, while the Session is computed again
+    """
+
+    field :session_id, String.t(), enforce: true
+    field :tools, %{optional(String.t()) => Config.tool()}, enforce: true
+    field :open, %{optional(Entry.call_id()) => OpenCall.t()}, default: %{}
+    field :kept, %{optional(Entry.call_id()) => Entry.t()}, default: %{}
+  end
+
+  @doc "Changes an open call."
+  @spec put(t(), OpenCall.t()) :: t()
+  def put(%__MODULE__{} = calls, %OpenCall{} = open),
+    do: %{calls | open: Map.put(calls.open, open.id, open)}
+
+  @doc "The open call that a worker runs."
+  @spec find(t(), pid()) :: OpenCall.t() | nil
+  def find(%__MODULE__{open: open}, pid),
+    do: Enum.find_value(open, fn {_id, call} -> if match?({^pid, _}, call.worker), do: call end)
+
+  @doc """
+  Follows what was written: requests open a call, outcomes close it.
+  """
+  @spec written(t(), [Entry.t()], %{optional(Entry.call_id()) => Session.t()}) :: t()
+  def written(%__MODULE__{} = calls, entries, requests) do
+    calls =
+      Enum.reduce(requests, calls, fn {id, session}, calls ->
+        put(calls, %OpenCall{id: id, status: :requested, request: session})
+      end)
+
+    Enum.reduce(entries, calls, fn
+      %Entry{type: :call_finished, data: %{call_id: id}}, calls -> close(calls, id)
+      _entry, calls -> calls
+    end)
+  end
+
+  @doc """
+  Runs a call in a worker.
+
+  If the tool has a time limit, the agent gets `{:run_timeout, pid}` when it is
+  over.
+  """
+  @spec run(t(), OpenCall.t(), Call.t()) :: t()
+  def run(%__MODULE__{} = calls, %OpenCall{status: :requested} = open, %Call{} = call) do
+    {%Tool{run: run, timeout: timeout}, _input, output} = Map.fetch!(calls.tools, call.tool)
+    context = context(calls, open)
+    args = call.args
+
+    job = %{
+      agent: context.agent,
+      name: name(calls, open.id),
+      run: fn -> args |> run.(context) |> result(output) end,
+      deadline: deadline(timeout)
+    }
+
+    {:ok, pid} = DynamicSupervisor.start_child(supervisor(calls), {Worker, job})
+    calls = running(calls, open, pid, job.deadline)
+    :ok = Worker.begin(pid)
+    calls
+  end
+
+  # In the worker, because it may take a while.
+  defp result({:ok, value} = result, output) do
+    case Schema.check_output(output, value) do
+      :ok -> result
+      {:error, errors} -> {:error, {:invalid_output, errors}}
+    end
+  end
+
+  defp result({kind, _reason} = result, _output) when kind in [:error, :unknown], do: result
+
+  defp result(_none_of_these, _output) do
+    message = "run has to return {:ok, value}, {:error, reason} or {:unknown, reason}"
+    {:error, {:invalid_output, [message]}}
+  end
+
+  defp running(calls, open, pid, deadline) do
+    worker = {pid, Process.monitor(pid)}
+    timer = timer(pid, deadline)
+    put(calls, %{open | status: :running, request: nil, worker: worker, timer: timer})
+  end
+
+  defp deadline(:infinity), do: :infinity
+  defp deadline(timeout), do: System.monotonic_time(:millisecond) + timeout
+
+  defp timer(_pid, :infinity), do: nil
+
+  # Right away if it is over already.
+  defp timer(pid, deadline),
+    do: Process.send_after(self(), {:run_timeout, pid}, deadline, abs: true)
+
+  @doc """
+  Ends what an agent before this one left behind: a round, and workers of calls
+  that have their outcome by now.
+
+  It also waits for whatever that agent may have asked the supervisor to start.
+  """
+  @spec sweep(t(), [Entry.call_id()]) :: :ok
+  def sweep(%__MODULE__{} = calls, open_ids) do
+    names = Enum.map(open_ids, &name(calls, &1))
+
+    for {_id, pid, _type, _modules} <- DynamicSupervisor.which_children(supervisor(calls)),
+        not Enum.any?(Registry.keys(Shifu.Registry, pid), &(&1 in names)),
+        do: Process.exit(pid, :kill)
+
+    :ok
+  end
+
+  @doc """
+  Takes back a call from before a restart, if a worker still runs it or keeps its
+  result, or if this process has that.
+  """
+  @spec take_back(t(), Entry.call_id()) :: {:ok, t()} | :lost
+  def take_back(%__MODULE__{} = calls, id) do
+    case {calls.kept, Worker.find(name(calls, id))} do
+      {%{^id => result}, found} ->
+        worker = with {pid, _stage} <- found, do: {pid, Process.monitor(pid)}
+        open = %OpenCall{id: id, status: :finished, result: result, worker: worker}
+        {:ok, put(calls, open)}
+
+      {_kept, {pid, {deadline, stage}}} ->
+        calls = running(calls, %OpenCall{id: id, status: :requested}, pid, deadline)
+        :ok = Worker.attach(pid, stage)
+        {:ok, calls}
+
+      {_kept, nil} ->
+        :lost
+    end
+  end
+
+  @doc "Ends a call that runs. Returns its result if that was there first."
+  @spec halt(t(), OpenCall.t()) :: {Worker.result() | nil, t()}
+  def halt(%__MODULE__{} = calls, %OpenCall{worker: worker} = open) do
+    stop_timer(open)
+    {Worker.halt(worker), put(calls, %{open | worker: nil, timer: nil})}
+  end
+
+  @doc "Keeps the result of a call until it is written."
+  @spec finished(t(), OpenCall.t(), Entry.t()) :: t()
+  def finished(%__MODULE__{} = calls, %OpenCall{} = open, %Entry{} = result) do
+    stop_timer(open)
+    put(calls, %{open | status: :finished, result: result, timer: nil})
+  end
+
+  @doc """
+  Forgets every call, because the Session is computed again.
+
+  Workers go on and are found again with `take_back/2`. Results stay here, because
+  the worker of one may be gone without this process having heard of it.
+  """
+  @spec forget(t()) :: t()
+  def forget(%__MODULE__{} = calls) do
+    Enum.each(calls.open, fn {_id, open} ->
+      with {_pid, monitor} <- open.worker, do: Process.demonitor(monitor, [:flush])
+      stop_timer(open)
+    end)
+
+    kept =
+      for {id, %{result: result}} when result != nil <- calls.open, into: %{}, do: {id, result}
+
+    %{calls | open: %{}, kept: Map.merge(calls.kept, kept)}
+  end
+
+  defp close(calls, id) do
+    case calls.open do
+      %{^id => %{worker: worker}} ->
+        with {pid, monitor} <- worker do
+          Process.demonitor(monitor, [:flush])
+          Worker.release(pid)
+        end
+
+        %{calls | open: Map.delete(calls.open, id), kept: Map.delete(calls.kept, id)}
+
+      _denied_at_once ->
+        calls
+    end
+  end
+
+  defp stop_timer(%OpenCall{timer: nil}), do: :ok
+  defp stop_timer(%OpenCall{timer: timer}), do: Process.cancel_timer(timer)
+
+  defp context(calls, %OpenCall{id: id, request: session}) do
+    agent = Names.via({:agent, calls.session_id})
+
+    %Context{
+      session_id: calls.session_id,
+      call_id: id,
+      agent: agent,
+      session: %{session | private: %{}},
+      emit: fn chunk -> GenServer.cast(agent, {:output, id, chunk}) end
+    }
+  end
+
+  defp name(calls, id), do: {:call, calls.session_id, id}
+  defp supervisor(calls), do: Names.via({:workers, calls.session_id})
+end
