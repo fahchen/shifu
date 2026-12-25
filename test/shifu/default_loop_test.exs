@@ -72,11 +72,24 @@ defmodule Shifu.DefaultLoopTest do
       assert next(s) == {:wait, :calls}
     end
 
-    test "leaves entries that are not for it alone", %{session: s} do
-      paused = Entry.custom("paused", nil)
+    test "leaves custom entries of others alone, whatever it is waiting for", %{session: s} do
+      input = fold(s, [Entry.input_received("m1", "fix it")])
+      requested = ask(input)
+      todo = fold(requested, [answer(2, "", [{"edit", %{}}])])
+      {:ok, calls} = next(todo)
+      calling = fold(todo, calls)
+      stopped = fold(calling, [Entry.stop_requested(:run, "s1")])
 
-      assert DefaultLoop.prepare_entry(s, paused) == paused
-      assert fold(s, [paused]).assigns == s.assigns
+      for session <- [s, input, fail(input), requested, todo, calling, stopped],
+          entry <- customs_of_others() do
+        assert DefaultLoop.prepare_entry(session, entry) == entry
+        assert check(session, entry) == :ok
+
+        after_it = fold(session, [entry])
+        assert after_it.assigns == session.assigns
+        assert after_it.private == session.private
+        assert next(after_it) == next(session)
+      end
     end
   end
 
@@ -611,6 +624,15 @@ defmodule Shifu.DefaultLoopTest do
   defp ask(session) do
     assert {:ok, [%{data: %{tool: "model"}} = request]} = next(session)
     fold(session, [request])
+  end
+
+  # The second has the name of an entry of the loop, but not its data.
+  defp customs_of_others do
+    [
+      Entry.custom("paused", nil),
+      Entry.custom("retract_input", "m1"),
+      Entry.custom("model", %{input_id: "m1", tools: []})
+    ]
   end
 
   defp fail(session) do
