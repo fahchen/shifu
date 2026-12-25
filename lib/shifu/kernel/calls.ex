@@ -28,7 +28,7 @@ defmodule Shifu.Kernel.Calls do
     field :session_id, String.t(), enforce: true
     field :tools, %{optional(String.t()) => Config.tool()}, enforce: true
     field :open, %{optional(Entry.call_id()) => OpenCall.t()}, default: %{}
-    field :kept, %{optional(Entry.call_id()) => Entry.t()}, default: %{}
+    field :kept, %{optional(Entry.call_id()) => OpenCall.result()}, default: %{}
   end
 
   @doc "Changes an open call."
@@ -72,7 +72,7 @@ defmodule Shifu.Kernel.Calls do
     job = %{
       agent: context.agent,
       name: name(calls, open.id),
-      run: fn -> args |> run.(context) |> result(output) end,
+      run: fn -> args |> run.(context) |> with_assigns() |> result(output) end,
       deadline: deadline(timeout)
     }
 
@@ -82,19 +82,30 @@ defmodule Shifu.Kernel.Calls do
     calls
   end
 
+  defp with_assigns({kind, value}), do: {kind, value, %{}}
+
+  defp with_assigns({kind, value, assigns: assigns}) when is_map(assigns),
+    do: {kind, value, assigns}
+
+  defp with_assigns(other), do: {:invalid, other}
+
   # In the worker, because it may take a while.
-  defp result({:ok, value} = result, output) do
+  defp result({:ok, value, _assigns} = result, output) do
     case Schema.check_output(output, value) do
       :ok -> result
-      {:error, errors} -> {:error, {:invalid_output, errors}}
+      {:error, errors} -> {:error, {:invalid_output, errors}, %{}}
     end
   end
 
-  defp result({kind, _reason} = result, _output) when kind in [:error, :unknown], do: result
+  defp result({kind, _reason, _assigns} = result, _output) when kind in [:error, :unknown],
+    do: result
 
   defp result(_none_of_these, _output) do
-    message = "run has to return {:ok, value}, {:error, reason} or {:unknown, reason}"
-    {:error, {:invalid_output, [message]}}
+    message =
+      "run has to return {:ok, value}, {:error, reason} or {:unknown, reason}, " <>
+        "maybe with assigns: %{...} as a third element"
+
+    {:error, {:invalid_output, [message]}, %{}}
   end
 
   defp running(calls, open, pid, deadline) do
@@ -159,8 +170,8 @@ defmodule Shifu.Kernel.Calls do
   end
 
   @doc "Keeps the result of a call until it is written."
-  @spec finished(t(), OpenCall.t(), Entry.t()) :: t()
-  def finished(%__MODULE__{} = calls, %OpenCall{} = open, %Entry{} = result) do
+  @spec finished(t(), OpenCall.t(), OpenCall.result()) :: t()
+  def finished(%__MODULE__{} = calls, %OpenCall{} = open, {%Entry{}, _added} = result) do
     stop_timer(open)
     put(calls, %{open | status: :finished, result: result, timer: nil})
   end

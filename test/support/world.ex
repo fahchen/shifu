@@ -28,6 +28,8 @@ defmodule Shifu.World do
     * `:unknowns` - how many tools can't tell what they did
     * `:crashes` - how many tools break, before or after they did it
     * `:answers` - what the user says to a call that needs approval
+    * `:assigns` - how many values the user sets. If there are any, every tool sets
+      one with its result, too.
     * `:late` - whether the model answers just when a stop comes in
   """
 
@@ -53,6 +55,7 @@ defmodule Shifu.World do
     secrets: 0,
     unknowns: 0,
     crashes: 0,
+    assigns: 0,
     answers: ["approved", "denied"],
     late: false
   ]
@@ -120,6 +123,7 @@ defmodule Shifu.World do
     receive do
       {:world, result, done?} ->
         if done?, do: count(runs, {:done, context.call_id})
+        if match?({_kind, _value, _assigns}, result), do: count(runs, {:assigns, context.call_id})
         if result == :break, do: raise("oops"), else: result
     end
   end
@@ -290,18 +294,26 @@ defmodule Shifu.World do
   defp values(entries, value), do: Enum.count(entries, &(&1.data[:value] == value))
 
   defp from_user(scenario, status, entries) do
-    inputs = for %{type: :input_received, data: %{input_id: "input" <> _id}} <- entries, do: 1
-    stops = for %{type: :stop_requested, data: %{stop_id: id}} when id != nil <- entries, do: 1
-    moves = for %{type: :call_deferred, data: %{meta: %{by: :user}}} <- entries, do: 1
-    summaries = for %{data: %{name: "compact", by: :app}} <- entries, do: 1
+    count = fn what -> Enum.count(entries, &(from_user(&1) == what)) end
 
-    List.flatten([
-      if(length(inputs) < scenario.inputs, do: [{:input, length(inputs) + 1}], else: []),
-      if(length(stops) < scenario.stops, do: stops(status, length(stops) + 1), else: []),
-      if(length(moves) < scenario.moves, do: moves(status), else: []),
-      if(length(summaries) < scenario.summaries, do: [{:compact, length(summaries)}], else: [])
-    ])
+    for what <- [:inputs, :stops, :moves, :assigns, :summaries],
+        count.(what) < scenario[what],
+        event <- may_do(what, count.(what) + 1, status),
+        do: event
   end
+
+  defp from_user(%{type: :input_received, data: %{input_id: "input" <> _id}}), do: :inputs
+  defp from_user(%{type: :stop_requested, data: %{stop_id: id}}) when id != nil, do: :stops
+  defp from_user(%{type: :call_deferred, data: %{meta: %{by: :user}}}), do: :moves
+  defp from_user(%{type: :assigned, data: %{by: :app}}), do: :assigns
+  defp from_user(%{data: %{name: "compact", by: :app}}), do: :summaries
+  defp from_user(_other), do: nil
+
+  defp may_do(:inputs, number, _status), do: [{:input, number}]
+  defp may_do(:stops, number, status), do: stops(status, number)
+  defp may_do(:moves, _number, status), do: moves(status)
+  defp may_do(:assigns, number, _status), do: [{:assign, number}]
+  defp may_do(:summaries, number, _status), do: [{:compact, number}]
 
   defp stops(status, id) do
     [
@@ -335,14 +347,14 @@ defmodule Shifu.World do
   # what is left.
   defp happen({:return, id, result}, world) do
     with worker when worker != nil <- Names.whereis({:call, world.id, id}),
-         do: return(worker, result, match?({:ok, _value}, result), fn -> mend(world) end)
+         do: return(worker, sets(result, id, world), ok?(result), fn -> mend(world) end)
   end
 
   defp happen({what, id, done?}, world) when what in [:unknowns, :crashes] do
     with worker when worker != nil <- Names.whereis({:call, world.id, id}) do
       count(world.runs, what)
       result = if what == :unknowns, do: {:unknown, :no_answer}, else: :break
-      return(worker, result, done?, fn -> mend(world) end)
+      return(worker, sets(result, id, world), done?, fn -> mend(world) end)
     end
   end
 
@@ -353,6 +365,14 @@ defmodule Shifu.World do
   end
 
   defp happen(event, world), do: send_until(world, fn -> tell(world.agent, event) end)
+
+  defp ok?(result), do: match?({:ok, _value}, result)
+
+  # What a tool returns, with a value for `assigns` that says which call it was.
+  defp sets({kind, value}, id, %{scenario: %{assigns: count}}) when count > 0,
+    do: {kind, value, assigns: %{:latest => {id, value}, kind => id}}
+
+  defp sets(result, _id, _world), do: result
 
   # The stop is first in the queue of the agent, and the answer is right behind.
   defp answer_after(world, stop) do
@@ -386,6 +406,9 @@ defmodule Shifu.World do
 
   defp tell(agent, {:decide, answer, decision}),
     do: Shifu.append(agent, {answer, decision}, Entry.custom(answer, decision))
+
+  defp tell(agent, {:assign, number}),
+    do: Shifu.append(agent, "assign #{number}", Entry.assigned(%{latest: :user, user: number}))
 
   defp tell(agent, {:reset, number}),
     do: Shifu.append(agent, "reset #{number}", Entry.custom("budget_reset", nil))

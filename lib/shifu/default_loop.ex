@@ -66,6 +66,10 @@ defmodule Shifu.DefaultLoop do
   `assigns.messages` holds every `t:message/0`, oldest first. Other plugins can
   read it. It is not there before the first message.
 
+  Setting it with `Shifu.assign/3` replaces the conversation, and `[]` starts a new
+  one. Do that between Runs. While a tool runs, the request for it is gone then, and
+  models refuse a result without one.
+
   A call that moves to the background has two messages with the same source: a
   note that it is running, and later its result.
 
@@ -73,8 +77,8 @@ defmodule Shifu.DefaultLoop do
   for what a plugin does behind the scenes, and never wakes the model.
 
   A conversation that gets too long can be shortened with `compacted/2`, which puts
-  a summary in the place of its older messages. The loop doesn't write one. That is
-  up to a plugin or the application.
+  a summary in the place of its older messages, and is safe at any time. The loop
+  doesn't write one. That is up to a plugin or the application.
 
   ## Results that don't wake the model
 

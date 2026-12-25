@@ -19,7 +19,7 @@ defmodule Shifu.Session do
       the Tape, it comes from the plugins.
       The loop that asks the model has to deny it everything else, because only
       the loop knows which calls are the model's.
-    * `assigns` - state shared by the plugins, readable by the application
+    * `assigns` - state that is shared by the application, the plugins and the tools
     * `private` - state of each plugin, by module
 
   The kernel owns every field except `assigns` and `private`.
@@ -29,7 +29,8 @@ defmodule Shifu.Session do
   Plugins see each entry between two steps of the kernel, so that a finished
   call can still be looked up while they handle its result:
 
-    1. `record/2` updates the fields the kernel owns
+    1. `record/2` updates the fields the kernel owns, and puts the values of an
+       `:assigned` entry into `assigns`
     2. each plugin updates `assigns` and its own `private`, between `view/2`
        and `merge/3`
     3. `prune/2` drops the calls nobody needs any more
@@ -59,7 +60,7 @@ defmodule Shifu.Session do
   def new(id) when is_binary(id), do: %__MODULE__{id: id}
 
   @doc """
-  Updates the fields the kernel owns with the next entry.
+  Updates the Session with the next entry, as far as that is up to the kernel.
 
   The entry must have the position right after the Session's. It is not checked
   against the rules for writing: that happens before an entry gets this far.
@@ -116,7 +117,8 @@ defmodule Shifu.Session do
   @doc """
   The position at which the application already sent this entry, if it did.
 
-  An input, a stop and a custom entry may use the same ID without clashing.
+  An input, a stop and what comes from `Shifu.append/3` may use the same ID without
+  clashing.
   """
   @spec find_duplicate(t(), Entry.t()) :: Entry.position() | nil
   def find_duplicate(%__MODULE__{ids: ids}, %Entry{} = entry), do: Map.get(ids, id_key(entry))
@@ -177,6 +179,9 @@ defmodule Shifu.Session do
 
   defp update(session, :run_finished, _data), do: %{session | run: nil}
   defp update(session, :custom, _data), do: session
+
+  defp update(session, :assigned, data),
+    do: %{session | assigns: Map.merge(session.assigns, data.assigns)}
 
   defp open_run(%{run: nil} = session),
     do: %{session | run: %Run{started_at: session.position}}

@@ -31,25 +31,30 @@ defmodule Shifu.Kernel.Gate do
 
   @typep verdict :: :ok | {:hold, term()} | {:deny, term()}
 
-  # The entry, and the custom entries that plugins add to it, in the order of the
+  # The entry, and what plugins add to it or came with it, in the order of the
   # Tape.
   @typep prepared :: [Entry.t(), ...]
 
   # Far more than plugins need that don't add to each other's entries forever.
   @max_added 100
 
-  @doc "Takes an entry through the plugins and adds it, with their custom entries."
-  @spec put(Draft.t(), Entry.t()) :: result()
-  def put(%Draft{state: state} = draft, %Entry{} = entry) do
+  @doc """
+  Takes an entry through the plugins and adds it, with what they add to it.
+
+  `added` came along with the entry, before any plugin saw it.
+  """
+  @spec put(Draft.t(), Entry.t(), [Entry.t()]) :: result()
+  def put(%Draft{state: state} = draft, %Entry{} = entry, added \\ []) do
     entry = %{entry | position: nil, written_at: nil}
 
     with :ok <- registered(state, entry),
-         {:ok, [prepared | added] = group} <- prepare(state, entry, Draft.next_position(draft)),
+         {:ok, [prepared | rest] = group} <-
+           prepare(state, entry, added, Draft.next_position(draft)),
          :ok <- valid_args(state, prepared),
          :ok <- check(state, group) do
-      put_all(draft, [prepared | background(draft, prepared) ++ added])
+      put_all(draft, [prepared | background(draft, prepared) ++ rest])
     else
-      {:crash, crash} -> crashed(draft, crash, &put(&1, entry))
+      {:crash, crash} -> crashed(draft, crash, &put(&1, entry, added))
       {:hold, reason, prepared} -> {:hold, reason, prepared}
       {:deny, reason, prepared} -> deny(draft, prepared, reason)
     end
@@ -68,25 +73,26 @@ defmodule Shifu.Kernel.Gate do
   defp registered(_state, _entry), do: :ok
 
   # What is added comes right after the entry it was added to, before what is left.
-  @spec prepare(State.t(), Entry.t(), Entry.position()) ::
+  @spec prepare(State.t(), Entry.t(), [Entry.t()], Entry.position()) ::
           {:ok, prepared()} | {:crash, PluginCrash.t()}
-  defp prepare(state, entry, position), do: prepare_all(state, [entry], position, 0, [])
+  defp prepare(state, entry, added, position),
+    do: prepare_all(state, [{entry, added}], position, 0, [])
 
   defp prepare_all(_state, [], _position, _count, done), do: {:ok, Enum.reverse(done)}
 
-  defp prepare_all(state, [entry | left], position, count, done) do
-    with {:ok, entry, added, count} <- prepare_one(state, entry, count),
+  defp prepare_all(state, [{entry, added} | left], position, count, done) do
+    with {:ok, entry, added, count} <- prepare_one(state, entry, added, count),
          {:ok, entry} <- revise(state, entry) do
-      added = Enum.map(added, &put_in(&1.data.beside, position))
+      added = Enum.map(added, &{put_in(&1.data.beside, position), []})
       position = position + if(background?(state, entry), do: 2, else: 1)
       prepare_all(state, added ++ left, position, count, [entry | done])
     end
   end
 
-  defp prepare_one(state, entry, count) do
+  defp prepare_one(state, entry, added, count) do
     state
     |> State.plugins(:prepare_entry)
-    |> Enum.reduce_while({:ok, entry, [], count}, fn plugin, {:ok, entry, added, count} ->
+    |> Enum.reduce_while({:ok, entry, added, count}, fn plugin, {:ok, entry, added, count} ->
       with {:ok, answer} <- call(state, plugin, :prepare_entry, entry),
            {:ok, entry, more} <- split(plugin, entry, answer),
            {:ok, count} <- count(plugin, count + length(more)) do
@@ -125,7 +131,7 @@ defmodule Shifu.Kernel.Gate do
   defp count(_plugin, count), do: {:ok, count}
 
   defp split(plugin, original, {entry, added}) when is_list(added) do
-    if same?(entry, original) and Enum.all?(added, &custom?/1) do
+    if same?(entry, original) and Enum.all?(added, &may_be_added?/1) do
       {:ok, entry, Enum.map(added, &own(&1, plugin.module))}
     else
       PluginConfig.wrong_answer(plugin, :prepare_entry, {:invalid_answer, {entry, added}})
@@ -142,7 +148,8 @@ defmodule Shifu.Kernel.Gate do
   defp same?(entry, original),
     do: Rules.well_formed?(entry) and Rules.same_identity?(entry, original)
 
-  defp custom?(entry), do: Rules.well_formed?(entry) and entry.type == :custom
+  defp may_be_added?(entry),
+    do: Rules.well_formed?(entry) and entry.type in [:custom, :assigned]
 
   defp valid_args(state, %Entry{type: :call_requested, data: data} = entry) do
     {_tool, input, _output} = Map.fetch!(state.config.tools, data.tool)
@@ -208,7 +215,7 @@ defmodule Shifu.Kernel.Gate do
 
   defp background?(_state, _entry), do: false
 
-  # Custom entries don't come along: they may hold what was denied.
+  # What was added doesn't come along: it may hold what was denied.
   defp deny(draft, %Entry{type: :call_requested} = entry, reason) do
     position = Draft.next_position(draft)
     put_all(draft, [entry, Entry.call_finished(position, :denied, reason)])
