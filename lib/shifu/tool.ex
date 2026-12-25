@@ -50,6 +50,10 @@ defmodule Shifu.Tool do
   elsewhere: `run` starts it and returns how to find it, and the news come in as an
   input or a custom entry.
 
+  Processes that `run` starts are its own business. If one crashes, Erlang writes a
+  report to the log, and that may hold the arguments of its functions. The kernel
+  can't prevent it.
+
   ## Side effects
 
   A call that failed, was cancelled or has an unknown outcome may have done part of
@@ -63,6 +67,8 @@ defmodule Shifu.Tool do
   request to a service got no answer.
   """
 
+  use TypedStructor
+
   alias Shifu.Tool.Context
 
   @typedoc """
@@ -75,26 +81,14 @@ defmodule Shifu.Tool do
   @type run ::
           (args :: term(), Context.t() -> {:ok, term()} | {:error, term()} | {:unknown, term()})
 
-  @enforce_keys [:name, :input_schema, :output_schema, :run]
-  defstruct [
-    :name,
-    :description,
-    :input_schema,
-    :output_schema,
-    :run,
-    timeout: :infinity,
-    background: false,
-    internal: false
-  ]
-
-  @type t :: %__MODULE__{
-          name: String.t(),
-          description: String.t() | nil,
-          input_schema: map(),
-          output_schema: map(),
-          run: run(),
-          timeout: timeout(),
-          background: boolean(),
-          internal: boolean()
-        }
+  typed_structor do
+    field :name, String.t(), enforce: true
+    field :description, String.t()
+    field :input_schema, map(), enforce: true
+    field :output_schema, map(), enforce: true
+    field :run, run(), enforce: true
+    field :timeout, timeout(), default: :infinity
+    field :background, boolean(), default: false
+    field :internal, boolean(), default: false
+  end
 end
