@@ -113,10 +113,10 @@ defmodule Shifu.Kernel.Runtime do
     end
   end
 
-  @doc "Takes an entry from outside, see `Shifu.Kernel.Round.take/3`."
-  @spec take(t(), Entry.t()) :: {Shifu.reply() | {:refused, term()}, t()}
-  def take(%__MODULE__{} = runtime, entry) do
-    case Rounds.run(runtime, @from_outside, &Round.take(&1, entry, &2)) do
+  @doc "Takes an entry from outside, see `Shifu.Kernel.Round.take/4`."
+  @spec take(t(), Entry.t(), [Entry.t()]) :: {Shifu.reply() | {:refused, term()}, t()}
+  def take(%__MODULE__{} = runtime, entry, added \\ []) do
+    case Rounds.run(runtime, @from_outside, &Round.take(&1, entry, added, &2)) do
       {:ok, draft, runtime} -> write(runtime, draft)
       {{:error, {:duplicate, _position}}, _draft, runtime} -> {:ok, runtime}
       {{:error, violation}, _draft, runtime} -> {{:refused, violation}, runtime}
