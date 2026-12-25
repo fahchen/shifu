@@ -213,9 +213,23 @@ defmodule Shifu.Model.OpenAITest do
     end
 
     test "is a function that returns no key" do
-      for key <- [nil, {:ok, @key}] do
+      for key <- [nil, {:ok, @key}, " \n", "sk-“secret”", "sk-\nsecret", <<255>>] do
         assert request(%{}, base_url: "http://localhost:1", api_key: fn -> key end) ==
                  {:error, :invalid_api_key}
+      end
+    end
+
+    test "doesn't show a secret if the function for it breaks" do
+      # The message of a match that fails shows the value.
+      broken = fn -> {:ok, _key} = Process.get(:vault, {:error, @key}) end
+
+      for option <- [:api_key, :headers] do
+        error =
+          assert_raise RuntimeError, fn ->
+            request(%{}, [{option, broken}, base_url: "http://localhost:1"])
+          end
+
+        assert error.message == "the function for #{inspect(option)} broke with MatchError"
       end
     end
   end

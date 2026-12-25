@@ -52,7 +52,10 @@ defmodule Shifu.Model.OpenAI do
       wrong.
     * `{:unfinished_answer, finish_reason}` and `{:invalid_tool_call, name,
       arguments}` - the model didn't finish, or wrote something that isn't JSON
-    * `:invalid_api_key` - the function returned something else than text
+    * `:invalid_api_key` - the function returned nothing that can be a key
+
+  If a function for a secret breaks, the error names the exception, but not its
+  message.
 
   The key is removed from what the service says, should it repeat it.
   """
@@ -119,24 +122,36 @@ defmodule Shifu.Model.OpenAI do
   defp headers(%{api_key: api_key, headers: headers}) do
     {more, secrets} =
       if is_function(headers, 0) do
-        more = headers.()
+        more = secret(":headers", headers)
         {more, for({_name, value} <- more, do: value)}
       else
         {headers, []}
       end
 
-    case api_key && api_key.() do
-      nil when api_key == nil ->
-        {:ok, more, secrets}
-
-      key when is_binary(key) ->
-        # One that was read from a file may end with a new line.
-        key = String.trim(key)
-        {:ok, [{"authorization", "Bearer #{key}"} | more], [key | secrets]}
-
-      _no_text ->
-        {:error, :invalid_api_key}
+    if api_key == nil do
+      {:ok, more, secrets}
+    else
+      with {:ok, key} <- key(secret(":api_key", api_key)),
+           do: {:ok, [{"authorization", "Bearer #{key}"} | more], [key | secrets]}
     end
+  end
+
+  defp key(key) when is_binary(key) do
+    # One that was read from a file may end with a new line.
+    key = String.trim(key)
+    if key != "" and HTTP.header_value?(key), do: {:ok, key}, else: {:error, :invalid_api_key}
+  end
+
+  defp key(_no_text), do: {:error, :invalid_api_key}
+
+  # What broke is written to the Tape, and the message may show the value, as that of
+  # a match does.
+  defp secret(option, function) do
+    function.()
+  rescue
+    error ->
+      message = "the function for #{option} broke with #{inspect(error.__struct__)}"
+      reraise RuntimeError, [message: message], __STACKTRACE__
   end
 
   # Request

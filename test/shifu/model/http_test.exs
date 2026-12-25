@@ -93,6 +93,13 @@ defmodule Shifu.Model.HTTPTest do
       assert_receive {:closed, 1}
     end
 
+    test "is a header that can't be sent, without its value" do
+      for value <- ["“secret”", "se\r\ncret", <<255>>, nil] do
+        assert post("http://localhost:1", [{"x-token", value}]) ==
+                 {:error, {:connection, {:invalid_header, "x-token"}}, ""}
+      end
+    end
+
     test "is no connection" do
       url = FakeService.start([[]])
       assert {:error, {:connection, _reason}, ""} = post(url)

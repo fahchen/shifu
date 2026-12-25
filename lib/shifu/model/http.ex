@@ -42,6 +42,22 @@ defmodule Shifu.Model.HTTP do
           {:ok, acc} | {:error, reason(), acc}
         when acc: term(), fun: (binary(), acc -> {:cont, acc} | {:halt, acc})
   def post(url, headers, body, opts, acc, fun) do
+    case Enum.find(headers, fn {_name, value} -> not header_value?(value) end) do
+      nil -> post_checked(url, headers, body, opts, acc, fun)
+      {name, _value} -> {:error, {:connection, {:invalid_header, name}}, acc}
+    end
+  end
+
+  @doc """
+  Whether something can be the value of a header: text of printable ASCII characters.
+
+  `:httpc` refuses or sends other values, and its errors show them, also if they are
+  secret.
+  """
+  @spec header_value?(term()) :: boolean()
+  def header_value?(value), do: is_binary(value) and value =~ ~r/\A[\t -~]*\z/
+
+  defp post_checked(url, headers, body, opts, acc, fun) do
     headers = for {name, value} <- [{"connection", "close"} | headers], do: header(name, value)
     request = {to_charlist(url), headers, ~c"application/json", IO.iodata_to_binary(body)}
     caller = self()
