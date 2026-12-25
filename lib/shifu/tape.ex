@@ -1,6 +1,6 @@
 defmodule Shifu.Tape do
   @moduledoc """
-  Storage for the entries of a Session, and for its latest snapshot.
+  Storage for the entries of a Session, and for a snapshot of it.
 
   A Tape is a log of facts. Entries are appended in groups, and nothing on it
   is ever changed or removed. Each Session has one, and only the process that
@@ -54,11 +54,16 @@ defmodule Shifu.Tape do
   @callback read(session_id :: String.t(), from :: Entry.position(), opts :: keyword()) ::
               {:ok, [Entry.t()]} | {:error, term()}
 
-  @doc "Replaces the snapshot. Only the latest one is kept."
+  @doc """
+  Keeps a snapshot for `c:load_snapshot/2`, in place of the one before.
+
+  An adapter may keep the one it has and still answer `:ok`, because a snapshot
+  only saves time.
+  """
   @callback save_snapshot(session_id :: String.t(), snapshot(), opts :: keyword()) ::
               :ok | {:error, term()}
 
-  @doc "Reads the latest snapshot, `nil` if there is none."
+  @doc "Reads the snapshot that was kept, `nil` if there is none."
   @callback load_snapshot(session_id :: String.t(), opts :: keyword()) ::
               {:ok, snapshot() | nil} | {:error, term()}
 
@@ -101,12 +106,12 @@ defmodule Shifu.Tape do
     end
   end
 
-  @doc "Replaces the snapshot."
+  @doc "Keeps a snapshot, unless the adapter still has one that is good enough."
   @spec save_snapshot(t(), snapshot()) :: :ok | {:error, term()}
   def save_snapshot(%__MODULE__{} = tape, snapshot),
     do: tape.adapter.save_snapshot(tape.session_id, snapshot, tape.opts)
 
-  @doc "Reads the latest snapshot, `nil` if there is none."
+  @doc "Reads the snapshot that was kept, `nil` if there is none."
   @spec load_snapshot(t()) :: {:ok, snapshot() | nil} | {:error, term()}
   def load_snapshot(%__MODULE__{} = tape),
     do: tape.adapter.load_snapshot(tape.session_id, tape.opts)

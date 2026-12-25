@@ -30,26 +30,10 @@ defmodule Shifu.Tape.Jsonl.DiskTest do
     assert File.ls!(dir) == ["file"]
   end
 
-  test "replaces a file", %{path: path, tmp_dir: dir} do
-    assert Disk.replace(path, "first") == :ok
-    assert Disk.replace(path, ["sec", "ond"]) == :ok
-
-    assert File.read!(path) == "second"
-    assert File.ls!(dir) == ["file"]
-  end
-
-  test "nothing is left behind when the name can't be given", %{path: path, tmp_dir: dir} do
-    File.mkdir!(path)
-
-    assert {:error, _reason} = Disk.replace(path, "content")
-    assert File.ls!(dir) == ["file"]
-  end
-
   test "a directory that isn't there is an error", %{path: path} do
     path = Path.join(path, "file")
 
     assert Disk.create(path, "content") == {:error, :enoent}
-    assert Disk.replace(path, "content") == {:error, :enoent}
     assert Disk.sync_directory(path) == {:error, :enoent}
     refute Disk.directory?(path)
   end

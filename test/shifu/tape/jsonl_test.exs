@@ -9,7 +9,7 @@ defmodule Shifu.Tape.JsonlTest do
 
   use Shifu.TapeContract
 
-  test "any Session ID gets files of its own", %{storage: storage, tmp_dir: dir} do
+  test "any Session ID gets a file of its own", %{storage: storage, tmp_dir: dir} do
     ids = ["a", "A", "a.b", "a/b", "../a", "a%2Fb", "会话 1", ""]
 
     for id <- ids, do: assert(Tape.append(Tape.new(id, storage), 0, [entry(1, id)]) == :ok)
@@ -28,22 +28,6 @@ defmodule Shifu.Tape.JsonlTest do
     assert Tape.read(tape) == {:error, :enametoolong}
     assert Tape.save_snapshot(tape, %{}) == {:error, :enametoolong}
     assert Tape.load_snapshot(tape) == {:error, :enametoolong}
-  end
-
-  test "a snapshot that was changed or cut isn't loaded", %{tape: tape, tmp_dir: dir} do
-    path = Path.join(dir, "s_1.snapshot")
-    :ok = Tape.save_snapshot(tape, %{position: 1})
-    content = File.read!(path)
-    size = byte_size(content) - 1
-
-    File.write!(path, binary_part(content, 0, size))
-    assert Tape.load_snapshot(tape) == {:error, :damaged_snapshot}
-
-    File.write!(path, "something else")
-    assert Tape.load_snapshot(tape) == {:error, :unknown_format}
-
-    assert Tape.save_snapshot(tape, %{position: 2}) == :ok
-    assert Tape.load_snapshot(tape) == {:ok, %{position: 2}}
   end
 
   test "a missing directory is an error", %{tmp_dir: dir} do
@@ -94,6 +78,20 @@ defmodule Shifu.Tape.JsonlTest do
 
         assert Tape.read(tape) == {:error, {:corrupt, 3}}
         assert Tape.read(tape, 4) == {:ok, [entry(4, "d")]}
+      end
+    end
+
+    test "a line that gets longer or shorter is damage to all that follows", context do
+      %{tape: tape, path: path} = context
+      content = File.read!(path)
+      [_header, _first, _second, third, _fourth] = String.split(content, "\n", trim: true)
+
+      for edited <- [String.replace(third, "note", "a note"), String.replace(third, "note", "")] do
+        File.write!(path, String.replace(content, third, edited))
+
+        assert Tape.read(tape) == {:error, {:corrupt, 3}}
+        assert Tape.append(tape, 2, [entry(3, "x")]) == {:error, {:corrupt, 3}}
+        assert Tape.append(tape, 4, [entry(5, "x")]) == {:error, {:corrupt, 3}}
       end
     end
 

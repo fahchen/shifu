@@ -23,7 +23,15 @@ defmodule Shifu.Tape.Jsonl.FormatTest do
     separator <> Format.encode(group, byte_size(file) + byte_size(separator))
   end
 
-  defp entries(file), do: file |> Format.groups() |> Enum.flat_map(&Format.entries/1)
+  defp entries(file) do
+    {:ok, groups} = groups(file)
+    Enum.flat_map(groups, &Format.entries/1)
+  end
+
+  defp groups(file) do
+    start = byte_size(Format.header())
+    file |> binary_part(start, byte_size(file) - start) |> Format.groups(start)
+  end
 
   defp flip(file, offset) do
     <<before::binary-size(^offset), byte, rest::binary>> = file
@@ -162,6 +170,52 @@ defmodule Shifu.Tape.Jsonl.FormatTest do
     end
   end
 
+  test "a snapshot is a line that takes no position", context do
+    %{first: first, second: second} = context
+    before = add(Format.header(), [first])
+    line = Format.encode_snapshot(%{sum: {1, 2}}, 2, 36, byte_size(before))
+    file = before <> line
+
+    assert %{"type" => "snapshot", "commit" => %{"after" => 2, "group" => 36}} =
+             JSON.decode!(line)
+
+    assert Format.snapshot(line) == %{sum: {1, 2}}
+
+    assert {:ok, commit} = Format.last_commit(file)
+    assert commit.offset == byte_size(before)
+    assert Format.whole?(line, commit)
+    assert Format.snapshots(file) == [{commit, byte_size(file)}]
+
+    assert entries(add(file, [second])) == first ++ second
+  end
+
+  test "the snapshots of a file are found, and nothing that looks like one", context do
+    %{first: first, second: second} = context
+    commit = %{"after" => 0, "group" => 36, "offset" => 36, "crc" => "00000000"}
+    text = ~s(,"commit":{"after":0,"group":36,"offset":36,"crc":"00000000"}}\n)
+
+    group = [entry(3, commit), entry(4, %{"commit" => commit}), entry(5, text)]
+    file = add(Format.header(), [first])
+    file = file <> Format.encode_snapshot("a", 2, 36, byte_size(file))
+    file = add(file, [group])
+    file = file <> Format.encode_snapshot(text, 5, 0, byte_size(file))
+    file = add(file, [second]) <> ~s(,"commit":{"after":)
+
+    assert [{%{after: 5}, _second_stop}, {%{after: 2}, _first_stop}] = Format.snapshots(file)
+  end
+
+  test "what comes after a missing entry is damage", %{first: first, second: second} do
+    before = add(Format.header(), [first])
+    file = add(before, [second])
+    snapshot = Format.encode_snapshot("a", 3, byte_size(before), byte_size(file))
+
+    # Without anything after it, the last group may never have been finished.
+    assert entries(flip(file, byte_size(before) + 20)) == first
+
+    assert groups(flip(file <> snapshot, byte_size(before) + 20)) == {:error, {:corrupt, 3}}
+    assert groups(before <> "gone\n" <> snapshot) == {:error, {:corrupt, 3}}
+  end
+
   test "an entry from before a change of its struct gets the defaults of now" do
     old = 1 |> entry("a") |> Map.delete(:version) |> Map.put(:gone, true)
 
@@ -181,7 +235,7 @@ defmodule Shifu.Tape.Jsonl.FormatTest do
 
     assert entries(Format.header()) == []
     assert entries(file) == first ++ second
-    assert [%{first: 1, last: 2}, %{first: 3, last: 3}] = Format.groups(file)
+    assert {:ok, [%{first: 1, last: 2}, %{first: 3, last: 3}]} = groups(file)
   end
 
   test "the last group is found from the end", %{first: first, second: second} do
@@ -192,17 +246,26 @@ defmodule Shifu.Tape.Jsonl.FormatTest do
     assert {:ok, %{offset: offset} = commit} = Format.last_commit(ending)
     assert offset == byte_size(before)
 
-    assert {:ok, %{last: 3}} =
-             file |> binary_part(offset, byte_size(file) - offset) |> Format.group(commit)
+    group = binary_part(file, offset, byte_size(file) - offset)
+    assert Format.whole?(group, commit)
+    assert %{first: 3, last: 3} = Format.to_group(group, commit)
 
-    assert Format.group("{}", commit) == :error
+    refute Format.whole?(file, commit)
+    refute Format.whole?("{}", commit)
   end
 
   test "the largest numbers fit into what is read from the end" do
     huge = Integer.pow(2, 64) - 1
+    before = huge - 1
+    snapshot = Format.encode_snapshot("a", huge, huge, huge)
     lines = Format.encode([entry(huge, "a")], huge)
 
-    assert {:ok, %{from: ^huge, offset: ^huge}} =
+    assert {:ok, %{after: ^huge, group: ^huge, offset: ^huge}} =
+             snapshot
+             |> binary_part(byte_size(snapshot), -Format.commit_size())
+             |> Format.last_commit()
+
+    assert {:ok, %{after: ^before, offset: ^huge}} =
              lines |> binary_part(byte_size(lines), -Format.commit_size()) |> Format.last_commit()
   end
 

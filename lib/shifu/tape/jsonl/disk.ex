@@ -1,6 +1,6 @@
 defmodule Shifu.Tape.Jsonl.Disk do
   @moduledoc """
-  Puts files on the disk whole, so that a crash never leaves half of one.
+  Creates files whole, so that a crash never leaves half of one.
 
   The content goes to a temporary file in the same directory, is synced, and
   only then gets its name. Needs a local file system with hard links.
@@ -19,20 +19,15 @@ defmodule Shifu.Tape.Jsonl.Disk do
   """
   @spec create(Path.t(), iodata()) :: result()
   def create(path, content) do
-    with_temporary(path, content, fn temporary ->
-      case File.ln(temporary, path) do
-        {:error, :eexist} -> :ok
-        result -> result
-      end
-    end)
-  end
+    temporary = "#{path}.#{Base.encode16(:rand.bytes(8), case: :lower)}.tmp"
+    write = fn file -> with :ok <- :file.write(file, content), do: :file.sync(file) end
 
-  @doc "Creates or replaces a file. Readers see the old content or the new one."
-  @spec replace(Path.t(), iodata()) :: result()
-  def replace(path, content) do
-    with_temporary(path, content, fn temporary ->
-      with :ok <- File.rename(temporary, path), do: sync_directory(path)
-    end)
+    try do
+      with :ok <- open(temporary, [:write, :exclusive, :raw, :binary], write),
+           do: link(temporary, path)
+    after
+      File.rm(temporary)
+    end
   end
 
   @doc "Makes sure that a file is still in its directory after a power loss."
@@ -69,14 +64,10 @@ defmodule Shifu.Tape.Jsonl.Disk do
     end
   end
 
-  defp with_temporary(path, content, fun) do
-    temporary = "#{path}.#{Base.encode16(:rand.bytes(8), case: :lower)}.tmp"
-    write = fn file -> with :ok <- :file.write(file, content), do: :file.sync(file) end
-
-    try do
-      with :ok <- open(temporary, [:write, :exclusive, :raw, :binary], write), do: fun.(temporary)
-    after
-      File.rm(temporary)
+  defp link(temporary, path) do
+    case File.ln(temporary, path) do
+      {:error, :eexist} -> :ok
+      result -> result
     end
   end
 end
