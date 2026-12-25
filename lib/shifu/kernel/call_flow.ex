@@ -146,7 +146,7 @@ defmodule Shifu.Kernel.CallFlow do
     case Calls.find(runtime.calls, pid) do
       %{status: :running} = open ->
         {result, runtime} = halt(runtime, open)
-        take_result(runtime, runtime.calls.open[open.id], result || {:error, :timeout, %{}})
+        take_result(runtime, runtime.calls.open[open.id], result || {:error, :timeout, []})
 
       _known_or_written ->
         runtime
@@ -158,15 +158,11 @@ defmodule Shifu.Kernel.CallFlow do
     write_result(runtime, runtime.calls.open[open.id])
   end
 
-  defp finished(runtime, open, {outcome, value, assigns}) do
+  defp finished(runtime, open, {outcome, value, added}) do
     open = Map.get(runtime.calls.open, open.id, open)
-    entry = Entry.call_finished(open.id, outcome, value)
-    result = {entry, assigned(assigns, call(runtime, open.id).tool)}
+    result = {Entry.call_finished(open.id, outcome, value), added}
     %{runtime | calls: Calls.finished(runtime.calls, open, result)}
   end
-
-  defp assigned(assigns, _tool) when assigns == %{}, do: []
-  defp assigned(assigns, tool), do: [put_in(Entry.assigned(assigns).data.by, tool)]
 
   # A plugin that breaks on a result holds it up: it is a fact that the call was
   # made. A stop doesn't wait for that.
