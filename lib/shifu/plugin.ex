@@ -48,7 +48,7 @@ defmodule Shifu.Plugin do
 
     1. The first plugin whose `c:propose/1` has entries decides.
     2. Every `c:prepare_entry/2` runs, in the order of the plugins. Each gets the
-       entry as the one before left it.
+       entry as the one before left it. What they add starts here as well.
     3. The kernel checks the arguments of a call against the input schema of
        its tool.
     4. Every `c:check_entry/2` sees what would be written. The strictest answer
@@ -150,8 +150,18 @@ defmodule Shifu.Plugin do
   type, tool, source, IDs, outcome and name may not.
 
   With `{entry, added}` it adds custom entries, which come right after the entry.
-  They are written together or not at all. Other plugins don't get to prepare
-  them, but they check them.
+  They are written together or not at all.
+
+  Each added entry is prepared as well, by all plugins from the first to the
+  last. So one that removes secrets gets to see it wherever it stands, and any
+  may add more. That includes the plugin that added it. If it adds to every
+  entry, it has to leave out its own:
+
+      def prepare_entry(_session, %{data: %{by: __MODULE__}} = entry), do: entry
+      def prepare_entry(_session, entry), do: {entry, [custom("seen", entry.type)]}
+
+  An added entry says in `beside` where the one stands that it was added to. More
+  than 100 for one entry count as a crash of the plugin that added the last.
 
   For the same call it has to give the same: a call that is held is prepared
   again each time it is proposed. If the arguments change each time, nobody can
