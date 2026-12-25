@@ -197,14 +197,16 @@ defmodule Shifu.DefaultLoopTest do
                  position: 6,
                  source: {3, 2},
                  name: "read",
-                 content: {:ok, "B"}
+                 content: {:ok, "B"},
+                 note: nil
                },
                %{
                  role: :tool,
                  position: 7,
                  source: {3, 1},
                  name: "read",
-                 content: {:error, :enoent}
+                 content: {:error, :enoent},
+                 note: nil
                }
              ]
     end
@@ -263,6 +265,43 @@ defmodule Shifu.DefaultLoopTest do
 
       assert {:ok, [%{data: %{tool: "model"}}]} = next(s)
       assert %{source: SomePlugin, name: "lint"} = List.last(s.assigns.messages)
+    end
+  end
+
+  describe "a tool that fails" do
+    setup %{session: s} do
+      %{session: s |> fold([Entry.input_received("m1", "fix it")]) |> ask()}
+    end
+
+    # The model asks for it, and this is what becomes of it.
+    defp ask_for(session, tool, args, outcome, value) do
+      session = %{session | tools: %{tool => %{}}}
+      session = fold(session, [answer(session.position, nil, [{tool, args}])])
+      {:ok, [call]} = next(session)
+      verdict = check(session, call)
+      call_id = session.position + 1
+      session = fold(session, [call, Entry.call_finished(call_id, outcome, value)])
+      {verdict, List.last(session.assigns.messages)}
+    end
+
+    test "tells the model where something may have been done", %{session: s} do
+      for {outcome, value, words} <- [
+            {:error, {:exit, "** (RuntimeError) oops"}, "broke"},
+            {:error, :timeout, "too long"},
+            {:error, {:invalid_output, ["#: no"]}, "can't be used"},
+            {:result_denied, %{was: :error, reason: :secret}, "can't be shown"},
+            {:unknown, :lost, "Nobody knows"}
+          ] do
+        assert {:ok, message} = ask_for(s, "deploy", %{}, outcome, value)
+        assert message.content == {outcome, value}
+        assert message.note =~ words
+        assert message.note =~ "Look before you do it again."
+      end
+
+      refused = %{was: :ok, reason: :secret}
+      assert {:ok, %{note: note}} = ask_for(s, "deploy", %{}, :result_denied, refused)
+      assert note == "It was done, but its result can't be shown."
+      assert {:ok, %{note: nil}} = ask_for(s, "deploy", %{}, :error, "no disk")
     end
   end
 
@@ -341,14 +380,16 @@ defmodule Shifu.DefaultLoopTest do
                  position: 5,
                  source: {3, 2},
                  name: "deploy",
-                 content: {:cancelled, nil}
+                 content: {:cancelled, nil},
+                 note: "It never started."
                },
                %{
                  role: :tool,
                  position: 6,
                  source: {3, 1},
                  name: "edit",
-                 content: {:cancelled, nil}
+                 content: {:cancelled, nil},
+                 note: "It was stopped. Part of it may have been done."
                }
              ]
     end

@@ -48,6 +48,12 @@ defmodule Shifu.DefaultLoop do
   The model may ask for the tools in `session.tools`, which are those that aren't
   internal. Anything else is denied with `:unknown_tool`, and the model sees that.
 
+  ## Tools that fail
+
+  The model gets to see how every call ended, and decides what to do about it. The
+  `note` of the message says in words where part of the work may have been done, so
+  that it looks before it tries again.
+
   ## Conversation
 
   `assigns.messages` holds every `t:message/0`, oldest first. Other plugins can
@@ -79,6 +85,8 @@ defmodule Shifu.DefaultLoop do
 
   @defaults [request: %{}, max_retries: 3, retry_delay: 0]
 
+  @look_first "Look before you do it again."
+
   @typedoc """
   What the `"model"` tool returns for a request that succeeded.
 
@@ -97,7 +105,8 @@ defmodule Shifu.DefaultLoop do
   `position` is the entry it comes from. `source` says who asked for a call:
   `{position, index}` is a tool of the answer at that position, counted from 1,
   and a module is a plugin. The model knows nothing of a call it did not ask
-  for, so the tool has to describe such a result in words.
+  for, so the tool has to describe such a result in words. `note` explains what
+  `content` means to the model, if that needs to be said.
   """
   @type message ::
           %{role: :user, position: Entry.position(), content: term()}
@@ -107,7 +116,8 @@ defmodule Shifu.DefaultLoop do
               position: Entry.position(),
               source: term(),
               name: String.t(),
-              content: {:running, note :: term()} | {Entry.outcome(), value :: term()}
+              content: {:running, note :: term()} | {Entry.outcome(), value :: term()},
+              note: String.t() | nil
             }
 
   @doc """
@@ -309,7 +319,7 @@ defmodule Shifu.DefaultLoop do
   # started.
   defp cancel_todo(session, entry) do
     session.private.todo
-    |> Enum.reduce(session, &reply(&2, entry, &1.data, {:cancelled, nil}))
+    |> Enum.reduce(session, &reply(&2, entry, &1.data, {:cancelled, nil}, "It never started."))
     |> put_private(:todo, [])
   end
 
@@ -331,8 +341,34 @@ defmodule Shifu.DefaultLoop do
   defp quiet?(_session, %Call{mode: :background, stopping: stopping}), do: stopping
   defp quiet?(session, _call), do: stopping?(session)
 
-  defp reply(session, entry, %{tool: name, source: source}, content),
-    do: say(session, entry, %{role: :tool, source: source, name: name, content: content})
+  defp reply(session, entry, call, content),
+    do: reply(session, entry, call, content, note(content))
+
+  defp reply(session, entry, %{tool: name, source: source}, content, note) do
+    message = %{role: :tool, source: source, name: name, content: content, note: note}
+    say(session, entry, message)
+  end
+
+  defp note({:running, _note}), do: "It goes on in the background. Its result comes later."
+
+  defp note({:error, {:exit, _why}}),
+    do: "It broke, and part of it may have been done. #{@look_first}"
+
+  defp note({:error, :timeout}),
+    do: "It took too long and was ended. Part of it may have been done. #{@look_first}"
+
+  defp note({:error, {:invalid_output, _errors}}),
+    do: "It ran, but what it returned can't be used. It may have been done. #{@look_first}"
+
+  defp note({:result_denied, %{was: :ok}}), do: "It was done, but its result can't be shown."
+
+  defp note({:result_denied, %{was: :error}}),
+    do: "It failed, and why can't be shown. Part of it may have been done. #{@look_first}"
+
+  defp note({:unknown, _reason}), do: "Nobody knows whether it was done. #{@look_first}"
+  defp note({:cancelled, _none}), do: "It was stopped. Part of it may have been done."
+
+  defp note(_clear), do: nil
 
   defp messages(session), do: Map.get(session.assigns, :messages, [])
 
