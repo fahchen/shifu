@@ -1,0 +1,204 @@
+defmodule Shifu.Examples.Compaction do
+  @moduledoc """
+  Shortens a conversation that gets too long: a model sums up the older messages,
+  and the last ones stay as they are.
+
+      plugins: [
+        MyModel,
+        {Compaction, summarize: &MyModel.ask/1, keep: 20, max_tokens: 100_000},
+        DefaultLoop
+      ]
+
+  It decides when, how much and which model. The `Shifu.DefaultLoop` replaces the
+  messages. This stands before it, to get its turn before the model does.
+
+  ## Options
+
+    * `:summarize` - sends messages to a model, and returns `{:ok, text}` or
+      `{:error, reason}`. It gets the older messages, and after them a user who asks
+      for the summary. Any model will do, a small one too. Required.
+    * `:max_tokens` - how long the conversation may be before the next request to
+      the model. 100,000 by default. Leave room: this is an estimate, and other
+      things count for the model as well.
+    * `:keep` - how many of the last messages stay word for word, 10 by default.
+      More of them stay if they belong together, see
+      `Shifu.DefaultLoop.split_messages/2`, or if the model hasn't seen them yet.
+    * `:prompt` - what the user who asks for the summary says
+
+  The next summary includes the one before. All of them are on the Tape, so a restart
+  doesn't ask for one again.
+
+  ## If it doesn't work
+
+  A summary that fails is tried three times. Then the conversation stays as it is
+  until the next input. The application sees each try as a call of `"compact"`. If it
+  stops one, that is the last as well.
+
+  The application can ask for a summary at any time with `compact/0`.
+  """
+
+  use Shifu.Plugin
+
+  alias Shifu.DefaultLoop
+
+  @tool "compact"
+  @tries 3
+
+  # A summary costs a request. It has to save a tenth of what is allowed.
+  @worth 10
+
+  @prompt """
+  Sum up this conversation, for a model that goes on with it and sees nothing else \
+  of it. Keep what the user wants, what was decided and why, what was done and what is \
+  still to do, and names, paths and numbers word for word. Answer with the summary only.\
+  """
+
+  @doc "An entry that asks for a summary now, however short the conversation is."
+  @spec compact() :: Shifu.Entry.t()
+  def compact, do: custom(@tool, nil)
+
+  # Private state:
+  #
+  #   :seen    position of the last request that the model answered
+  #   :from    position of the last summary. What a model counted before is out of date
+  #   :upto    what the last summary includes. The next one has to get further, or
+  #            a summary that doesn't help would be asked for again and again
+  #   :ended   where the last Run ended
+  #   :failed  how many tries failed in a row
+  #   :asked   whether the application asked for a summary
+  @impl Shifu.Plugin
+  def init(_agent, opts) do
+    summarize = Keyword.fetch!(opts, :summarize)
+    ask = %{role: :user, position: 0, content: Keyword.get(opts, :prompt, @prompt)}
+
+    tool = %Shifu.Tool{
+      name: @tool,
+      description: "Sums up the older messages of the conversation.",
+      input_schema: %{type: "object"},
+      output_schema: %{type: "string", minLength: 1},
+      run: fn %{upto: upto}, %{session: session} ->
+        {old, _rest} = DefaultLoop.split_messages(session, upto)
+        summarize.(Enum.concat(old, [ask]))
+      end,
+      internal: true
+    }
+
+    opts = %{
+      max_tokens: Keyword.get(opts, :max_tokens, 100_000),
+      keep: Keyword.get(opts, :keep, 10)
+    }
+
+    %{
+      tools: [tool],
+      private: %{opts: opts, seen: 0, from: 0, upto: 0, ended: 0, failed: 0, asked: false}
+    }
+  end
+
+  @impl Shifu.Plugin
+  def propose(%{private: private} = session) do
+    if private.failed < @tries and not running?(session, @tool) and due?(session),
+      do: compact_upto(session, upto(session)),
+      else: :pass
+  end
+
+  defp compact_upto(session, upto) do
+    {old, _rest} = DefaultLoop.split_messages(session, upto)
+
+    if upto > session.private.upto and worth?(session.private, old),
+      do: {:ok, [call(@tool, %{upto: upto}, message: false)]},
+      else: :pass
+  end
+
+  # Right before the loop asks the model, or when the application wants it.
+  defp due?(%{private: %{asked: true}}), do: true
+
+  defp due?(session) do
+    not busy?(session) and new?(session, List.last(messages(session))) and
+      tokens(session) > session.private.opts.max_tokens
+  end
+
+  # Whether the loop asks the model next. Without a Run only an input tells that for
+  # sure, and a summary alone is no reason to open one.
+  defp new?(_session, nil), do: false
+
+  defp new?(%{run: nil} = session, last),
+    do: last.role == :user and last.position > session.private.ended
+
+  defp new?(_session, last), do: last.role != :assistant
+
+  # A summary of nothing but a summary is none.
+  defp worth?(private, old) do
+    Enum.any?(old, &(not is_map_key(&1, :summary))) and
+      (private.asked or estimate(old) * @worth > private.opts.max_tokens)
+  end
+
+  # Without what the model hasn't seen: an input may still be taken back.
+  defp upto(%{private: private} = session) do
+    case session |> messages() |> Enum.take(-private.opts.keep) do
+      [] -> private.seen
+      [first | _last] -> min(first.position - 1, private.seen)
+    end
+  end
+
+  # Written together with the result, so that no crash gets in between.
+  @impl Shifu.Plugin
+  def prepare_entry(session, %{type: :call_finished, data: %{outcome: :ok} = data} = entry) do
+    case session.calls[data.call_id] do
+      %{source: __MODULE__, args: args} ->
+        {entry, [DefaultLoop.compacted(args.upto, data.value)]}
+
+      _other ->
+        entry
+    end
+  end
+
+  @impl Shifu.Plugin
+  def apply_entry(session, %{type: :input_received}), do: put_private(session, :failed, 0)
+
+  def apply_entry(session, %{type: :run_finished, position: position}),
+    do: put_private(session, :ended, position)
+
+  def apply_entry(session, %{type: :custom, data: %{name: @tool, by: :app}}),
+    do: session |> put_private(:asked, true) |> put_private(:failed, 0)
+
+  def apply_entry(session, %{type: :custom, data: %{name: "compacted"}} = entry) do
+    session
+    |> put_private(:from, entry.position)
+    |> put_private(:upto, min(entry.data.data.upto, entry.position))
+    |> put_private(:failed, 0)
+    |> put_private(:asked, false)
+  end
+
+  def apply_entry(session, %{type: :call_finished, data: %{call_id: id, outcome: outcome}}) do
+    case session.calls[id].source do
+      __MODULE__ -> put_private(session, :failed, failed(outcome, session.private.failed))
+      DefaultLoop when outcome == :ok -> put_private(session, :seen, id)
+      _other -> session
+    end
+  end
+
+  defp failed(:ok, failed), do: failed
+  # Whoever stopped or denied it doesn't want the next one right away.
+  defp failed(outcome, _failed) when outcome in [:cancelled, :denied], do: @tries
+  defp failed(_outcome, failed), do: failed + 1
+
+  # What the model counted for its last answer, and an estimate of what came later.
+  defp tokens(%{private: private} = session) do
+    {later, before} =
+      session
+      |> messages()
+      |> Enum.reverse()
+      |> Enum.split_while(&(counted(&1) == nil or &1.position < private.from))
+
+    Enum.sum(for answer <- Enum.take(before, 1), do: counted(answer)) + estimate(later)
+  end
+
+  defp counted(%{role: :assistant, content: %{usage: %{"total_tokens" => count}}}), do: count
+  defp counted(_message), do: nil
+
+  # Three bytes for a token. Most text has more, so this rather comes out too high.
+  defp estimate(messages),
+    do: messages |> Enum.map(&:erlang.external_size/1) |> Enum.sum() |> div(3)
+
+  defp messages(session), do: Map.get(session.assigns, :messages, [])
+end

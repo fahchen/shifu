@@ -1,0 +1,290 @@
+defmodule Shifu.Examples.CompactionTest do
+  use Shifu.SessionCase, async: true
+
+  import Shifu.ExampleCase, only: [break_everywhere: 2]
+
+  alias Shifu.DefaultLoop
+  alias Shifu.Entry
+  alias Shifu.Examples.Approval
+  alias Shifu.Examples.AutoLint
+  alias Shifu.Examples.BackgroundTests
+  alias Shifu.Examples.Budget
+  alias Shifu.Examples.Compaction
+  alias Shifu.Examples.Redactor
+  alias Shifu.World
+
+  @plugins [
+    Approval,
+    AutoLint,
+    BackgroundTests,
+    {Compaction, summarize: &World.summarize/1, max_tokens: 100, keep: 2},
+    DefaultLoop
+  ]
+
+  @scenarios %{
+    "a long Run" => [plan: [["search"], ["search", "search"], ["search"], ["search"]]],
+    "a long Run, other inputs and a stop" => [
+      plan: [["search"], ["search"], ["search"]],
+      inputs: 3,
+      stops: 1
+    ],
+    "summaries that fail, and some that are asked for" => [
+      plan: [["search"], ["search"]],
+      inputs: 2,
+      summary_errors: 4,
+      summaries: 2,
+      stops: 1
+    ],
+    "tools that break or move to the background" => [
+      plan: [["search", "search"], ["edit_file", "search"], ["search"], ["deploy"]],
+      inputs: 2,
+      moves: 2,
+      crashes: 1,
+      unknowns: 1,
+      stops: 1
+    ],
+    "a model that fails, and a plugin that breaks" => [
+      plan: [["edit_file"], ["search"], ["search"]],
+      model_errors: 2,
+      summary_errors: 1,
+      faults: 3
+    ]
+  }
+
+  for {name, scenario} <- @scenarios do
+    test "#{name}, broken everywhere" do
+      assert break_everywhere(@plugins, unquote(Macro.escape(scenario))) == []
+    end
+  end
+
+  # A model that searches three times, then answers. Both models say what they got.
+  defp start_with(context, opts \\ [], plugins \\ [], more \\ %{}) do
+    test = self()
+    count = :counters.new(1, [])
+
+    model = fn _args, %{session: %{assigns: %{messages: messages}}} ->
+      send(test, {:model, texts(messages)})
+      :counters.add(count, 1, 1)
+      number = :counters.get(count, 1)
+      tools = if rem(number, 4) == 0, do: [], else: [%{name: "search", args: %{}}]
+      {:ok, Map.merge(%{text: "answer #{number}", tools: tools}, more)}
+    end
+
+    opts = Keyword.merge([summarize: summarize(test), max_tokens: 150, keep: 2], opts)
+    plugins = Enum.concat(plugins, [{Compaction, opts}, DefaultLoop])
+    search = fn _args, _context -> {:ok, "found #{:counters.get(count, 1)}"} end
+    toolbox = %{"model" => [run: model], "search" => [run: search]}
+    options = [plugins: plugins, toolbox: toolbox, snapshot_every: 3]
+    {start(context, options), options}
+  end
+
+  defp summarize(test) do
+    fn messages ->
+      {messages, [%{role: :user, content: prompt}]} = Enum.split(messages, -1)
+      send(test, {:summarize, texts(messages)})
+      if prompt =~ "Sum up", do: {:ok, "all until " <> List.last(texts(messages))}
+    end
+  end
+
+  defp texts(messages) do
+    for message <- messages do
+      case message.content do
+        %{text: text} -> text
+        {_outcome, value} -> value
+        text -> text
+      end
+    end
+  end
+
+  # Also what the application asks for opens a Run.
+  defp finish(context, done) do
+    ended = Enum.count(types(context), &(&1 == :run_finished))
+    :ok = done.()
+    await(fn -> Enum.count(types(context), &(&1 == :run_finished)) > ended end)
+  end
+
+  defp say(context, agent, text),
+    do: finish(context, fn -> Shifu.send_input(agent, text, text) end)
+
+  defp compact(context, agent, id),
+    do: finish(context, fn -> Shifu.append(agent, id, Compaction.compact()) end)
+
+  defp summaries(context) do
+    names = for %{type: :call_requested} = call <- entries(context), into: %{}, do: named(call)
+
+    for %{type: :call_finished, data: data} <- entries(context),
+        names[data.call_id] == "compact",
+        do: data.outcome
+  end
+
+  defp named(call), do: {call.position, call.data.tool}
+
+  defp asked(who, seen \\ []) do
+    receive do
+      {^who, texts} -> asked(who, [texts | seen])
+    after
+      0 -> Enum.reverse(seen)
+    end
+  end
+
+  defp conversation(agent),
+    do: agent |> Shifu.status() |> get_in([:assigns, :messages]) |> texts()
+
+  test "a long conversation gets shorter before the model is asked", context do
+    {agent, options} = start_with(context)
+    say(context, agent, "one")
+
+    assert asked(:model) == [
+             ["one"],
+             ["one", "answer 1", "found 1"],
+             ["all until found 1", "answer 2", "found 2"],
+             ["all until found 2", "answer 3", "found 3"]
+           ]
+
+    # A summary is summed up as well.
+    assert asked(:summarize) == [
+             ["one", "answer 1", "found 1"],
+             ["all until found 1", "answer 2", "found 2"]
+           ]
+
+    # Nobody asks for it again after a restart, with a snapshot or without.
+    before = Shifu.status(agent).assigns
+    :ok = Shifu.close_session(context.id)
+    agent = start(context, options)
+    await(fn -> Shifu.status(agent).state == :ready end)
+    assert Shifu.status(agent).assigns == before
+    :ok = Shifu.close_session(context.id)
+    agent = start(context, Keyword.put(options, :snapshot_every, 1_000))
+    await(fn -> Shifu.status(agent).state == :ready end)
+    assert Shifu.status(agent).assigns == before
+    assert asked(:summarize) == []
+  end
+
+  test "the last messages stay word for word, as many as one likes", context do
+    {agent, _options} = start_with(context, keep: 4)
+    say(context, agent, "one")
+
+    assert List.last(asked(:model)) ==
+             ["all until found 1", "answer 2", "found 2", "answer 3", "found 3"]
+
+    # Not even the answer that asked for the last result.
+    context = %{context | id: context.id <> " 0"}
+    on_exit(fn -> Shifu.close_session(context.id) end)
+    {agent, _options} = start_with(context, keep: 0)
+    say(context, agent, "one")
+    assert List.last(asked(:model)) == ["all until found 2", "answer 3", "found 3"]
+  end
+
+  test "what the model counted is better than an estimate", context do
+    short = %{usage: %{"total_tokens" => 10}}
+    {agent, _options} = start_with(context, [max_tokens: 200], [], short)
+    say(context, agent, "one")
+    assert summaries(context) == []
+
+    context = %{context | id: context.id <> " long"}
+    on_exit(fn -> Shifu.close_session(context.id) end)
+    long = %{usage: %{"total_tokens" => 20_000}}
+    {agent, _options} = start_with(context, [max_tokens: 10_000], [], long)
+    say(context, agent, "one")
+    # Its messages are short, so a summary would save next to nothing.
+    assert summaries(context) == []
+    compact(context, agent, "c1")
+    assert summaries(context) == [:ok]
+  end
+
+  test "the application can ask for a summary", context do
+    {agent, _options} = start_with(context, max_tokens: 100_000)
+    say(context, agent, "one")
+    assert asked(:summarize) == []
+    requests = asked(:model)
+
+    compact(context, agent, "c1")
+    assert conversation(agent) == ["all until found 2", "answer 3", "found 3", "answer 4"]
+    assert length(requests) == 4
+    assert asked(:model) == []
+
+    # There is nothing more to sum up until the conversation goes on.
+    :ok = Shifu.append(agent, "c2", Compaction.compact())
+    await(fn -> not :sys.get_state(agent).runtime.advancing? end)
+    assert Shifu.status(agent).run == nil
+    assert summaries(context) == [:ok]
+  end
+
+  test "the application can write a summary of its own", context do
+    {agent, _options} = start_with(context, max_tokens: 100_000, keep: 5)
+    say(context, agent, "one")
+
+    # Positions: the input, a request, its answer, a search and its result.
+    :ok = Shifu.append(agent, "s1", DefaultLoop.compacted(5, "mine"))
+    after_it = ["mine", "answer 2", "found 2", "answer 3", "found 3", "answer 4"]
+    assert conversation(agent) == after_it
+
+    # A summary of it alone would be none.
+    :ok = Shifu.append(agent, "c1", Compaction.compact())
+    await(fn -> not :sys.get_state(agent).runtime.advancing? end)
+    assert summaries(context) == []
+
+    # One that goes further than there is doesn't keep the next one away.
+    :ok = Shifu.append(agent, "s2", DefaultLoop.compacted(1_000, "all mine"))
+    assert conversation(agent) == ["all mine", "answer 4"]
+    say(context, agent, "two")
+    compact(context, agent, "c2")
+    assert summaries(context) == [:ok]
+  end
+
+  test "one that fails is tried three times, then the Run goes on without", context do
+    fail = fn _messages -> {:error, :overloaded} end
+    {agent, _options} = start_with(context, summarize: fail)
+    say(context, agent, "one")
+    assert summaries(context) == [:error, :error, :error]
+
+    assert List.last(asked(:model)) == [
+             "one" | for(n <- 1..3, w <- ["answer", "found"], do: "#{w} #{n}")
+           ]
+
+    say(context, agent, "two")
+    assert length(summaries(context)) == 6
+  end
+
+  test "one that is stopped leaves the conversation as it was", context do
+    test = self()
+
+    wait = fn _messages ->
+      send(test, :summarizing)
+      Process.sleep(:infinity)
+    end
+
+    {agent, _options} = start_with(context, summarize: wait)
+    :ok = Shifu.send_input(agent, "one", "one")
+    assert_receive :summarizing, 2_000
+    before = Shifu.status(agent).assigns
+    [{id, %{tool: "compact"}}] = Enum.to_list(Shifu.status(agent).calls)
+    :ok = Shifu.stop(agent, "s1", id)
+    await(fn -> List.last(types(context)) == :run_finished end)
+    assert summaries(context) == [:cancelled]
+    assert List.starts_with?(conversation(agent), texts(before.messages))
+    # The Run goes on, but doesn't ask for another one.
+    assert length(asked(:model)) == 4
+  end
+
+  test "it stands behind a Redactor, and counts for a Budget", context do
+    secrets = fn _messages -> {:ok, "the token is sk-1"} end
+    redactor = {Redactor, secrets: {__MODULE__, :secrets, []}}
+    budget = {Budget, max: 4, tools: ["model", "compact"]}
+    {agent, _options} = start_with(context, [summarize: secrets], [redactor, budget])
+    :ok = Shifu.send_input(agent, "one", "one")
+    await(fn -> Shifu.status(agent).held != [] end)
+
+    assert [%{reason: :over_budget, entry: %{data: %{tool: "compact"}}}] =
+             Shifu.status(agent).held
+
+    assert ["the token is ***" | _later] = conversation(agent)
+    refute inspect(entries(context)) =~ "sk-1"
+
+    :ok = Shifu.append(agent, "more", Entry.custom("budget_reset", nil))
+    await(fn -> List.last(types(context)) == :run_finished end)
+  end
+
+  @doc false
+  def secrets, do: ["sk-1"]
+end

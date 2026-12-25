@@ -14,6 +14,7 @@ defmodule Shifu.Invariants do
   alias Shifu.Examples.BackgroundTests
   alias Shifu.Examples.Backup
   alias Shifu.Examples.Budget
+  alias Shifu.Examples.Compaction
   alias Shifu.Examples.Guard
   alias Shifu.Examples.Redactor
   alias Shifu.Examples.SlackBridge
@@ -42,6 +43,7 @@ defmodule Shifu.Invariants do
               {BackgroundTests, &tests/1},
               {Backup, &backup/1},
               {Budget, &budget/1},
+              {Compaction, &summaries/1},
               {Guard, &secrets/1},
               {Redactor, &redacted/1},
               {SlackBridge, &posts/1}
@@ -67,6 +69,8 @@ defmodule Shifu.Invariants do
           source: data.source,
           args: data.args,
           wake: Enum.all?([data | Enum.map(moves, & &1.data)], &(&1.meta[:wake] != false)),
+          # Not in the conversation.
+          hidden: data.meta[:message] == false,
           ends: length(ends),
           moves: length(moves),
           # `nil` sorts after every number, so what never happened is last.
@@ -177,6 +181,9 @@ defmodule Shifu.Invariants do
     for {{:unanswered, tools}, _count} <- runs do
       {false, inspect(tools), "the model is asked without the results of its tools"}
     end ++
+      for {{:not_asked_for, results}, _count} <- runs do
+        {false, inspect(results), "the model gets results it never asked for"}
+      end ++
       for call <- tape.calls, count = started[call.id] do
         {not call.denied and count == 1, call.id, "#{call.name} runs again"}
       end ++
@@ -253,6 +260,7 @@ defmodule Shifu.Invariants do
   end
 
   defp news?(_tape, %{type: :input_received}, _call), do: true
+  defp news?(_tape, _entry, %{hidden: true}), do: false
   defp news?(_tape, %{type: :call_deferred}, _call), do: true
 
   defp news?(tape, %{type: :call_finished}, call),
@@ -446,6 +454,39 @@ defmodule Shifu.Invariants do
       {Enum.count(sent, &(&1 > since and &1 <= id)) <= @max_requests, id, "a request too many"}
     end
   end
+
+  # A summary is only of what the model has seen, and there is one at a time.
+  defp summaries(tape) do
+    for %{name: "compact", denied: false} = summary <- tape.calls,
+        rule <- summary(tape, summary) do
+      rule
+    end
+  end
+
+  defp summary(tape, %{id: id, args: args}) do
+    seen =
+      for %{source: DefaultLoop, outcome: :ok, end: ended} = request <- tape.calls,
+          ended < id,
+          do: request.id
+
+    since =
+      for %{type: type, position: at, data: data} <- tape.entries,
+          at < id,
+          type == :input_received or data[:name] == "compact" or
+            (type == :call_finished and tape_name(tape, data.call_id) == "compact" and
+               data.outcome == :ok),
+          do: at
+
+    tries = for %{name: "compact"} = try <- tape.calls, try.id > Enum.max(since), do: try.id
+
+    [
+      {args.upto <= Enum.max(seen, fn -> 0 end), id, "a summary of what the model hasn't seen"},
+      {open_at(tape, id, "compact") == [], id, "two summaries at once"},
+      {Enum.count(tries, &(&1 <= id)) <= @max_tries, id, "a summary is tried too often"}
+    ]
+  end
+
+  defp tape_name(tape, id), do: Enum.find(tape.calls, &(&1.id == id)).name
 
   defp secrets(tape) do
     for call <- tape.calls,

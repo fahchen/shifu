@@ -20,6 +20,9 @@ defmodule Shifu.World do
     * `:model_errors`, `:post_errors`, `:post_unknowns`, `:findings` - how many
       requests and posts fail, how many posts have an unknown outcome and how
       many lints find something
+    * `:summaries` - how often the application asks for a summary, with
+      `Shifu.Examples.Compaction`
+    * `:summary_errors` - how many of them fail
     * `:secrets` - how many results contain one, for `Shifu.Examples.Guard`
       and `Shifu.Examples.Redactor`
     * `:unknowns` - how many tools can't tell what they did
@@ -30,6 +33,7 @@ defmodule Shifu.World do
 
   alias Shifu.DefaultLoop
   alias Shifu.Entry
+  alias Shifu.Examples.Compaction
   alias Shifu.Kernel.Names
   alias Shifu.Session.Call
   alias Shifu.Tape
@@ -41,6 +45,8 @@ defmodule Shifu.World do
     stops: 0,
     moves: 0,
     model_errors: 0,
+    summary_errors: 0,
+    summaries: 0,
     post_errors: 0,
     post_unknowns: 0,
     findings: 0,
@@ -118,7 +124,18 @@ defmodule Shifu.World do
     end
   end
 
-  # Models refuse a conversation in which a tool they asked for has no result.
+  @doc """
+  Sums up a conversation for `Shifu.Examples.Compaction`, once the world says so.
+  """
+  @spec summarize([DefaultLoop.message()]) :: {:ok, String.t()} | {:error, term()}
+  def summarize(_messages) do
+    receive do
+      {:world, result, _done?} -> if result == :break, do: raise("oops"), else: result
+    end
+  end
+
+  # Models refuse a conversation in which a tool they asked for has no result, or a
+  # result has no such tool.
   defp ask(_args, %{session: %{assigns: %{messages: messages}}} = context, runs) do
     answered = for %{role: :tool, source: source} <- messages, do: source
 
@@ -128,7 +145,12 @@ defmodule Shifu.World do
           {position, index} not in answered,
           do: {position, index}
 
+    asked = for %{role: :assistant, position: position} <- messages, do: position
+    lost = for {position, _index} = source <- answered, position not in asked, do: source
+
     if open != [], do: count(runs, {:unanswered, open})
+    if lost != [], do: count(runs, {:not_asked_for, lost})
+    if Compaction in answered, do: count(runs, {:not_asked_for, :summary})
     run(context, runs)
   end
 
@@ -215,6 +237,12 @@ defmodule Shifu.World do
       secret(scenario, entries, %{text: "secret #{length(entries)}", tools: []})
   end
 
+  defp results_of(%Call{tool: "compact"}, scenario, entries) do
+    if values(entries, :too_busy) < scenario.summary_errors,
+      do: [{:ok, "summary"}, {:error, :too_busy}],
+      else: [{:ok, "summary"}]
+  end
+
   defp results_of(%Call{tool: "lint"}, scenario, entries) do
     if values(entries, ["unused variable"]) < scenario.findings,
       do: [{:ok, []}, {:ok, ["unused variable"]}],
@@ -265,11 +293,13 @@ defmodule Shifu.World do
     inputs = for %{type: :input_received, data: %{input_id: "input" <> _id}} <- entries, do: 1
     stops = for %{type: :stop_requested, data: %{stop_id: id}} when id != nil <- entries, do: 1
     moves = for %{type: :call_deferred, data: %{meta: %{by: :user}}} <- entries, do: 1
+    summaries = for %{data: %{name: "compact", by: :app}} <- entries, do: 1
 
     List.flatten([
       if(length(inputs) < scenario.inputs, do: [{:input, length(inputs) + 1}], else: []),
       if(length(stops) < scenario.stops, do: stops(status, length(stops) + 1), else: []),
-      if(length(moves) < scenario.moves, do: moves(status), else: [])
+      if(length(moves) < scenario.moves, do: moves(status), else: []),
+      if(length(summaries) < scenario.summaries, do: [{:compact, length(summaries)}], else: [])
     ])
   end
 
@@ -359,6 +389,9 @@ defmodule Shifu.World do
 
   defp tell(agent, {:reset, number}),
     do: Shifu.append(agent, "reset #{number}", Entry.custom("budget_reset", nil))
+
+  defp tell(agent, {:compact, number}),
+    do: Shifu.append(agent, "compact #{number}", Compaction.compact())
 
   # Without an answer it may or may not have arrived, so it is sent again.
   defp send_until(world, fun, left \\ 2_000) when left > 0 do
