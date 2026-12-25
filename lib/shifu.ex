@@ -117,12 +117,25 @@ defmodule Shifu do
   @doc """
   Stops the open Run, or one call.
 
-  Answers once the stop is on the Tape. No plugin can prevent a stop. An input
-  after the stop starts the next Run.
+  Answers once the stop is on the Tape. From then on no new call starts, and the
+  processes of the ones it covers are killed. One that has its result by then
+  keeps it. No plugin can prevent a stop. Stopping the Run leaves calls in the
+  background alone. An input after the stop starts the next Run.
   """
   @spec stop(agent(), stop_id :: term(), Entry.target()) :: reply()
   def stop(agent, stop_id, target),
     do: call(agent, {:stop, Entry.stop_requested(target, stop_id)})
+
+  @doc """
+  Moves a foreground call to the background. The call itself just goes on, and the
+  Run no longer waits for it.
+
+  The metadata is merged with that of the call. A tool that always belongs there
+  has `background: true`.
+  """
+  @spec background(agent(), Entry.call_id(), map()) :: reply()
+  def background(agent, call_id, meta \\ %{}) when is_map(meta),
+    do: call(agent, {:background, call_id, meta})
 
   @doc "Has the plugins asked again what to do next."
   @spec ask_again(agent()) :: :ok | {:error, term()}
@@ -162,6 +175,10 @@ defmodule Shifu do
   ## Notices
 
     * `{:plugin_crashed, crash}` - see `Shifu.PluginCrash`
+    * `{:unchecked_result, call_id, result}` - a plugin crashed on it, and then the
+      call was stopped. The Tape says that there was a result, but not which.
+    * `{:output, call_id, chunk}` - what a tool streams while it runs. None comes
+      after the entry with the outcome.
     * `{:plugin_processes_stopped, plugin}` - they crashed too often
     * `{:too_many_steps, number}` - plugins keep proposing entries without
       anything else happening. They are asked again after the next message.

@@ -21,6 +21,8 @@ defmodule Shifu.Kernel.Agent do
   use TypedStructor
 
   alias Shifu.Entry
+  alias Shifu.Kernel.CallFlow
+  alias Shifu.Kernel.Calls
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.Round
   alias Shifu.Kernel.Rounds
@@ -57,10 +59,13 @@ defmodule Shifu.Kernel.Agent do
     state = Keyword.fetch!(opts, :state)
     session_id = state.session.id
 
+    calls = %Calls{session_id: session_id, tools: state.config.tools}
+
     runtime = %Runtime{
       initial: state,
       tape: Keyword.fetch!(opts, :tape),
       subscribers: Subscribers.new(session_id),
+      calls: calls,
       snapshot_every: Keyword.fetch!(opts, :snapshot_every)
     }
 
@@ -89,6 +94,15 @@ defmodule Shifu.Kernel.Agent do
   @impl GenServer
   def handle_cast({:plugin_started, module}, agent), do: {:noreply, watch_plugin(agent, module)}
 
+  def handle_cast({:output, call_id, chunk}, agent),
+    do: {:noreply, update(agent, &CallFlow.output(&1, call_id, chunk))}
+
+  # The Session is being computed again. Workers report once more after that.
+  def handle_cast(_report, %{runtime: %{kernel: nil}} = agent), do: {:noreply, agent}
+
+  def handle_cast({:result, pid, result}, agent),
+    do: {:noreply, message(agent, &CallFlow.reported(&1, pid, result))}
+
   @impl GenServer
   def handle_info(:rebuild, agent), do: {:noreply, rebuild(agent)}
   def handle_info(:wake, agent), do: {:noreply, message(agent, &Runtime.advance/1)}
@@ -97,10 +111,13 @@ defmodule Shifu.Kernel.Agent do
   def handle_info(:advance, agent),
     do: {:noreply, agent |> update(&%{&1 | advancing?: false}) |> step()}
 
-  def handle_info({:DOWN, monitor, :process, pid, _reason}, agent) do
+  def handle_info({:run_timeout, pid}, agent),
+    do: {:noreply, message(agent, &CallFlow.run_timeout(&1, pid))}
+
+  def handle_info({:DOWN, monitor, :process, pid, reason}, agent) do
     case Map.pop(agent.plugins, monitor) do
       {nil, _plugins} ->
-        {:noreply, update(agent, &gone(&1, pid))}
+        {:noreply, message(agent, &gone(&1, pid, reason))}
 
       {module, plugins} ->
         agent = %{agent | plugins: plugins}
@@ -111,39 +128,52 @@ defmodule Shifu.Kernel.Agent do
   # An adapter that ran into a timeout may still get its answer.
   def handle_info(_late, agent), do: {:noreply, agent}
 
-  defp gone(runtime, pid),
-    do: %{runtime | subscribers: Subscribers.remove(runtime.subscribers, pid)}
+  defp gone(runtime, pid, reason) do
+    if Subscribers.member?(runtime.subscribers, pid),
+      do: %{runtime | subscribers: Subscribers.remove(runtime.subscribers, pid)},
+      else: CallFlow.down(runtime, pid, reason)
+  end
 
   defp request({:take, entry}, runtime), do: Runtime.take(runtime, entry)
   defp request({:stop, entry}, runtime), do: Runtime.stop(runtime, entry)
+
+  defp request({:background, call_id, meta}, runtime),
+    do: CallFlow.background(runtime, call_id, meta)
+
   defp request(:ask_again, runtime), do: {:ok, Runtime.ask_again(runtime)}
 
   defp rebuild(agent) do
-    {_result, runtime} = Runtime.rebuild(agent.runtime)
-    %{agent | runtime: runtime}
+    case Runtime.rebuild(agent.runtime) do
+      {:ok, runtime} -> %{agent | runtime: CallFlow.resume(runtime)}
+      {:error, runtime} -> %{agent | runtime: runtime}
+    end
   end
 
-  # What to do next.
+  # What to do next. Calls come first: one that ends may be what a plugin waits
+  # for.
 
   defp step(%{runtime: %{kernel: nil}} = agent), do: agent
 
   defp step(agent) do
     agent = cancel_timer(agent)
+    runtime = CallFlow.work(agent.runtime)
 
-    if Plugin.stopping?(agent.runtime.kernel.session),
-      do: finish_stopped(agent),
-      else: ask_plugins(agent)
+    # If something was written, an :advance is on its way.
+    cond do
+      runtime.advancing? or runtime.kernel == nil -> %{agent | runtime: runtime}
+      Plugin.stopping?(runtime.kernel.session) -> finish_stopped(%{agent | runtime: runtime})
+      true -> ask_plugins(%{agent | runtime: runtime})
+    end
   end
 
-  # Nothing starts in a Run that is being stopped. It ends here, whatever plugins
-  # do.
+  # Nothing starts in a Run that is being stopped, and by now its calls have ended.
+  # It ends here, whatever plugins do.
   defp finish_stopped(%{runtime: runtime} = agent) do
     entry = Entry.run_finished(:stopped)
 
-    case Rules.check(runtime.kernel.session, entry) do
-      :ok -> %{agent | runtime: runtime |> Runtime.force([entry]) |> elem(1)}
-      {:error, :busy} -> %{agent | runtime: %{runtime | idle: Runtime.idle()}}
-    end
+    :ok = Rules.check(runtime.kernel.session, entry)
+    {_reply, runtime} = Runtime.force(runtime, [entry])
+    %{agent | runtime: runtime}
   end
 
   defp ask_plugins(%{runtime: %{steps: @max_steps}} = agent) do

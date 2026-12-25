@@ -2,10 +2,10 @@ defmodule Shifu.Kernel.Runtime do
   @moduledoc """
   What the agent of a Session holds, and the steps every message has in common.
 
-  Entries go to the Tape first and to the state and the subscribers after that.
-  When the Tape can't be written, whether the group is there is unknown, or
-  somebody else is writing. Either way everything here is forgotten and computed
-  again from the Tape.
+  Entries go to the Tape first and to the state, the calls and the subscribers
+  after that. When the Tape can't be written, whether the group is there is
+  unknown, or somebody else is writing. Either way everything here is forgotten
+  and computed again from the Tape.
 
   ## Plugins may lag behind
 
@@ -26,6 +26,7 @@ defmodule Shifu.Kernel.Runtime do
   require Logger
 
   alias Shifu.Entry
+  alias Shifu.Kernel.Calls
   alias Shifu.Kernel.Draft
   alias Shifu.Kernel.Round
   alias Shifu.Kernel.Rounds
@@ -63,6 +64,7 @@ defmodule Shifu.Kernel.Runtime do
     field :kernel, State.t()
     field :tape, Tape.t(), enforce: true
     field :subscribers, Subscribers.t(), enforce: true
+    field :calls, Calls.t(), enforce: true
     field :snapshot_every, pos_integer(), enforce: true
     field :behind, {State.t(), [Entry.t()]}
     field :crash, PluginCrash.t()
@@ -112,11 +114,12 @@ defmodule Shifu.Kernel.Runtime do
   end
 
   @doc "Takes an entry from outside, see `Shifu.Kernel.Round.take/3`."
-  @spec take(t(), Entry.t()) :: {Shifu.reply(), t()}
+  @spec take(t(), Entry.t()) :: {Shifu.reply() | {:refused, term()}, t()}
   def take(%__MODULE__{} = runtime, entry) do
     case Rounds.run(runtime, @from_outside, &Round.take(&1, entry, &2)) do
       {:ok, draft, runtime} -> write(runtime, draft)
       {{:error, {:duplicate, _position}}, _draft, runtime} -> {:ok, runtime}
+      {{:error, violation}, _draft, runtime} -> {{:refused, violation}, runtime}
       {{:rejected, reason}, _draft, runtime} -> {{:rejected, reason}, runtime}
       {{:crash, crash}, _draft, runtime} -> {{:error, crash}, runtime}
       {:stuck, reason, runtime} -> {{:error, reason}, runtime}
@@ -149,7 +152,7 @@ defmodule Shifu.Kernel.Runtime do
       |> Enum.map(fn {entry, position} -> Entry.put_position(entry, position, now) end)
 
     append(runtime, entries, fn runtime ->
-      runtime |> lag(entries) |> written(entries) |> advance()
+      runtime |> lag(entries) |> written(entries, %{}) |> advance()
     end)
   end
 
@@ -173,7 +176,7 @@ defmodule Shifu.Kernel.Runtime do
     entries = Draft.entries(draft)
 
     append(runtime, entries, fn runtime ->
-      runtime |> keep(draft) |> written(entries) |> snapshot() |> advance()
+      runtime |> keep(draft) |> written(entries, draft.requests) |> snapshot() |> advance()
     end)
   end
 
@@ -184,8 +187,13 @@ defmodule Shifu.Kernel.Runtime do
     end
   end
 
-  defp written(runtime, entries),
-    do: %{runtime | subscribers: Subscribers.send_entries(runtime.subscribers, entries)}
+  defp written(runtime, entries, requests) do
+    %{
+      runtime
+      | calls: Calls.written(runtime.calls, entries, requests),
+        subscribers: Subscribers.send_entries(runtime.subscribers, entries)
+    }
+  end
 
   @doc """
   Takes over the state of a draft. Its entries are written, or there are none.
@@ -254,7 +262,13 @@ defmodule Shifu.Kernel.Runtime do
     warn(runtime, "can't #{what}", reason)
     Process.send_after(self(), :rebuild, delay(runtime.failures))
 
-    %{runtime | kernel: nil, behind: nil, failures: runtime.failures + 1}
+    %{
+      runtime
+      | kernel: nil,
+        behind: nil,
+        calls: Calls.forget(runtime.calls),
+        failures: runtime.failures + 1
+    }
   end
 
   defp delay(0), do: 0
@@ -291,12 +305,19 @@ defmodule Shifu.Kernel.Runtime do
     end
   end
 
+  # Output is for whoever listens, and too much for a log.
+  defp log(_runtime, {:output, _call_id, _chunk}), do: :ok
+
   defp log(runtime, {:plugin_crashed, %PluginCrash{} = crash}) do
     Logger.error(fn ->
       "#{inspect(crash.plugin)}.#{crash.callback} broke in the Session #{session_id(runtime)}: " <>
         inspect(crash.reason) <> "\n" <> Exception.format_stacktrace(crash.stacktrace)
     end)
   end
+
+  # Nobody could check whether it may be seen.
+  defp log(runtime, {:unchecked_result, call_id, _result}),
+    do: log(runtime, {:unchecked_result, call_id})
 
   defp log(runtime, notice),
     do: Logger.warning("shifu Session #{session_id(runtime)}: #{inspect(notice)}")

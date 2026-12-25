@@ -34,14 +34,23 @@ defmodule Shifu.SessionCase do
   """
   @spec start(map(), keyword()) :: Shifu.agent()
   def start(context, opts \\ []) do
+    {:ok, agent} = Shifu.start_session(options(context, opts))
+    agent
+  end
+
+  defp options(context, opts) do
     {toolbox, opts} = Keyword.pop(opts, :toolbox, %{})
     {plugins, opts} = Keyword.pop(opts, :plugins, [])
     plugins = Enum.concat(plugins, [{Toolbox, tools: toolbox}])
+    [id: context.id, tape: context.storage, plugins: plugins] ++ opts
+  end
 
-    {:ok, agent} =
-      Shifu.start_session([id: context.id, tape: context.storage, plugins: plugins] ++ opts)
-
-    agent
+  @doc "Starts the Session again after it broke. Its names may still be taken for a moment."
+  @spec start_again(map(), keyword()) :: Shifu.agent()
+  def start_again(context, opts) do
+    options = options(context, opts)
+    await(fn -> match?({:ok, _pid}, Shifu.start_session(options)) end)
+    Shifu.agent(context.id)
   end
 
   @doc "The process that owns the Session of the test."

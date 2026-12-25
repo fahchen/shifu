@@ -4,7 +4,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
       SessionSupervisor        one_for_one
       ├─ CoreSupervisor        rest_for_one
-      │   ├─ DynamicSupervisor     runs rounds of plugins
+      │   ├─ DynamicSupervisor     runs calls, and rounds of plugins
       │   └─ Agent
       └─ PluginSupervisor      temporary, one for each plugin that has processes
 

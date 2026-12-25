@@ -206,41 +206,14 @@ defmodule Shifu.SessionProcessTest do
     end
   end
 
-  describe "a stop" do
-    test "ends the Run, and does no harm twice", context do
-      agent = start(context)
-      :ok = Shifu.send_input(agent, "m1", "hi")
-      assert Shifu.stop(agent, "s1", :run) == :ok
-      await(fn -> types(context) == [:input_received, :stop_requested, :run_finished] end)
-      assert Shifu.stop(agent, "s1", :run) == :ok
-      assert length(entries(context)) == 3
-      assert %{run: nil} = Shifu.status(agent)
-    end
-
-    test "of the Run waits for its calls, and one of a call needs that call", context do
-      propose = fn session ->
-        if session.run && session.calls == %{},
-          do: {:ok, [Shifu.Plugin.call("a")]},
-          else: :pass
-      end
-
-      agent =
-        start(context, plugins: [{First, propose: propose}], toolbox: %{"a" => [run: &wait/2]})
-
-      :ok = Shifu.send_input(agent, "m1", "hi")
-      await(fn -> List.last(types(context)) == :call_requested end)
-      call = length(entries(context))
-
-      assert Shifu.stop(agent, "s1", 99) == {:rejected, :not_open}
-      assert Shifu.stop(agent, "s2", call) == :ok
-      assert Shifu.stop(agent, "s3", call) == :ok
-      assert Shifu.stop(agent, "s4", :run) == :ok
-      assert Shifu.ask_again(agent) == :ok
-      assert %{run: %{}, wait: nil} = Shifu.status(agent)
-      assert List.last(types(context)) == :stop_requested
-    end
-
-    defp wait(_args, _context), do: Process.sleep(:infinity)
+  test "a stop ends the Run, and does no harm twice", context do
+    agent = start(context)
+    :ok = Shifu.send_input(agent, "m1", "hi")
+    assert Shifu.stop(agent, "s1", :run) == :ok
+    await(fn -> types(context) == [:input_received, :stop_requested, :run_finished] end)
+    assert Shifu.stop(agent, "s1", :run) == :ok
+    assert length(entries(context)) == 3
+    assert %{run: nil} = Shifu.status(agent)
   end
 
   describe "a subscriber" do

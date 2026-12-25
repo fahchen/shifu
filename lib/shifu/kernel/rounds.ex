@@ -13,6 +13,7 @@ defmodule Shifu.Kernel.Rounds do
   isn't called again. So a hard crash ends up in the same place as an exception.
   """
 
+  alias Shifu.Kernel.CallFlow
   alias Shifu.Kernel.Draft
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginTask
@@ -87,7 +88,7 @@ defmodule Shifu.Kernel.Rounds do
         PluginTask.kill(task)
         {reply, runtime} = Runtime.stop(runtime, entry)
         GenServer.reply(from, reply)
-        {:stopped, runtime}
+        {:stopped, if(runtime.kernel, do: CallFlow.end_stopped(runtime), else: runtime)}
     end
   end
 

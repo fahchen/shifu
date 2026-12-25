@@ -3,6 +3,7 @@ defmodule Shifu.RoundsTest do
 
   import Shifu.Plugin, only: [assign: 3, call: 1, custom: 2]
 
+  alias Shifu.Caller
   alias Shifu.Entry
   alias Shifu.FaultyTape
   alias Shifu.Kernel.Names
@@ -185,6 +186,40 @@ defmodule Shifu.RoundsTest do
       assert Shifu.status(agent).broken == []
       assert Shifu.send_input(agent, "m2", "hi") == :ok
     end
+
+    test "is asked again by itself, wherever it broke", context do
+      broken = switch(false)
+      agent_of_break = fn -> if on?(broken), do: raise("oops") end
+
+      scripts = [
+        propose: fn session ->
+          if session.position == 2, do: agent_of_break.()
+          :pass
+        end,
+        check_entry: fn _session, entry ->
+          if entry.type == :call_finished, do: agent_of_break.()
+          :ok
+        end
+      ]
+
+      for {callback, _fun} = script <- scripts do
+        id = "#{context.id} #{callback}"
+        on_exit(fn -> Shifu.close_session(id) end)
+        set(broken, true)
+
+        agent =
+          start(%{context | id: id},
+            plugins: [{Bad, [script]}, {Caller, calls: [{"a", %{}, []}]}],
+            toolbox: %{"a" => [run: fn _args, _context -> {:ok, 1} end]}
+          )
+
+        :ok = Shifu.subscribe(agent)
+        :ok = Shifu.send_input(agent, "m1", "hi")
+        crash_notice()
+        set(broken, false)
+        await(fn -> List.last(types(%{context | id: id})) == :run_finished end)
+      end
+    end
   end
 
   test "a plugin that broke is asked again even if nothing happens", context do
@@ -336,6 +371,130 @@ defmodule Shifu.RoundsTest do
       Enum.count(messages, &match?({:"$gen_call", _from, _request}, &1))
     end
 
+    test "a result is not lost, and a stop ends other calls at once", context do
+      hang = hangs(self(), &(&1.type == :call_finished))
+
+      check = fn _session, entry ->
+        hang.(entry)
+        :ok
+      end
+
+      test = self()
+
+      wait = fn _args, _context ->
+        send(test, {:tool, self()})
+        receive(do: (result -> result))
+      end
+
+      agent =
+        start(context,
+          plugins: [{Bad, check_entry: check}, {Caller, calls: [{"a", %{}, []}, {"b", %{}, []}]}],
+          toolbox: %{"a" => [run: wait], "b" => [run: fn _args, _context -> {:ok, "b"} end]}
+        )
+
+      :ok = Shifu.send_input(agent, "m1", "hi")
+      assert_receive {:tool, a}
+      hanging()
+      assert Shifu.stop(agent, "s1", :run) == :ok
+      await(fn -> not Process.alive?(a) end)
+
+      # The result of b was there before the stop.
+      send(hanging(), :go_on)
+      await(fn -> List.last(types(context)) == :run_finished end)
+      finished = for %{type: :call_finished, data: data} <- entries(context), do: data
+
+      assert [%{call_id: 2, outcome: :cancelled}, %{call_id: 3, outcome: :ok, value: "b"}] =
+               finished
+    end
+
+    test "a stop takes a result that waits for its turn", context do
+      test = self()
+      hang = hangs(test, &(&1.data[:input_id] == "m2"))
+
+      check = fn _session, entry ->
+        hang.(entry)
+        :ok
+      end
+
+      wait = fn _args, _context ->
+        send(test, {:tool, self()})
+        receive(do: (result -> result))
+      end
+
+      agent =
+        start(context,
+          plugins: [{Bad, check_entry: check}, {Caller, calls: [{"a", %{}, []}]}],
+          toolbox: %{"a" => [run: wait]}
+        )
+
+      :ok = Shifu.send_input(agent, "m1", "hi")
+      assert_receive {:tool, a}
+      spawn(fn -> Shifu.send_input(agent, "m2", "hi") end)
+      round = hanging()
+      waiting = fn -> Process.info(pid(context), :message_queue_len) end
+      before = waiting.()
+      send(a, {:ok, "a"})
+      await(fn -> waiting.() != before end)
+
+      assert Shifu.stop(agent, "s1", :run) == :ok
+      refute Process.alive?(round)
+      send(hanging(), :go_on)
+      await(fn -> :run_finished in types(context) end)
+      finished = for %{type: :call_finished, data: data} <- entries(context), do: data
+      assert [%{call_id: 2, outcome: :ok, value: "a"}] = finished
+    end
+
+    test "a stop ends a call that is written, but didn't start yet", context do
+      test = self()
+      hang = hangs(test, &(&1.data[:input_id] == "m2"))
+
+      check = fn _session, entry ->
+        hang.(entry)
+        :ok
+      end
+
+      agent =
+        start(context,
+          plugins: [{Bad, check_entry: check}, {Caller, calls: [{"a", %{}, []}]}],
+          toolbox: %{"a" => [run: fn _args, %{call_id: id} -> send(test, {:started, id}) end]}
+        )
+
+      # The input arrives while the call is being written.
+      send_input = fn _id, _expected, _entries, _opts ->
+        spawn(fn -> Shifu.send_input(agent, "m2", "hi") end)
+        await(fn -> waiting_calls(context) == 1 end)
+      end
+
+      FaultyTape.break(context.faults, :append, fn _id, _position, _entries, _opts -> :ok end)
+      FaultyTape.break(context.faults, :append, send_input)
+      :ok = Shifu.send_input(agent, "m1", "hi")
+      hanging()
+      assert Shifu.stop(agent, "s1", :run) == :ok
+      await(fn -> length(entries(context)) == 4 end)
+      assert %{data: %{call_id: 2, outcome: :cancelled}} = List.last(entries(context))
+
+      send(hanging(), :go_on)
+      await(fn -> :run_finished in types(context) end)
+      refute_received {:started, 2}
+    end
+
+    test "a crash of the agent ends it", context do
+      hang = hangs(self(), fn _entry -> true end)
+
+      check = fn _session, entry ->
+        hang.(entry)
+        :ok
+      end
+
+      agent = start(context, plugins: [{Bad, check_entry: check}])
+      spawn(fn -> Shifu.send_input(agent, "m1", "hi") end)
+      first = hanging()
+      crash(context)
+      assert %{position: 0} = Shifu.status(agent)
+      refute Process.alive?(first)
+      refute_received {:hanging, _pid}
+    end
+
     test "the Tape may fail, and then nothing comes of it", context do
       hang = hangs(self(), &(&1.data[:input_id] == "m2"))
 
@@ -355,6 +514,73 @@ defmodule Shifu.RoundsTest do
 
       await(fn -> Shifu.stop(agent, "s1", :run) == :ok end)
       await(fn -> List.last(types(context)) == :run_finished end)
+    end
+  end
+
+  describe "a stop while a result is being checked" do
+    # Calls a tool with this result, and waits until the plugin is asked about it.
+    defp check_result(context, id, tool, broken) do
+      hang = hangs(self(), &(&1.type in [:call_finished, :call_deferred]))
+      on_exit(fn -> Shifu.close_session(id) end)
+
+      check = fn _session, entry ->
+        hang.(entry)
+        if on?(broken) and entry.type == :call_finished, do: raise("oops")
+        :ok
+      end
+
+      agent =
+        start(%{context | id: id},
+          plugins: [{Bad, check_entry: check}, {Caller, calls: [{"a", %{}, []}]}],
+          toolbox: %{"a" => tool}
+        )
+
+      :ok = Shifu.subscribe(agent, 3)
+      :ok = Shifu.send_input(agent, "m1", "hi")
+      hanging()
+      agent
+    end
+
+    defp returns(result), do: [run: fn _args, _context -> result end]
+
+    defp ended(context) do
+      await(fn -> List.last(types(context)) == :run_finished end)
+      for %{type: :call_finished, data: data} <- entries(context), do: {data.outcome, data.value}
+    end
+
+    test "writes that there was one, if the plugin breaks on it after that", context do
+      agent = check_result(context, context.id, returns({:ok, "secret"}), switch(true))
+      assert Shifu.stop(agent, "s1", :run) == :ok
+      send(hanging(), :go_on)
+      denied = %{was: :ok, reason: {:plugin_crashed, Bad}}
+      assert ended(context) == [result_denied: denied]
+      assert_receive {:shifu, _id, {:notice, {:unchecked_result, 2, {:ok, "secret"}}}}
+    end
+
+    defp with_hanging(fun) do
+      receive do
+        {:hanging, pid} -> fun.(pid)
+      after
+        100 -> :ok
+      end
+    end
+
+    test "tries that again if the Tape fails", context do
+      broken = switch(true)
+      agent = check_result(context, context.id, returns({:ok, "secret"}), broken)
+      assert Shifu.stop(agent, "s1", :run) == :ok
+      round = hanging()
+
+      FaultyTape.break(context.faults, :append, :error)
+      FaultyTape.break(context.faults, :read, fn _id, _from, _opts -> set(broken, false) end)
+
+      send(round, :go_on)
+
+      # By then the worker may have been ended without another look at its result.
+      await(fn -> List.last(types(context)) == :stop_requested end)
+      with_hanging(&send(&1, :go_on))
+      assert [{outcome, _value}] = ended(context)
+      assert outcome in [:ok, :cancelled]
     end
   end
 
