@@ -9,6 +9,7 @@ defmodule Shifu.CallsTest do
   alias Shifu.Kernel.OpenCall
   alias Shifu.Kernel.Runtime
   alias Shifu.Kernel.Subscribers
+  alias Shifu.Tape
   alias Shifu.Tool.Context
 
   defmodule Gate do
@@ -157,10 +158,20 @@ defmodule Shifu.CallsTest do
       assert next == %{self() => 5}
     end
 
-    test "that returns something else has failed", context do
-      run(context, [{"lint", []}], %{"lint" => [run: fn _args, _context -> :oops end]})
-      assert {2, :error, {:invalid_output, [message]}} = outcome(3)
-      assert message =~ "{:ok, value}"
+    test "that returns something else has failed, and what it was is kept", context do
+      for {returned, index} <- Enum.with_index([:oops, {:done, 1}, {:ok, 1, 2}, {:ok, 1, a: 1}]) do
+        context = %{context | id: "#{context.id} #{index}"}
+        on_exit(fn -> Shifu.close_session(context.id) end)
+        run(context, [{"lint", []}], %{"lint" => [run: fn _args, _context -> returned end]})
+        assert {2, :error, {:invalid_output, [message], ^returned}} = outcome(3)
+        assert message =~ "{:ok, value}"
+        entry(4)
+      end
+    end
+
+    test "that just says ok is done", context do
+      run(context, [{"save", []}], %{"save" => [run: fn _args, _context -> :ok end]})
+      assert outcome(3) == {2, :ok, nil}
     end
 
     test "may not know what it did, and is not run again", context do
@@ -180,14 +191,27 @@ defmodule Shifu.CallsTest do
         tool = [output_schema: schema, run: fn _args, _context -> {:ok, value} end]
         run(context, [{"serve", []}], %{"serve" => tool})
 
-        # What is written is what the tool returned.
+        # What is written is what the tool returned, also if it doesn't match.
         case outcome(3) do
           {2, :ok, ^value} -> assert index == 0
-          {2, :error, {:invalid_output, [message]}} -> assert message =~ problem(index)
+          {2, :error, {:invalid_output, [message], ^value}} -> assert message =~ problem(index)
         end
 
         entry(4)
       end
+    end
+
+    @tag :tmp_dir
+    test "can be kept in a file, whatever it returns", %{tmp_dir: dir} = context do
+      storage = {Tape.Jsonl, dir: dir}
+      context = %{context | storage: storage, tape: Tape.new(context.id, storage)}
+      returned = {:started, self(), make_ref(), &is_atom/1}
+      tool = [output_schema: %{type: "string"}, run: fn _args, _context -> {:ok, returned} end]
+
+      run(context, [{"serve", []}], %{"serve" => tool})
+      entry(4)
+      assert {:ok, [%{data: %{value: value}}, _run_finished]} = Tape.read(context.tape, 3)
+      assert {:invalid_output, [_not_json], ^returned} = value
     end
 
     defp problem(1), do: "#/port: value is not of type integer"

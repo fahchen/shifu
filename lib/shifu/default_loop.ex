@@ -498,8 +498,8 @@ defmodule Shifu.DefaultLoop do
   defp note({:error, :timeout}),
     do: "It took too long and was ended. Part of it may have been done. #{@look_first}"
 
-  defp note({:error, {:invalid_output, _errors}}),
-    do: "It ran, but what it returned can't be used. It may have been done. #{@look_first}"
+  defp note({:error, {:invalid_output, _errors, _returned}}),
+    do: "It ran, but what it returned isn't as expected. It may have been done. #{@look_first}"
 
   defp note({:result_denied, %{was: :ok}}), do: "It was done, but its result can't be shown."
 

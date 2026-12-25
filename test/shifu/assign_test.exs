@@ -127,7 +127,7 @@ defmodule Shifu.AssignTest do
       assert assigned(context) == []
 
       for %{type: :call_finished, data: data} <- entries(context),
-          do: assert(%{outcome: :error, value: {:invalid_output, [_message]}} = data)
+          do: assert(%{outcome: :error, value: {:invalid_output, [_message], _returned}} = data)
     end
 
     test "sets nothing if its result is denied", context do

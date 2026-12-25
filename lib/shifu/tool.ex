@@ -23,7 +23,8 @@ defmodule Shifu.Tool do
       call is written, and are JSON with strings as keys.
     * `:output_schema` - a JSON Schema for the value that `run` returns. It is
       checked in the form it has as JSON, so atoms count as strings. What is
-      written is the value itself.
+      written is the value itself. A value that doesn't match makes the call an
+      `:error`, and is kept in its reason.
     * `:run` - does the work, see `t:run/0`
 
   Optional:
@@ -90,16 +91,17 @@ defmodule Shifu.Tool do
   @typedoc """
   Runs a call.
 
-    * `{:ok, value}` - it is done
+    * `{:ok, value}` - it is done. `:ok` is short for `{:ok, nil}`.
     * `{:error, reason}` - it failed
     * `{:unknown, reason}` - there is no telling whether it was done
 
-  Each may have `assigns: %{key => value}` as a third element.
+  The tuples may have `assigns: %{key => value}` as a third element.
   """
   @type run :: (args :: term(), Context.t() -> result())
 
   @type result ::
-          {:ok | :error | :unknown, term()}
+          :ok
+          | {:ok | :error | :unknown, term()}
           | {:ok | :error | :unknown, term(), [{:assigns, map()}]}
 
   typed_structor do
