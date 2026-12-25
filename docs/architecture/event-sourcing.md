@@ -63,12 +63,12 @@ Tape 只记录发生过的事实，没有消费进度，也没有 Ack。（已�
 | `run_finished` | 结束原因 | 插件提议，停止时由内核写 |
 | `custom` | 谁写的、名称、数据 | 插件提议或附加，或应用发来 |
 
-只有一个词，Entry，写入前后是同一个结构。`position` 在写入前是 `nil`，只有内核能填。（已定）其余字段是提案：
+只有一个词，Entry，写入前后是同一个结构。`position` 和 `written_at` 在写入前是 `nil`，只有内核能填。（已定）其余字段是提案：
 
 ```elixir
 %Shifu.Entry{
   position: 4,
-  at: ~U[2026-12-23 12:30:00Z],
+  written_at: ~U[2026-12-23 12:30:00Z],
   type: :call_requested,
   version: 1,
   data: %{
@@ -80,9 +80,12 @@ Tape 只记录发生过的事实，没有消费进度，也没有 Ack。（已�
 }
 ```
 
+- **`written_at`。** 写进 Tape 的时间。同一组的 Entries 时间一样。
 - **`source`。** 谁要求了这个调用。`{3, 1}` 是位置 3 的模型响应里的第 1 个工具。插件自己提议的，由内核填插件的模块名。（提案）
 - **`meta`。** 附加信息，内核只保存，不解释。转到后台时带的附加信息会合并进来。（提案）
 - **`version`。** `data` 的格式版本。`custom` 的归写它的人管。读取旧格式时要先转换。现在只有版本 1，还没有写转换。（提案）
+
+框架里的结构，比如 `Shifu.Entry`、`Shifu.Tool` 和 `Shifu.Session`，都用 [typed_structor](https://github.com/elixir-typed-structor/typed_structor) 定义，字段、类型、默认值和必填写在一处。（已定）它只在编译时用。代价是多一个编译时的依赖。
 
 ### 写入前的检查
 
