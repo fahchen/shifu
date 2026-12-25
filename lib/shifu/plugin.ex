@@ -9,7 +9,8 @@ defmodule Shifu.Plugin do
     * `private` belongs to the plugin. Nobody else can read or write it.
 
   Only `c:apply_entry/2` changes state, the other callbacks just read it. State
-  holds plain data only.
+  holds plain data only, and no secrets: all of it is stored with a snapshot now
+  and then. A plugin that needs a secret gets it in the callback that uses it.
 
       defmodule MyApp.Files do
         use Shifu.Plugin
@@ -19,11 +20,13 @@ defmodule Shifu.Plugin do
 
           edit = %Shifu.Tool{
             name: "edit_file",
-            schema: %{
+            description: "Writes a file.",
+            input_schema: %{
               type: "object",
               properties: %{path: %{type: "string"}, content: %{type: "string"}},
               required: ["path", "content"]
             },
+            output_schema: %{type: "string"},
             run: fn args, _context -> write(root, args) end
           }
 
@@ -46,7 +49,8 @@ defmodule Shifu.Plugin do
     1. The first plugin whose `c:propose/1` has entries decides.
     2. Every `c:prepare_entry/2` runs, in the order of the plugins. Each gets the
        entry as the one before left it.
-    3. The kernel checks the arguments of a call against the schema of its tool.
+    3. The kernel checks the arguments of a call against the input schema of
+       its tool.
     4. Every `c:check_entry/2` sees what would be written. The strictest answer
        wins, so their order doesn't matter.
     5. It is written, and `c:apply_entry/2` runs.
@@ -169,12 +173,16 @@ defmodule Shifu.Plugin do
     * `{:hold, reason}` is for new calls only. The call is not written, and is
       asked about again when it is proposed again.
     * `{:deny, reason}` rejects it. A call is written with the outcome `:denied`
-      and never starts. A result is written as `:result_denied`, which says that
-      the call did run. There is no result to deny if it was cancelled or is
-      unknown. Anything else is not written.
+      and never starts, and its arguments stay. A result is written as
+      `:result_denied`, which says that the call did run, and what it returned is
+      not. An unknown outcome stays unknown, with `{:denied, reason}` in place of
+      what the tool says. There is nothing to deny if a call was cancelled.
+      Anything else is not written.
 
-  `entry.position` is `nil`, except when a call is about to run again whose
-  outcome is unknown.
+  `entry.position` is `nil` here.
+
+  This is about the Tape. What a tool streams with `emit`, and the message of an
+  exception in the log, don't come through here.
   """
   @callback check_entry(Session.t(), Entry.t()) ::
               :ok | {:hold, reason :: term()} | {:deny, reason :: term()}
@@ -202,30 +210,31 @@ defmodule Shifu.Plugin do
     for {callback, default} <- defaults(), not Module.defines?(env.module, callback), do: default
   end
 
+  # Without a line, or they would count as untested code of the plugin.
   defp defaults do
     [
       {{:init, 2},
-       quote do
+       quote line: 0 do
          @impl Shifu.Plugin
          def init(_agent, _opts), do: %{}
        end},
       {{:propose, 1},
-       quote do
+       quote line: 0 do
          @impl Shifu.Plugin
          def propose(_session), do: :pass
        end},
       {{:prepare_entry, 2},
-       quote do
+       quote line: 0 do
          @impl Shifu.Plugin
          def prepare_entry(_session, entry), do: entry
        end},
       {{:check_entry, 2},
-       quote do
+       quote line: 0 do
          @impl Shifu.Plugin
          def check_entry(_session, _entry), do: :ok
        end},
       {{:apply_entry, 2},
-       quote do
+       quote line: 0 do
          @impl Shifu.Plugin
          def apply_entry(session, _entry), do: session
        end}
@@ -278,7 +287,7 @@ defmodule Shifu.Plugin do
 
   @doc "Proposes to move a call to the background."
   @spec defer(Entry.call_id(), map()) :: Entry.t()
-  def defer(call_id, meta \\ %{}), do: Entry.call_deferred(call_id, nil, meta)
+  def defer(call_id, meta \\ %{}), do: Entry.call_deferred(call_id, meta)
 
   @doc "Proposes an input, for instance one that was kept waiting."
   @spec input(term()) :: Entry.t()
