@@ -18,6 +18,7 @@ defmodule Shifu.Kernel.Agent do
   """
 
   use GenServer
+  use TypedStructor
 
   alias Shifu.Entry
   alias Shifu.Kernel.Names
@@ -32,8 +33,11 @@ defmodule Shifu.Kernel.Agent do
   # This many proposals in a row, without a message in between, are a mistake.
   @max_steps 100
 
-  @enforce_keys [:runtime]
-  defstruct [:runtime, :timer, plugins: %{}]
+  typed_structor do
+    field :runtime, Runtime.t(), enforce: true
+    field :timer, reference()
+    field :plugins, %{optional(reference()) => module()}, default: %{}
+  end
 
   @doc """
   Starts the process.
