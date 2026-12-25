@@ -194,6 +194,27 @@ defmodule Shifu.Kernel.ConfigTest do
     end
   end
 
+  describe "a schema" do
+    test "for the arguments is needed by a tool that models see" do
+      bare = %Tool{name: "lint", run: &__MODULE__.run/2}
+      missing = {:error, {:invalid_tool, Lint, {"lint", :input_schema, :missing}}}
+      assert started([{Lint, brings(%{tools: [bare]})}]) == missing
+
+      # Anything goes if the tool says so, or if only plugins use it.
+      for tool <- [%{bare | input_schema: %{}}, %{bare | internal: true}] do
+        assert {:ok, state, []} = started([{Lint, brings(%{tools: [tool]})}])
+        assert {^tool, :any, :any} = state.config.tools["lint"]
+      end
+    end
+
+    test "for the value is shown to models as one that allows anything if it is missing" do
+      bare = %Tool{name: "lint", run: &__MODULE__.run/2, input_schema: %{}}
+      assert {:ok, state, []} = started([{Lint, brings(%{tools: [bare]})}])
+      assert %{"lint" => %{output_schema: schema}} = state.session.tools
+      assert schema == %{}
+    end
+  end
+
   test "a throw and an exit count as a crash too" do
     for {kind, function} <- [throw: fn -> throw(:up) end, exit: fn -> exit(:up) end] do
       assert {:crash, %PluginCrash{reason: {^kind, :up}, stacktrace: [_call | _callers]}} =

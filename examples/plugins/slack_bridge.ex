@@ -25,7 +25,6 @@ defmodule Shifu.Examples.SlackBridge do
     post = %Shifu.Tool{
       name: "slack_post",
       input_schema: %{type: "object", required: ["text"]},
-      output_schema: %{},
       run: fn args, _context -> post(slack, channel, args["text"]) end,
       internal: true
     }

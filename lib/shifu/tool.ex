@@ -19,16 +19,18 @@ defmodule Shifu.Tool do
   Required:
 
     * `:name` - what calls use, and all that is written to the Tape
-    * `:input_schema` - a JSON Schema for the arguments. They are checked before the
-      call is written, and are JSON with strings as keys.
-    * `:output_schema` - a JSON Schema for the value that `run` returns. It is
-      checked in the form it has as JSON, so atoms count as strings. What is
-      written is the value itself. A value that doesn't match makes the call an
-      `:error`, and is kept in its reason.
     * `:run` - does the work, see `t:run/0`
+    * `:input_schema` - a JSON Schema for the arguments. They are checked before the
+      call is written, and are JSON with strings as keys. Models learn from it what to
+      send, so a Session with a tool that has none doesn't start. An `:internal` tool
+      doesn't need one, and then takes any arguments.
 
   Optional:
 
+    * `:output_schema` - a JSON Schema for the value that `run` returns. It is
+      checked in the form it has as JSON, so atoms count as strings. What is
+      written is the value itself. A value that doesn't match makes the call an
+      `:error`, and is kept in its reason. Without one, any value will do.
     * `:description` - what the tool is for, in words for a model
     * `:timeout` - how many milliseconds `run` may take, `:infinity` by default
     * `:background` - whether the call belongs to the background from the start, so
@@ -107,8 +109,8 @@ defmodule Shifu.Tool do
   typed_structor do
     field :name, String.t(), enforce: true
     field :description, String.t()
-    field :input_schema, map(), enforce: true
-    field :output_schema, map(), enforce: true
+    field :input_schema, map()
+    field :output_schema, map(), default: %{}
     field :run, run(), enforce: true
     field :timeout, timeout(), default: :infinity
     field :background, boolean(), default: false

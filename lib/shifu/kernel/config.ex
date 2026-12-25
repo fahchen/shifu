@@ -123,6 +123,12 @@ defmodule Shifu.Kernel.Config do
 
   defp tool({module, other}), do: {:error, {:invalid_tool, module, other}}
 
+  # A model has to know what the arguments are. `%{}` says that anything is fine.
+  defp schema(%{internal: false, input_schema: nil} = tool, :input_schema),
+    do: {:error, {tool.name, :input_schema, :missing}}
+
+  defp schema(%{input_schema: nil}, :input_schema), do: {:ok, :any}
+
   defp schema(tool, field) do
     with {:error, reason} <- Schema.build(Map.fetch!(tool, field)),
          do: {:error, {tool.name, field, reason}}
