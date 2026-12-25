@@ -1,0 +1,62 @@
+# 技术决策记录（TDR）
+
+每份写一个已经确定的决策：背景、比较过的方案、选了什么、代价是什么。设计现在是什么样，写在[设计总览](../architecture/README.md)里。
+
+- **只写已经确定的。** 还是提案的规则，在设计里标（提案），确定后再写进来或补一份。
+- **写法。** 文件放在 `docs/tdr/<领域>/`，编号不分领域，一直往下排。开头的 `summary` 是结论，正文依次是 Context、Options、Decision、Consequences。
+- **改决定时，** 写一份新的，旧的把 `status` 改成 `superseded`，并链接到新的那份。2026-12-26 之前的反复，直接写在同一份里。
+
+## 架构
+
+| 编号 | 决策 | 日期 |
+| --- | --- | --- |
+| [TDR-0001](architecture/TDR-0001-kernel-loop-application.md) | Shifu 只做基础框架，分内核、默认 Loop 和应用三层 | 2026-12-23 |
+| [TDR-0002](architecture/TDR-0002-strict-only-where-data-would-be-wrong.md) | 内核只在数据会出错的地方严格，其余给默认 | 2026-12-25 |
+| [TDR-0005](architecture/TDR-0005-typed-structor.md) | 用 typed_structor 定义结构 | 2026-12-25 |
+
+## Tape
+
+| 编号 | 决策 | 日期 |
+| --- | --- | --- |
+| [TDR-0003](tape/TDR-0003-log-of-facts-without-cursor.md) | Tape 只记录事实，没有消费进度，写进去才算收到 | 2026-12-23 |
+| [TDR-0004](tape/TDR-0004-one-word-entry.md) | 只用 Entry 一个词，写入前后是同一个结构 | 2026-12-23 |
+| [TDR-0006](tape/TDR-0006-application-ids-for-deduplication.md) | 应用发来的都带 ID 去重，收过的 ID 全部留着 | 2026-12-24 |
+| [TDR-0007](tape/TDR-0007-jsonl-with-erlang-term.md) | 文件存储用 JSON Lines，每行带 Erlang term，以 term 为准 | 2026-12-25 |
+
+## 调用
+
+| 编号 | 决策 | 日期 |
+| --- | --- | --- |
+| [TDR-0008](calls/TDR-0008-one-outcome-per-call.md) | 每个调用只有一个结局，共六种 | 2026-12-25 |
+| [TDR-0009](calls/TDR-0009-tape-position-as-call-id.md) | 用 Tape 上的位置作调用 ID | 2026-12-23 |
+| [TDR-0010](calls/TDR-0010-ask-before-writing-the-intent.md) | 先问插件，再写入意图，轮到时才启动 | 2026-12-23 |
+| [TDR-0011](calls/TDR-0011-foreground-and-background.md) | 调用分前台和后台，后台的单独停 | 2026-12-23 |
+| [TDR-0012](calls/TDR-0012-stop.md) | 停止不问插件，盖住它之前的一切，按真实结果记录 | 2026-12-25 |
+| [TDR-0013](calls/TDR-0013-local-tasks-survive-the-agent.md) | Agent 崩溃时，本地任务接着跑 | 2026-12-23 |
+
+## 插件
+
+| 编号 | 决策 | 日期 |
+| --- | --- | --- |
+| [TDR-0014](plugins/TDR-0014-no-lifecycle-hooks.md) | 不要生命周期 Hook，插件看 Session 上的状态决定 | 2026-12-23 |
+| [TDR-0015](plugins/TDR-0015-six-optional-callbacks.md) | 一个 behaviour，六个回调，都可以不写 | 2026-12-25 |
+| [TDR-0016](plugins/TDR-0016-change-first-then-check.md) | 写入前先全部改完，再检查，附加的也走一遍全部插件 | 2026-12-25 |
+| [TDR-0017](plugins/TDR-0017-plugins-run-in-tasks.md) | 插件在 Task 里跑，坏了默认停住新的调用 | 2026-12-25 |
+| [TDR-0018](plugins/TDR-0018-assign-through-the-tape.md) | 工具、插件和应用都能改 assigns，但要经过 Tape | 2026-12-25 |
+
+## 工具
+
+| 编号 | 决策 | 日期 |
+| --- | --- | --- |
+| [TDR-0019](tools/TDR-0019-plugins-bring-plain-functions.md) | 工具由插件带来，只是普通函数，调用由内核来跑 | 2026-12-25 |
+| [TDR-0020](tools/TDR-0020-json-schema-checked-by-the-kernel.md) | 工具的参数和结果用 JSON Schema，由内核用 JSV 检查 | 2026-12-25 |
+| [TDR-0021](tools/TDR-0021-streamed-output-is-not-kept.md) | 流式输出只给人看，不写进 Tape | 2026-12-25 |
+
+## Loop 和模型
+
+| 编号 | 决策 | 日期 |
+| --- | --- | --- |
+| [TDR-0022](loop/TDR-0022-ask-when-something-is-unseen.md) | 有模型没看过的内容，就请求模型 | 2026-12-23 |
+| [TDR-0023](loop/TDR-0023-the-model-decides-after-a-failure.md) | 失败之后由 Loop 决定，默认交给模型 | 2026-12-25 |
+| [TDR-0024](loop/TDR-0024-compaction-plugin-decides-loop-replaces.md) | 压缩对话由单独的插件决定，由 Loop 替换消息 | 2026-12-25 |
+| [TDR-0025](loop/TDR-0025-openai-compatible-first.md) | 先接 OpenAI 兼容接口，HTTP 用 Req | 2026-12-25 |
