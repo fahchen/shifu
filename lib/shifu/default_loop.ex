@@ -273,8 +273,6 @@ defmodule Shifu.DefaultLoop do
     end
   end
 
-  def apply_entry(session, _entry), do: session
-
   # Not asked while a Run is being stopped: the kernel ends that one.
   @impl Shifu.Plugin
   def propose(%{private: private} = session) do
@@ -300,8 +298,6 @@ defmodule Shifu.DefaultLoop do
       do: check_tool(session, data),
       else: :ok
   end
-
-  def check_entry(_session, _entry), do: :ok
 
   defp check_tool(%{private: private} = session, %{tool: tool, args: args}) do
     failed = Map.get(private.repeats, {tool, args}, 0)
@@ -366,7 +362,7 @@ defmodule Shifu.DefaultLoop do
   defp count_failures(session, failures, entry) do
     session
     |> put_private(:failures, failures)
-    |> put_private(:failed_at, entry.at)
+    |> put_private(:failed_at, entry.written_at)
   end
 
   # The position of an answer: the model asked for it. Plugins may use pairs, too.
