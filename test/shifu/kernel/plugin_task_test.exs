@@ -23,12 +23,10 @@ defmodule Shifu.Kernel.PluginTaskTest do
     from
   end
 
-  test "returns what the function does, however long the kernel takes in between" do
+  test "returns what the function does" do
     task =
       PluginTask.start(fn ->
         :ok = enter(20)
-        :ok = PluginTask.leave()
-        Process.sleep(60)
         :ok = enter(:infinity)
         Process.sleep(30)
         :done
@@ -106,7 +104,6 @@ defmodule Shifu.Kernel.PluginTaskTest do
     task =
       PluginTask.start(fn ->
         :ok = enter(1_000)
-        :ok = PluginTask.leave()
         send(test, :there)
         Process.sleep(:infinity)
       end)
@@ -125,7 +122,7 @@ defmodule Shifu.Kernel.PluginTaskTest do
   test "knows whether it is inside a task" do
     refute PluginTask.inside?()
     # Outside of one there is nobody to tell.
-    assert {enter(20), PluginTask.leave()} == {:ok, :ok}
+    assert enter(20) == :ok
     task = PluginTask.start(&PluginTask.inside?/0)
     assert {{:done, true}, _task} = PluginTask.await(task)
   end
