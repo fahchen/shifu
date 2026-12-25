@@ -69,6 +69,7 @@ defmodule Shifu.Kernel.Runtime do
     field :subscribers, Subscribers.t(), enforce: true
     field :calls, Calls.t(), enforce: true
     field :snapshot_every, pos_integer(), enforce: true
+    field :max_proposals, pos_integer() | :infinity, enforce: true
     field :behind, {State.t(), [Entry.t()]}
     field :crash, PluginCrash.t()
     field :later, reference()

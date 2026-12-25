@@ -51,6 +51,7 @@ defmodule Shifu do
           | {:plugins, [Shifu.Plugin.spec()]}
           | {:tools, %{optional(String.t()) => module()}}
           | {:snapshot_every, pos_integer()}
+          | {:max_proposals, pos_integer() | :infinity}
 
   @doc """
   Starts a Session, or continues the one that is on the Tape.
@@ -64,6 +65,10 @@ defmodule Shifu do
     * `:tools` - which plugin a tool is from if several bring one of that name, as
       `%{"search" => MyApp.Search}`. Without it such a Session doesn't start.
     * `:snapshot_every` - number of entries between two snapshots, 100 by default
+    * `:max_proposals` - how many proposals in a row are written while nothing else
+      happens, 100 by default. After that the plugins aren't asked any more until the
+      next message, and subscribers get a notice: usually a plugin forgot when to stop.
+      With `:infinity` such a plugin fills the Tape, until somebody notices.
 
   The Session runs under a supervisor of Shifu and isn't linked to the caller.
   If it keeps crashing it is given up, and has to be started again. To have it

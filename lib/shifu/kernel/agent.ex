@@ -32,9 +32,6 @@ defmodule Shifu.Kernel.Agent do
   alias Shifu.Kernel.Subscribers
   alias Shifu.Plugin
 
-  # This many proposals in a row, without a message in between, are a mistake.
-  @max_steps 100
-
   typed_structor do
     field :runtime, Runtime.t(), enforce: true
     field :timer, reference()
@@ -47,6 +44,7 @@ defmodule Shifu.Kernel.Agent do
     * `:state` - the state for an empty Tape
     * `:tape` - where the entries are
     * `:snapshot_every` - number of entries between two snapshots
+    * `:max_proposals` - how many in a row, without a message in between
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) do
@@ -66,7 +64,8 @@ defmodule Shifu.Kernel.Agent do
       tape: Keyword.fetch!(opts, :tape),
       subscribers: Subscribers.new(session_id),
       calls: calls,
-      snapshot_every: Keyword.fetch!(opts, :snapshot_every)
+      snapshot_every: Keyword.fetch!(opts, :snapshot_every),
+      max_proposals: Keyword.fetch!(opts, :max_proposals)
     }
 
     modules = Enum.map(state.config.plugins, & &1.module)
@@ -180,8 +179,8 @@ defmodule Shifu.Kernel.Agent do
     %{agent | runtime: runtime}
   end
 
-  defp ask_plugins(%{runtime: %{steps: @max_steps}} = agent) do
-    notice = {:too_many_steps, @max_steps}
+  defp ask_plugins(%{runtime: %{steps: max, max_proposals: max}} = agent) do
+    notice = {:too_many_steps, max}
     update(agent, &Runtime.notify(%{&1 | idle: %{Runtime.idle() | wait: notice}}, notice))
   end
 

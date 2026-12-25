@@ -189,6 +189,48 @@ defmodule Shifu.SessionProcessTest do
       assert length(types(context)) == 200
     end
 
+    test "is asked as often as the application allows", context do
+      count = fn session ->
+        if session.position < 250, do: {:ok, [custom("more", 1)]}, else: :pass
+      end
+
+      for {max, written, wait} <- [
+            {3, 3, {:too_many_steps, 3}},
+            {250, 250, {:too_many_steps, 250}},
+            {251, 250, nil},
+            {:infinity, 250, nil}
+          ] do
+        context = %{context | id: "#{context.id} #{max}"}
+        on_exit(fn -> Shifu.close_session(context.id) end)
+        agent = start(context, plugins: [{First, propose: count}], max_proposals: max)
+
+        await(fn ->
+          status = Shifu.status(agent)
+          status.position == written and status.wait == wait
+        end)
+      end
+    end
+
+    test "can be stopped even if nothing limits it", context do
+      endless = fn
+        %{run: nil} -> :pass
+        _session -> {:ok, [custom("again", nil)]}
+      end
+
+      agent = start(context, plugins: [{First, propose: endless}], max_proposals: :infinity)
+      :ok = Shifu.send_input(agent, "m1", "hi")
+      await(fn -> Shifu.status(agent).position > 150 end)
+      assert Shifu.stop(agent, "s1", :run) == :ok
+      await(fn -> List.last(types(context)) == :run_finished end)
+    end
+
+    test "is not asked at all if the limit makes no sense", context do
+      for max <- [0, "100", nil] do
+        options = [id: context.id, tape: context.storage, max_proposals: max]
+        assert Shifu.start_session(options) == {:error, {:invalid_option, {:max_proposals, max}}}
+      end
+    end
+
     test "shows the calls that a plugin holds", context do
       hold = [check_entry: fn _session, _entry -> {:hold, :approval} end]
       call = Shifu.Plugin.call("deploy", %{to: "prod"})
