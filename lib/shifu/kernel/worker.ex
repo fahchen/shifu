@@ -31,7 +31,8 @@ defmodule Shifu.Kernel.Worker do
           deadline: integer() | :infinity
         }
 
-  @type result :: {:ok | :error | :unknown, term()}
+  @typedoc "How a call ended, and what the tool wants in `assigns`."
+  @type result :: {:ok | :error | :unknown, term(), assigns :: map()}
   @type stage :: :waiting | :running | :done
 
   @doc false
@@ -104,7 +105,7 @@ defmodule Shifu.Kernel.Worker do
 
   @doc "What to write for a process that ended with `reason`."
   @spec crashed(term()) :: result()
-  def crashed(reason), do: {:error, {:exit, Crash.text(:exit, reason)}}
+  def crashed(reason), do: {:error, {:exit, Crash.text(:exit, reason)}, %{}}
 
   @doc false
   @spec init(job()) :: :ok
@@ -141,7 +142,7 @@ defmodule Shifu.Kernel.Worker do
       text = Crash.text(kind, reason, __STACKTRACE__)
       trace = Exception.format_stacktrace(Crash.without_args(__STACKTRACE__))
       Logger.error("the call #{inspect(job.name)} broke: #{text}\n#{trace}")
-      {:error, {:exit, text}}
+      {:error, {:exit, text}, %{}}
   end
 
   defp keep(job, result) do

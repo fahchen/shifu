@@ -12,7 +12,7 @@ defmodule Shifu.Kernel.OpenCall do
   ## Fields
 
     * `request` - with `:requested`, the Session right after the request
-    * `result` - with `:finished`, what to write
+    * `result` - with `:finished`, the entry to write, and what comes along with it
     * `worker` - runs the call, or keeps its result until that is written
     * `timer` - until the worker has taken too long
   """
@@ -26,8 +26,10 @@ defmodule Shifu.Kernel.OpenCall do
     field :id, Entry.call_id(), enforce: true
     field :status, :requested | :running | :finished, enforce: true
     field :request, Session.t()
-    field :result, Entry.t()
+    field :result, result()
     field :worker, {pid(), reference()}
     field :timer, reference()
   end
+
+  @type result :: {Entry.t(), added :: [Entry.t()]}
 end
