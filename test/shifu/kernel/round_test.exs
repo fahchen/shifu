@@ -68,6 +68,15 @@ defmodule Shifu.Kernel.RoundTest do
   defp crashes(draft), do: for({:plugin_crashed, crash} <- draft.notices, do: crash)
 
   defp prepare(fun), do: [prepare_entry: fun]
+
+  # Not to what is added itself.
+  defp add(entries, content \\ & &1) do
+    prepare(fn
+      _session, %{data: %{beside: position}} = entry when position != nil -> entry
+      _session, entry -> {content.(entry), entries}
+    end)
+  end
+
   defp check(fun), do: [check_entry: fun]
   defp answer(answer), do: check(fn _session, _entry -> answer end)
   defp step(fun), do: [propose: fun]
@@ -137,9 +146,9 @@ defmodule Shifu.Kernel.RoundTest do
     end
 
     test "can add custom entries after it, which say who added them to what" do
-      two = fn _session, entry -> {entry, [custom("a", 1), custom("b", 2)]} end
-      one = fn _session, entry -> {put_in(entry.data.data, "new"), [custom("x", 3)]} end
-      plugins = [{First, prepare(two)}, {Second, prepare(one)}]
+      two = add([custom("a", 1), custom("b", 2)])
+      one = add([custom("x", 3)], &put_in(&1.data.data, "new"))
+      plugins = [{First, two}, {Second, one}]
 
       # One that is added may look just like the entry.
       assert {:ok, draft} = Round.take(state(plugins, [@input]), custom("x", nil), @at)
@@ -155,8 +164,7 @@ defmodule Shifu.Kernel.RoundTest do
     # Or the application couldn't use the ID any more.
     test "can't give what it adds an ID of the application" do
       forged = Entry.custom("a", nil, entry_id: "a1")
-      forge = fn _session, entry -> {entry, [put_in(forged.data.by, :app)]} end
-      state = state([{First, prepare(forge)}])
+      state = state([{First, add([put_in(forged.data.by, :app)])}])
 
       assert {:ok, draft} = Round.take(state, @input, @at)
       assert [_input, {2, :custom, %{by: First, entry_id: nil, beside: 1}}] = written(draft)
@@ -203,6 +211,157 @@ defmodule Shifu.Kernel.RoundTest do
     end
   end
 
+  describe "preparing what a plugin adds" do
+    # Adds the entries for the name of a custom entry, and for anything else.
+    defp add_to(map) do
+      prepare(fn _session, entry ->
+        {entry, for(name <- Map.get(map, entry.data[:name], []), do: custom(name, "secret"))}
+      end)
+    end
+
+    defp redact do
+      prepare(fn
+        _session, %{type: :custom} = entry -> put_in(entry.data.data, "***")
+        _session, entry -> entry
+      end)
+    end
+
+    test "is up to every plugin, wherever the one stands that added it" do
+      adds = add([custom("a", "secret")])
+
+      for {first, second, by} <- [{adds, redact(), First}, {redact(), adds, Second}] do
+        plugins = [{First, first}, {Second, second}]
+        assert {:ok, draft} = Round.take(state(plugins), @input, @at)
+        assert [_input, {2, :custom, %{name: "a", data: "***", by: ^by}}] = written(draft)
+      end
+    end
+
+    test "starts with the first plugin, and includes the one that added it" do
+      sign = fn name ->
+        fn
+          _session, %{type: :custom} = entry -> update_in(entry.data.data, &(&1 <> name))
+          _session, entry -> if name == "2", do: {entry, [custom("a", "")]}, else: entry
+        end
+      end
+
+      plugins = [{First, prepare(sign.("1"))}, {Second, prepare(sign.("2"))}]
+      assert {:ok, draft} = Round.take(state(plugins), @input, @at)
+      assert [_input, {2, :custom, %{data: "12"}}] = written(draft)
+    end
+
+    test "may add more, right after what it is added to" do
+      plugins = [
+        {First, add_to(%{nil => ["a", "b"], "c" => ["d"]})},
+        {Second, add_to(%{nil => ["e"], "a" => ["c"], "d" => ["f"]})},
+        {Watcher, propose_first([call("tests"), call("lint")])}
+      ]
+
+      assert {:ok, draft} = Round.take(state(plugins), @input, @at)
+      assert [{1, :input_received, _input} | added] = written(draft)
+      assert names(added) == names(1, 2)
+
+      # A call that starts in the background has an entry of its own there.
+      assert {:write, draft} = Round.next(state(plugins), @at)
+      assert [{1, _request, _call}, {2, :call_deferred, _data} | rest] = written(draft)
+      {added, [{9, :call_requested, _lint} | more]} = Enum.split(rest, 6)
+      assert names(added) == names(1, 3)
+      assert names(more) == names(9, 10)
+    end
+
+    defp names(entries) when is_list(entries) do
+      for {position, :custom, data} <- entries, do: {position, data.name, data.by, data.beside}
+    end
+
+    defp names(beside, from) do
+      [
+        {from, "a", First, beside},
+        {from + 1, "c", Second, from},
+        {from + 2, "d", First, from + 1},
+        {from + 3, "f", Second, from + 2},
+        {from + 4, "b", First, beside},
+        {from + 5, "e", Second, beside}
+      ]
+    end
+
+    test "can't change where it comes from" do
+      for change <- [&put_in(&1.data.by, :app), &put_in(&1.data.beside, 7)] do
+        forge = fn
+          _session, %{type: :custom} = entry -> change.(entry)
+          _session, entry -> entry
+        end
+
+        plugins = [{First, add([custom("a", nil)])}, {Second, prepare(forge)}]
+        assert {{:crash, crash}, draft} = Round.take(state(plugins), @input, @at)
+        assert %PluginCrash{plugin: Second, reason: {:invalid_answer, _answer}} = crash
+        assert draft.entries == []
+      end
+    end
+
+    test "ends, or it is a mistake" do
+      again = fn _session, entry -> {entry, [custom("a", nil)]} end
+      crash = {:too_many_added, 100}
+
+      assert {{:crash, %{plugin: First, reason: ^crash}}, draft} =
+               Round.take(state([{First, prepare(again)}]), @input, @at)
+
+      assert draft.entries == []
+
+      # Each of these is fine without the other.
+      ping = add_to(%{nil => ["a"], "b" => ["a"]})
+      pong = add_to(%{"a" => ["b"]})
+
+      for one <- [ping, pong],
+          do: assert({:ok, _draft} = Round.take(state([{First, one}]), @input, @at))
+
+      assert {{:crash, %{reason: ^crash}}, _draft} =
+               Round.take(state([{First, ping}, {Second, pong}]), @input, @at)
+
+      # As with any other crash, a call waits, and a plugin may be skipped.
+      plugins = [{First, ping ++ propose([call("lint")])}, {Second, pong}]
+
+      assert {:idle, %{held: [%{reason: {:plugin_crashed, %{reason: ^crash}}}]}, _draft} =
+               Round.next(state(plugins), @at)
+
+      plugins = [{First, [on_crash: :skip] ++ prepare(again)}, {Second, add_to(%{nil => ["b"]})}]
+      assert {:ok, draft} = Round.take(state(plugins), @input, @at)
+      assert [{1, :input_received, _input}, {2, :custom, %{name: "b"}}] = written(draft)
+      assert [%PluginCrash{plugin: First}] = crashes(draft)
+    end
+
+    test "allows a hundred for one entry, whoever adds them" do
+      many = &add(List.duplicate(custom("a", nil), &1))
+
+      plugins = [{First, many.(60)}, {Second, many.(40) ++ propose([call("lint"), call("lint")])}]
+      assert {:ok, draft} = Round.take(state(plugins), @input, @at)
+      assert length(draft.entries) == 101
+      assert {:write, draft} = Round.next(state(plugins), @at)
+      assert length(draft.entries) == 202
+
+      plugins = [{First, many.(60)}, {Second, many.(41)}]
+      assert {{:crash, %{plugin: Second}}, _draft} = Round.take(state(plugins), @input, @at)
+    end
+
+    test "starts again without a plugin that breaks on it and may be skipped" do
+      break = fn
+        _session, %{type: :custom} -> raise "oops"
+        _session, entry -> {put_in(entry.data.content, "changed"), [custom("b", nil)]}
+      end
+
+      adds = add([custom("a", nil)])
+
+      assert {{:crash, %{plugin: Second}}, draft} =
+               Round.take(state([{First, adds}, {Second, prepare(break)}]), @input, @at)
+
+      assert draft.entries == []
+
+      plugins = [{First, adds}, {Second, [on_crash: :skip] ++ prepare(break)}]
+      assert {:ok, draft} = Round.take(state(plugins), @input, @at)
+
+      assert [{1, :input_received, %{content: "hi"}}, {2, :custom, %{name: "a"}}] =
+               written(draft)
+    end
+  end
+
   describe "checking an entry" do
     test "shows every plugin what would be written, wherever it stands" do
       test = self()
@@ -214,13 +373,13 @@ defmodule Shifu.Kernel.RoundTest do
         end)
       end
 
-      change = fn _session, entry -> {put_in(entry.data.content, "new"), [custom("a", 1)]} end
-      plugins = [{First, look.(1)}, {Second, prepare(change) ++ look.(2)}]
+      change = add([custom("a", 1)], &put_in(&1.data.content, "new"))
+      plugins = [{First, look.(1)}, {Second, change ++ look.(2)}]
       assert {:ok, _draft} = Round.take(state(plugins), @input, @at)
 
       for who <- [1, 2] do
         assert_received {^who, :input_received, nil, %{content: "new"}}
-        assert_received {^who, :custom, nil, %{name: "a", by: Second}}
+        assert_received {^who, :custom, nil, %{name: "a", by: Second, beside: 1}}
       end
     end
 
@@ -286,7 +445,7 @@ defmodule Shifu.Kernel.RoundTest do
     end
 
     test "counts for the entries around it, too" do
-      note = prepare(fn _session, entry -> {entry, [custom("a", nil)]} end)
+      note = add([custom("a", nil)])
 
       no_notes = fn _session, entry ->
         if entry.type == :custom, do: {:deny, :no_notes}, else: :ok
@@ -568,7 +727,7 @@ defmodule Shifu.Kernel.RoundTest do
 
   describe "a call of a tool for the background" do
     test "is there from the start, in the same group" do
-      note = prepare(fn _session, entry -> {entry, [custom("asked", nil)]} end)
+      note = add([custom("asked", nil)])
       assert {:write, draft} = Round.next(state([{First, note ++ propose([call("tests")])}]), @at)
 
       assert [
@@ -635,7 +794,7 @@ defmodule Shifu.Kernel.RoundTest do
 
     test "is not asked about a custom entry after it broke on the original" do
       break = [apply_entry: fn _session, _entry -> raise "oops" end]
-      note = prepare(fn _session, entry -> {entry, [custom("a", nil)]} end)
+      note = add([custom("a", nil)])
 
       assert {:ok, draft} = Round.take(state([{First, note}, skippable(break)]), @input, @at)
       assert [{1, :input_received, _input}, {2, :custom, _note}] = written(draft)
