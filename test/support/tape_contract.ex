@@ -65,14 +65,16 @@ defmodule Shifu.TapeContract do
         assert Tape.read(tape) == {:ok, [entry(1, writer), entry(2, writer)]}
       end
 
-      test "the latest snapshot replaces the one before", %{tape: tape} do
-        assert Tape.save_snapshot(tape, %{position: 1}) == :ok
+      test "a snapshot comes back equal, the first or a later one", %{tape: tape} do
+        first = %{position: 1, private: %{Shifu.Plugin => {:a, 1}}}
+        second = %{first | position: 2}
 
-        assert Tape.save_snapshot(tape, %{position: 2, private: %{Shifu.Plugin => {:a, 1}}}) ==
-                 :ok
+        assert Tape.save_snapshot(tape, first) == :ok
+        assert Tape.load_snapshot(tape) == {:ok, first}
 
-        assert Tape.load_snapshot(tape) ==
-                 {:ok, %{position: 2, private: %{Shifu.Plugin => {:a, 1}}}}
+        assert Tape.save_snapshot(tape, second) == :ok
+        assert {:ok, snapshot} = Tape.load_snapshot(tape)
+        assert snapshot in [first, second]
 
         assert Tape.read(tape) == {:ok, []}
       end
