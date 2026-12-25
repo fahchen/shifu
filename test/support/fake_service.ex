@@ -13,8 +13,7 @@ defmodule Shifu.FakeService do
     * `{:send, data}` - sends something
     * `{:repeat, data}` - sends it again and again, until the client closes the
       connection or `stop/1` is called with the process in
-      `{:repeating, number, pid}`. `:httpc` holds back what comes with the headers
-      until there is more, so this is how to make sure that something arrives.
+      `{:repeating, number, pid}`. So a test knows that the answer is under way.
     * `:until_closed` - waits until the client closes the connection
   """
 
