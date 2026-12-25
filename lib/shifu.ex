@@ -177,7 +177,8 @@ defmodule Shifu do
     * `{:plugin_crashed, crash}` - see `Shifu.PluginCrash`
     * `{:unchecked_result, call_id, result}` - a plugin crashed on it, and then the
       call was stopped. The Tape says that there was a result, but not which.
-    * `{:output, call_id, chunk}` - what a tool streams
+    * `{:output, call_id, chunk}` - what a tool streams while it runs. None comes
+      after the entry with the outcome.
     * `{:plugin_processes_stopped, plugin}` - they crashed too often
     * `{:too_many_steps, number}` - plugins keep proposing entries without
       anything else happening. They are asked again after the next message.

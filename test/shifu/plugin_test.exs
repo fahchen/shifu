@@ -25,6 +25,20 @@ defmodule Shifu.PluginTest do
     def propose(session), do: {:wait, session.private.count}
   end
 
+  # None of these knows every entry.
+  defmodule Picky do
+    use Shifu.Plugin
+
+    @impl Shifu.Plugin
+    def prepare_entry(_session, %{type: :run_finished} = entry), do: {entry, [custom("a", nil)]}
+
+    @impl Shifu.Plugin
+    def check_entry(session, %{type: :run_finished}) when session.run == nil, do: {:deny, :no_run}
+
+    @impl Shifu.Plugin
+    def apply_entry(session, %{type: :run_finished}), do: assign(session, :done, true)
+  end
+
   setup do
     %{session: Session.new("s_1"), entry: Entry.input_received("m1", "hi")}
   end
@@ -56,6 +70,47 @@ defmodule Shifu.PluginTest do
     start_supervised!(%{id: :jobs, start: start})
     assert Agent.get(name.("s_1"), & &1) == :here
     assert GenServer.whereis(name.("s_2")) == nil
+  end
+
+  test "what no clause is for stays as it is, passes and changes nothing", context do
+    %{session: session, entry: entry} = context
+    finished = Entry.run_finished(:done)
+
+    assert {^finished, [_added]} = Picky.prepare_entry(session, finished)
+    assert Picky.check_entry(session, finished) == {:deny, :no_run}
+    assert Picky.apply_entry(session, finished).assigns == %{done: true}
+
+    assert Picky.prepare_entry(session, entry) == entry
+    assert Picky.check_entry(session, entry) == :ok
+    assert Picky.apply_entry(session, entry) == session
+  end
+
+  test "clauses for everything, functions in between and no @impl are no reason to warn" do
+    for {name, impl} <- [{"WithImpl", "@impl Shifu.Plugin"}, {"WithoutImpl", ""}] do
+      code = """
+      defmodule Shifu.PluginTest.#{name} do
+        use Shifu.Plugin
+
+        #{impl}
+        def prepare_entry(_session, %{type: :custom} = entry), do: {entry, []}
+        def prepare_entry(_session, entry), do: entry
+
+        def helper, do: :ok
+
+        #{impl}
+        def check_entry(_session, _entry), do: {:deny, :closed}
+
+        #{impl}
+        def apply_entry(session, %{type: :custom}), do: session
+      end
+      """
+
+      {[{module, _binary}], warnings} = Code.with_diagnostics(fn -> Code.compile_string(code) end)
+      assert warnings == []
+      assert module.check_entry(nil, nil) == {:deny, :closed}
+      assert module.apply_entry(:session, nil) == :session
+      assert module.propose(:session) == :pass
+    end
   end
 
   describe "state" do
