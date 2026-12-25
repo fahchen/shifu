@@ -95,7 +95,7 @@ defmodule Shifu.Kernel.Agent do
   def handle_cast({:plugin_started, module}, agent), do: {:noreply, watch_plugin(agent, module)}
 
   def handle_cast({:output, call_id, chunk}, agent),
-    do: {:noreply, update(agent, &Runtime.notify(&1, {:output, call_id, chunk}))}
+    do: {:noreply, update(agent, &CallFlow.output(&1, call_id, chunk))}
 
   # The Session is being computed again. Workers report once more after that.
   def handle_cast(_report, %{runtime: %{kernel: nil}} = agent), do: {:noreply, agent}

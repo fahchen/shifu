@@ -97,6 +97,29 @@ defmodule Shifu.CallsTest do
       assert outcome(4) == {2, :error, :no_disk}
     end
 
+    test "shows no more output once it is over", context do
+      test = self()
+
+      emits = fn _args, context ->
+        send(test, {:running, context.call_id, context.emit})
+        receive(do: ({:return, result} -> result))
+      end
+
+      agent = run(context, [{"a", []}, {"b", []}], %{"a" => [run: emits], "b" => [run: waits()]})
+      assert_receive {:running, 2, emit}
+      :ok = emit.("one")
+      assert notice(:output) == {:output, 2, "one"}
+
+      # What is on its way when the call ends, or comes from a process it started.
+      assert Shifu.stop(agent, "s1", 2) == :ok
+      assert outcome(5) == {2, :cancelled, nil}
+      :ok = emit.("two")
+      :ok = GenServer.cast(agent, {:output, 99, "of no call"})
+      # Not the status: that is answered before what came earlier.
+      _state = :sys.get_state(agent)
+      refute_received {:shifu, _id, {:notice, {:output, _call_id, _piece}}}
+    end
+
     test "is known to the agent as long as it has no outcome", context do
       agent = run(context, [{"lint", []}, {"none", []}], %{"lint" => [run: waits()]})
       worker = running(2)

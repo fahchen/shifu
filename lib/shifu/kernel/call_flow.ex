@@ -99,6 +99,19 @@ defmodule Shifu.Kernel.CallFlow do
 
   # Results
 
+  @doc """
+  Shows a piece of output to whoever follows the Session.
+
+  Unless the call doesn't run any more: that has to be the last one hears of it.
+  """
+  @spec output(Runtime.t(), Entry.call_id(), term()) :: Runtime.t()
+  def output(%Runtime{} = runtime, call_id, chunk) do
+    case runtime.calls.open do
+      %{^call_id => %{status: :running}} -> Runtime.notify(runtime, {:output, call_id, chunk})
+      _over_or_unknown -> runtime
+    end
+  end
+
   @doc "Handles what a worker reports."
   @spec reported(Runtime.t(), pid(), Worker.result()) :: Runtime.t()
   def reported(%Runtime{} = runtime, pid, result) do
