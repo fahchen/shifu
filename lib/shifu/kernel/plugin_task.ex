@@ -10,19 +10,18 @@ defmodule Shifu.Kernel.PluginTask do
   Results that come after the task was given up are dropped.
   """
 
+  use TypedStructor
+
   alias Shifu.Kernel.Crash
   alias Shifu.Kernel.PluginConfig
   alias Shifu.PluginCrash
 
-  @enforce_keys [:pid, :ref]
-  defstruct [:pid, :ref, :at, deadline: :infinity]
-
-  @type t :: %__MODULE__{
-          pid: pid(),
-          ref: reference(),
-          at: {PluginConfig.t(), atom()} | nil,
-          deadline: integer() | :infinity
-        }
+  typed_structor do
+    field :pid, pid(), enforce: true
+    field :ref, reference(), enforce: true
+    field :at, {PluginConfig.t(), atom()}
+    field :deadline, integer() | :infinity, default: :infinity
+  end
 
   @typedoc "Callbacks that broke in a task before this one. They are not called again."
   @type known :: %{optional({module(), atom()}) => PluginCrash.t()}
