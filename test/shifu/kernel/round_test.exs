@@ -28,6 +28,7 @@ defmodule Shifu.Kernel.RoundTest do
     "lint" => @run,
     "deploy" => @run,
     "model" => @run,
+    "loose" => [input_schema: %{type: "object"}] ++ @run,
     "tests" => [background: true] ++ @run,
     "strict" => [input_schema: %{type: "object", additionalProperties: false}] ++ @run,
     "edit" =>
@@ -606,6 +607,11 @@ defmodule Shifu.Kernel.RoundTest do
       assert [_request, {2, :call_finished, %{outcome: :denied, value: value}}] = written(draft)
       assert value == {:invalid_args, ["#/path: value is not of type string"]}
       refute_received {:asked, _entry}
+
+      assert {:write, draft} = edit(%{"path" => ~D[2026-12-26]}, ask)
+      assert [_request, {2, :call_finished, %{outcome: :denied, value: value}}] = written(draft)
+      assert value == {:invalid_args, ["it is not JSON"]}
+      refute_received {:asked, _entry}
     end
 
     test "are JSON" do
@@ -617,6 +623,23 @@ defmodule Shifu.Kernel.RoundTest do
           ] do
         assert {:write, draft} = Round.next(state([{First, propose([call(tool, args)])}]), @at)
         assert [_request, {2, :call_finished, %{outcome: :denied}}] = written(draft)
+      end
+    end
+
+    test "a permissive schema still rejects values that are not JSON" do
+      for args <- [
+            ~D[2026-12-26],
+            %{"nested" => ~D[2026-12-26]},
+            %{"nested" => [~D[2026-12-26]]},
+            %{:value => 1, "value" => 2}
+          ] do
+        assert {:write, draft} =
+                 Round.next(state([{First, propose([call("loose", args)])}]), @at)
+
+        assert [_request, {2, :call_finished, %{outcome: :denied, value: value}}] =
+                 written(draft)
+
+        assert value == {:invalid_args, ["it is not JSON"]}
       end
     end
 

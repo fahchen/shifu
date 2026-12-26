@@ -29,18 +29,7 @@ defmodule Shifu.Kernel.Schema do
   """
   @spec string_keys(t(), term()) :: term()
   def string_keys(:any, args), do: args
-  def string_keys(_root, args), do: string_keys(args)
-
-  defp string_keys(map) when is_map(map) and not is_struct(map) do
-    plain = Map.new(map, fn {key, value} -> {string_key(key), string_keys(value)} end)
-    if map_size(plain) == map_size(map), do: plain, else: map
-  end
-
-  defp string_keys([first | rest]), do: [string_keys(first) | string_keys(rest)]
-  defp string_keys(other), do: other
-
-  defp string_key(key) when is_atom(key), do: Atom.to_string(key)
-  defp string_key(key), do: key
+  def string_keys(_root, args), do: args |> normalize(true) |> elem(0)
 
   @doc """
   Checks the arguments of a call.
@@ -52,10 +41,10 @@ defmodule Shifu.Kernel.Schema do
   def check_input(:any, _args), do: :ok
 
   def check_input(root, args) do
-    validate(root, args)
-  rescue
-    # It takes nothing but JSON, so for instance no atoms as keys.
-    _error -> {:error, ["it is not JSON"]}
+    case normalize(args, false) do
+      {_args, false} -> {:error, ["it is not JSON"]}
+      {json, true} -> validate(root, json)
+    end
   end
 
   @doc """
@@ -86,6 +75,47 @@ defmodule Shifu.Kernel.Schema do
       {:error, error} -> {:error, Enum.flat_map(JSV.normalize_error(error).details, &messages/1)}
     end
   end
+
+  defp normalize(map, normalize_keys?) when is_map(map) and not is_struct(map) do
+    {pairs, valid?} =
+      Enum.map_reduce(map, true, fn {key, value}, valid? ->
+        json_key = if normalize_keys?, do: normalize_key(key), else: key
+        {json_value, value_valid?} = normalize(value, normalize_keys?)
+
+        {{json_key, json_value},
+         valid? and is_binary(json_key) and String.valid?(json_key) and value_valid?}
+      end)
+
+    normalized = Map.new(pairs)
+    if map_size(normalized) < map_size(map), do: {map, false}, else: {normalized, valid?}
+  end
+
+  defp normalize(map, _normalize_keys?) when is_map(map), do: {map, false}
+
+  defp normalize(list, normalize_keys?) when is_list(list),
+    do: normalize_list(list, normalize_keys?)
+
+  defp normalize(value, _normalize_keys?) when is_binary(value),
+    do: {value, String.valid?(value)}
+
+  defp normalize(value, _normalize_keys?) when is_number(value),
+    do: {value, true}
+
+  defp normalize(value, _normalize_keys?) when value in [nil, true, false], do: {value, true}
+  defp normalize(value, _normalize_keys?), do: {value, false}
+
+  defp normalize_list([], _normalize_keys?), do: {[], true}
+
+  defp normalize_list([value | rest], normalize_keys?) do
+    {json_value, value_valid?} = normalize(value, normalize_keys?)
+    {json_rest, rest_valid?} = normalize_list(rest, normalize_keys?)
+    {[json_value | json_rest], value_valid? and rest_valid?}
+  end
+
+  defp normalize_list(improper_tail, _normalize_keys?), do: {improper_tail, false}
+
+  defp normalize_key(key) when is_atom(key), do: Atom.to_string(key)
+  defp normalize_key(key), do: key
 
   # That something further inside is wrong is said there.
   defp messages(%{instanceLocation: at, errors: errors}) do
