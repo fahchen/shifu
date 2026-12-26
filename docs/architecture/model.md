@@ -14,7 +14,7 @@ plugins: [
 
 `:request_timeout` 是一个请求最多花多少毫秒，默认不限，因为 Provider 会发现服务不出声。不叫 `:timeout`，因为那是内核给每个插件的选项。选项写错，`init` 崩溃，Session 启动失败。
 
-先接 OpenAI 兼容接口，HTTP 用 Req。（已定，[TDR-0025](../tdr/loop/TDR-0025-openai-compatible-first.md)）下面标（已定）的，写在 [#10](https://github.com/fahchen/shifu/pull/10) 的说明里，随它的 approve 一起定下。真实接口的测试默认不跑，见 [README](../../README.md#test-against-a-real-model)。
+HTTP 用 Req。自带三个 Provider：`Shifu.Model.OpenAI` 接 OpenAI Chat Completions 兼容接口，`Shifu.Model.OpenAI.Responses` 接 OpenAI Responses API，`Shifu.Model.Anthropic` 接 Anthropic Messages API。历史上的先接兼容接口决定见 [TDR-0025](../tdr/loop/TDR-0025-openai-compatible-first.md)。下面标（已定）的，写在 [#10](https://github.com/fahchen/shifu/pull/10) 的说明里，随它的 approve 一起定下。真实接口的测试默认不跑，见 [README](../../README.md#test-against-a-real-model)。
 
 ## 分成三层
 
@@ -22,7 +22,9 @@ plugins: [
 | --- | --- |
 | `Shifu.Model` | 对每种服务都一样的事：从 Session 取对话和工具，做成一个请求 |
 | `Shifu.Model.Provider` | 一种服务的 behaviour，两个回调：`init` 检查选项，`request` 发请求并等到完整的回答 |
-| `Shifu.Model.OpenAI` | 自带的 Provider，接有 chat completions 接口的服务，比如 Ollama、llama.cpp、vLLM 和 DeepSeek |
+| `Shifu.Model.OpenAI` | 接 OpenAI Chat Completions 兼容接口，比如 Ollama、llama.cpp、vLLM 和 DeepSeek |
+| `Shifu.Model.OpenAI.Responses` | 接 OpenAI Responses API，以 Tape 中的对话重放请求，不依赖服务端保存状态 |
+| `Shifu.Model.Anthropic` | 接 Anthropic Messages API |
 
 换一种服务，只写一个 Provider。
 
@@ -40,3 +42,4 @@ plugins: [
 - **自己不重试。** Req 的重试关掉了，不然片段会重复。重试由 Loop 负责，见[失败之后](default-loop.md#失败之后)。（已定）
 - **停止就断开连接。** 服务不会接着生成没人看的回答。（已定）
 - **并发。** 同一个服务默认最多同时 50 个请求，超过就排队。代理、证书和超时都通过 `:req_options` 传给 Req。（已定）
+- **跨服务重放。** Responses 和 Anthropic 各自保存服务原生的回答片段，用来重放未被 Shifu 工具执行修改的原回答。工具参数和回答文本以 Tape 中的规范值为准；修改过的工具调用会按规范值重建。不同服务的原生推理数据不能保证被另一服务接受。
