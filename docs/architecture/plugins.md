@@ -185,7 +185,7 @@ Tape 上有意图就代表已经放行，没有意图就肯定没启动过。等
 | 插件 | 做什么 | 用到什么 |
 | --- | --- | --- |
 | [`Files`](../../examples/plugins/files.ex) | 新建和修改文件，不许动 `.env` | 自带两个工具，用 `check_entry` 把关 |
-| [`Redactor`](../../examples/plugins/redactor.ex) | 把密钥换成 `***` | 两遍修改，附加一条 `custom` 记数 |
+| [`Redactor`](../../examples/plugins/redactor.ex) | 把密钥换成 `[secret]` | 两遍修改，附加一条 `custom` 记数 |
 | [`Memory`](../../examples/plugins/memory.ex) | 把知道的关于用户的事加到输入后面 | `prepare_entry` 改输入。带进来的密钥由排在前面的 `Redactor` 清掉 |
 | [`Guard`](../../examples/plugins/guard.ex) | 结果里有密钥就拒绝整个结果 | `result_denied` |
 | [`AutoLint`](../../examples/plugins/auto_lint.ex) | 改完代码自动跑 lint | 排在 Loop 前面抢先提议，状态放 `assigns` |
