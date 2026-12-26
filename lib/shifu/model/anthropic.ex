@@ -8,6 +8,12 @@ defmodule Shifu.Model.Anthropic do
   The `:api_key` and function-valued `:headers` options are thunks so secrets do
   not appear in session configuration. `:max_tokens` defaults to 4096.
 
+  An answer goes back block by block as it came, see `Shifu.Model.Native`. If a plugin
+  changed it, only its text and tools do, without the thinking, because the service
+  refuses a thinking block that was changed, and what it holds can't be read. A model
+  goes on without what it thought. One with a budget for thinking doesn't think again
+  until the next input, if that answer asked for a tool.
+
   ## Answers that end early
 
   `:finish_reason` is the `stop_reason` of the service. With `"max_tokens"`,
@@ -20,6 +26,7 @@ defmodule Shifu.Model.Anthropic do
 
   alias Shifu.Model.Conversation
   alias Shifu.Model.HTTP
+  alias Shifu.Model.Native
   alias Shifu.Model.Request
   alias Shifu.Model.SSE
 
@@ -99,7 +106,7 @@ defmodule Shifu.Model.Anthropic do
   defp message({:note, text}), do: [%{"role" => "user", "content" => text}]
 
   defp message({:assistant, answer, results}) do
-    content = answer |> assistant_content(answer[:anthropic_content]) |> Enum.reject(&blank?/1)
+    content = Enum.reject(Native.items(answer, :anthropic) || content(answer), &blank?/1)
 
     tool_results =
       for {tool, result} <- Enum.zip(answer.tools, results),
@@ -115,55 +122,11 @@ defmodule Shifu.Model.Anthropic do
   defp blank?(%{"type" => "text", "text" => text}), do: String.trim(text) == ""
   defp blank?(_block), do: false
 
-  defp assistant_content(answer, native) when is_list(native) do
-    native_tools =
-      for %{"type" => "tool_use", "id" => id, "name" => name, "input" => args} <- native,
-          do: %{id: id, name: name, args: args}
-
-    if block_text(native, "text") == answer.text and native_tools == answer.tools do
-      native
-    else
-      rewrite_content(native, answer.text, answer.tools)
-    end
-  end
-
-  defp assistant_content(answer, _native), do: canonical_content(answer.text, answer.tools)
-
-  defp rewrite_content(native, text, tools) do
-    {content, text?, tools} =
-      Enum.reduce(native, {[], false, tools}, fn
-        %{"type" => "text"}, {content, false, tools} ->
-          {if(text, do: [%{"type" => "text", "text" => text} | content], else: content), true,
-           tools}
-
-        %{"type" => "text"}, {content, true, tools} ->
-          {content, true, tools}
-
-        %{"type" => "tool_use"}, {content, text?, [tool | tools]} ->
-          {[tool_block(tool) | content], text?, tools}
-
-        %{"type" => "tool_use"}, {content, text?, []} ->
-          {content, text?, []}
-
-        block, {content, text?, tools} ->
-          {[block | content], text?, tools}
-      end)
-
-    content = Enum.reverse(content)
-
-    content =
-      if not is_nil(text) and not text?,
-        do: Enum.concat([content, [%{"type" => "text", "text" => text}]]),
-        else: content
-
-    Enum.concat([content, Enum.map(tools, &tool_block/1)])
-  end
-
-  defp canonical_content(text, tools),
+  defp content(answer),
     do:
       Enum.concat([
-        if(text, do: [%{"type" => "text", "text" => text}], else: []),
-        Enum.map(tools, &tool_block/1)
+        if(answer.text, do: [%{"type" => "text", "text" => answer.text}], else: []),
+        Enum.map(answer.tools, &tool_block/1)
       ])
 
   defp tool_block(tool),
@@ -280,15 +243,15 @@ defmodule Shifu.Model.Anthropic do
     with {:ok, blocks} <- complete_blocks(raw_blocks, [], secrets),
          {:ok, tools} <- tools(blocks, [], %{}, secrets),
          :ok <- usable(state.stop_reason, tools) do
-      {:ok,
-       %{
-         text: present(block_text(blocks, "text")),
-         reasoning: present(block_text(blocks, "thinking")),
-         tools: tools,
-         finish_reason: state.stop_reason,
-         usage: state.usage,
-         anthropic_content: blocks
-       }}
+      answer = %{
+        text: present(block_text(blocks, "text")),
+        reasoning: present(block_text(blocks, "thinking")),
+        tools: tools,
+        finish_reason: state.stop_reason,
+        usage: state.usage
+      }
+
+      {:ok, Native.put(answer, :anthropic, blocks)}
     end
   end
 

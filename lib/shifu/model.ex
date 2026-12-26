@@ -47,12 +47,29 @@ defmodule Shifu.Model do
   A stop ends a request at once and closes the connection. An answer that was
   complete before that is written and stays in the conversation, but the tools it
   asks for don't start.
+
+  ## Plugins that change an answer
+
+  Some providers keep what the service sent next to the answer, to send it back, see
+  `Shifu.Model.Native`. If a plugin changes the text, the tools or the reasoning of
+  such an answer, this one takes all of that out. So what a plugin removes is neither
+  written nor sent back, whatever the plugin knows about the service. It costs the
+  model what it thought for that answer, also if just the name of a tool changes.
+
+  `:reasoning` stays, and may say the same as the text. With `Shifu.Model.OpenAI` it
+  is in `:extra`, and sent back. A plugin that removes secrets has to look there, too.
+
+  That is done when entries are revised. A plugin that stands before this one gets
+  its turn after that. If it changes an answer in `c:Shifu.Plugin.revise_entry/2`
+  that it left alone in `c:Shifu.Plugin.prepare_entry/2`, it is too late, and the answer
+  is denied with `{:changed_after, plugin}`. Configure this plugin first then.
   """
 
   use Shifu.Plugin
 
   alias Shifu.DefaultLoop
   alias Shifu.Model.Conversation
+  alias Shifu.Model.Native
   alias Shifu.Tool
 
   @defaults [provider: nil, system: nil, request_timeout: :infinity]
@@ -65,9 +82,25 @@ defmodule Shifu.Model do
   @impl Shifu.Plugin
   def init(_agent, opts), do: %{tools: [tool(opts)]}
 
+  # Another plugin may have taken something out that is in there as well.
+  @impl Shifu.Plugin
+  def revise_entry(session, %{type: :call_finished} = entry) do
+    if changed?(session, entry),
+      do: update_in(entry.data.value, &Map.delete(&1, :native)),
+      else: entry
+  end
+
+  @impl Shifu.Plugin
+  def check_entry(%{plugin: me} = session, %{type: :call_finished} = entry),
+    do: if(changed?(session, entry), do: {:deny, {:changed_after, me}}, else: :ok)
+
+  defp changed?(session, %{data: %{call_id: call_id, value: value}}),
+    do: session.calls[call_id].tool == "model" and not Native.intact?(value)
+
   @doc """
   Builds the tool, named `"model"`, that the plugin brings. An application that
-  wraps it brings it with a plugin of its own.
+  wraps it brings it with a plugin of its own, which should pass `revise_entry/2` and
+  `check_entry/2` on to this one.
 
   It raises an `ArgumentError` if an option is wrong.
   """
