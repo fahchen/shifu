@@ -37,9 +37,9 @@ defmodule Shifu.FakeService do
   def run(request) do
     {owner, state} = Req.Request.get_private(request, :shifu_fake_service)
     {number, script} = next_script(state, request)
-    result = response(request, script, number, owner)
+    # First this: whoever asks may be ended as soon as the answer begins.
     send(owner, {:request, number, request_map(request)})
-    result
+    response(request, script, number, owner)
   end
 
   def stop(pid) do
