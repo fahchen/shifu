@@ -37,3 +37,7 @@ summary: 自带的模型工具先接 chat completions 接口，一套代码能�
 - 迟到的后台结果是一条用户消息，不是那次调用的结果。
 - 同一个服务默认最多同时 50 个请求，更多要应用自己调大。
 - 只对着假的本地服务测过，还没有连过真的模型。
+
+## 后续实现
+
+本决定记录的是 2026-12-25 的首发选择，仍保留为历史决策。之后在不改 Loop 的前提下，另加了 `Shifu.Model.OpenAI.Responses` 和 `Shifu.Model.Anthropic` 两种 Provider。Responses 从 Tape 重放对话并关闭服务端存储；两种新 Provider 都保留原生回答数据供同协议重放，同时以 Tape 中的规范文本和工具调用为准。三种协议都用 Req，并由 Loop 负责重试。真实服务仍未验证。
