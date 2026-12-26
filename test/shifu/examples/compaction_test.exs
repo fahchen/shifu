@@ -348,6 +348,43 @@ defmodule Shifu.Examples.CompactionTest do
       assert {:ok, [%{data: %{tool: "compact"}}]} = next(session)
     end
 
+    # An input of 2,000 bytes, so there is something to sum up, but not too much.
+    test "until there are too many tokens, whichever service counts them" do
+      opts = [summarize: &World.summarize/1, max_tokens: 2_000, keep: 1]
+      plugins = [{Compaction, opts}, DefaultLoop]
+
+      next = fn usage ->
+        [_input | rest] = turn(0, %{text: "a", tools: [], usage: usage})
+        long = Entry.input_received(nil, String.duplicate("long ", 400))
+        entries = Enum.concat([[long], rest, [Entry.input_received(nil, "two")]])
+        plugins |> Fold.new() |> Fold.apply_entries(plugins, entries) |> next()
+      end
+
+      assert next.(nil) == :pass
+
+      # What the documentation of each service says is in there, apart from details.
+      for count <- [
+            &%{"prompt_tokens" => &1, "completion_tokens" => 50, "total_tokens" => &1 + 50},
+            &%{"input_tokens" => &1, "output_tokens" => 50, "total_tokens" => &1 + 50},
+            &%{
+              "input_tokens" => 10,
+              "cache_creation_input_tokens" => 90,
+              "cache_read_input_tokens" => &1 - 100,
+              "output_tokens" => 50
+            },
+            &%{
+              "input_tokens" => &1,
+              "cache_creation_input_tokens" => nil,
+              "cache_read_input_tokens" => nil,
+              "output_tokens" => 50
+            },
+            &%{"input_tokens" => &1, "output_tokens" => 50}
+          ] do
+        assert next.(count.(1_500)) == :pass
+        assert {:ok, [%{data: %{tool: "compact"}}]} = next.(count.(1_951))
+      end
+    end
+
     test "for the next answer before it trusts what the model counted" do
       opts = [summarize: &World.summarize/1, max_tokens: 1_000, keep: 1]
       plugins = [{Compaction, opts}, DefaultLoop]

@@ -46,4 +46,4 @@ summary: 内核在写入前对照 input_schema 检查参数，跑完对照 outpu
 - 写着 `%{path: ...}` 的插件，读回来是 `"path"`。
 - 没写 schema 的地方不检查。
 - 留下的不合格的值会进 Tape，去密钥的插件要能处理它。
-- 必填、保留原值和键的转换，代码里还没有改，见 [TDR-0002](../architecture/TDR-0002-strict-only-where-data-would-be-wrong.md)。
+- 必填、保留原值和键的转换都已实现，见 [TDR-0002](../architecture/TDR-0002-strict-only-where-data-would-be-wrong.md)。
