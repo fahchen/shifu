@@ -151,6 +151,10 @@ defmodule Shifu.DefaultLoop do
   for, so the tool has to describe such a result in words. `note` explains what
   `content` means to the model, if that needs to be said.
 
+  `request` is the call that asked for the answer. Messages that arrived while
+  it was running stand before the answer, but the model has not seen them: their
+  position is higher than that of the request.
+
   A `summary` stands for all messages up to its position that aren't there any more.
   """
   @type message ::
@@ -160,7 +164,12 @@ defmodule Shifu.DefaultLoop do
             required(:content) => term(),
             optional(:summary) => true
           }
-          | %{role: :assistant, position: Entry.position(), content: answer()}
+          | %{
+              role: :assistant,
+              position: Entry.position(),
+              request: Entry.call_id(),
+              content: answer()
+            }
           | %{
               role: :tool,
               position: Entry.position(),

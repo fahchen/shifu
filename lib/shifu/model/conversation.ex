@@ -7,7 +7,7 @@ defmodule Shifu.Model.Conversation do
     * Every tool call has exactly one result, right after the answer that asked
       for it. An input that arrived in between goes after the results.
     * What arrived while the model was asked goes after the answer, because the
-      model had not seen it.
+      model had not seen it. Only a summary stays first.
     * If a call moved to the background and the model was told so, its result
       can't be a second result of the same call. It becomes a note.
     * The same goes for calls the model didn't ask for, such as those of plugins,
@@ -50,11 +50,16 @@ defmodule Shifu.Model.Conversation do
 
   # Newest first. Plugins may have added messages without a position.
   defp put_after_answer(%{role: :assistant, request: request} = answer, messages) do
-    {unseen, seen} = Enum.split_while(messages, &(Map.get(&1, :position, 0) > request))
+    {unseen, seen} = Enum.split_while(messages, &unseen?(&1, request))
     Enum.concat(unseen, [answer | seen])
   end
 
   defp put_after_answer(message, messages), do: [message | messages]
+
+  # A summary tells what came before, although its position may be later than that of
+  # an answer that had to stay.
+  defp unseen?(%{summary: true}, _request), do: false
+  defp unseen?(message, request), do: Map.get(message, :position, 0) > request
 
   defp add(%{role: :user, content: content}, state),
     do: put_turn(state, {:user, content(content)})

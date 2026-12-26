@@ -46,7 +46,7 @@ context.emit          # 先给人看一段输出，不写 Tape
 - **参数。** 写入前对照 `input_schema`，不对就记 `denied`，原因是 `{:invalid_args, errors}`，模型看得到错在哪里。schema 本身写错了，Session 启动失败。（已定）
 - **哪些可以不写。** 模型看得到的工具没写 `input_schema`，启动失败。标了 `internal: true` 的可以不写，不写就不检查。`output_schema` 都可以不写。明写 `%{}` 也不检查。（已定）
 - **参数是 JSON。** 插件提议时键可以写 atom，内核转成字符串，`check_entry` 看到的和写进 Tape 的都是字符串。没有 schema 的工具不转，可以用任意数据。（已定）所以写着 `%{path: ...}` 的插件，读回来是 `"path"`。
-- **结果。** `run` 返回的值对照 `output_schema`，不对就记 `error`，原因是 `{:invalid_output, errors, value}`。值留在原因里，不然付款成功、收据号却丢了。（已定）
+- **结果。** `run` 返回的值对照 `output_schema`，不对就记 `error`，原因是 `{:invalid_output, errors, value}`。返回格式不认识时也保留原始返回值。这样付款成功但结果不合 schema，收据号不会丢。（已定）
 - **按转成 JSON 之后的样子查。** 所以 atom 算字符串，写进 Tape 的仍是原来的值。插件改写结果之后，不再查一次。大的结果要多转一次。（已定）
 
 ## 流式输出
