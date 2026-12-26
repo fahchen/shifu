@@ -23,7 +23,12 @@ summary: 加一种 Entry，叫 assigned。工具随结果带上新值，插件�
 
 选 1，2026-12-25 确定。
 
-具体写法在 [#14](https://github.com/fahchen/shifu/pull/14) 中确认并合并，见[改 `assigns`](../../architecture/state.md#改-assigns)。
+具体写法在 [#14](https://github.com/fahchen/shifu/pull/14) 中确认并合并，见[改 `assigns`](../../architecture/state.md#改-assigns)：
+
+- 工具把新值作为返回值的第三个元素，和结果一起写，或都不写。
+- 插件用 `assign(key, value)` 做一条 Entry，提议或附加。
+- 应用用 `Shifu.assign`；要防重复或一次改几个，用 `Shifu.append`。
+- 内核先放好值，再问各插件的 `apply_entry`。
 
 ## Consequences
 
