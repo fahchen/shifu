@@ -5,7 +5,8 @@ defmodule Shifu.Model.Provider do
   `Shifu.Model` does what is the same for every service, and a provider the
   rest: the format of the request, the connection and the format of the answer.
   To use another service, write a provider and name it in the options of
-  `Shifu.Model`.
+  `Shifu.Model`. If the service wants more back than text and tools, see
+  `Shifu.Model.Native`.
   """
 
   alias Shifu.DefaultLoop

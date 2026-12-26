@@ -17,12 +17,17 @@
 
 - **谁能转。** 插件在 `propose` 里提议，或应用调用 `Shifu.background`。（已定）
 - **一启动就在后台。** 工具写 `background: true`，内核把 `call_deferred` 和意图一起写。代价是停止 Run 停不掉它，要单独停。（已定）单个调用也能这样写，盖过工具的默认。（已定）
+- **单个调用怎样写。** 同一个工具可以这次在后台，下次在前台：（提案，[TDR-0030](../tdr/calls/TDR-0030-background-of-a-single-call.md)）
+  - 插件写 `call("run_tests", %{}, background: true)`，应用写 `Shifu.call(agent, "run_tests", %{}, id: id, background: true)`。写 `false` 就在前台，工具的默认是后台也一样。
+  - 模型只会填参数。想让它选，工具就多带一个参数，由带来工具的插件在 `prepare_entry` 里改 `data.background`，见[工具](tools.md)。
+  - 插件看到的 `data.background` 总是 `true` 或 `false`，能改，也能拒绝。默认 Loop 拒绝在后台的模型请求。
+  - 时限、停止、关闭 Session 和崩溃，都和别的后台调用一样。
 - **同时发生。** 以 Tape 上先写的为准。先转后停 Run，它继续跑。先停 Run，它留在前台被取消。（已定）
-- **跑完不叫模型。** 任何调用都可以注明 `wake: false`，转到后台也保留。没注明就默认叫。（已定）内核不解释它，由 Loop 处理。
+- **跑完不叫模型。** 任何调用都可以注明 `wake: false`，转到后台也保留。没注明就默认叫。（已定）不是模型要求的调用注明了它，转到后台时的那条说明也不叫模型。（提案）内核不解释它，由 Loop 处理。
 
 ## 每个调用只有一个结局
 
-写下 `call_finished` 后不再改。内核在单独的 Task 里跑调用，监视它，写下它怎样结束：（已定，[TDR-0008](../tdr/calls/TDR-0008-one-outcome-per-call.md)）
+写下 `call_finished` 后不再改。内核在单独的进程里跑调用，监视它，写下它怎样结束：（已定，[TDR-0008](../tdr/calls/TDR-0008-one-outcome-per-call.md)）
 
 | 发生什么 | 结局 | 内容 |
 | --- | --- | --- |
@@ -38,7 +43,7 @@
 | 返回 `{:unknown, reason}`，但插件检查它时坏了，然后被停止 | `unknown` | `{:plugin_crashed, plugin}` |
 | 节点重启，进程没了，也没人看到它怎样结束 | `unknown` | `:lost` |
 | 停止，进程被结束 | `cancelled` | 无 |
-| 参数不对，没有这个工具，或插件拒绝启动 | `denied` | 原因 |
+| 插件提议的调用参数不对，没有这个工具，或别的插件拒绝启动 | `denied` | 原因 |
 | 插件拒绝结果 | `result_denied` | `%{was: :ok \| :error, reason: reason}`，不含结果本身 |
 
 `unknown` 只用于真的说不清的时候。（已定）`error` 和 `cancelled` 不等于什么都没发生，都可能已经做了一部分。

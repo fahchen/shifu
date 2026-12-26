@@ -800,7 +800,13 @@ defmodule Shifu.Kernel.RoundTest do
 
       assert written(draft) == [
                {1, :call_requested,
-                %{tool: "lint", args: %{}, source: Second, meta: %{wake: false}}}
+                %{
+                  tool: "lint",
+                  args: %{},
+                  background: false,
+                  source: Second,
+                  meta: %{wake: false}
+                }}
              ]
 
       assert Map.keys(draft.requests) == [1]
@@ -826,6 +832,13 @@ defmodule Shifu.Kernel.RoundTest do
 
       assert {:write, draft} = Round.next(state(plugins, @open), @at)
       assert [{3, :call_requested, %{source: Second}}] = written(draft)
+    end
+
+    test "can't be a call of the application" do
+      stolen = call("lint", %{}, source: {:app, "c1"})
+
+      assert {:idle, _idle, draft} = Round.next(state([{First, propose([stolen])}], @open), @at)
+      assert draft.notices == [{:invalid_proposal, First, :not_the_application, stolen}]
     end
 
     test "can be a stop, a move, an input or a note, without IDs of their own" do
@@ -941,6 +954,112 @@ defmodule Shifu.Kernel.RoundTest do
       assert {:write, draft} = Round.next(state(plugins), @at)
       assert [{1, :call_requested, _data}, {2, :call_finished, _denied}] = written(draft)
     end
+  end
+
+  describe "a call that says itself whether it is in the background" do
+    defp in_background(plugins) do
+      assert {:write, draft} = Round.next(state(plugins), @at)
+      [{1, :call_requested, %{background: background}} | rest] = written(draft)
+      moved? = match?([{2, :call_deferred, %{call_id: 1, meta: %{}}} | _rest], rest)
+      assert {background, moved?} in [{true, true}, {false, false}]
+      background
+    end
+
+    test "has the last word, and without it the tool has" do
+      for {tool, own, expected} <- [
+            {"lint", [], false},
+            {"lint", [background: true], true},
+            {"lint", [background: false], false},
+            {"tests", [], true},
+            {"tests", [background: nil], true},
+            {"tests", [background: true], true},
+            {"tests", [background: false], false}
+          ] do
+        assert in_background([{First, propose([call(tool, %{}, own)])}]) == expected
+      end
+    end
+
+    test "is changed by a plugin before it is written, and checked as it is then" do
+      for callback <- [:prepare_entry, :revise_entry],
+          {tool, choice, expected} <- [
+            {"lint", true, true},
+            {"tests", false, false},
+            # Back to what the tool says.
+            {"tests", nil, true}
+          ] do
+        test = self()
+        change = fn _session, entry -> put_in(entry.data.background, choice) end
+
+        look = fn _session, entry ->
+          send(test, entry.data.background)
+          :ok
+        end
+
+        assert in_background([
+                 {First, [{callback, change}] ++ propose([call(tool)])},
+                 {Second, check(look)}
+               ]) == expected
+
+        assert_received ^expected
+      end
+    end
+
+    test "is asked for by a plugin that has added something to it" do
+      add = fn
+        _session, %{type: :call_requested} = entry ->
+          {put_in(entry.data.background, true), [custom("asked", nil)]}
+
+        _session, entry ->
+          entry
+      end
+
+      plugins = [{First, [prepare_entry: add] ++ propose([call("lint")])}]
+      assert {:write, draft} = Round.next(state(plugins), @at)
+
+      assert [
+               {1, :call_requested, _data},
+               {2, :call_deferred, _moved},
+               {3, :custom, %{beside: 1}}
+             ] = written(draft)
+    end
+
+    test "can be denied" do
+      deny = fn _session, %{data: data} ->
+        if data.background, do: {:deny, :not_in_the_background}, else: :ok
+      end
+
+      script = check(deny) ++ propose([call("lint", %{}, background: true), call("lint")])
+      assert {:write, draft} = Round.next(state([{First, script}]), @at)
+
+      assert [
+               {1, :call_requested, %{background: true}},
+               {2, :call_finished, %{outcome: :denied, value: :not_in_the_background}},
+               {3, :call_requested, %{background: false}}
+             ] = written(draft)
+    end
+
+    test "is in the foreground if there is no such tool" do
+      assert {:write, draft} = Round.next(state([{First, propose([call("none")])}]), @at)
+
+      assert [
+               {1, :call_requested, %{background: false}},
+               {2, :call_finished, %{outcome: :denied}}
+             ] =
+               written(draft)
+    end
+
+    test "is dropped, or breaks the plugin, if that is neither true nor false" do
+      wrong = propose_first([call("lint", %{}, background: :yes)])
+      assert {:write, draft} = Round.next(state([{First, wrong}, {Second, lint()}]), @at)
+      assert [{:invalid_proposal, First, :malformed, _entry}] = draft.notices
+      assert [{1, :call_requested, %{source: Second}}] = written(draft)
+
+      change = [prepare_entry: fn _session, entry -> put_in(entry.data.background, :yes) end]
+      assert {:idle, _idle, draft} = Round.next(state([{First, change ++ lint()}]), @at)
+      assert [%PluginCrash{plugin: First, reason: {:invalid_answer, _entry}}] = crashes(draft)
+    end
+
+    defp lint, do: propose([call("lint")])
   end
 
   describe "a plugin that may be skipped" do
