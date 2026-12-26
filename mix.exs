@@ -86,6 +86,8 @@ defmodule Shifu.MixProject do
       filter_modules: fn module, _metadata ->
         not String.starts_with?(inspect(module), ["Shifu.Kernel.", "Shifu.Examples."])
       end,
+      # Named in the documentation, but not a part of the package.
+      skip_code_autolink_to: &String.starts_with?(&1, "Shifu.Examples."),
       groups_for_modules: [
         "Default loop and models": [Shifu.DefaultLoop, ~r/^Shifu\.Model/],
         Storage: ~r/^Shifu\.Tape/
