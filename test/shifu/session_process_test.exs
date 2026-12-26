@@ -39,6 +39,14 @@ defmodule Shifu.SessionProcessTest do
       do: %{children: [{Elixir.Agent, fn -> {agent, opts} end}]}
   end
 
+  # Brings a process that starts with the function in its options.
+  defmodule Starting do
+    use Shifu.Plugin
+
+    def init(_agent, opts),
+      do: %{children: [%{id: :one, start: {Kernel, :apply, [opts[:fun], []]}}]}
+  end
+
   defmodule NoStart do
     use Shifu.Plugin
 
@@ -85,6 +93,119 @@ defmodule Shifu.SessionProcessTest do
       assert {:error, {:no_reply, _reason}} = Shifu.send_input(agent, "m2", "hi")
 
       assert %{state: :ready, position: 1, run: %{started_at: 1}} = Shifu.status(start(context))
+    end
+  end
+
+  describe "a Session that takes long" do
+    test "to start holds up no other, and lasts if its caller is gone", context do
+      test = self()
+
+      slow = fn ->
+        send(test, {:starting, self()})
+        receive(do: (:go_on -> Elixir.Agent.start_link(fn -> nil end)))
+      end
+
+      options = [
+        id: context.id,
+        tape: context.storage,
+        plugins: [{Starting, fun: slow}, Finisher]
+      ]
+
+      caller = spawn(fn -> Shifu.start_session(options) end)
+      assert_receive {:starting, starting}
+      assert {:error, {:already_started, _pid}} = Shifu.start_session(options)
+
+      other = %{context | id: context.id <> " 2"}
+      start(other, plugins: [Finisher])
+      assert Shifu.close_session(other.id) == :ok
+
+      Process.exit(caller, :kill)
+      send(starting, :go_on)
+      plugin = {:plugin, context.id, Starting}
+      await(fn -> Names.whereis(plugin) end)
+      assert Shifu.send_input(Shifu.agent(context.id), "m1", "hi") == :ok
+    end
+
+    test "to end holds up no other", context do
+      {session, tool} = start_stubborn(context)
+      closing = Task.async(fn -> Shifu.close_session(context.id) end)
+      # Its supervisor has begun to end it.
+      await(fn -> pid(context) == nil end)
+
+      other = %{context | id: context.id <> " 2"}
+      start(other, plugins: [Finisher])
+      assert Shifu.close_session(other.id) == :ok
+      assert Process.alive?(session)
+
+      Process.exit(tool, :kill)
+      assert Task.await(closing) == :ok
+      refute Process.alive?(session)
+      assert Shifu.close_session(context.id) == {:error, :not_found}
+    end
+
+    test "to end may break meanwhile", context do
+      {session, tool} = start_stubborn(context)
+      closing = Task.async(fn -> Shifu.close_session(context.id) end)
+      await(fn -> pid(context) == nil end)
+
+      Process.exit(session, :kill)
+      assert Task.await(closing) == {:error, :not_found}
+      Process.exit(tool, :kill)
+    end
+
+    # With a tool that doesn't end when it is asked to.
+    defp start_stubborn(context) do
+      test = self()
+
+      run = fn _args, _context ->
+        Process.flag(:trap_exit, true)
+        send(test, {:running, self()})
+        receive(do: (:never -> :ok))
+      end
+
+      once = fn session ->
+        if session.position == 0, do: {:ok, [Shifu.Plugin.call("wait", %{})]}, else: :pass
+      end
+
+      init = fn _agent -> %{tools: [%Shifu.Tool{name: "wait", run: run, internal: true}]} end
+      start(context, plugins: [{First, init: init, propose: once}])
+      assert_receive {:running, tool}
+      {Names.whereis({:session, context.id}), tool}
+    end
+
+    test "is gone if a process of a plugin doesn't start", context do
+      plugins = [Echo, {Starting, fun: fn -> {:error, :no_network} end}]
+      options = [id: context.id, tape: context.storage, plugins: plugins]
+
+      assert {:error, {:shutdown, {:failed_to_start_child, Starting, reason}}} =
+               Shifu.start_session(options)
+
+      assert reason == {:shutdown, {:failed_to_start_child, :one, :no_network}}
+      assert Names.whereis({:session, context.id}) == nil
+      assert pid(context) == nil
+    end
+
+    test "can be closed before all of it is there", context do
+      id = context.id
+      test = self()
+
+      close = fn ->
+        # Its supervisor is busy with this process, so that has to wait.
+        session = Names.whereis({:session, id})
+        spawn(fn -> send(test, {:closed, Shifu.close_session(id)}) end)
+
+        await(fn ->
+          match?({:message_queue_len, 1}, Process.info(session, :message_queue_len))
+        end)
+
+        Elixir.Agent.start_link(fn -> nil end)
+      end
+
+      plugins = [{Starting, fun: close}, Echo]
+      options = [id: id, tape: context.storage, plugins: plugins]
+      assert Shifu.start_session(options) == {:error, :shutdown}
+      assert_receive {:closed, :ok}
+      assert Names.whereis({:session, id}) == nil
     end
   end
 

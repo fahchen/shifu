@@ -138,7 +138,7 @@ Tape 上有意图就代表已经放行，没有意图就肯定没启动过。等
 
 ## 自带的进程
 
-写在 `init` 返回的 `children` 里，放在单独的 Supervisor 下。（已定）有始有终的事用调用，一直开着的用 `children`，比如监听一个频道。它的状态不在 Tape 上，重要的结果要用 `Shifu.append` 或 `Shifu.send_input` 写回来。
+写在 `init` 返回的 `children` 里，放在单独的 Supervisor 下。（已定）有始有终的事用调用，一直开着的用 `children`，比如监听一个频道。它的状态不在 Tape 上，重要的结果要用 `Shifu.append` 或 `Shifu.send_input` 写回来。启动得慢时，只拖住启动这个 Session 的人，关闭得慢也一样，别的 Session 不受影响。
 
 用 `Shifu.Plugin.name(agent, key)` 起名，工具用同一个名字找它，重启后也不变。`key` 在一个 Session 里不能重复。（已定）
 

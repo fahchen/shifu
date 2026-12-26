@@ -14,6 +14,10 @@ defmodule Shifu.Kernel.SessionSupervisor do
   Plugins stand beside the core and not behind it. A plugin whose processes
   keep crashing can't take the Session down, and they live on when the agent
   restarts.
+
+  All Sessions of `Shifu.start_session/1` are under one supervisor, which does one
+  thing at a time. So nothing that a plugin or a tool may draw out is left to it, see
+  `start/1` and `close/1`.
   """
 
   use Supervisor, restart: :temporary
@@ -71,6 +75,58 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
   def start_link(opts), do: with({:ok, prepared} <- prepare(opts), do: start_link(prepared))
 
+  @doc """
+  Starts a Session that has no supervisor of its own.
+
+  The processes of plugins start last, under the supervisor of the Session. One that
+  takes its time to start holds up nobody but the caller.
+  """
+  @spec start(prepared()) :: DynamicSupervisor.on_start_child()
+  def start({:prepared, setup, opts}) do
+    core = {:prepared, %{setup | children: []}, opts}
+
+    # Not in the calling process, which may be killed when only some of them are there.
+    task =
+      Task.Supervisor.async_nolink(Shifu.Setups, fn ->
+        with {:ok, session} <- DynamicSupervisor.start_child(Shifu.Sessions, {__MODULE__, core}),
+             do: start_plugins(session, plugins(setup))
+      end)
+
+    Task.await(task, :infinity)
+  end
+
+  defp start_plugins(session, []), do: {:ok, session}
+
+  defp start_plugins(session, [spec | specs]) do
+    case Supervisor.start_child(session, spec) do
+      {:ok, _pid} ->
+        start_plugins(session, specs)
+
+      {:error, {reason, _child}} ->
+        close(session)
+        # As from a supervisor that starts it with the others.
+        {:error, {:shutdown, {:failed_to_start_child, spec.id, reason}}}
+    end
+  catch
+    # Somebody has closed it meanwhile.
+    :exit, {reason, _call} -> {:error, reason}
+  end
+
+  @doc """
+  Ends a Session that `start/1` started, and waits until it is gone.
+
+  A tool that traps exits may take a while to end.
+  """
+  @spec close(pid()) :: :ok | {:error, :not_found}
+  def close(session) do
+    if Process.info(session, :parent) == {:parent, Process.whereis(Shifu.Sessions)},
+      do: Supervisor.stop(session, :shutdown),
+      else: {:error, :not_found}
+  catch
+    # It ended by itself, or somebody else was faster.
+    :exit, _reason -> {:error, :not_found}
+  end
+
   @impl Supervisor
   def init({:prepared, %Setup{id: id} = setup, opts}) do
     agent = [
@@ -92,12 +148,13 @@ defmodule Shifu.Kernel.SessionSupervisor do
       start: {Supervisor, :start_link, [children, [strategy: :rest_for_one]]}
     }
 
-    plugins =
-      for {plugin, children} <- setup.children do
-        spec = {PluginSupervisor, session_id: id, plugin: plugin, children: children}
-        Supervisor.child_spec(spec, id: plugin)
-      end
+    Supervisor.init([core | plugins(setup)], strategy: :one_for_one)
+  end
 
-    Supervisor.init([core | plugins], strategy: :one_for_one)
+  defp plugins(%Setup{id: id, children: all}) do
+    for {plugin, children} <- all do
+      spec = {PluginSupervisor, session_id: id, plugin: plugin, children: children}
+      Supervisor.child_spec(spec, id: plugin)
+    end
   end
 end

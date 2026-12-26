@@ -78,8 +78,7 @@ defmodule Shifu do
   @spec start_session([option()]) :: {:ok, agent()} | {:error, term()}
   def start_session(opts) do
     with {:ok, prepared} <- SessionSupervisor.prepare(opts),
-         {:ok, _pid} <-
-           DynamicSupervisor.start_child(Shifu.Sessions, {SessionSupervisor, prepared}),
+         {:ok, _pid} <- SessionSupervisor.start(prepared),
          do: {:ok, agent(opts[:id])}
   end
 
@@ -98,7 +97,7 @@ defmodule Shifu do
   def close_session(id) do
     case Names.whereis({:session, id}) do
       nil -> {:error, :not_found}
-      pid -> DynamicSupervisor.terminate_child(Shifu.Sessions, pid)
+      pid -> SessionSupervisor.close(pid)
     end
   end
 
