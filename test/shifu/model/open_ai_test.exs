@@ -69,6 +69,13 @@ defmodule Shifu.Model.OpenAITest do
              ]
     end
 
+    test "has an object for a tool with an empty schema" do
+      tool = %{name: "read", description: nil, input_schema: %{}, output_schema: %{}}
+
+      assert [%{"function" => %{"parameters" => parameters}}] = body(%{tools: [tool]})["tools"]
+      assert parameters == %{"type" => "object", "properties" => %{}}
+    end
+
     test "has the answers with their results, and what the service wants back" do
       tool = %{id: "c1", name: "search", args: %{"q" => "a"}, extra: %{"extra_content" => "s"}}
 
