@@ -137,8 +137,8 @@ defmodule Shifu.DefaultLoop do
   What the `"model"` tool returns for a request that succeeded.
 
   It may leave out `text` or `tools`. The loop fills them in before the answer is
-  written, so whoever reads one finds both. It may have more keys, such as the provider's own IDs of the tool calls. They
-  are kept in the conversation.
+  written, so whoever reads one finds both. It may have more keys, such as the
+  provider's own IDs of the tool calls. They are kept in the conversation.
   """
   @type answer :: %{
           optional(:text) => String.t() | nil,

@@ -71,7 +71,7 @@ Run 和 Turn 的说法沿用 [Pi](../research/pi-state-hooks-lifecycle.md)。
 
 | 设计 | main 上现在 | 在哪里做 |
 | --- | --- | --- |
-| [TDR-0002](../tdr/architecture/TDR-0002-strict-only-where-data-would-be-wrong.md) 里放松和收严的各条 | F2 已实现第一批放松；F3 收严和 `meta` 随后，A13/A17 和 A8 仍待安排 | F2 (`feat/loosen-kernel`) |
+| [TDR-0002](../tdr/architecture/TDR-0002-strict-only-where-data-would-be-wrong.md) 里放松和收严的各条 | 第一批放松在 [#21](https://github.com/fahchen/shifu/pull/21)，收严和“回答可以缺 `text` 或 `tools`”叠在它上面；每种 Entry 的 `meta` 随后。应用启动工具、单个调用指定后台、同一个插件配多次仍待安排 | 见左 |
 | 读取旧格式的 Entry 时先转换 | 没有这一步。现在只有版本 1 | 还没有安排 |
 
 ## 还没确认的写法
@@ -79,7 +79,8 @@ Run 和 Turn 的说法沿用 [Pi](../research/pi-state-hooks-lifecycle.md)。
 决定都已经定了，下面是写代码时才出现的细节，跟着各自的 PR 确认：
 
 - **`needs`。** 插件说明离不开哪些工具，见[启动时](plugins.md#启动时)。
-- **写错的撤回只拦应用写的。** 见[对话](default-loop.md#对话)。
+- **写错的撤回只拦应用写的。** 写错的 `compacted` 也一样。见[对话](default-loop.md#对话)。
+- **Loop 读不懂的回答算请求失败。** 见[请求模型的工具](default-loop.md#请求模型的工具)。
 - **应用启动的工具被要求等。** 不写，由应用再发，见[应用](application.md)。
 - **同一个插件配多次时，Tape 上写哪个名字。** 见[启动时](plugins.md#启动时)。
 

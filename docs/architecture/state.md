@@ -32,7 +32,7 @@ Session 是从 Tape 算出来的当前状态，插件的状态也在上面，像
 - **`assigns` 共享，`private` 只有自己的插件能读写。**（已定）审批这类不能被别人改的状态放 `private`。
 - **工具、插件和应用都能改 `assigns`，都要经过 Tape。** 见[改 `assigns`](#改-assigns)。（已定，[TDR-0018](../tdr/plugins/TDR-0018-assign-through-the-tape.md)）
 - **`init` 只给自己的 `private`，不给 `assigns`。** `assigns` 从 Tape 算出来，写之前是 `nil`，读的时候要想到这一点。（已定）
-- **其余字段归内核。** 插件改了不会生效，内核会警告。（已定）
+- **其余字段归内核。** 插件改了不会生效，内核会警告。（已定）应用收到通知 `{:ignored_change, plugin, fields}`，每个插件只说一次。
 - **只放数据。** 进程、引用和函数在重启后没有意义。时间和随机数从 Entry 里取。`private` 会存进 Snapshot，不要放密钥。
 
 应用一条 Entry 时，内核先放好 `assigns` 的新值，更新 `run` 和 `calls`，再按配置的顺序调用各插件的 `apply_entry`，最后才清掉不再需要的调用。所以 `apply_entry` 总能用调用 ID 查到是哪个工具。
