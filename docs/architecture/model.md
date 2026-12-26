@@ -40,10 +40,15 @@ HTTP 用 Req。自带三个 Provider：`Shifu.Model.OpenAI` 接 OpenAI Chat Comp
 - **边生成边显示。** 回答的片段用 `emit` 发出，见[流式输出](tools.md#流式输出)。
 - **不完整的回答算失败。** 断掉的、工具调用读不出来的，整条回答作废，由 Loop 重发。（已定）服务自己说中断了的也一样：`finish_reason` 是 vLLM 的 `abort` 和 `error`，或 DeepSeek 的 `insufficient_system_resource` 和 `aborted`。只是文字到了长度上限的，照样留下。
 - **自己不重试。** Req 的重试关掉了，不然片段会重复。重试由 Loop 负责，见[失败之后](default-loop.md#失败之后)。（已定）
-- **由 Provider 说明重发有没有用。** 只有它知道错误是什么意思，Loop 只管次数和等多久。原因写成 `{:no_retry, 原因}`，表示同样的请求还会失败；写成 `{:retry_after, 毫秒, 原因}`，表示服务要求先等。别的原因照常重发。（提案）三种协议用同一套规则：
+- **由 Provider 说明重发有没有用。** 只有它知道错误是什么意思，Loop 只管次数和等多久。原因写成 `{:no_retry, 原因}`，表示同样的请求还会失败；写成 `{:retry_after, 毫秒, 原因}`，表示服务要求先等。别的原因照常重发。（已定）三种协议用同一套规则：
   - **不重发：** 300 到 499 的状态码，密钥不能用，额度用完（也用 429，但等多久都没用），以及回答到一半时服务说请求本身有错。
   - **重发：** 408、409、425、429、500 以上，超时、断线和不完整的回答。
   - **服务自己说的优先：** 响应头 `x-should-retry` 盖过状态码，`retry-after-ms` 和 `retry-after` 说明等多久。
 - **停止就断开连接。** 服务不会接着生成没人看的回答。（已定）
 - **并发。** 同一个服务默认最多同时 50 个请求，超过就排队。代理、证书和超时都通过 `:req_options` 传给 Req。（已定）
-- **跨服务重放。** Responses 和 Anthropic 各自保存服务原生的回答片段，用来重放未被 Shifu 工具执行修改的原回答。工具参数和回答文本以 Tape 中的规范值为准；修改过的工具调用会按规范值重建。不同服务的原生推理数据不能保证被另一服务接受。
+- **原样发回。** Responses 和 Anthropic 的回答里，除了文字和工具调用，还有加密或签名的推理内容，下次请求要带上。Provider 把服务发来的每一项原样存在回答的 `:native` 里，回答没被改过就原样发回。别家的服务读不了，换了服务就只发文字和工具调用。
+- **回答被插件改过，`:native` 就整份去掉。** 不写进 Tape，也不发回。因为里面有同样的文字，而加密的推理内容可能也提到了插件去掉的东西，读不了也改不了。[Anthropic 的文档](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/change-tools-or-instructions#remove-sensitive-content)也要求把它删掉。代价是模型丢了这条回答的推理，只改工具名字也一样。（提案）
+  - **怎么算改过。** `:text`、`:tools`、`:reasoning` 或 `:native` 本身和 Provider 给出时不一样，用一个 hash 比较。
+  - **谁来去掉。** `Shifu.Model` 的 `revise_entry`。排在它前面的插件如果只在 `revise_entry` 里改回答，就改得太晚，这条回答会被拒绝，原因是 `{:changed_after, Shifu.Model}`。这时把 `Shifu.Model` 排到第一个。`prepare_entry` 里也改的，比如 [`Redactor`](../../examples/plugins/redactor.ex)，排在哪都行。
+  - **插件要自己看的。** `:reasoning` 是另一个字段，会留在 Tape 上。Chat Completions 没有 `:native`，它的推理内容在 `:extra` 里，会写进 Tape，也会发回。
+- **压缩之后。** 摘要换掉了旧消息，在那之前要来的回答如果还留着，它们的推理就对不上前文了。[Anthropic 的新模型](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks#outcomes)会因此返回 400，所以 `Shifu.Model.Anthropic` 发回这些回答时不带推理，别的都照原样。Tape 上的不变。OpenAI 的服务会自己丢掉这样的推理，不报错，所以 Responses 照旧发。（提案）

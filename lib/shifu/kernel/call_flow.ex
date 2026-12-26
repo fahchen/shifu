@@ -232,6 +232,21 @@ defmodule Shifu.Kernel.CallFlow do
 
   # From the application
 
+  @doc """
+  Takes a call that the application starts, and `then` answers whoever sent it.
+
+  It runs when its turn comes, as every other.
+  """
+  @spec request(Runtime.t(), Entry.t(), ({Shifu.reply(), Runtime.t()} -> Runtime.t())) ::
+          Runtime.t()
+  def request(%Runtime{} = runtime, %Entry{type: :call_requested} = entry, then) do
+    Runtime.take(runtime, entry, fn
+      # The next Run can have it.
+      {{:refused, :stopping}, runtime} -> then.({{:error, :stopping}, runtime})
+      result -> then.(result)
+    end)
+  end
+
   @doc "Moves a call to the background, and `then` answers whoever asked for that."
   @spec background(
           Runtime.t(),

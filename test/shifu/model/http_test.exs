@@ -65,6 +65,35 @@ defmodule Shifu.Model.HTTPTest do
     assert_receive {:result, {:ok, "a"}}
   end
 
+  describe "with the retries of Req, a request" do
+    @retry [retry: :transient, retry_delay: 0, retry_log_level: false]
+
+    test "starts from the beginning each time" do
+      later = {:response, 503, []}
+
+      service =
+        FakeService.start([
+          [{:error, :econnrefused}],
+          [later, {:send, "later"}],
+          [later, {:send, "la"}, {:error, :closed}],
+          [@ok, {:send, "o"}, {:send, "k"}]
+        ])
+
+      assert post(service, [], @retry) == {:ok, "ok"}
+    end
+
+    test "fails with what the last try got" do
+      busy = [{:response, 503, []}, {:send, "busy"}]
+      service = FakeService.start([busy, busy, busy, [{:error, :econnrefused}]])
+      assert post(service, [], @retry) == {:error, {:connection, :econnrefused}, ""}
+    end
+
+    test "is not sent again once a piece was seen" do
+      service = FakeService.start([[@ok, {:send, "a"}, {:error, :closed}]])
+      assert post(service, [], @retry) == {:error, {:connection, :closed}, "a"}
+    end
+  end
+
   test "cancels the response when the caller is killed" do
     for wait <- [:until_closed, {:repeat, "a"}] do
       service = FakeService.start([[@ok, wait]])
@@ -114,6 +143,17 @@ defmodule Shifu.Model.HTTPTest do
       assert post(service) == {:error, {:http_status, 500, "no"}, ""}
     end
 
+    # What the fake service can't show: that `Req` gives back what came in before.
+    test "keeps what a real connection brought before it broke" do
+      ok = "HTTP/1.1 200 OK\r\ncontent-length: 9\r\n\r\n"
+      no = "HTTP/1.1 401 No\r\ncontent-length: 9\r\n\r\n"
+
+      assert post_to_socket([ok, "a"]) == {:error, {:connection, :closed}, "a"}
+      assert post_to_socket([no, "a"]) == {:error, {:no_retry, {:http_status, 401, "a"}}, ""}
+      # Nobody hears of the status before there is a piece of the body.
+      assert post_to_socket([no]) == {:error, {:connection, :closed}, ""}
+    end
+
     test "does not follow a redirect" do
       service = FakeService.start([[{:response, 307, [{"location", "https://elsewhere.test"}]}]])
       assert post(service) == {:error, {:no_retry, {:http_status, 307, ""}}, ""}
@@ -140,6 +180,24 @@ defmodule Shifu.Model.HTTPTest do
       service = FakeService.start([[{:error, :econnrefused}]])
       assert post(service) == {:error, {:connection, :econnrefused}, ""}
     end
+  end
+
+  # A service that says this and hangs up.
+  defp post_to_socket(answer) do
+    {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(listen)
+
+    service =
+      Task.async(fn ->
+        {:ok, socket} = :gen_tcp.accept(listen)
+        {:ok, _request} = :gen_tcp.recv(socket, 0)
+        :ok = :gen_tcp.send(socket, answer)
+        :gen_tcp.close(socket)
+      end)
+
+    result = HTTP.post("http://127.0.0.1:#{port}", [], "{}", [], "", &{:cont, &2 <> &1})
+    Task.await(service)
+    result
   end
 
   defp post(service, headers \\ [], opts \\ [], fun \\ &{:cont, &2 <> &1}),

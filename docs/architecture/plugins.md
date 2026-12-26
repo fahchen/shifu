@@ -93,7 +93,7 @@ Tape 上有意图就代表已经放行，没有意图就肯定没启动过。等
 
 ### 能改什么
 
-- **只能改内容。** 参数、输入的内容、结果的内容、`custom` 的数据、`assigned` 的值和附加信息可以改。工具的名字、类型、来源、各种 ID、名称和结局不能改，改了算插件出错。两遍都一样。（已定）
+- **只能改内容。** 参数、输入的内容、结果的内容、`custom` 的数据、`assigned` 的值和附加信息可以改，一个调用是不是一启动就在后台也可以。工具的名字、类型、来源、各种 ID、名称和结局不能改，改了算插件出错。两遍都一样。（已定）
 - **第二遍只改，不附加。** `revise_entry` 只返回改好的 Entry，返回 `{entry, []}` 也算出错。没有按成败触发的条件。（已定）
 - **每次要给出一样的内容。** 被拦住的调用会反复提议、反复改写。每次都不一样的话，批准永远对不上，用户会一直被问。不会执行没批准的内容。
 - **模型写错了工具的名字，改它的回答。** 插件在 `prepare_entry` 里把回答里的 `Edit` 换成 `edit_file`，之后的调用、结果和对话就都是同一个名字。只改调用的话，模型认不出结果，会一直再要。
@@ -115,7 +115,8 @@ Tape 上有意图就代表已经放行，没有意图就肯定没启动过。等
 
 | 哪种 Entry | `{:hold, reason}` | `{:deny, reason}` |
 | --- | --- | --- |
-| 新的调用 | 不写入，以后再提议时再问 | 写 `call_requested` 和结局为 `denied` 的 `call_finished`，不启动 |
+| 插件提议的新调用 | 不写入，以后再提议时再问 | 写 `call_requested` 和结局为 `denied` 的 `call_finished`，不启动 |
+| 应用启动的调用 | 不写入，把原因回给应用，由它再发 | 不写，把原因回给应用 |
 | 输入、应用的 Entry | 不允许 | 不写，把原因回给发送方 |
 | 转到后台 | 不允许 | 不写，调用留在前台 |
 | 调用结果 | 不允许 | 结局写成 `result_denied` |
@@ -125,11 +126,11 @@ Tape 上有意图就代表已经放行，没有意图就肯定没启动过。等
 - **`cancelled` 和 `:lost` 由内核直接写，不问插件。**（已定）
 - **漏掉的情况会放行。** 插件写了 `prepare_entry`、`revise_entry`、`check_entry` 或 `apply_entry`，`use Shifu.Plugin` 就给它自动补上最后一条兜底的子句，分别是原样返回、放行和不改状态。所以插件只写自己关心的，别人附加的也不会让它崩溃。（已定）做安全检查的插件要自己写全，包括 `assigned`。
 - **只管写进 Tape 的内容。** 工具用 `emit` 发的流式输出直接发给应用，日志里的异常说明也不经过它。拒绝一个调用，它的参数仍在 Tape 上，要求它的那条模型回答也在。所以要去掉参数里的密钥，得在两遍修改里改掉模型的回答和参数，不能只靠拒绝。
-- **去密钥的插件两遍都写。** `prepare_entry` 先清一遍，后面的插件就看不到密钥。`revise_entry` 最后再清一遍，包括别的插件改进去的。`assigned` 里也可能有密钥，一样要清。第二遍不能附加，所以那时才清掉的不会留下记录。
+- **去密钥的插件两遍都写。** `prepare_entry` 先清一遍，后面的插件就看不到密钥。`revise_entry` 最后再清一遍，包括别的插件改进去的。`assigned` 里也可能有密钥，每种 Entry 的 `meta` 里也是，一样要清。用户或应用的停止不问插件，所以它的 `meta` 清不到，不要把密钥放进去。第二遍不能附加，所以那时才清掉的不会留下记录。
 
 ## 在 Task 里跑
 
-插件可能出错，不能当成纯函数。每一轮用一个 Task 跑完要问的回调。工具的每次运行另有自己的 Task。每个回调默认最多 5 秒，可以按插件改，超时就算坏了。（已定，[TDR-0017](../tdr/plugins/TDR-0017-plugins-run-in-tasks.md)）
+插件可能出错，不能当成纯函数。每一轮用一个 Task 跑完要问的回调。工具的每次运行另有自己的进程。每个回调默认最多 5 秒，可以按插件改，超时就算坏了。（已定，[TDR-0017](../tdr/plugins/TDR-0017-plugins-run-in-tasks.md)）
 
 - **`apply_entry` 只能用传进来的 Session 和 Entry。** 重建时会再算一遍，所以不发消息，不取时间和随机数。其他回调可以查外面，但可能被多问一次，要长期留下的结论写成一条 `custom`。`propose` 只看 Session。（已定）
 - **`init` 是例外。** `init_timeout` 默认是 30_000 毫秒，可在插件配置里改。它由启动 Session 的进程来问，每个插件一个 Task，慢了只拖住启动的人。（已定）
@@ -185,7 +186,7 @@ Tape 上有意图就代表已经放行，没有意图就肯定没启动过。等
 | 插件 | 做什么 | 用到什么 |
 | --- | --- | --- |
 | [`Files`](../../examples/plugins/files.ex) | 新建和修改文件，不许动 `.env` | 自带两个工具，用 `check_entry` 把关 |
-| [`Redactor`](../../examples/plugins/redactor.ex) | 把密钥换成 `[secret]` | 两遍修改，附加一条 `custom` 记数 |
+| [`Redactor`](../../examples/plugins/redactor.ex) | 把密钥换成 `***`，每种 Entry 的 `meta` 也清 | 两遍修改，附加一条 `custom` 记数 |
 | [`Memory`](../../examples/plugins/memory.ex) | 把知道的关于用户的事加到输入后面 | `prepare_entry` 改输入。带进来的密钥由排在前面的 `Redactor` 清掉 |
 | [`Guard`](../../examples/plugins/guard.ex) | 结果里有密钥就拒绝整个结果 | `result_denied` |
 | [`AutoLint`](../../examples/plugins/auto_lint.ex) | 改完代码自动跑 lint | 排在 Loop 前面抢先提议，状态放 `assigns` |
@@ -196,6 +197,7 @@ Tape 上有意图就代表已经放行，没有意图就肯定没启动过。等
 | [`Builds`](../../examples/plugins/builds.ex) | 启动跑几个小时的构建，跑完写成输入 | 见[外面的工作](tools.md#外面的工作) |
 | [`KeepUnclear`](../../examples/plugins/keep_unclear.ex) | 结果不明时先等用户说话 | 在 Loop 前面返回 `{:wait, reason}` |
 | [`Budget`](../../examples/plugins/budget.ex) | 限制请求模型的次数 | 对 `model` 调用返回“等” |
+| [`Compaction`](../../examples/plugins/compaction.ex) | 对话太长时，让模型把旧消息写成摘要 | 附加一条 `compacted`，由默认 Loop 替换消息 |
 | [`Pause`](../../examples/plugins/pause.ex) | 暂停和继续 | 应用写 `custom`，插件拦新的调用 |
 
 插件之间有三种办法配合：
