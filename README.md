@@ -23,15 +23,23 @@ Run the example scenarios and recovery tests with `mix test test/shifu/examples`
 
 ## Test against a real model
 
-`mix test` asks no model service. To run the default loop against a service with
-the chat completions API of OpenAI, set where it is and which model to ask, then
-run the tests tagged `real_model`:
+`mix test` asks no model service. To run the default loop against one, set where it
+is and which model to ask, then run the tests tagged `real_model`:
 
 | Variable | |
 | --- | --- |
-| `SHIFU_MODEL_BASE_URL` | Required. What comes before `/chat/completions`, such as `https://api.openai.com/v1` or `https://api.deepseek.com` |
+| `SHIFU_MODEL_PROTOCOL` | `chat_completions`, `responses` or `anthropic`. `chat_completions` if it isn't set |
+| `SHIFU_MODEL_BASE_URL` | Required. What comes before `/chat/completions`, `/responses` or `/messages`, see below |
 | `SHIFU_MODEL` | Required. A model of that service which can call tools |
 | `SHIFU_MODEL_API_KEY` | The key, if the service wants one |
+
+Base URLs of some services:
+
+| Service | `chat_completions` and `responses` | `anthropic` |
+| --- | --- | --- |
+| OpenAI | `https://api.openai.com/v1` | |
+| Anthropic | | `https://api.anthropic.com/v1` |
+| [DeepSeek](https://api-docs.deepseek.com/) | `https://api.deepseek.com` | `https://api.deepseek.com/anthropic/v1` |
 
 With Ollama, which needs no key:
 
@@ -50,7 +58,8 @@ SHIFU_MODEL_BASE_URL=https://api.openai.com/v1 SHIFU_MODEL=<model> \
   mix test --only real_model
 ```
 
-It checks a plain reply, streaming, a tool call and an error response. A run
-sends a few short requests, which a paid service charges for. A small model may
-now and then not do what it is asked, such as to call the tool. Without the first
-two variables the tests are skipped.
+It checks a plain reply, streaming, a tool with and without arguments, a second
+input after a tool call, and an error response. A run sends eight short requests,
+which a paid service charges for. A small model may now and then not do what it is
+asked, such as to call the tool. Without the base URL and the model the tests are
+skipped.

@@ -4,11 +4,22 @@ defmodule Shifu.RealModelTest do
   #
   #     SHIFU_MODEL_BASE_URL=... SHIFU_MODEL=... mix test --only real_model
   #
+  # SHIFU_MODEL_PROTOCOL says which API to use, by default chat completions.
   # See "Test against a real model" in the README.
   use Shifu.SessionCase, async: true
 
   alias Shifu.DefaultLoop
+  alias Shifu.Model.Anthropic
+  alias Shifu.Model.OpenAI
 
+  # The provider, and what the limit of an answer is called there.
+  @providers %{
+    "chat_completions" => {OpenAI, :max_tokens},
+    "responses" => {OpenAI.Responses, :max_output_tokens},
+    "anthropic" => {Anthropic, :max_tokens}
+  }
+
+  @protocol System.get_env("SHIFU_MODEL_PROTOCOL", "chat_completions")
   @base_url System.get_env("SHIFU_MODEL_BASE_URL", "")
   @model System.get_env("SHIFU_MODEL", "")
 
@@ -60,10 +71,43 @@ defmodule Shifu.RealModelTest do
     assert run.text =~ code
   end
 
+  test "runs a tool without arguments and goes on with the conversation", context do
+    code = Integer.to_string(System.unique_integer([:positive]) + 731_000)
+    test = self()
+
+    read_code = [
+      description: "Returns the access code. Takes no arguments.",
+      input_schema: %{type: "object", properties: %{}},
+      run: fn args, _context ->
+        send(test, {:read_code, args})
+        {:ok, %{code: code}}
+      end
+    ]
+
+    agent = open(context, toolbox: %{"read_code" => read_code})
+
+    {:finished, first} =
+      say(agent, "m1", "Call the read_code tool, then tell me the code it returned.")
+
+    assert_received {:read_code, args} when args == %{}
+    assert "read_code" in first.tools
+    assert first.text =~ code
+
+    # The service gets back all it said before, its own reasoning included, and may
+    # refuse what isn't as it was.
+    {:finished, second} =
+      say(agent, "m2", "Without calling a tool: which code did you just tell me?")
+
+    assert second.tools == []
+    assert second.text =~ code
+  end
+
   test "reports the error response of the service", context do
+    {_provider, limit} = provider()
+
     # Services differ in what they forgive, but not in a limit that is no number. A
     # temperature may be ignored while the model thinks, as DeepSeek does.
-    assert {:failed, reason} = ask(context, "hi", model_params: %{max_tokens: "many"})
+    assert {:failed, reason} = ask(context, "hi", model_params: %{limit => "many"})
 
     # Most say that the request is wrong, which is then not sent again.
     error = with {:no_retry, error} <- reason, do: error
@@ -71,20 +115,38 @@ defmodule Shifu.RealModelTest do
     assert status in 400..599
   end
 
-  # Sends one input and follows the Run until it is over or a request fails.
-  defp ask(context, input, opts \\ []) do
+  # Sends one input to a Session of its own.
+  defp ask(context, input, opts \\ []), do: context |> open(opts) |> say("m1", input)
+
+  defp open(context, opts) do
     {model_params, opts} = Keyword.pop(opts, :model_params, %{})
+    {provider, _limit} = provider()
     api_key = if key() not in [nil, ""], do: &__MODULE__.key/0
 
     plugins = [
-      {Shifu.Model, provider: {Shifu.Model.OpenAI, base_url: @base_url, api_key: api_key}},
+      {Shifu.Model, provider: {provider, base_url: @base_url, api_key: api_key}},
       {DefaultLoop, model_params: Map.put(model_params, :model, @model), max_retries: 0}
     ]
 
     agent = start(context, [plugins: plugins] ++ opts)
     :ok = Shifu.subscribe(agent)
-    :ok = Shifu.send_input(agent, "m1", input)
+    agent
+  end
+
+  # Follows the Run until it is over or a request fails.
+  defp say(agent, id, input) do
+    :ok = Shifu.send_input(agent, id, input)
     follow(%{text: nil, pieces: [], tools: [], requests: []})
+  end
+
+  defp provider do
+    case @providers do
+      %{@protocol => provider} ->
+        provider
+
+      protocols ->
+        flunk("SHIFU_MODEL_PROTOCOL has to be one of #{Enum.join(Map.keys(protocols), ", ")}")
+    end
   end
 
   defp follow(run) do
