@@ -16,8 +16,8 @@ defmodule Shifu.Fold do
   def new(plugins) do
     private =
       for spec <- plugins, into: %{} do
-        {plugin, opts} = with_opts(spec)
-        {plugin, Map.get(init(plugin, opts), :private, %{})}
+        {plugin, id, opts} = parts(spec)
+        {id, Map.get(init(plugin, opts), :private, %{})}
       end
 
     %{Session.new("s_1") | private: private}
@@ -38,18 +38,22 @@ defmodule Shifu.Fold do
       entry = Entry.put_position(entry, session.position + 1, @at)
 
       plugins
-      |> Enum.filter(&(&1 |> with_opts() |> elem(0) |> has?(:apply_entry)))
+      |> Enum.filter(&(&1 |> parts() |> elem(0) |> has?(:apply_entry)))
       |> Enum.reduce(Session.record(session, entry), &apply_plugin(&2, &1, entry))
       |> Session.prune(entry)
     end)
   end
 
   defp apply_plugin(session, spec, entry) do
-    {plugin, _opts} = with_opts(spec)
-    view = Session.view(session, plugin)
-    Session.merge(session, plugin, plugin.apply_entry(view, entry))
+    {plugin, id, _opts} = parts(spec)
+    view = Session.view(session, id)
+    Session.merge(session, id, plugin.apply_entry(view, entry))
   end
 
-  defp with_opts({plugin, opts}), do: {plugin, opts}
-  defp with_opts(plugin), do: {plugin, []}
+  defp parts({plugin, opts}) do
+    {as, opts} = Keyword.pop(opts, :as)
+    {plugin, if(as, do: {plugin, as}, else: plugin), opts}
+  end
+
+  defp parts(plugin), do: parts({plugin, []})
 end

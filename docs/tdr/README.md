@@ -23,6 +23,7 @@
 | [TDR-0006](tape/TDR-0006-application-ids-for-deduplication.md) | 应用发来的都带 ID 去重，收过的 ID 全部留着 | 2026-12-24 |
 | [TDR-0007](tape/TDR-0007-jsonl-with-erlang-term.md) | 文件存储用 JSON Lines，每行带 Erlang term，以 term 为准 | 2026-12-25 |
 | [TDR-0026](tape/TDR-0026-rebuild-when-the-tape-cannot-be-written.md) | 写不进 Tape 时，Agent 不退出，原地重建 | 2026-12-26 |
+| [TDR-0027](tape/TDR-0027-refuse-unknown-versions.md) | 读到不认识的 Entry 版本就报错，先不做转换 | 2026-12-26 |
 
 ## 调用
 
@@ -44,6 +45,7 @@
 | [TDR-0016](plugins/TDR-0016-change-first-then-check.md) | 写入前先全部改完，再检查，附加的也走一遍全部插件 | 2026-12-25 |
 | [TDR-0017](plugins/TDR-0017-plugins-run-in-tasks.md) | 插件在 Task 里跑，坏了默认停住新的调用 | 2026-12-25 |
 | [TDR-0018](plugins/TDR-0018-assign-through-the-tape.md) | 工具、插件和应用都能改 assigns，但要经过 Tape | 2026-12-25 |
+| [TDR-0028](plugins/TDR-0028-plugin-and-alias.md) | 同一个插件配多次时用别名区分，Tape 上插件和别名都记 | 2026-12-26 |
 
 ## 工具
 

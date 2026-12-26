@@ -23,7 +23,10 @@ Session 是从 Tape 算出来的当前状态，插件的状态也在上面，像
   assigns: %{lint: :stale, messages: [...]},
 
   # 内核里存着所有插件的。调用一个插件时，它只看到自己的那一格
-  private: %{AutoLint => %{dirty: true}, Shifu.DefaultLoop => %{...}}
+  private: %{AutoLint => %{dirty: true}, Shifu.DefaultLoop => %{...}},
+
+  # 正在看的是哪个插件，和 Tape 上写的一样。不在插件的回调里就是 nil
+  plugin: AutoLint
 }
 ```
 
@@ -64,7 +67,7 @@ Shifu.append(agent, "a_1", Shifu.Entry.assigned(%{mode: :plan, title: "Fix login
 `assigned` 的内容是 `%{entry_id, by, assigns, beside, meta}`：（已定）
 
 - **只改写了的键。** 其余不变，没有删除，写 `nil` 就行。谁都能改任何键，后写的生效。
-- **`by`。** 是 `:app`、插件的模块名，或工具的名字（字符串）。
+- **`by`。** 是 `:app`、插件，或工具的名字（字符串）。插件写成模块名，有别名就写成 `{模块名, 别名}`。
 - **内核先放好值，再问 `apply_entry`。** 插件在那里改同一个键，以插件的为准。那里要用 `assign(session, key, value)`，`assign(key, value)` 只是做一条 Entry。
 - **工具带的值和结果一起写，或都不写。** 插件拒绝结果，值也不写。插件拒绝值，结果也记 `result_denied`，因为它们是一组。没有结果就被停止、崩溃、超时，或结果不符合 `output_schema`，值都不写。
 - **不开始新的 Run。** 但会再问一次插件。

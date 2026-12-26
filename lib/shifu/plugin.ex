@@ -121,9 +121,10 @@ defmodule Shifu.Plugin do
 
   ## Options
 
-  A plugin is configured as a module or as `{module, options}`. Three options are
+  A plugin is configured as a module or as `{module, options}`. Four options are
   for the kernel, the others go to `c:init/2`:
 
+    * `:as` - an alias, to have the same plugin more than once, see below
     * `:timeout` - how many milliseconds a callback may take, 5000 by default
     * `:init_timeout` - the same for `c:init/2`, 30000 by default. Nothing waits for it
       but the start of the Session.
@@ -135,7 +136,30 @@ defmodule Shifu.Plugin do
 
   `c:init/2` doesn't get these, so a plugin needs other names for options of its own.
 
-  A module can be configured once per Session.
+  ## The same plugin more than once
+
+  Then each needs another alias, with the option `:as`. One of them may go without:
+
+      plugins: [
+        {MyApp.Files, root: "lib"},
+        {MyApp.Files, as: :docs, root: "docs", prefix: "docs_"},
+        MyApp.Loop
+      ]
+
+  Each has its own `private` and crashes on its own. The alias is an atom. Wherever a
+  plugin is named, on the Tape as well, that is the module without an alias, and
+  `{module, alias}` with one, see `t:id/0`. So the first one above is `MyApp.Files`, and
+  the second `{MyApp.Files, :docs}`. What was written under another alias, or without
+  one, is no longer its own once the alias changes.
+
+  A plugin that looks for its own entries finds its name in `session.plugin`, which is
+  right with and without an alias. `__MODULE__` is only right without:
+
+      def prepare_entry(%{plugin: me}, %{data: %{by: me}} = entry), do: entry
+
+  An alias keeps apart what the kernel knows of a plugin, but not what a plugin chooses
+  itself. For names of tools, and the keys of `name/2`, it needs an option of its own,
+  such as `:prefix` above. Keys in `assigns` are shared as well.
   """
 
   alias Shifu.Entry
@@ -144,6 +168,12 @@ defmodule Shifu.Plugin do
 
   @typedoc "How a plugin is configured."
   @type spec :: module() | {module(), keyword()}
+
+  @typedoc """
+  Which plugin of a Session it is: its module, or `{module, alias}` if it is configured
+  with `:as`.
+  """
+  @type id :: module() | {module(), alias :: atom()}
 
   @typedoc """
   What a plugin brings along.
@@ -221,7 +251,7 @@ defmodule Shifu.Plugin do
   may add more. That includes the plugin that added it. If it adds to every
   entry, it has to leave out its own:
 
-      def prepare_entry(_session, %{data: %{by: __MODULE__}} = entry), do: entry
+      def prepare_entry(%{plugin: me}, %{data: %{by: me}} = entry), do: entry
       def prepare_entry(_session, entry), do: {entry, [custom("seen", entry.type)]}
 
   An added entry says in `beside` where the one stands that it was added to. More

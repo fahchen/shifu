@@ -58,6 +58,16 @@ defmodule Shifu.Examples.AllTest do
     end
   end
 
+  test "a bit of everything, and every plugin has an alias" do
+    aliased =
+      Enum.map(@plugins, fn
+        {plugin, opts} -> {plugin, [as: :mine] ++ opts}
+        plugin -> {plugin, as: :mine}
+      end)
+
+    assert break_everywhere(aliased, @everything) == []
+  end
+
   test "a bit of everything, and a plugin that breaks in every way" do
     assert break_everywhere(@plugins, [faults: 4] ++ @everything) == []
   end

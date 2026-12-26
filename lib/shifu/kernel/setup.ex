@@ -15,6 +15,7 @@ defmodule Shifu.Kernel.Setup do
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.PluginTask
   alias Shifu.Kernel.State
+  alias Shifu.Plugin
 
   typed_structor do
     @typedoc """
@@ -25,7 +26,7 @@ defmodule Shifu.Kernel.Setup do
     field :id, String.t(), enforce: true
     field :state, State.t(), enforce: true
 
-    field :children, [{module(), [Supervisor.child_spec() | {module(), term()} | module()]}],
+    field :children, [{Plugin.id(), [Supervisor.child_spec() | {module(), term()} | module()]}],
       enforce: true
   end
 
@@ -48,9 +49,9 @@ defmodule Shifu.Kernel.Setup do
          {:ok, config} <- Config.with_tools(config, pick(parts, :tools, []), opts[:tools]),
          :ok <- required(config, pick(parts, :required_tools, [])) do
       children =
-        for {_module, [_first | _rest]} = children <- pick(parts, :children, []), do: children
+        for {_plugin, [_first | _rest]} = children <- pick(parts, :children, []), do: children
 
-      nothing = Map.new(config.plugins, &{&1.module, %{}})
+      nothing = Map.new(config.plugins, &{PluginConfig.id(&1), %{}})
       private = Map.merge(nothing, Map.new(pick(parts, :private, %{})))
       state = State.new(config, id, private)
       {:ok, %__MODULE__{id: id, state: state, children: children}}
@@ -59,14 +60,14 @@ defmodule Shifu.Kernel.Setup do
 
   defp required(config, required_tools) do
     missing =
-      for {module, names} <- required_tools,
+      for {plugin, names} <- required_tools,
           name <- names,
           not is_map_key(config.tools, name),
-          do: {name, module}
+          do: {name, plugin}
 
     case missing do
       [] -> :ok
-      [{name, module} | _more] -> {:error, {:missing_tool, name, module}}
+      [{name, plugin} | _more] -> {:error, {:missing_tool, name, plugin}}
     end
   end
 
@@ -81,9 +82,9 @@ defmodule Shifu.Kernel.Setup do
 
   # Nobody follows the Session yet.
   defp warn(notices) do
-    for {:left_processes, module, _init} <- notices do
+    for {:left_processes, plugin, _init} <- notices do
       Logger.warning(
-        "#{inspect(module)}.init left linked processes, which were ended. " <>
+        "#{inspect(plugin)}.init left linked processes, which were ended. " <>
           "Those that have to stay belong in :children"
       )
     end
@@ -98,7 +99,7 @@ defmodule Shifu.Kernel.Setup do
 
     with {:ok, brought} <- answer,
          {:ok, brought} <- check(plugin, brought) do
-      {:cont, {:ok, [{plugin.module, brought} | parts]}}
+      {:cont, {:ok, [{PluginConfig.id(plugin), brought} | parts]}}
     else
       crash -> {:halt, crash}
     end
@@ -117,5 +118,5 @@ defmodule Shifu.Kernel.Setup do
     do: PluginConfig.wrong_answer(plugin, :init, {:invalid_answer, other})
 
   defp pick(parts, key, default),
-    do: for({module, brought} <- parts, do: {module, Map.get(brought, key, default)})
+    do: for({plugin, brought} <- parts, do: {plugin, Map.get(brought, key, default)})
 end

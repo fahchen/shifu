@@ -61,6 +61,10 @@ defmodule Shifu.Invariants do
     for rule <- rules, {false, position, problem} <- rule.(tape), do: "#{problem} (#{position})"
   end
 
+  # The rules are about plugins that are there once, whatever they are called.
+  defp without_alias({plugin, as}) when is_atom(plugin) and is_atom(as), do: plugin
+  defp without_alias(source), do: source
+
   # Every call with the positions of what happened to it.
   defp read(entries) do
     calls =
@@ -73,7 +77,7 @@ defmodule Shifu.Invariants do
         %{
           id: id,
           name: data.tool,
-          source: data.source,
+          source: without_alias(data.source),
           args: data.args,
           wake: Enum.all?([data | Enum.map(moves, & &1.data)], &(&1.meta[:wake] != false)),
           # Not in the conversation.

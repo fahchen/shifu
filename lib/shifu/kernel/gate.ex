@@ -132,7 +132,7 @@ defmodule Shifu.Kernel.Gate do
 
   defp split(plugin, original, {entry, added}) when is_list(added) do
     if same?(entry, original) and Enum.all?(added, &may_be_added?/1) do
-      {:ok, entry, Enum.map(added, &own(&1, plugin.module))}
+      {:ok, entry, Enum.map(added, &own(&1, PluginConfig.id(plugin)))}
     else
       PluginConfig.wrong_answer(plugin, :prepare_entry, {:invalid_answer, {entry, added}})
     end
@@ -141,8 +141,8 @@ defmodule Shifu.Kernel.Gate do
   defp split(plugin, original, entry), do: split(plugin, original, {entry, []})
 
   # The ID is for what the application sends.
-  defp own(%Entry{data: data} = entry, module) do
-    %{entry | position: nil, written_at: nil, data: %{data | by: module, entry_id: nil}}
+  defp own(%Entry{data: data} = entry, plugin_id) do
+    %{entry | position: nil, written_at: nil, data: %{data | by: plugin_id, entry_id: nil}}
   end
 
   defp same?(entry, original),
@@ -206,8 +206,10 @@ defmodule Shifu.Kernel.Gate do
   defp stricter({:hold, _reason} = verdict, _answer), do: verdict
   defp stricter(:ok, answer), do: answer
 
-  defp call(state, plugin, callback, entry),
-    do: PluginConfig.call(plugin, callback, [Session.view(state.session, plugin.module), entry])
+  defp call(state, plugin, callback, entry) do
+    view = Session.view(state.session, PluginConfig.id(plugin))
+    PluginConfig.call(plugin, callback, [view, entry])
+  end
 
   defp background(draft, entry) do
     if background?(draft.state, entry),

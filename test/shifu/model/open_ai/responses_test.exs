@@ -36,7 +36,6 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
              "temperature" => 0.2,
              "instructions" => "Be concise.",
              "input" => [%{"role" => "user", "content" => "hi"}],
-             "include" => ["reasoning.encrypted_content"],
              "tools" => [
                %{
                  "type" => "function",
@@ -390,10 +389,10 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
 
     body = body(%{})
     assert body["store"] == false
-    assert body["include"] == ["reasoning.encrypted_content"]
+    refute Map.has_key?(body, "include")
 
-    override = body(%{params: %{include: []}})
-    assert override["include"] == []
+    asked = body(%{params: %{include: ["reasoning.encrypted_content"]}})
+    assert asked["include"] == ["reasoning.encrypted_content"]
 
     assert_raise ArgumentError, fn ->
       Responses.init(api_key: @key, base_url: "http://localhost")

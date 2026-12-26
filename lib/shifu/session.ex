@@ -20,7 +20,10 @@ defmodule Shifu.Session do
       The loop that asks the model has to deny it everything else, because only
       the loop knows which calls are the model's.
     * `assigns` - state that is shared by the application, the plugins and the tools
-    * `private` - state of each plugin, by module
+    * `private` - state of each plugin, by `t:Shifu.Plugin.id/0`. A plugin only sees its
+      own.
+    * `plugin` - the plugin that is looking at the Session, as the Tape names it, see
+      `t:Shifu.Plugin.id/0`. `nil` outside of the callbacks of a plugin.
 
   The kernel owns every field except `assigns` and `private`.
 
@@ -39,6 +42,7 @@ defmodule Shifu.Session do
   use TypedStructor
 
   alias Shifu.Entry
+  alias Shifu.Plugin
   alias Shifu.Session.Call
   alias Shifu.Session.Run
 
@@ -51,6 +55,7 @@ defmodule Shifu.Session do
     field :tools, %{optional(String.t()) => tool()}, default: %{}
     field :assigns, map(), default: %{}
     field :private, map(), default: %{}
+    field :plugin, Plugin.id()
   end
 
   @type tool :: %{description: String.t() | nil, input_schema: map(), output_schema: map()}
@@ -97,11 +102,11 @@ defmodule Shifu.Session do
   The Session as `plugin` gets to see it.
 
   `private` holds only what that plugin stored, so it can't read or change what
-  belongs to another one.
+  belongs to another one. `plugin` says who it is.
   """
-  @spec view(t(), module()) :: t()
-  def view(%__MODULE__{} = session, plugin) when is_atom(plugin),
-    do: %{session | private: Map.get(session.private, plugin, %{})}
+  @spec view(t(), Plugin.id()) :: t()
+  def view(%__MODULE__{} = session, plugin),
+    do: %{session | private: Map.get(session.private, plugin, %{}), plugin: plugin}
 
   @doc """
   Takes over what `plugin` changed in its view.
@@ -109,10 +114,9 @@ defmodule Shifu.Session do
   That is `assigns` and its own `private`. A change to any other field is
   ignored, because only the kernel may change those.
   """
-  @spec merge(t(), module(), t()) :: t()
-  def merge(%__MODULE__{} = session, plugin, %__MODULE__{assigns: assigns, private: private})
-      when is_atom(plugin),
-      do: %{session | assigns: assigns, private: Map.put(session.private, plugin, private)}
+  @spec merge(t(), Plugin.id(), t()) :: t()
+  def merge(%__MODULE__{} = session, plugin, %__MODULE__{assigns: assigns, private: private}),
+    do: %{session | assigns: assigns, private: Map.put(session.private, plugin, private)}
 
   @doc "The fields of a view that a plugin changed though `merge/3` ignores them."
   @spec ignored(t(), t()) :: [atom()]

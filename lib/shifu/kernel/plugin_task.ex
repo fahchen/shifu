@@ -16,6 +16,7 @@ defmodule Shifu.Kernel.PluginTask do
 
   alias Shifu.Kernel.Crash
   alias Shifu.Kernel.PluginConfig
+  alias Shifu.Plugin
   alias Shifu.PluginCrash
 
   typed_structor do
@@ -32,7 +33,7 @@ defmodule Shifu.Kernel.PluginTask do
   end
 
   @typedoc "Callbacks that broke in a task before this one. They are not called again."
-  @type known :: %{optional({module(), atom()}) => PluginCrash.t()}
+  @type known :: %{optional({Plugin.id(), atom()}) => PluginCrash.t()}
 
   @typedoc """
     * `{:done, result, notices}` - what the function returned, and what to tell
@@ -103,7 +104,7 @@ defmodule Shifu.Kernel.PluginTask do
   defp crash(%{at: {plugin, callback}}, reason), do: crash(plugin, callback, reason)
 
   defp crash(plugin, callback, reason),
-    do: %PluginCrash{plugin: plugin.module, callback: callback, reason: reason}
+    do: %PluginCrash{plugin: PluginConfig.id(plugin), callback: callback, reason: reason}
 
   @doc """
   Calls one callback in a task of its own and waits for it, not longer than the plugin
@@ -137,7 +138,7 @@ defmodule Shifu.Kernel.PluginTask do
   """
   @spec enter(PluginConfig.t(), atom()) :: :ok | {:crash, PluginCrash.t()}
   def enter(plugin, callback) do
-    key = {plugin.module, callback}
+    key = {PluginConfig.id(plugin), callback}
 
     case Process.get(__MODULE__) do
       nil -> :ok
