@@ -20,3 +20,37 @@ mix run examples/compaction.exs
 ```
 
 Run the example scenarios and recovery tests with `mix test test/shifu/examples`.
+
+## Test against a real model
+
+`mix test` asks no model service. To run the default loop against a service with
+the chat completions API of OpenAI, set where it is and which model to ask, then
+run the tests tagged `real_model`:
+
+| Variable | |
+| --- | --- |
+| `SHIFU_MODEL_BASE_URL` | Required. What comes before `/chat/completions`, such as `https://api.openai.com/v1` or `https://api.deepseek.com` |
+| `SHIFU_MODEL` | Required. A model of that service which can call tools |
+| `SHIFU_MODEL_API_KEY` | The key, if the service wants one |
+
+With Ollama, which needs no key:
+
+```sh
+ollama pull qwen2.5:1.5b
+SHIFU_MODEL_BASE_URL=http://localhost:11434/v1 SHIFU_MODEL=qwen2.5:1.5b \
+  mix test --only real_model
+```
+
+With a service that wants a key, type it without echo, so that it stays out of
+the shell history:
+
+```sh
+read -rs SHIFU_MODEL_API_KEY && export SHIFU_MODEL_API_KEY
+SHIFU_MODEL_BASE_URL=https://api.openai.com/v1 SHIFU_MODEL=<model> \
+  mix test --only real_model
+```
+
+It checks a plain reply, streaming, a tool call and an error response. A run
+sends a few short requests, which a paid service charges for. A small model may
+now and then not do what it is asked, such as to call the tool. Without the first
+two variables the tests are skipped.

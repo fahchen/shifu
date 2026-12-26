@@ -1,0 +1,118 @@
+defmodule Shifu.RealModelTest do
+  # The model tool, the default loop and the kernel together, with a real
+  # service. It costs money there, so it only runs when it is asked for:
+  #
+  #     SHIFU_MODEL_BASE_URL=... SHIFU_MODEL=... mix test --only real_model
+  #
+  # See "Test against a real model" in the README.
+  use Shifu.SessionCase, async: true
+
+  alias Shifu.DefaultLoop
+
+  @base_url System.get_env("SHIFU_MODEL_BASE_URL", "")
+  @model System.get_env("SHIFU_MODEL", "")
+
+  @moduletag :real_model
+  # A model on a small machine takes its time.
+  @moduletag timeout: 600_000
+
+  if @base_url == "" or @model == "" do
+    @moduletag skip: "set SHIFU_MODEL_BASE_URL and SHIFU_MODEL"
+  end
+
+  # Services without a key, such as Ollama, need none. A capture of this function
+  # can be an option, and the key itself never is.
+  def key, do: System.get_env("SHIFU_MODEL_API_KEY")
+
+  test "gets a plain reply", context do
+    {:finished, run} = ask(context, "Reply with the single word: pong")
+
+    # A small model may not keep to the word, so any text counts.
+    assert run.text =~ ~r/\S/
+    assert run.tools == []
+  end
+
+  test "streams the reply in pieces that add up to it", context do
+    {:finished, run} = ask(context, "Count from 1 to 20, separated by spaces.")
+
+    assert [_first, _second | _more] = run.pieces
+    assert Enum.join(run.pieces) == run.text
+  end
+
+  test "runs the tool the model asks for and tells it the result", context do
+    # The model can only know it from the tool.
+    code = Integer.to_string(System.unique_integer([:positive]) + 731_000)
+
+    lookup_code = [
+      description: "Returns the access code of a room.",
+      input_schema: %{type: "object", properties: %{room: %{type: "string"}}, required: ["room"]},
+      run: fn _args, _context -> {:ok, %{code: code}} end
+    ]
+
+    {:finished, run} =
+      ask(
+        context,
+        "Call the lookup_code tool for the room \"blue\", then tell me the code it returned.",
+        toolbox: %{"lookup_code" => lookup_code}
+      )
+
+    assert "lookup_code" in run.tools
+    assert run.text =~ code
+  end
+
+  test "reports the error response of the service", context do
+    # Services differ in what they forgive, but not in a limit that is no number. A
+    # temperature may be ignored while the model thinks, as DeepSeek does.
+    assert {:failed, {:http_status, status, _error}} =
+             ask(context, "hi", model_params: %{max_tokens: "many"})
+
+    assert status in 400..599
+  end
+
+  # Sends one input and follows the Run until it is over or a request fails.
+  defp ask(context, input, opts \\ []) do
+    {model_params, opts} = Keyword.pop(opts, :model_params, %{})
+    api_key = if key() not in [nil, ""], do: &__MODULE__.key/0
+
+    plugins = [
+      {Shifu.Model, provider: {Shifu.Model.OpenAI, base_url: @base_url, api_key: api_key}},
+      {DefaultLoop, model_params: Map.put(model_params, :model, @model), max_retries: 0}
+    ]
+
+    agent = start(context, [plugins: plugins] ++ opts)
+    :ok = Shifu.subscribe(agent)
+    :ok = Shifu.send_input(agent, "m1", input)
+    follow(%{text: nil, pieces: [], tools: [], requests: []})
+  end
+
+  defp follow(run) do
+    receive do
+      {:shifu, _id, {:notice, {:output, _call, {:text, piece}}}} ->
+        follow(%{run | pieces: [piece | run.pieces]})
+
+      {:shifu, _id, {:entry, %{type: :call_requested, data: %{tool: "model"}} = entry}} ->
+        # Only the pieces of the last answer count.
+        follow(%{run | pieces: [], requests: [entry.position | run.requests]})
+
+      {:shifu, _id, {:entry, %{type: :call_requested, data: %{tool: tool}}}} ->
+        follow(%{run | tools: [tool | run.tools]})
+
+      {:shifu, _id, {:entry, %{type: :call_finished, data: %{outcome: :ok} = data}}} ->
+        # The text is that of the last answer, not the result of a tool.
+        if data.call_id in run.requests,
+          do: follow(%{run | text: data.value[:text]}),
+          else: follow(run)
+
+      {:shifu, _id, {:entry, %{type: :call_finished, data: %{value: value}}}} ->
+        {:failed, value}
+
+      {:shifu, _id, {:entry, %{type: :run_finished}}} ->
+        {:finished, %{run | pieces: Enum.reverse(run.pieces)}}
+
+      {:shifu, _id, _other} ->
+        follow(run)
+    after
+      300_000 -> flunk("the Run did not end")
+    end
+  end
+end
