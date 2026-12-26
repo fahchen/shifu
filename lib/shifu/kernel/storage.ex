@@ -9,6 +9,7 @@ defmodule Shifu.Kernel.Storage do
   require Logger
 
   alias Shifu.Entry
+  alias Shifu.Kernel.Crash
   alias Shifu.Kernel.Snapshot
   alias Shifu.Kernel.State
   alias Shifu.Tape
@@ -64,6 +65,7 @@ defmodule Shifu.Kernel.Storage do
   defp guard(fun) do
     fun.()
   catch
-    kind, reason -> {:error, {kind, reason}}
+    # Not with the arguments of a call that got no answer: they are what is written.
+    kind, reason -> {:error, {kind, Crash.without_args(reason)}}
   end
 end

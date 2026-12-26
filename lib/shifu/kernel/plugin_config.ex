@@ -78,5 +78,5 @@ defmodule Shifu.Kernel.PluginConfig do
     do: {:crash, %PluginCrash{plugin: id(plugin), callback: callback, reason: reason}}
 
   defp normalize(:error, reason, stacktrace), do: Exception.normalize(:error, reason, stacktrace)
-  defp normalize(kind, reason, _stacktrace), do: {kind, reason}
+  defp normalize(kind, reason, _stacktrace), do: {kind, Crash.without_args(reason)}
 end
