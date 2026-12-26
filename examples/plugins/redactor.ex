@@ -1,7 +1,7 @@
 defmodule Shifu.Examples.Redactor do
   @moduledoc """
-  Takes secrets out of inputs and results, and out of what other plugins add,
-  before that is written.
+  Takes secrets out of inputs and results, out of what other plugins add, and out of
+  the metadata of every entry, before that is written.
 
   It belongs in front. There it cleans an entry before other plugins get to see it,
   and once more after all of them have changed it. Nobody has the word after that.
@@ -11,6 +11,10 @@ defmodule Shifu.Examples.Redactor do
 
   The arguments of a call stay as they are, or the tool would run with something
   else. A secret doesn't belong there: the tool has to get it by itself.
+
+  No plugin is asked about a stop of the application, nor about the end of a Run after
+  it. So a secret in the metadata of `Shifu.stop/4` is written. IDs, names and the
+  reason of an end can't be changed either.
 
   The option `:secrets` says how to get them, as `{module, function, args}`. The
   plugin doesn't keep them: its state is stored with every snapshot.
@@ -32,17 +36,20 @@ defmodule Shifu.Examples.Redactor do
   @impl Shifu.Plugin
   def revise_entry(session, entry), do: session |> redact(entry) |> elem(0)
 
-  defp redact(session, %{type: :input_received} = entry), do: redact(session, entry, :content)
-  defp redact(session, %{type: :call_finished} = entry), do: redact(session, entry, :value)
-  defp redact(session, %{type: :custom} = entry), do: redact(session, entry, :data)
-  defp redact(session, %{type: :assigned} = entry), do: redact(session, entry, :assigns)
-  defp redact(_session, entry), do: {entry, 0}
-
-  defp redact(session, entry, key) do
+  defp redact(session, entry) do
     {module, function, args} = session.private.secrets
-    {clean, count} = replace(entry.data[key], apply(module, function, args), 0)
-    {%{entry | data: %{entry.data | key => clean}}, count}
+
+    {clean, count} =
+      entry.data |> Map.take(keys(entry)) |> replace(apply(module, function, args), 0)
+
+    {%{entry | data: Map.merge(entry.data, clean)}, count}
   end
+
+  defp keys(%{type: :input_received}), do: [:content, :meta]
+  defp keys(%{type: :call_finished}), do: [:value, :meta]
+  defp keys(%{type: :custom}), do: [:data, :meta]
+  defp keys(%{type: :assigned}), do: [:assigns, :meta]
+  defp keys(_entry), do: [:meta]
 
   defp replace(text, secrets, count) when is_binary(text) do
     found = text |> :binary.matches(secrets) |> length()

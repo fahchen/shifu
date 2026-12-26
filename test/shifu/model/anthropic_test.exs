@@ -3,6 +3,7 @@ defmodule Shifu.Model.AnthropicTest do
 
   alias Shifu.FakeService
   alias Shifu.Model.Anthropic
+  alias Shifu.Model.Native
 
   @key "anthropic-secret-key"
   @url "http://service.test/v1"
@@ -143,27 +144,25 @@ defmodule Shifu.Model.AnthropicTest do
              %{id: "toolu_1", name: "get_weather", args: %{"location" => "Orléans"}}
            ]
 
-    thinking = %{
-      "type" => "thinking",
-      "thinking" => "They want the weather.",
-      "signature" => "EqQBCgIYAhIM"
-    }
-
-    assert answer.anthropic_content == [
-             thinking,
-             %{"type" => "text", "text" => "Okay, let's check Orléans"},
-             %{
-               "type" => "tool_use",
-               "id" => "toolu_1",
-               "name" => "get_weather",
-               "input" => %{"location" => "Orléans"}
-             }
-           ]
+    content = [
+      %{
+        "type" => "thinking",
+        "thinking" => "They want the weather.",
+        "signature" => "EqQBCgIYAhIM"
+      },
+      %{"type" => "text", "text" => "Okay, let's check Orléans"},
+      %{
+        "type" => "tool_use",
+        "id" => "toolu_1",
+        "name" => "get_weather",
+        "input" => %{"location" => "Orléans"}
+      }
+    ]
 
     assert_receive {:request, 1, _request}
 
     assert body(%{turns: [{:assistant, answer, ["found"]}]})["messages"] == [
-             %{"role" => "assistant", "content" => answer.anthropic_content},
+             %{"role" => "assistant", "content" => content},
              %{
                "role" => "user",
                "content" => [
@@ -182,7 +181,6 @@ defmodule Shifu.Model.AnthropicTest do
              %{
                "role" => "assistant",
                "content" => [
-                 thinking,
                  %{"type" => "text", "text" => "rewritten"},
                  %{
                    "type" => "tool_use",
@@ -240,56 +238,18 @@ defmodule Shifu.Model.AnthropicTest do
     assert emitted() == [reasoning: "hmm", reasoning: "!", text: "ok"]
   end
 
-  test "handles note and edited assistant turns and every delta kind" do
-    answer = %{
-      text: "changed",
-      tools: [],
-      anthropic_content: [
-        %{"type" => "thinking", "thinking" => "hmm"},
-        %{"type" => "text", "text" => "old"},
-        %{"type" => "text", "text" => "duplicate"},
-        %{"type" => "tool_use", "id" => "removed", "name" => "old", "input" => %{}},
-        %{"type" => "image", "source" => %{"type" => "base64", "data" => "opaque"}}
-      ]
-    }
+  test "handles notes, answers without blocks and every delta kind" do
+    turns = [
+      {:note, "background result"},
+      {:assistant, %{text: "from another service", tools: []}, []},
+      {:assistant, %{text: nil, tools: []}, []}
+    ]
 
-    request_body =
-      body(%{
-        turns: [
-          {:note, "background result"},
-          {:assistant, answer, []},
-          {:assistant, %{text: nil, tools: []}, []}
-        ]
-      })
-
-    assert request_body["messages"] == [
+    assert body(%{turns: turns})["messages"] == [
              %{"role" => "user", "content" => "background result"},
              %{
                "role" => "assistant",
-               "content" => [
-                 %{"type" => "thinking", "thinking" => "hmm"},
-                 %{"type" => "text", "text" => "changed"},
-                 %{"type" => "image", "source" => %{"type" => "base64", "data" => "opaque"}}
-               ]
-             }
-           ]
-
-    assert body(%{
-             turns: [
-               {:assistant,
-                %{
-                  text: "appended",
-                  tools: [],
-                  anthropic_content: [%{"type" => "thinking", "thinking" => "hmm"}]
-                }, []}
-             ]
-           })["messages"] == [
-             %{
-               "role" => "assistant",
-               "content" => [
-                 %{"type" => "thinking", "thinking" => "hmm"},
-                 %{"type" => "text", "text" => "appended"}
-               ]
+               "content" => [%{"type" => "text", "text" => "from another service"}]
              }
            ]
 
@@ -363,12 +323,12 @@ defmodule Shifu.Model.AnthropicTest do
 
     assert {:ok, answer} = answer_to(events)
     assert answer.tools == [%{id: "toolu_1", name: "lookup", args: %{}}]
-    assert answer.anthropic_content == [tool_block(0, "toolu_1")]
+    assert Native.items(answer, :anthropic) == [tool_block(0, "toolu_1")]
   end
 
   test "an answer that says nothing leaves no empty message in the conversation" do
     assert {:ok, nothing} = answer_to(complete_events())
-    assert %{text: nil, tools: [], anthropic_content: []} = nothing
+    assert %{text: nil, tools: []} = nothing
     assert_receive {:request, 1, _request}
 
     turns = [{:user, "hi"}, {:assistant, nothing, []}, {:user, "go on"}]
@@ -383,14 +343,13 @@ defmodule Shifu.Model.AnthropicTest do
     tool = %{id: "toolu_1", name: "lookup", args: %{}}
     call = tool_block(0, "toolu_1")
 
-    blank = %{
-      text: "\n",
-      tools: [tool],
-      anthropic_content: [%{"type" => "text", "text" => "\n"}, call]
-    }
+    edited = %{text: "\n", tools: [tool]}
+    blank = Native.put(edited, :anthropic, [%{"type" => "text", "text" => "\n"}, call])
 
-    assert [%{"role" => "assistant", "content" => [^call]}, %{"role" => "user"}] =
-             body(%{turns: [{:assistant, blank, ["found"]}]})["messages"]
+    for answer <- [blank, edited] do
+      assert [%{"role" => "assistant", "content" => [^call]}, %{"role" => "user"}] =
+               body(%{turns: [{:assistant, answer, ["found"]}]})["messages"]
+    end
   end
 
   test "tools of an answer that was refused or is to be thrown away don't run" do

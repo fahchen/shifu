@@ -10,7 +10,7 @@
   output_schema: %{type: "array"},   # 结果的 JSON Schema，可以不写
   run: fn args, context -> ... end,  # 必填
   timeout: :infinity,                # run 最多跑多久，单位毫秒
-  background: false,                 # 写 true，一启动就在后台
+  background: false,                 # 写 true，一启动就在后台。单个调用可以另外指定
   internal: false                    # 写 true，模型看不到，也不能要求它
 }
 
@@ -34,6 +34,15 @@ context.emit          # 先给人看一段输出，不写 Tape
 - **启动时读一次。** 之后工具不变。Tape 上只存名字，所以换实现不影响旧记录。（已定）
 - **没有这个工具。** 记 `denied`，原因是 `:not_registered`，不启动，也不再问插件，因为插件不能改工具的名字。（已定）
 - **时限。** `run` 默认不限，超过 `timeout` 就结束它，记 `error`，原因是 `:timeout`。Agent 重启不会重新计时，转到后台也一样。（已定）
+- **让模型选在不在后台。** 给工具加一个参数，比如 `background`，带来工具的插件照它改这个调用：（提案，[TDR-0030](../tdr/calls/TDR-0030-background-of-a-single-call.md)）
+
+  ```elixir
+  def prepare_entry(_session, %{data: %{tool: "bash", args: %{"background" => choice}}} = entry)
+      when is_boolean(choice),
+      do: put_in(entry.data.background, choice)
+  ```
+
+  模型先看到一条“在后台运行”的说明，结果以后再来，见[对话](default-loop.md#对话)。
 - **崩溃的原因是一行文字。** 不带调用栈，因为它会写进 Tape，模型也看得到。工具链接的进程崩溃了也一样。调用栈在日志里，只写参数的个数，不写参数。插件没检查过的结果也不写进日志。（已定）异常自己的说明照样写，所以不要把密钥放进去。工具自己启动的进程崩溃时，Erlang 会另外写一份报告，里面可能有参数，内核管不到。
 - **自己重试的插件，要认自己工具的原因。** 崩溃、超时和工具自己说的失败都是 `error`。确定没做成时，工具返回只有自己会写的原因，比如 `{:not_posted, reason}`，插件只在看到它时才重试。
 - **密钥。** 放在 `run` 用到的函数里。参数会写进 Tape，`private` 会存进 Snapshot，插件的配置会出现在 OTP 的崩溃报告里，都不要直接放密钥。配置里可以放一个取密钥的函数。

@@ -146,6 +146,47 @@ defmodule Shifu.Examples.RedactorTest do
     :ok = Shifu.close_session(context.id)
   end
 
+  defmodule Search do
+    @moduledoc "Proposes one of everything that a plugin may, with a secret in the metadata."
+    use Shifu.Plugin
+
+    @meta %{channel: "C1", from: %{token: "sk-1"}}
+
+    @impl Shifu.Plugin
+    def propose(session) do
+      case session.position do
+        # The input and the note about it
+        2 -> {:ok, [call("search", %{}, Map.to_list(@meta))]}
+        6 -> {:ok, [run_finished(:done, @meta)]}
+        _other -> :pass
+      end
+    end
+
+    @doc "What it sends along."
+    def meta, do: @meta
+  end
+
+  test "metadata is cleaned as well, whatever it comes with", context do
+    wait = fn _args, _context -> receive do: (:never -> :ok) end
+    toolbox = %{"search" => [run: wait]}
+    agent = start(context, plugins: [@redactor, Search], toolbox: toolbox)
+
+    :ok = Shifu.send_input(agent, "m1", "hi", Search.meta())
+    await(fn -> length(entries(context)) == 4 end)
+    :ok = Shifu.background(agent, 3, Search.meta())
+    await(fn -> :run_finished in types(context) end)
+    :ok = Shifu.append(agent, "c1", Entry.custom("note", nil, meta: Search.meta()))
+
+    written = for %{data: %{by: Redactor}} = entry <- entries(context), do: entry
+    others = entries(context) -- written
+
+    assert Enum.map(others, & &1.type) ==
+             [:input_received, :call_requested, :call_deferred, :run_finished, :custom]
+
+    for entry <- others, do: assert(entry.data.meta == %{channel: "C1", from: %{token: "***"}})
+    assert Enum.map(written, & &1.data.data) == List.duplicate(%{count: 1}, 5)
+  end
+
   test "nor is a secret in a snapshot", context do
     read(context, [@redactor], snapshot_every: 1)
     {:ok, snapshot} = Shifu.Tape.load_snapshot(context.tape)

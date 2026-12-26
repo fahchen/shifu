@@ -71,8 +71,6 @@ Run 和 Turn 的说法沿用 [Pi](../research/pi-state-hooks-lifecycle.md)。
 
 | 设计或文档 | 当前状态 | 在哪里做 |
 | --- | --- | --- |
-| 应用启动工具（A13） | 尚未实现；方案仍待确认 | 待定 |
-| 单次调用指定后台运行（A17） | 尚未实现；方案仍待确认 | 待定 |
 | 读取旧格式的 Entry 时转换数据 | 先不做，等格式第一次要变时再定；读到不认识的版本会报错。旧 Entry 缺少新增 `meta` 时仍可重放 | 见 [TDR-0027](../tdr/tape/TDR-0027-refuse-unknown-versions.md) |
 
 其余的都在当前代码里。内核放松和收严了哪些，逐条见 [TDR-0002](../tdr/architecture/TDR-0002-strict-only-where-data-would-be-wrong.md)。
@@ -81,7 +79,8 @@ Run 和 Turn 的说法沿用 [Pi](../research/pi-state-hooks-lifecycle.md)。
 
 大的决定都已经定了。写代码时才出现的细节，跟着各自的 PR 确认，合并后就改标（已定）。现在剩下：
 
-- **应用启动的工具被要求等。** 不写，由应用再发，见[应用](application.md)。
+- **应用启动的工具被拒绝，或参数不对。** 不写 Tape，把原因回给应用，见[应用](application.md)。
+- **单个调用怎样指定在后台。** 是调用自己的字段，模型用工具的参数选，见[前台和后台](calls.md#前台和后台)。
 
 ## 讨论来源
 
