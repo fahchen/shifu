@@ -74,7 +74,6 @@ defmodule Shifu.Examples.Compaction do
     tool = %Shifu.Tool{
       name: @tool,
       description: "Sums up the older messages of the conversation.",
-      input_schema: %{type: "object"},
       output_schema: %{type: "string", minLength: 1},
       run: fn %{upto: upto}, %{session: session} ->
         {old, _rest} = DefaultLoop.split_messages(session, upto)

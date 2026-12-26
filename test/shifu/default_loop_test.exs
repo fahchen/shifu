@@ -305,7 +305,7 @@ defmodule Shifu.DefaultLoopTest do
       for {outcome, value, words} <- [
             {:error, {:exit, "** (RuntimeError) oops"}, "broke"},
             {:error, :timeout, "too long"},
-            {:error, {:invalid_output, ["#: no"]}, "can't be used"},
+            {:error, {:invalid_output, ["#: no"], 42}, "isn't as expected"},
             {:result_denied, %{was: :error, reason: :secret}, "can't be shown"},
             {:unknown, :lost, "Nobody knows"}
           ] do

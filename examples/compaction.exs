@@ -13,7 +13,6 @@ defmodule Shifu.Examples.CompactionDemo do
     model = %Tool{
       name: "model",
       internal: true,
-      input_schema: %{},
       output_schema: DefaultLoop.answer_schema(),
       run: fn _args, %{session: %{assigns: %{messages: messages}}} ->
         {:ok, %{text: "I was sent #{length(messages)} messages", tools: []}}

@@ -60,9 +60,18 @@ defmodule Shifu.Kernel.PluginTaskTest do
   end
 
   test "a callback may not leave a linked process behind" do
-    assert {:crash, crash} = PluginConfig.call(%PluginConfig{module: Helper}, :link, [self()])
-    assert %PluginCrash{plugin: Helper, callback: :link, reason: :left_linked_processes} = crash
-    assert_received {:linked, pid}
+    test = self()
+
+    link = fn ->
+      answer = PluginConfig.call(%PluginConfig{module: Helper}, :link, [test])
+      # Long enough for the end of that process to get here, if it still could.
+      Process.sleep(20)
+      answer
+    end
+
+    assert {{:done, {:ok, _answer}}, task} = link |> PluginTask.start() |> PluginTask.await()
+    assert task.notices == [{:left_processes, Helper, :link}]
+    assert_receive {:linked, pid}
     monitor = Process.monitor(pid)
     assert_receive {:DOWN, ^monitor, :process, ^pid, _reason}
   end

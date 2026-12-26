@@ -82,6 +82,7 @@ defmodule Shifu.Kernel.Calls do
     calls
   end
 
+  defp added(:ok, _tool), do: {:ok, nil, []}
   defp added({kind, value}, _tool), do: {kind, value, []}
   defp added({kind, value, assigns: assigns}, _tool) when assigns == %{}, do: {kind, value, []}
 
@@ -94,20 +95,26 @@ defmodule Shifu.Kernel.Calls do
   defp result({:ok, value, _added} = result, output) do
     case Schema.check_output(output, value) do
       :ok -> result
-      {:error, errors} -> {:error, {:invalid_output, errors}, []}
+      {:error, errors} -> invalid_output(errors, value)
     end
   end
 
   defp result({kind, _reason, _added} = result, _output) when kind in [:error, :unknown],
     do: result
 
-  defp result(_none_of_these, _output) do
-    message =
-      "run has to return {:ok, value}, {:error, reason} or {:unknown, reason}, " <>
-        "maybe with assigns: %{...} as a third element"
+  defp result({:invalid, returned}, _output), do: none_of_these(returned)
+  defp result({kind, value, _added}, _output), do: none_of_these({kind, value})
 
-    {:error, {:invalid_output, [message]}, []}
+  defp none_of_these(returned) do
+    message =
+      "run has to return :ok, {:ok, value}, {:error, reason} or {:unknown, reason}, " <>
+        "the last three maybe with assigns: %{...} as a third element"
+
+    invalid_output([message], returned)
   end
+
+  # The work is done, so what came of it must not be lost: a receipt, for instance.
+  defp invalid_output(errors, returned), do: {:error, {:invalid_output, errors, returned}, []}
 
   defp running(calls, open, pid, deadline) do
     worker = {pid, Process.monitor(pid)}

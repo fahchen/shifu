@@ -1,6 +1,8 @@
 defmodule Shifu.Kernel.ConfigTest do
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.Setup
@@ -38,12 +40,24 @@ defmodule Shifu.Kernel.ConfigTest do
   end
 
   test "plugins keep their order, and the kernel's options are not passed on to them" do
-    lint = {Lint, on_crash: :skip, timeout: 50, level: 2}
+    lint = {Lint, on_crash: :skip, timeout: 50, init_timeout: 60, level: 2}
     assert {:ok, %Config{} = config} = Config.new([lint, Plain])
 
     assert config.plugins == [
-             %PluginConfig{module: Lint, opts: [level: 2], on_crash: :skip, timeout: 50},
-             %PluginConfig{module: Plain, opts: [], on_crash: :stop, timeout: 5_000}
+             %PluginConfig{
+               module: Lint,
+               opts: [level: 2],
+               on_crash: :skip,
+               timeout: 50,
+               init_timeout: 60
+             },
+             %PluginConfig{
+               module: Plain,
+               opts: [],
+               on_crash: :stop,
+               timeout: 5_000,
+               init_timeout: 30_000
+             }
            ]
   end
 
@@ -76,7 +90,7 @@ defmodule Shifu.Kernel.ConfigTest do
     for wrong <- [Shifu.NoSuchPlugin, "Lint"],
         do: assert(Config.new([wrong]) == {:error, {:not_a_plugin, wrong}})
 
-    for option <- [on_crash: :ignore, timeout: 0],
+    for option <- [on_crash: :ignore, timeout: 0, init_timeout: nil],
         do: assert(Config.new([{Lint, [option]}]) == {:error, {:invalid_option, Lint, option}})
   end
 
@@ -98,6 +112,26 @@ defmodule Shifu.Kernel.ConfigTest do
       end
     end
 
+    test "may leave linked processes, which are ended" do
+      test = self()
+
+      leave = fn _agent ->
+        send(test, {:left, spawn_link(fn -> Process.sleep(:infinity) end)})
+        %{private: %{count: 1}}
+      end
+
+      log =
+        capture_log(fn ->
+          assert {:ok, state, []} = started([Plain, {Lint, init: leave}])
+          assert state.session.private[Lint] == %{count: 1}
+        end)
+
+      assert log =~ "ConfigTest.Lint.init left linked processes"
+      assert_receive {:left, pid}
+      monitor = Process.monitor(pid)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, _reason}
+    end
+
     test "keeps the Session from starting if it takes too long, or breaks" do
       for {answer, timeout, reason} <- [
             {fn _agent -> Process.sleep(:infinity) end, 50, :timeout},
@@ -105,8 +139,17 @@ defmodule Shifu.Kernel.ConfigTest do
             {fn _agent -> raise "oops" end, 5_000, %RuntimeError{message: "oops"}}
           ] do
         assert {:error, %PluginCrash{plugin: Lint, callback: :init, reason: ^reason}} =
-                 started([Plain, {Lint, init: answer, timeout: timeout}])
+                 started([Plain, {Lint, init: answer, init_timeout: timeout}])
       end
+    end
+
+    test "has more time than the other callbacks" do
+      slow = fn _agent -> Process.sleep(60) && %{private: %{count: 1}} end
+      assert {:ok, state, []} = started([{Lint, init: slow, timeout: 20}, Plain])
+      assert state.session.private[Lint] == %{count: 1}
+
+      # Only for that.
+      assert [%PluginConfig{timeout: 20}, %PluginConfig{timeout: 5_000}] = state.config.plugins
     end
 
     defmodule Wrong do
@@ -169,6 +212,27 @@ defmodule Shifu.Kernel.ConfigTest do
         assert {:error, {:invalid_tool, Lint, {"lint", ^field, _reason}}} =
                  started([{Lint, brings(%{tools: [tool([{field, schema}])]})}])
       end
+    end
+  end
+
+  describe "a schema" do
+    test "for the arguments is needed by a tool that models see" do
+      bare = %Tool{name: "lint", run: &__MODULE__.run/2}
+      missing = {:error, {:invalid_tool, Lint, {"lint", :input_schema, :missing}}}
+      assert started([{Lint, brings(%{tools: [bare]})}]) == missing
+
+      # Anything goes if the tool says so, or if only plugins use it.
+      for tool <- [%{bare | input_schema: %{}}, %{bare | internal: true}] do
+        assert {:ok, state, []} = started([{Lint, brings(%{tools: [tool]})}])
+        assert {^tool, :any, :any} = state.config.tools["lint"]
+      end
+    end
+
+    test "for the value is shown to models as one that allows anything if it is missing" do
+      bare = %Tool{name: "lint", run: &__MODULE__.run/2, input_schema: %{}}
+      assert {:ok, state, []} = started([{Lint, brings(%{tools: [bare]})}])
+      assert %{"lint" => %{output_schema: schema}} = state.session.tools
+      assert schema == %{}
     end
   end
 

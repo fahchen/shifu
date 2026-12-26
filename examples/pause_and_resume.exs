@@ -13,7 +13,6 @@ defmodule Shifu.Examples.DemoModel do
     model = %Tool{
       name: "model",
       internal: true,
-      input_schema: %{},
       output_schema: DefaultLoop.answer_schema(),
       run: fn _args, _context -> {:ok, %{text: "Hello from Shifu!", tools: []}} end
     }

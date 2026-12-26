@@ -173,6 +173,10 @@ defmodule Shifu.Model.ConversationTest do
             {:error, {:invalid_output, ["#/q: is missing", "#: is wrong"]},
              "Error: the output is wrong:\n#/q: is missing\n#: is wrong\n" <>
                "It ran, but what it returned can't be used. It may have been done. #{again}"},
+            {:error, {:invalid_output, ["#: is wrong"], %{"receipt" => "R-7"}},
+             "Error: the output is wrong:\n#: is wrong\n" <>
+               ~s|Returned value: {"receipt":"R-7"}\n| <>
+               "It ran, but what it returned isn't as expected. It may have been done. #{again}"},
             {:cancelled, nil, "Cancelled.\nIt was stopped. Part of it may have been done."},
             {:unknown, "no answer",
              "The outcome is unknown: no answer\nNobody knows whether it was done. #{again}"}
