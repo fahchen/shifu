@@ -25,6 +25,9 @@ defmodule Shifu.Model.OpenAI.Responses do
   # The model was cut off. Text is still of use, but a tool call may be incomplete.
   @cut_off ["max_output_tokens", "content_filter"]
 
+  # OpenAI streams a summary. Others, such as DeepSeek, stream the reasoning itself.
+  @reasoning ["response.reasoning_summary_text.delta", "response.reasoning_text.delta"]
+
   @impl Shifu.Model.Provider
   def init(opts), do: Request.init(opts, __MODULE__)
 
@@ -197,8 +200,8 @@ defmodule Shifu.Model.OpenAI.Responses do
         emit.({:text, delta})
         {:cont, %{state | text: [delta | state.text], seen?: true}}
 
-      {:ok, %{"type" => "response.reasoning_summary_text.delta", "delta" => delta}}
-      when is_binary(delta) ->
+      {:ok, %{"type" => type, "delta" => delta}}
+      when type in @reasoning and is_binary(delta) ->
         emit.({:reasoning, delta})
         {:cont, %{state | reasoning: [delta | state.reasoning], seen?: true}}
 

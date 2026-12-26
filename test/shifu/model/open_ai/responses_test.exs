@@ -236,6 +236,49 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
            ]
   end
 
+  # DeepSeek and others show the reasoning itself instead of a summary. The events are
+  # those DeepSeek's guide lists, with the fields of OpenAI's schema.
+  test "streams the text of the reasoning, and sends it back" do
+    stream = """
+    event: response.output_item.added
+    data: {"type":"response.output_item.added","sequence_number":2,"output_index":0,"item":{"id":"rs_1","type":"reasoning","status":"in_progress","content":[]}}
+
+    event: response.content_part.added
+    data: {"type":"response.content_part.added","sequence_number":3,"item_id":"rs_1","output_index":0,"content_index":0,"part":{"type":"reasoning_text","text":""}}
+
+    event: response.reasoning_text.delta
+    data: {"type":"response.reasoning_text.delta","sequence_number":4,"item_id":"rs_1","output_index":0,"content_index":0,"delta":"They "}
+
+    event: response.reasoning_text.delta
+    data: {"type":"response.reasoning_text.delta","sequence_number":5,"item_id":"rs_1","output_index":0,"content_index":0,"delta":"greet."}
+
+    event: response.reasoning_text.done
+    data: {"type":"response.reasoning_text.done","sequence_number":6,"item_id":"rs_1","output_index":0,"content_index":0,"text":"They greet."}
+
+    event: response.content_part.done
+    data: {"type":"response.content_part.done","sequence_number":7,"item_id":"rs_1","output_index":0,"content_index":0,"part":{"type":"reasoning_text","text":"They greet."}}
+
+    event: response.output_item.done
+    data: {"type":"response.output_item.done","sequence_number":8,"output_index":0,"item":{"id":"rs_1","type":"reasoning","status":"completed","content":[{"type":"reasoning_text","text":"They greet."}]}}
+
+    event: response.output_text.delta
+    data: {"type":"response.output_text.delta","sequence_number":11,"item_id":"msg_1","output_index":1,"content_index":0,"delta":"Hi"}
+
+    event: response.completed
+    data: {"type":"response.completed","sequence_number":15,"response":{"id":"resp_1","object":"response","status":"completed","output":[{"id":"rs_1","type":"reasoning","status":"completed","content":[{"type":"reasoning_text","text":"They greet."}]},{"id":"msg_1","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Hi","annotations":[]}]}],"usage":null}}
+
+    """
+
+    assert {:ok, answer} = request(%{}, FakeService.start([[@events, {:send, stream}]]))
+    assert emitted() == [reasoning: "They ", reasoning: "greet.", text: "Hi"]
+    assert %{text: "Hi", reasoning: "They greet."} = answer
+
+    assert_receive {:request, 1, _request}
+    assert [reasoning, message] = body(%{turns: [{:assistant, answer, []}]})["input"]
+    assert reasoning["content"] == [%{"type" => "reasoning_text", "text" => "They greet."}]
+    assert %{"type" => "message", "id" => "msg_1"} = message
+  end
+
   test "an answer is the same wherever the network cuts it into pieces" do
     {:ok, answer} = request(%{}, FakeService.start([[@events, {:send, @stream}]]))
     emitted = emitted()
