@@ -14,7 +14,7 @@ plugins: [
 ]
 ```
 
-先接 OpenAI 兼容接口，HTTP 用 Req。（已定，[TDR-0025](../tdr/loop/TDR-0025-openai-compatible-first.md)）下面标（已定）的，写在 [#10](https://github.com/fahchen/shifu/pull/10) 的说明里，随它的 approve 一起定下。还没连过真的模型。
+先接 OpenAI 兼容接口，HTTP 用 Req。（已定，[TDR-0025](../tdr/loop/TDR-0025-openai-compatible-first.md)）下面标（已定）的，写在 [#10](https://github.com/fahchen/shifu/pull/10) 的说明里，随它的 approve 一起定下。真实接口的测试默认不跑，见 [README](../../README.md#test-against-a-real-model)。
 
 ## 分成三层
 
