@@ -19,8 +19,9 @@ The first version. Nothing is released yet.
   all. A Tape with an entry in a version that Shifu doesn't know is refused, and
   nothing converts it.
 - **Calls.** Each call has one outcome on the Tape. Calls go on when the agent crashes,
-  and can move to the background, where they outlive a Run. Nothing is run a second
-  time without being asked for.
+  and can be in the background, where they outlive a Run: every call of a tool, or a
+  single one. `Shifu.call/4` lets the application start a tool the way a model or a
+  plugin does. Nothing is run a second time without being asked for.
 - **Plugins.** `Shifu.Plugin` has six callbacks, all of them optional, to propose what
   comes next, to change or refuse what gets written, and to keep state. They run
   outside the agent with a time limit. A plugin can be configured more than once,
