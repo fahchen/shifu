@@ -78,7 +78,6 @@ Run 和 Turn 的说法沿用 [Pi](../research/pi-state-hooks-lifecycle.md)。
 
 决定都已经定了，下面是写代码时才出现的细节，跟着各自的 PR 确认：
 
-- **`needs`。** 插件说明离不开哪些工具，见[启动时](plugins.md#启动时)。
 - **写错的撤回只拦应用写的。** 写错的 `compacted` 也一样。见[对话](default-loop.md#对话)。
 - **Loop 读不懂的回答算请求失败。** 见[请求模型的工具](default-loop.md#请求模型的工具)。
 - **应用启动的工具被要求等。** 不写，由应用再发，见[应用](application.md)。

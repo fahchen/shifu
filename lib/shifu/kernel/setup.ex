@@ -29,7 +29,7 @@ defmodule Shifu.Kernel.Setup do
       enforce: true
   end
 
-  @parts [:tools, :private, :children, :needs]
+  @parts [:tools, :private, :children, :required_tools]
 
   @doc """
   Asks the plugins what they bring.
@@ -46,7 +46,7 @@ defmodule Shifu.Kernel.Setup do
     with {:ok, config} <- Config.new(opts[:plugins]),
          {:ok, parts} <- init(config.pipeline.init, agent),
          {:ok, config} <- Config.with_tools(config, pick(parts, :tools, []), opts[:tools]),
-         :ok <- needed(config, pick(parts, :needs, [])) do
+         :ok <- required(config, pick(parts, :required_tools, [])) do
       children =
         for {_module, [_first | _rest]} = children <- pick(parts, :children, []), do: children
 
@@ -57,9 +57,9 @@ defmodule Shifu.Kernel.Setup do
     end
   end
 
-  defp needed(config, needs) do
+  defp required(config, required_tools) do
     missing =
-      for {module, names} <- needs,
+      for {module, names} <- required_tools,
           name <- names,
           not is_map_key(config.tools, name),
           do: {name, module}

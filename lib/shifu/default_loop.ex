@@ -278,7 +278,7 @@ defmodule Shifu.DefaultLoop do
       repeats: %{}
     }
 
-    parts = %{private: private, needs: [@model]}
+    parts = %{private: private, required_tools: [@model]}
     if model, do: Map.put(parts, :tools, [Model.tool(model)]), else: parts
   end
 

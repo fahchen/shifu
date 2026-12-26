@@ -105,7 +105,16 @@ defmodule Shifu.Kernel.ConfigTest do
     end
 
     test "has to be right" do
-      for wrong <- [:ok, %{tool: []}, %{tools: %{}}, %{private: 1}, %{children: 1}, %{needs: "a"}] do
+      wrong_answers = [
+        :ok,
+        %{tool: []},
+        %{tools: %{}},
+        %{private: 1},
+        %{children: 1},
+        %{required_tools: "a"}
+      ]
+
+      for wrong <- wrong_answers do
         assert {:error, %PluginCrash{plugin: Empty, callback: :init, reason: reason}} =
                  answers(wrong)
 
@@ -237,18 +246,18 @@ defmodule Shifu.Kernel.ConfigTest do
     end
   end
 
-  describe "a tool that a plugin needs" do
+  describe "a tool that a plugin requires" do
     test "keeps the Session from starting if nobody brings it" do
-      needs = {Lint, brings(%{needs: ["lint", "model"]})}
+      requires = {Lint, brings(%{required_tools: ["lint", "model"]})}
       bring = fn names -> {OtherLint, brings(%{tools: Enum.map(names, &tool(name: &1))})} end
 
-      assert started([needs]) == {:error, {:missing_tool, "lint", Lint}}
-      assert started([needs, bring.(["lint"])]) == {:error, {:missing_tool, "model", Lint}}
-      assert {:ok, _state, []} = started([needs, bring.(["model", "lint"])])
+      assert started([requires]) == {:error, {:missing_tool, "lint", Lint}}
+      assert started([requires, bring.(["lint"])]) == {:error, {:missing_tool, "model", Lint}}
+      assert {:ok, _state, []} = started([requires, bring.(["model", "lint"])])
     end
 
     test "is there if the application chose it, or if the plugin brings it itself" do
-      own = {Lint, brings(%{tools: [tool()], needs: ["lint"]})}
+      own = {Lint, brings(%{tools: [tool()], required_tools: ["lint"]})}
       assert {:ok, _state, []} = started([own])
 
       other = {OtherLint, brings(%{tools: [tool()]})}
