@@ -68,6 +68,28 @@ defmodule Shifu.SessionCase do
   @spec pid(map()) :: pid() | nil
   def pid(context), do: Names.whereis({:agent, context.id})
 
+  @doc """
+  Waits until the agent has nothing left to do, and returns its state.
+
+  By then it has gone through everything that was sent before.
+  """
+  @spec rest(map()) :: Shifu.Kernel.Agent.t()
+  def rest(context) do
+    await(fn ->
+      state = :sys.get_state(pid(context))
+      if match?(%{round: nil, advancing?: false}, state.runtime), do: state
+    end)
+  end
+
+  @doc "Suspends the agent once it rests, so what comes after that stays in its mailbox."
+  @spec suspend(map()) :: pid()
+  def suspend(context) do
+    _state = rest(context)
+    pid = pid(context)
+    :ok = :sys.suspend(pid)
+    pid
+  end
+
   @doc "Kills the agent and waits for the next one."
   @spec crash(map()) :: :ok
   def crash(context) do

@@ -4,7 +4,8 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
       SessionSupervisor        one_for_one
       ├─ CoreSupervisor        rest_for_one
-      │   ├─ DynamicSupervisor     runs calls, and rounds of plugins
+      │   ├─ DynamicSupervisor     runs calls
+      │   ├─ Task.Supervisor       runs rounds of plugins
       │   └─ Agent
       └─ PluginSupervisor      temporary, one for each plugin that has processes
 
@@ -79,12 +80,16 @@ defmodule Shifu.Kernel.SessionSupervisor do
       max_proposals: opts[:max_proposals]
     ]
 
-    workers = {DynamicSupervisor, name: Names.via({:workers, id})}
+    children = [
+      {DynamicSupervisor, name: Names.via({:workers, id})},
+      {Task.Supervisor, name: Names.via({:rounds, id})},
+      {Agent, agent}
+    ]
 
     core = %{
       id: :core,
       type: :supervisor,
-      start: {Supervisor, :start_link, [[workers, {Agent, agent}], [strategy: :rest_for_one]]}
+      start: {Supervisor, :start_link, [children, [strategy: :rest_for_one]]}
     }
 
     plugins =

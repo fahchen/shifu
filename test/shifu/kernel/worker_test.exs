@@ -24,6 +24,8 @@ defmodule Shifu.Kernel.WorkerTest do
     result
   end
 
+  defp wait_until(fun), do: if(fun.(), do: :ok, else: wait_until(fun))
+
   test "is found by its name, and keeps the result until it is written", %{name: name} do
     test = self()
 
@@ -160,11 +162,23 @@ defmodule Shifu.Kernel.WorkerTest do
   end
 
   describe "halt" do
-    test "ends work that traps exits", %{name: name} do
+    setup %{name: name} do
+      supervisor = start_supervised!(DynamicSupervisor)
+
+      start = fn run ->
+        job = %{agent: self(), name: name, run: run, deadline: :infinity}
+        {:ok, pid} = DynamicSupervisor.start_child(supervisor, {Worker, job})
+        pid
+      end
+
+      %{supervisor: supervisor, start: start}
+    end
+
+    test "ends the work, whatever it traps", %{name: name, supervisor: supervisor, start: start} do
       test = self()
 
       pid =
-        start(name, fn ->
+        start.(fn ->
           Process.flag(:trap_exit, true)
           send(test, :trapping)
           Process.sleep(:infinity)
@@ -172,46 +186,38 @@ defmodule Shifu.Kernel.WorkerTest do
 
       assert Worker.begin(pid) == :ok
       assert_receive :trapping
-      assert Worker.halt({pid, Process.monitor(pid)}, :running) == nil
+      assert Worker.halt(supervisor, name) == :ended
       refute Process.alive?(pid)
-    end
-
-    test "ends the work", %{name: name} do
-      pid = start(name, fn -> Process.sleep(:infinity) end)
-      assert Worker.begin(pid) == :ok
-      assert Worker.halt({pid, Process.monitor(pid)}, :running) == nil
-      refute Process.alive?(pid)
-    end
-
-    test "returns a result that was there first, and leaves nothing behind", %{name: name} do
-      pid = start(name, fn -> {:ok, 1, []} end)
-      monitor = Process.monitor(pid)
-      assert Worker.begin(pid) == :ok
-      assert Worker.attach(pid, :done) == :ok
-      queued = fn -> Process.info(self(), :message_queue_len) == {:message_queue_len, 2} end
-      wait = fn wait -> if queued.(), do: :ok, else: wait.(wait) end
-      wait.(wait)
-
-      assert Worker.halt({pid, monitor}, :running) == {:ok, 1, []}
       refute_received _anything
     end
-  end
 
-  describe "halt of one that is done" do
-    test "gets a result that nobody took", %{name: name} do
-      pid = start(name, fn -> {:ok, 1, []} end)
+    test "ends one that didn't begin", %{name: name, supervisor: supervisor, start: start} do
+      pid = start.(fn -> :never end)
+      assert Worker.halt(supervisor, name) == :ended
+      refute Process.alive?(pid)
+    end
+
+    test "returns a result that was there first, and leaves the worker to it", context do
+      pid = context.start.(fn -> {:ok, 1, []} end)
       assert Worker.begin(pid) == :ok
       assert report(pid) == {:ok, 1, []}
-      assert Worker.halt({pid, Process.monitor(pid)}, :done) == {:ok, 1, []}
-      refute Process.alive?(pid)
+      assert Worker.halt(context.supervisor, context.name) == {:ok, {:ok, 1, []}}
+      assert Process.alive?(pid)
       refute_received _anything
     end
 
-    test "gets none if it is gone", %{name: name} do
-      pid = start(name, fn -> {:ok, 1, []} end)
+    test "says so if there is none", %{name: name, supervisor: supervisor, start: start} do
+      assert Worker.halt(supervisor, name) == :gone
+
+      # It dies while it is asked.
+      pid = start.(fn -> {:ok, 1, []} end)
+      assert Worker.begin(pid) == :ok
+      assert report(pid) == {:ok, 1, []}
+      :ok = :sys.suspend(pid)
+      halt = Task.async(fn -> Worker.halt(supervisor, name) end)
+      wait_until(fn -> Process.info(pid, :message_queue_len) == {:message_queue_len, 1} end)
       Process.exit(pid, :kill)
-      assert Worker.halt({pid, Process.monitor(pid)}, :done) == nil
-      refute_received _anything
+      assert Task.await(halt) == :gone
     end
   end
 
