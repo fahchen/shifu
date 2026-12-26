@@ -140,6 +140,46 @@ defmodule Shifu.SessionProcessTest do
     end
   end
 
+  describe "a mistake in the kernel" do
+    test "is logged without the Session, the options of plugins and the message", context do
+      keep = &Shifu.Plugin.assign(&1, :last, &2.data.content)
+      plugins = [{First, apply_entry: keep, key: "secret option"}]
+      agent = start(context, plugins: plugins)
+      assert Shifu.send_input(agent, "m1", "secret input") == :ok
+      _state = rest(context)
+
+      log =
+        capture_log(fn ->
+          # No clause takes that, and the stacktrace shows the arguments.
+          {{:function_clause, stacktrace}, _call} =
+            catch_exit(GenServer.call(agent, {:unknown, "secret result"}))
+
+          refute inspect(stacktrace, limit: :infinity) =~ "secret"
+          await(fn -> match?(%{state: :ready}, Shifu.status(agent)) end)
+        end)
+
+      assert log =~ "Shifu.Kernel.Agent.request/3"
+      assert log =~ "Last message"
+      assert log =~ "position: 1"
+      refute log =~ "secret"
+    end
+
+    test "can be looked for without them, also while the Tape can't be read", context do
+      agent = start(context, plugins: [{First, key: "secret option"}])
+      _state = rest(context)
+      assert inspect(:sys.get_status(pid(context))) =~ "position: 0"
+
+      for _try <- 1..20, do: FaultyTape.break(context.faults, :read, :error)
+      FaultyTape.break(context.faults, :append, :error)
+      assert {:error, _reason} = Shifu.send_input(agent, "m1", "hi")
+      await(fn -> Shifu.status(agent) == %{state: :rebuilding} end)
+
+      status = inspect(:sys.get_status(pid(context)), limit: :infinity)
+      assert status =~ "position: :rebuilding"
+      refute status =~ "secret"
+    end
+  end
+
   describe "what to do next" do
     test "is asked after every entry", context do
       agent = start(context, plugins: [Finisher])
