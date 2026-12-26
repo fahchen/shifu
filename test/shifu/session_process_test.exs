@@ -138,7 +138,7 @@ defmodule Shifu.SessionProcessTest do
 
     test "comes after what has already arrived", context do
       agent = start(context, plugins: [Finisher])
-      :sys.suspend(agent)
+      suspend(context)
       tasks = for id <- 1..3, do: Task.async(fn -> Shifu.send_input(agent, id, "hi") end)
 
       await(fn ->
@@ -271,6 +271,8 @@ defmodule Shifu.SessionProcessTest do
              run_finished: %{}
            ]
 
+    # Plugins see what the kernel wrote in the round after that.
+    _state = rest(context)
     assert Shifu.status(agent).assigns == Map.new(metas)
   end
 

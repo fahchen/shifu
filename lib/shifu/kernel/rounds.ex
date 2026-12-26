@@ -2,59 +2,86 @@ defmodule Shifu.Kernel.Rounds do
   @moduledoc """
   Runs rounds for the agent, one at a time.
 
-  A round asks plugins, so it runs in a `Shifu.Kernel.PluginTask`. The agent waits
-  for it, and other messages wait for the agent, which keeps them in order. Two
-  things don't wait: a question for the status, and a stop. A stop is written at
-  once and the round starts over after it, with whatever it was about.
+  A round asks plugins, so it runs in a `Shifu.Kernel.PluginTask`. The agent doesn't
+  wait inside a function: `run/4` leaves the round in the runtime, along with what to
+  do `then`, and `news/2` goes on with that once the task is done. Until then the
+  agent puts every other message off, which keeps them in order. Two things don't
+  wait: a question for the status, and a stop. A stop is written at once and the
+  round starts over after it, with whatever it was about.
 
-  A round that has no plugin to ask needs no process, and runs in the agent.
+  A round that has no plugin to ask needs no process, and is over right away.
 
   If a plugin takes the task down, the round also starts over, and that callback
   isn't called again. So a hard crash ends up in the same place as an exception.
   """
 
+  use TypedStructor
+
+  alias Shifu.Entry
   alias Shifu.Kernel.CallFlow
   alias Shifu.Kernel.Draft
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginTask
   alias Shifu.Kernel.Runtime
   alias Shifu.Kernel.State
-  alias Shifu.Kernel.Status
+
+  typed_structor do
+    @typedoc """
+    A round that goes on.
+
+      * `known` - what broke in it before
+      * `again` - starts it over after a stop
+    """
+
+    field :task, PluginTask.t()
+    field :job, job(), enforce: true
+    field :known, PluginTask.known(), default: %{}
+    field :then, then(), enforce: true
+    field :again, (Runtime.t() -> Runtime.t()), enforce: true
+  end
 
   @typedoc "What a round is about. It gets the state once plugins have caught up."
   @type job :: (State.t(), DateTime.t() -> {answer :: term(), Draft.t()})
 
+  @typedoc """
+  What to do after a round.
+
+  If its draft has no entries, the runtime has taken over its state already.
+  Otherwise this has to write it. `:stuck` means that nothing came of the round,
+  because the Tape failed meanwhile or a plugin can't catch up with it.
+  """
+  @type then :: (result() -> Runtime.t())
+  @type result ::
+          {answer :: term(), Draft.t(), Runtime.t()} | {:stuck, reason :: term(), Runtime.t()}
+
   @doc """
-  Runs a round.
+  Runs a round, and `then` what comes after it.
 
   `callbacks` are those a round of this kind starts with. If no plugin has one of
   them, it asks nobody.
-
-  If its draft has no entries, the runtime has taken over its state already.
-  Otherwise the caller writes it. `:stuck` means that nothing came of the round,
-  because the Tape failed meanwhile or a plugin can't catch up with it.
   """
-  @spec run(Runtime.t(), [atom()], job()) ::
-          {term(), Draft.t(), Runtime.t()} | {:stuck, reason :: term(), Runtime.t()}
-  def run(%Runtime{} = runtime, callbacks, job) do
-    # Plugins may be behind once more after a stop, so this starts over then.
-    first =
-      if runtime.behind,
-        do: start(runtime, [:apply_entry], catch_up(runtime.behind)),
-        else: start(runtime, callbacks, job)
+  @spec run(Runtime.t(), [atom()], job(), then()) :: Runtime.t()
+  def run(%Runtime{round: nil} = runtime, callbacks, job, then) do
+    again = &run(&1, callbacks, job, then)
 
-    case first do
-      {:caught_up, _draft, runtime} -> run(runtime, callbacks, job)
-      {:stopped, %{kernel: nil} = runtime} -> {:stuck, :rebuilding, runtime}
-      {:stopped, runtime} -> run(runtime, callbacks, job)
-      result -> result
+    if runtime.behind do
+      # Plugins may be behind once more after a stop, so this starts over then.
+      go_on = fn
+        {:caught_up, _draft, runtime} -> again.(runtime)
+        stuck -> then.(stuck)
+      end
+
+      job = catch_up(runtime.behind)
+      start(runtime, [:apply_entry], %__MODULE__{job: job, then: go_on, again: again})
+    else
+      start(runtime, callbacks, %__MODULE__{job: job, then: then, again: again})
     end
   end
 
-  defp start(%{kernel: state} = runtime, callbacks, job) do
+  defp start(%{kernel: state} = runtime, callbacks, round) do
     if Enum.all?(callbacks, &(State.plugins(state, &1) == [])),
-      do: finish(runtime, job.(state, Runtime.now())),
-      else: attempt(runtime, job, %{})
+      do: finish(runtime, round, round.job.(state, Runtime.now())),
+      else: attempt(runtime, round)
   end
 
   defp catch_up({state, entries}) do
@@ -66,44 +93,57 @@ defmodule Shifu.Kernel.Rounds do
     end
   end
 
-  defp attempt(%{kernel: state} = runtime, job, known) do
+  # The task gets a copy of what its function refers to, so not the whole round.
+  defp attempt(%{kernel: state} = runtime, %{job: job} = round) do
     now = Runtime.now()
-    workers = Names.via({:workers, Runtime.session_id(runtime)})
-    await(runtime, job, known, PluginTask.start(fn -> job.(state, now) end, known, workers))
+    supervisor = Names.via({:rounds, Runtime.session_id(runtime)})
+    task = PluginTask.start(supervisor, fn -> job.(state, now) end, round.known)
+    %{runtime | round: %{round | task: task}}
   end
 
-  defp await(runtime, job, known, task) do
-    case PluginTask.await(task, [:calls]) do
-      # These entries are old. What a plugin does with them has been told before.
-      {{:done, {:caught_up, _draft} = result}, _task} ->
-        finish(runtime, result)
+  @doc "Goes on with the round if the message is about it."
+  @spec news(Runtime.t(), message :: term()) :: {:ok, Runtime.t()} | :none
+  def news(%Runtime{round: %__MODULE__{} = round} = runtime, message) do
+    case PluginTask.news(round.task, message) do
+      {:done, result, notices} ->
+        {:ok, %{runtime | round: nil} |> tell(result, notices) |> finish(round, result)}
 
-      {{:done, result}, task} ->
-        task.notices
-        |> Enum.reverse()
-        |> Enum.reduce(runtime, &Runtime.notify_once(&2, &1))
-        |> finish(result)
+      {:crash, crash} ->
+        known = Map.put(round.known, {crash.plugin, crash.callback}, crash)
+        {:ok, attempt(runtime, %{round | known: known})}
 
-      {{:crash, crash}, _task} ->
-        attempt(runtime, job, Map.put(known, {crash.plugin, crash.callback}, crash))
+      {:goes_on, task} ->
+        {:ok, %{runtime | round: %{round | task: task}}}
 
-      {{:asked, from, :status}, task} ->
-        GenServer.reply(from, Status.of(runtime))
-        await(runtime, job, known, task)
-
-      {{:asked, from, {:stop, entry}}, task} ->
-        PluginTask.kill(task)
-        {reply, runtime} = Runtime.stop(runtime, entry)
-        GenServer.reply(from, reply)
-        {:stopped, if(runtime.kernel, do: CallFlow.end_stopped(runtime), else: runtime)}
+      :none ->
+        :none
     end
   end
 
-  defp finish(runtime, {{:stuck, crash}, draft}),
-    do: {:stuck, crash, Runtime.stay_behind(runtime, draft)}
+  # These entries are old. What a plugin does with them has been told before.
+  defp tell(runtime, {:caught_up, _draft}, _notices), do: runtime
 
-  defp finish(runtime, {answer, %Draft{entries: []} = draft}),
-    do: {answer, draft, Runtime.keep(runtime, draft)}
+  defp tell(runtime, _result, notices),
+    do: Enum.reduce(notices, runtime, &Runtime.notify_once(&2, &1))
 
-  defp finish(runtime, {answer, draft}), do: {answer, draft, runtime}
+  @doc "Stops while a round goes on. Whoever asked for that gets the answer from here."
+  @spec stop(Runtime.t(), Entry.t(), GenServer.from()) :: Runtime.t()
+  def stop(%Runtime{round: %__MODULE__{} = round} = runtime, entry, from) do
+    :ok = PluginTask.kill(round.task)
+    {reply, runtime} = Runtime.stop(%{runtime | round: nil}, entry)
+    GenServer.reply(from, reply)
+
+    case if(runtime.kernel, do: CallFlow.end_stopped(runtime), else: runtime) do
+      %{kernel: nil} = runtime -> round.then.({:stuck, :rebuilding, runtime})
+      runtime -> round.again.(runtime)
+    end
+  end
+
+  defp finish(runtime, round, {{:stuck, crash}, draft}),
+    do: round.then.({:stuck, crash, Runtime.stay_behind(runtime, draft)})
+
+  defp finish(runtime, round, {answer, %Draft{entries: []} = draft}),
+    do: round.then.({answer, draft, Runtime.keep(runtime, draft)})
+
+  defp finish(runtime, round, {answer, draft}), do: round.then.({answer, draft, runtime})
 end

@@ -13,6 +13,7 @@ defmodule Shifu.Kernel.Names do
           | {:plugin, String.t(), module()}
           | {:child, String.t(), term()}
           | {:workers, String.t()}
+          | {:rounds, String.t()}
           | {:call, String.t(), Entry.call_id()}
 
   @doc "The name to register a process under, and to call it by."

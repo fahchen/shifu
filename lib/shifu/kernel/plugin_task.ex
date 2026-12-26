@@ -1,13 +1,15 @@
 defmodule Shifu.Kernel.PluginTask do
   @moduledoc """
-  A process that runs code of plugins.
+  Runs code of plugins in a `Task`.
 
   Plugins may crash, hang or be killed. None of that reaches the process that
-  waits here, which learns what broke instead. Before each callback the task says
-  which plugin comes next, so there is always one to blame, and the time limit of
-  that plugin starts.
+  started the task, which learns what broke instead. Before each callback the task
+  says which plugin comes next, so there is always one to blame, and the time limit
+  of that plugin starts.
 
-  Results that come after the task was given up are dropped.
+  The process that starts one with `start/3` has to be a `GenServer`. It goes on
+  with its messages, and shows them to `news/2`. `call/4` is for one that has
+  nothing else to do.
   """
 
   use TypedStructor
@@ -17,128 +19,116 @@ defmodule Shifu.Kernel.PluginTask do
   alias Shifu.PluginCrash
 
   typed_structor do
-    field :pid, pid(), enforce: true
-    field :ref, reference(), enforce: true
+    @typedoc """
+      * `id` - what the task says comes with it
+      * `at` - the callback that runs now
+      * `timer` - until that has taken too long
+    """
+
+    field :task, Task.t(), enforce: true
+    field :id, reference(), enforce: true
     field :at, {PluginConfig.t(), atom()}
-    field :deadline, integer() | :infinity, default: :infinity
-    field :notices, [term()], default: []
+    field :timer, reference()
   end
 
   @typedoc "Callbacks that broke in a task before this one. They are not called again."
   @type known :: %{optional({module(), atom()}) => PluginCrash.t()}
 
   @typedoc """
-    * `{:done, result}` - what the function returned
+    * `{:done, result, notices}` - what the function returned, and what to tell
     * `{:crash, crash}` - a plugin took the task down, or too long
-    * `{:asked, from, request}` - another process called in between, and must not
-      wait
+    * `{:goes_on, task}` - it got to another callback
+    * `:none` - the message is about something else
   """
-  @type event ::
-          {:done, term()} | {:crash, PluginCrash.t()} | {:asked, GenServer.from(), term()}
+  @type news ::
+          {:done, term(), [term()]} | {:crash, PluginCrash.t()} | {:goes_on, t()} | :none
 
-  @doc """
-  Runs the function in a process of its own.
-
-  With a supervisor it is one of its children, otherwise nobody else looks after
-  it.
-  """
-  @spec start((-> term()), known(), Supervisor.supervisor() | nil) :: t()
-  def start(fun, known \\ %{}, supervisor \\ nil) do
-    pid = start_process(supervisor)
-    ref = Process.monitor(pid, alias: :demonitor)
-    # Not as an argument of the process, or the supervisor would get a copy.
-    send(pid, {__MODULE__, ref, fun, known})
-    %__MODULE__{pid: pid, ref: ref}
+  @doc "Runs the function under a `Task.Supervisor`."
+  @spec start(Supervisor.supervisor(), (-> term()), known()) :: t()
+  def start(supervisor, fun, known) do
+    owner = self()
+    id = make_ref()
+    says = &GenServer.cast(owner, {__MODULE__, id, &1})
+    task = Task.Supervisor.async_nolink(supervisor, fn -> inside(fun, known, says) end)
+    %__MODULE__{task: task, id: id}
   end
 
-  defp start_process(nil), do: :proc_lib.spawn(__MODULE__, :init, [])
-
-  defp start_process(supervisor) do
-    child = %{id: __MODULE__, start: {__MODULE__, :start_link, []}, restart: :temporary}
-    {:ok, pid} = DynamicSupervisor.start_child(supervisor, child)
-    pid
+  defp inside(fun, known, says) do
+    Process.put(__MODULE__, %{known: known, says: says, notices: []})
+    result = fun.()
+    {result, Enum.reverse(Process.get(__MODULE__).notices)}
   end
 
-  @doc false
-  @spec start_link() :: {:ok, pid()}
-  def start_link, do: {:ok, :proc_lib.spawn_link(__MODULE__, :init, [])}
-
-  @doc false
-  @spec init() :: term()
-  def init do
-    receive do
-      {__MODULE__, ref, fun, known} ->
-        Process.put(__MODULE__, {ref, known})
-        send(ref, {ref, :done, fun.()})
-    end
+  @doc "What a message says about the task. Those of tasks before it say nothing."
+  @spec news(t(), message :: term()) :: news()
+  def news(%__MODULE__{task: %Task{ref: ref}} = task, {ref, {result, notices}}) do
+    Process.demonitor(ref, [:flush])
+    stop_timer(task)
+    {:done, result, notices}
   end
 
-  @doc """
-  Waits for the task.
-
-  With `:calls`, a call of this process as a `GenServer` that has to be answered
-  meanwhile interrupts the wait: a stop, or a question for the status.
-
-  The task that comes with the event has the `notices` so far, newest first.
-  """
-  @spec await(t(), [:calls]) :: {event(), t()}
-  def await(%__MODULE__{ref: ref} = task, opts \\ []) do
-    calls? = :calls in opts
-
-    receive do
-      {^ref, :at, plugin, callback} ->
-        await(%{task | at: {plugin, callback}, deadline: deadline(plugin.timeout)}, opts)
-
-      {^ref, :notice, notice} ->
-        await(%{task | notices: [notice | task.notices]}, opts)
-
-      {^ref, :done, result} ->
-        Process.demonitor(ref, [:flush])
-        {{:done, result}, task}
-
-      {:DOWN, ^ref, :process, _pid, reason} ->
-        {{:crash, crash(task, {:exit, Crash.without_args(reason)})}, task}
-
-      {:"$gen_call", from, {:stop, _entry} = request} when calls? ->
-        {{:asked, from, request}, task}
-
-      {:"$gen_call", from, :status} when calls? ->
-        {{:asked, from, :status}, task}
-    after
-      left(task.deadline) ->
-        kill(task)
-        {{:crash, crash(task, :timeout)}, task}
-    end
+  def news(%__MODULE__{task: %Task{ref: ref}} = task, {:DOWN, ref, :process, _pid, reason}) do
+    stop_timer(task)
+    {:crash, crash(task, {:exit, Crash.without_args(reason)})}
   end
+
+  def news(%__MODULE__{id: id} = task, {__MODULE__, id, {plugin, _callback} = at}) do
+    stop_timer(task)
+    {:goes_on, %{task | at: at, timer: start_timer(plugin.timeout)}}
+  end
+
+  def news(%__MODULE__{timer: timer} = task, {:timeout, timer, __MODULE__}) do
+    :ok = kill(task)
+    {:crash, crash(task, :timeout)}
+  end
+
+  def news(%__MODULE__{}, _message), do: :none
 
   @doc "Ends the task. Nothing it did counts."
   @spec kill(t()) :: :ok
-  def kill(%__MODULE__{pid: pid, ref: ref}) do
-    Process.exit(pid, :kill)
-    Process.demonitor(ref, [:flush])
-    flush(ref)
+  def kill(%__MODULE__{task: task} = plugin_task) do
+    stop_timer(plugin_task)
+    _too_late = Task.shutdown(task, :brutal_kill)
+    :ok
   end
 
-  defp flush(ref) do
-    receive do
-      {^ref, _news, _more} -> flush(ref)
-      {^ref, _news, _more, _still_more} -> flush(ref)
-    after
-      0 -> :ok
-    end
-  end
+  defp start_timer(:infinity), do: nil
+  defp start_timer(timeout), do: :erlang.start_timer(timeout, self(), __MODULE__)
+
+  defp stop_timer(%{timer: nil}), do: :ok
+  defp stop_timer(%{timer: timer}), do: Process.cancel_timer(timer)
 
   # Without a plugin to blame it is a mistake in the kernel.
   defp crash(%{at: nil}, reason), do: exit({:shifu_kernel, reason})
+  defp crash(%{at: {plugin, callback}}, reason), do: crash(plugin, callback, reason)
 
-  defp crash(%{at: {plugin, callback}}, reason),
+  defp crash(plugin, callback, reason),
     do: %PluginCrash{plugin: plugin.module, callback: callback, reason: reason}
 
-  defp deadline(:infinity), do: :infinity
-  defp deadline(timeout), do: System.monotonic_time(:millisecond) + timeout
+  @doc """
+  Calls one callback in a task of its own and waits for it, not longer than the plugin
+  may take. Returns what there is to tell as well.
+  """
+  @spec call(Supervisor.supervisor(), PluginConfig.t(), atom(), [term()]) ::
+          {{:ok, term()} | {:crash, PluginCrash.t()}, notices :: [term()]}
+  def call(supervisor, %PluginConfig{} = plugin, callback, args) do
+    fun = fn -> PluginConfig.call(plugin, callback, args) end
+    says = fn _at -> :ok end
+    task = Task.Supervisor.async_nolink(supervisor, fn -> inside(fun, %{}, says) end)
 
-  defp left(:infinity), do: :infinity
-  defp left(deadline), do: max(0, deadline - System.monotonic_time(:millisecond))
+    case Task.yield(task, plugin.timeout) || Task.shutdown(task, :brutal_kill) do
+      {:ok, answer} ->
+        answer
+
+      {:exit, reason} ->
+        {{:crash, crash(plugin, callback, {:exit, Crash.without_args(reason)})}, []}
+
+      nil ->
+        {{:crash, crash(plugin, callback, :timeout)}, []}
+    end
+  end
+
+  # In the task
 
   @doc """
   Says that a callback of a plugin runs next.
@@ -147,23 +137,21 @@ defmodule Shifu.Kernel.PluginTask do
   """
   @spec enter(PluginConfig.t(), atom()) :: :ok | {:crash, PluginCrash.t()}
   def enter(plugin, callback) do
+    key = {plugin.module, callback}
+
     case Process.get(__MODULE__) do
-      nil ->
-        :ok
-
-      {_ref, known} when is_map_key(known, {plugin.module, callback}) ->
-        {:crash, Map.fetch!(known, {plugin.module, callback})}
-
-      {ref, _known} ->
-        send(ref, {ref, :at, %{plugin | opts: []}, callback})
-        :ok
+      nil -> :ok
+      %{known: %{^key => crash}} -> {:crash, crash}
+      %{says: says} -> says.({%{plugin | opts: []}, callback})
     end
   end
 
-  @doc "Has whoever waits for the task learn of something. Outside of one nobody does."
+  @doc "Has whoever started the task learn of something. Outside of one nobody does."
   @spec tell(term()) :: :ok
   def tell(notice) do
-    with {ref, _known} <- Process.get(__MODULE__), do: send(ref, {ref, :notice, notice})
+    with %{notices: notices} = inside <- Process.get(__MODULE__),
+         do: Process.put(__MODULE__, %{inside | notices: [notice | notices]})
+
     :ok
   end
 

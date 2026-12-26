@@ -70,38 +70,33 @@ defmodule Shifu.Kernel.Worker do
   def release(pid), do: GenServer.cast(pid, {__MODULE__, :written})
 
   @doc """
-  Ends a worker, and returns its result if that was there first.
+  Ends the worker of a call, unless it has a result.
 
-  Nothing comes from it afterwards. One that is done is asked once more: its report
-  may have come when the agent couldn't take it.
+    * `{:ok, result}` - it was done
+    * `:ended` - it wasn't, and now it doesn't run any more
+    * `:gone` - there is none. If one was there, it has said how it ended.
   """
-  @spec halt({pid(), reference()}, stage() | nil) :: result() | nil
-  def halt({pid, monitor} = worker, :done) do
-    :ok = attach(pid, :done)
+  @spec halt(Supervisor.supervisor(), Names.key()) :: {:ok, result()} | :ended | :gone
+  def halt(supervisor, name) do
+    case find(name) do
+      nil ->
+        :gone
 
-    receive do
-      {:"$gen_cast", {:result, ^pid, result}} -> halt(worker, nil) || result
-      {:DOWN, ^monitor, :process, ^pid, _reason} -> last_result(pid, nil)
+      {pid, {_deadline, :done}} ->
+        result(pid)
+
+      {pid, _not_done} ->
+        # At once, even if the tool traps exits. The supervisor knows when it is over.
+        Process.exit(pid, :kill)
+        _gone = DynamicSupervisor.terminate_child(supervisor, pid)
+        :ended
     end
   end
 
-  def halt({pid, monitor}, _not_done) do
-    Process.exit(pid, :kill)
-
-    receive do
-      {:DOWN, ^monitor, :process, ^pid, _reason} -> :ok
-    end
-
-    last_result(pid, nil)
-  end
-
-  # It may have reported more than once.
-  defp last_result(pid, result) do
-    receive do
-      {:"$gen_cast", {:result, ^pid, result}} -> last_result(pid, result)
-    after
-      0 -> result
-    end
+  defp result(pid) do
+    {:ok, GenServer.call(pid, {__MODULE__, :result}, :infinity)}
+  catch
+    :exit, _gone -> :gone
   end
 
   @doc "What to write for a process that ended with `reason`."
@@ -138,6 +133,9 @@ defmodule Shifu.Kernel.Worker do
   # which has a result to keep.
 
   @impl GenServer
+  def handle_call({__MODULE__, :result}, _from, {:done, _agent, result} = state),
+    do: {:reply, result, state}
+
   def handle_call(_request, _from, state), do: {:noreply, state}
 
   @impl GenServer
