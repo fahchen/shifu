@@ -74,7 +74,7 @@ Run 和 Turn 的说法沿用 [Pi](../research/pi-state-hooks-lifecycle.md)。
 | 同一个插件配多个实例 | 仍会报 `duplicate_plugin` | 还没有安排 |
 | 应用启动工具（A13） | 尚未实现；方案仍待确认 | 待定 |
 | 单次调用指定后台运行（A17） | 尚未实现；方案仍待确认 | 待定 |
-| 读取旧格式的 Entry 时转换数据 | 通用转换尚未实现；旧 Entry 缺少新增 `meta` 时仍可重放 | `version` 的含义见 [Tape](tape.md#结构) |
+| 读取旧格式的 Entry 时转换数据 | 先不做，等格式第一次要变时再定；读到不认识的版本会报错。旧 Entry 缺少新增 `meta` 时仍可重放 | 见 [TDR-0027](../tdr/tape/TDR-0027-refuse-unknown-versions.md) |
 
 每种 Entry 的 metadata 和 F2/F3 的其余已实现项都在当前代码里。逐条状态见 [TDR-0002](../tdr/architecture/TDR-0002-strict-only-where-data-would-be-wrong.md)。
 

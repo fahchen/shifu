@@ -13,7 +13,8 @@ defmodule Shifu.Entry do
     * `written_at` - when it was written. Filled in by the kernel.
     * `type` - one of the eight types below.
     * `version` - format of `data`. For `:custom` it belongs to whoever writes
-      the entry, for the other types to the kernel.
+      the entry, and the kernel takes any. For the other types it belongs to the
+      kernel, which only knows 1, see `known_version?/1`.
     * `data` - the content, a map. Its keys are fixed for each type, see below. A
       `:custom` entry has a `data` of its own in there, which may be anything.
 
@@ -80,11 +81,15 @@ defmodule Shifu.Entry do
 
   @outcomes [:ok, :error, :denied, :result_denied, :cancelled, :unknown]
 
+  # The format of `data` for every type but `:custom`. The format of
+  # `Shifu.Kernel.Snapshot` goes up with it: entries before one aren't read again.
+  @version 1
+
   typed_structor do
     field :position, position()
     field :written_at, DateTime.t()
     field :type, type(), enforce: true
-    field :version, pos_integer(), default: 1
+    field :version, pos_integer(), default: @version
     field :data, map(), default: %{}
   end
 
@@ -216,6 +221,22 @@ defmodule Shifu.Entry do
 
     %{entry | version: Keyword.get(opts, :version, 1)}
   end
+
+  @doc """
+  Whether `data` has a format that this version of Shifu knows.
+
+  The kernel can't tell for a `:custom` entry, whose format belongs to whoever writes
+  it. So that is always `true`.
+
+      iex> entry = Shifu.Entry.input_received("m1", "hi")
+      iex> Shifu.Entry.known_version?(entry)
+      true
+      iex> Shifu.Entry.known_version?(%{entry | version: 2})
+      false
+  """
+  @spec known_version?(t()) :: boolean()
+  def known_version?(%__MODULE__{type: :custom}), do: true
+  def known_version?(%__MODULE__{version: version}), do: version == @version
 
   @doc """
   The entry as it is written at `position`.
