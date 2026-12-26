@@ -5,8 +5,8 @@ defmodule Shifu.Kernel.Rounds do
   A round asks plugins, so it runs in a `Shifu.Kernel.PluginTask`. The agent doesn't
   wait inside a function: `run/4` leaves the round in the runtime, along with what to
   do `then`, and `news/2` goes on with that once the task is done. Until then the
-  agent puts every other message off, which keeps them in order. Two things don't
-  wait: a question for the status, and a stop. A stop is written at once and the
+  agent puts every other message off, which keeps them in order. Three things don't
+  wait: a question for the status, the output of a tool, and a stop. A stop is written at once and the
   round starts over after it, with whatever it was about.
 
   A round that has no plugin to ask needs no process, and is over right away.

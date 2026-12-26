@@ -10,7 +10,8 @@ defmodule Shifu.Kernel.Agent do
 
   Plugins run in another process, see `Shifu.Kernel.Rounds`. While they are being
   asked, this one puts off whatever arrives and takes it up in the same order once
-  they have answered. It doesn't put off a stop, or a question for the status.
+  they have answered. It doesn't put off a stop, a question for the status, or what a
+  tool shows while it works: nothing of that has to do with plugins.
 
   When the Tape can't be written, this process computes the Session again from
   the Tape without exiting. A storage that is down for a while would otherwise
@@ -19,6 +20,10 @@ defmodule Shifu.Kernel.Agent do
 
   The processes of plugins start after this one. Until all of them have, it writes what
   it is sent, but doesn't look for what to do next.
+
+  A Session may be idle for days between two inputs. So after a while without a
+  message this process hibernates, which frees what earlier messages have left in its
+  memory.
   """
 
   use GenServer
@@ -27,6 +32,7 @@ defmodule Shifu.Kernel.Agent do
   alias Shifu.Entry
   alias Shifu.Kernel.CallFlow
   alias Shifu.Kernel.Calls
+  alias Shifu.Kernel.Crash
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.Round
@@ -59,11 +65,13 @@ defmodule Shifu.Kernel.Agent do
     * `:tape` - where the entries are
     * `:snapshot_every` - number of entries between two snapshots
     * `:max_proposals` - how many in a row, without a message in between
+    * `:hibernate_after` - milliseconds without a message
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) do
     session_id = Keyword.fetch!(opts, :state).session.id
-    GenServer.start_link(__MODULE__, opts, name: Names.via({:agent, session_id}))
+    idle = Keyword.take(opts, [:hibernate_after])
+    GenServer.start_link(__MODULE__, opts, [name: Names.via({:agent, session_id})] ++ idle)
   end
 
   @impl GenServer
@@ -96,8 +104,11 @@ defmodule Shifu.Kernel.Agent do
   @impl GenServer
   def handle_call(:status, _from, agent), do: {:reply, Status.of(agent.runtime), agent}
 
+  def handle_call({:output, call_id, chunk}, _from, agent),
+    do: {:reply, :ok, update(agent, &CallFlow.output(&1, call_id, chunk))}
+
   def handle_call({:stop, entry}, _from, %{runtime: %{round: nil}} = agent) do
-    {reply, runtime} = Runtime.stop(%{agent.runtime | steps: 0}, entry)
+    {reply, runtime} = private(fn -> Runtime.stop(%{agent.runtime | steps: 0}, entry) end)
     {:reply, reply, %{agent | runtime: runtime}}
   end
 
@@ -112,13 +123,34 @@ defmodule Shifu.Kernel.Agent do
   @impl GenServer
   def handle_info(message, agent), do: {:noreply, arrived(agent, {:info, message})}
 
+  # For the log, if this process breaks. The state holds the whole Session and the
+  # options of the plugins. A message may be a result that no plugin has checked.
+  @impl GenServer
+  def format_status(status) do
+    Map.new(status, fn
+      {:state, agent} -> {:state, outline(agent.runtime)}
+      {:message, _message} -> {:message, :hidden}
+      {:log, _events} -> {:log, []}
+      {:reason, reason} -> {:reason, Crash.without_args(reason)}
+    end)
+  end
+
+  defp outline(runtime) do
+    %{
+      session_id: Runtime.session_id(runtime),
+      position: if(runtime.kernel, do: runtime.kernel.session.position, else: :rebuilding),
+      open_calls: Map.keys(runtime.calls.open),
+      asking_plugins?: runtime.round != nil
+    }
+  end
+
   defp arrived(%{runtime: %{round: nil}} = agent, message),
     do: agent |> handle(message) |> catch_up()
 
   defp arrived(agent, {:call, _request, _from} = message), do: put_off(agent, message)
 
   defp arrived(agent, {_kind, content} = message) do
-    case Rounds.news(agent.runtime, content) do
+    case private(fn -> Rounds.news(agent.runtime, content) end) do
       {:ok, runtime} -> catch_up(%{agent | runtime: runtime})
       :none -> put_off(agent, message)
     end
@@ -160,9 +192,6 @@ defmodule Shifu.Kernel.Agent do
 
   defp handle(agent, {:cast, :plugins_started}),
     do: update(%{agent | ready?: true}, &Runtime.advance/1)
-
-  defp handle(agent, {:cast, {:output, call_id, chunk}}),
-    do: update(agent, &CallFlow.output(&1, call_id, chunk))
 
   # If the Session is being computed again, workers report once more after that.
   defp handle(%{runtime: %{kernel: %{}}} = agent, {:cast, {:result, pid, result}}),
@@ -211,10 +240,12 @@ defmodule Shifu.Kernel.Agent do
   defp request(:ask_again, runtime, then), do: then.({:ok, Runtime.ask_again(runtime)})
 
   defp rebuild(agent) do
-    case Runtime.rebuild(agent.runtime) do
-      {:ok, runtime} -> %{agent | runtime: CallFlow.resume(runtime)}
-      {:error, runtime} -> %{agent | runtime: runtime}
-    end
+    update(agent, fn runtime ->
+      case Runtime.rebuild(runtime) do
+        {:ok, runtime} -> CallFlow.resume(runtime)
+        {:error, runtime} -> runtime
+      end
+    end)
   end
 
   # What to do next. Calls come first: one that ends may be what a plugin waits
@@ -290,5 +321,15 @@ defmodule Shifu.Kernel.Agent do
 
   # Something happened, so plugins may propose again as often as before.
   defp message(agent, fun), do: update(agent, &fun.(%{&1 | steps: 0}))
-  defp update(agent, fun), do: %{agent | runtime: fun.(agent.runtime)}
+
+  defp update(agent, fun),
+    do: %{agent | runtime: private(fn -> fun.(agent.runtime) end)}
+
+  # What it works on doesn't show if this process breaks. A stacktrace may hold the
+  # arguments of a function, and goes to the log and to whoever waits for an answer.
+  defp private(fun) do
+    fun.()
+  catch
+    kind, reason -> :erlang.raise(kind, reason, Crash.without_args(__STACKTRACE__))
+  end
 end

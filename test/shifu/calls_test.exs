@@ -115,7 +115,7 @@ defmodule Shifu.CallsTest do
       assert Shifu.stop(agent, "s1", 2) == :ok
       assert outcome(5) == {2, :cancelled, nil}
       :ok = emit.("two")
-      :ok = GenServer.cast(agent, {:output, 99, "of no call"})
+      :ok = GenServer.call(agent, {:output, 99, "of no call"})
       # Not the status: that is answered before what came earlier.
       _state = rest(context)
       refute_received {:shifu, _id, {:notice, {:output, _call_id, _piece}}}
@@ -139,6 +139,68 @@ defmodule Shifu.CallsTest do
       :ok = emit.("late")
       _state = rest(context)
       refute_received {:shifu, _id, {:notice, {:output, _call_id, _piece}}}
+    end
+
+    test "shows its output at the pace of the agent, so a stop needn't wait", context do
+      flood = fn _args, %{call_id: id, emit: emit} ->
+        for n <- Stream.iterate(1, &(&1 + 1)), do: emit.({id, n})
+      end
+
+      agent = run(context, [{"a", []}], %{"a" => [run: flood]})
+      assert notice(:output) == {:output, 2, {2, 1}}
+
+      for _look <- 1..50 do
+        assert {:message_queue_len, left} = Process.info(pid(context), :message_queue_len)
+        assert left <= 3
+      end
+
+      assert Shifu.stop(agent, "s1", :run) == :ok
+      assert outcome(4) == {2, :cancelled, nil}
+    end
+
+    test "shows its output while plugins are being asked", context do
+      test = self()
+
+      slow = fn _session, entry ->
+        if entry.type == :custom do
+          send(test, {:asked, self()})
+          receive(do: (:go_on -> :ok))
+        else
+          :ok
+        end
+      end
+
+      emits = fn _args, context ->
+        receive(do: ({:emit, piece} -> :ok = context.emit.(piece)))
+        {:ok, 1}
+      end
+
+      agent =
+        run(context, [{"a", []}], %{"a" => [run: emits]}, plugins: [{Gate, check_entry: slow}])
+
+      await(fn -> Names.whereis({:call, context.id, 2}) end)
+      sent = Task.async(fn -> Shifu.append(agent, "c1", Shifu.Plugin.custom("note", nil)) end)
+      assert_receive {:asked, asked}
+      send(Names.whereis({:call, context.id, 2}), {:emit, "half"})
+      assert notice(:output) == {:output, 2, "half"}
+
+      send(asked, :go_on)
+      assert Task.await(sent) == :ok
+      assert outcome(4) == {2, :ok, 1}
+    end
+
+    test "goes on if nobody is there for its output", context do
+      test = self()
+
+      emits = fn _args, context ->
+        send(test, {:emit, context.emit})
+        receive(do: ({:return, result} -> result))
+      end
+
+      run(context, [{"a", []}], %{"a" => [run: emits]})
+      assert_receive {:emit, emit}
+      :ok = Shifu.close_session(context.id)
+      assert emit.("lost") == :ok
     end
 
     test "is known to the agent as long as it has no outcome", context do

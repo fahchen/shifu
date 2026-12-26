@@ -8,6 +8,7 @@ defmodule Shifu.SessionProcessTest do
   alias Shifu.FaultyTape
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.Runtime
+  alias Shifu.Kernel.Setup
   alias Shifu.Kernel.Subscribers
   alias Shifu.Kernel.Turns
   alias Shifu.PluginCrash
@@ -84,6 +85,22 @@ defmodule Shifu.SessionProcessTest do
       assert Shifu.send_input(Shifu.agent(context.id), "m1", "hi") == :ok
       stop_supervised!({Shifu, context.id})
       assert Shifu.close_session(context.id) == {:error, :not_found}
+    end
+
+    test "again by the supervisor of the application, once it is given up", context do
+      start_supervised!({Shifu, id: context.id, tape: context.storage})
+      agent = Shifu.agent(context.id)
+      assert Shifu.send_input(agent, "m1", "hi") == :ok
+      session = Names.whereis({:session, context.id})
+      monitor = Process.monitor(session)
+
+      # What happens when its processes crash too often.
+      Supervisor.stop(session, :shutdown)
+      assert_receive {:DOWN, ^monitor, :process, ^session, :shutdown}
+
+      await(fn -> match?(%{state: :ready, position: 1}, Shifu.status(agent)) end)
+      assert Names.whereis({:session, context.id}) not in [nil, session]
+      assert Shifu.send_input(agent, "m2", "hi") == :ok
     end
 
     test "again goes on where the Tape ends", context do
@@ -328,6 +345,46 @@ defmodule Shifu.SessionProcessTest do
     end
   end
 
+  describe "a mistake in the kernel" do
+    test "is logged without the Session, the options of plugins and the message", context do
+      keep = &Shifu.Plugin.assign(&1, :last, &2.data.content)
+      plugins = [{First, apply_entry: keep, key: "secret option"}]
+      agent = start(context, plugins: plugins)
+      assert Shifu.send_input(agent, "m1", "secret input") == :ok
+      _state = rest(context)
+
+      log =
+        capture_log(fn ->
+          # No clause takes that, and the stacktrace shows the arguments.
+          {{:function_clause, stacktrace}, _call} =
+            catch_exit(GenServer.call(agent, {:unknown, "secret result"}))
+
+          refute inspect(stacktrace, limit: :infinity) =~ "secret"
+          await(fn -> match?(%{state: :ready}, Shifu.status(agent)) end)
+        end)
+
+      assert log =~ "Shifu.Kernel.Agent.request/3"
+      assert log =~ "Last message"
+      assert log =~ "position: 1"
+      refute log =~ "secret"
+    end
+
+    test "can be looked for without them, also while the Tape can't be read", context do
+      agent = start(context, plugins: [{First, key: "secret option"}])
+      _state = rest(context)
+      assert inspect(:sys.get_status(pid(context))) =~ "position: 0"
+
+      for _try <- 1..20, do: FaultyTape.break(context.faults, :read, :error)
+      FaultyTape.break(context.faults, :append, :error)
+      assert {:error, _reason} = Shifu.send_input(agent, "m1", "hi")
+      await(fn -> Shifu.status(agent) == %{state: :rebuilding} end)
+
+      status = inspect(:sys.get_status(pid(context)), limit: :infinity)
+      assert status =~ "position: :rebuilding"
+      refute status =~ "secret"
+    end
+  end
+
   describe "what to do next" do
     test "is asked after every entry", context do
       agent = start(context, plugins: [Finisher])
@@ -371,14 +428,15 @@ defmodule Shifu.SessionProcessTest do
       agent = start(context, plugins: [{First, propose: step}])
       assert_receive {:asked, 0}
       assert_receive {:asked, 0}
-      assert %{wait: :backoff} = Shifu.status(agent)
+      # The test hears of it before the agent has the answer.
+      await(fn -> match?(%{wait: :backoff}, Shifu.status(agent)) end)
 
       assert Shifu.send_input(agent, "m1", "hi") == :ok
       assert_receive {:asked, 1}
       refute_receive {:asked, 1}, 50
       assert Shifu.ask_again(agent) == :ok
       assert_receive {:asked, 1}
-      assert %{wait: :never} = Shifu.status(agent)
+      await(fn -> match?(%{wait: :never}, Shifu.status(agent)) end)
     end
 
     test "is not asked for ever", context do
@@ -769,6 +827,30 @@ defmodule Shifu.SessionProcessTest do
       await(fn -> types(context) == [:input_received, :run_finished] end)
       assert Shifu.send_input(agent, "m1", "hi") == :ok
       assert length(types(context)) == 2
+    end
+  end
+
+  describe "a Session without messages" do
+    test "doesn't keep in memory what earlier ones left there", context do
+      setup = [id: context.id, plugins: [{First, propose: fn _session -> :pass end}], tools: %{}]
+      {:ok, %{state: state}} = Setup.new(setup)
+      options = [state: state, tape: context.tape, snapshot_every: 100, max_proposals: 100]
+      start_supervised!({Task.Supervisor, name: Names.via({:rounds, context.id})})
+      start_supervised!({DynamicSupervisor, name: Names.via({:workers, context.id})})
+      pid = start_supervised!({Shifu.Kernel.Agent, [hibernate_after: 50] ++ options})
+      agent = Shifu.agent(context.id)
+
+      memory = fn -> pid |> Process.info(:memory) |> elem(1) end
+
+      busy =
+        for n <- 1..200 do
+          :ok = Shifu.send_input(agent, n, Enum.to_list(1..1_000))
+          memory.()
+        end
+
+      # It gets no message, so nothing else would have it collect its garbage.
+      await(fn -> memory.() < Enum.max(busy) / 2 end)
+      assert %{position: 200} = Shifu.status(agent)
     end
   end
 

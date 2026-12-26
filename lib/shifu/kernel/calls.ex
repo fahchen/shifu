@@ -259,8 +259,17 @@ defmodule Shifu.Kernel.Calls do
       call_id: id,
       agent: agent,
       session: %{session | private: %{}},
-      emit: fn chunk -> GenServer.cast(agent, {:output, id, chunk}) end
+      emit: &emit(agent, id, &1)
     }
+  end
+
+  # A call and not a cast, so that a tool goes no faster than the agent. What piles up
+  # there would keep a stop waiting, and take up memory without end.
+  defp emit(agent, id, chunk) do
+    GenServer.call(agent, {:output, id, chunk}, :infinity)
+  catch
+    # The agent is restarting. Such a piece is lost, and the tool goes on.
+    :exit, _reason -> :ok
   end
 
   defp name(calls, id), do: {:call, calls.session_id, id}
