@@ -618,6 +618,113 @@ defmodule Shifu.DefaultLoopTest do
     end
   end
 
+  describe "a summary" do
+    # 1 "one", 2 request, 3 asks for a and b, 6 and 7 their results, 8 request,
+    # 9 "nine", 10 "ten"
+    setup %{session: s} do
+      s = s |> fold([Entry.input_received("m1", "one")]) |> ask()
+      s = fold(s, [answer(2, "three", [{"a", %{}}, {"b", %{}}])])
+      {:ok, calls} = next(s)
+      results = [Entry.call_finished(4, :ok, 1), Entry.call_finished(5, :ok, 2)]
+      s = s |> fold(calls) |> fold(results) |> ask()
+      %{session: fold(s, [answer(8, "nine"), Entry.input_received("m2", "ten")])}
+    end
+
+    test "takes the place of the messages up to a position", %{session: s} do
+      compacted = fold(s, [DefaultLoop.compacted(7, "so far")])
+      summary = %{role: :user, position: 7, content: "so far", summary: true}
+      assert [^summary, %{position: 9}, %{position: 10}] = compacted.assigns.messages
+      assert compacted.private == s.private
+
+      # The next one stands for it as well.
+      s = compacted |> ask() |> fold([answer(12, "thirteen")])
+      s = fold(s, [DefaultLoop.compacted(11, "all of it")])
+
+      assert [%{position: 10, content: "all of it"}, %{position: 13}] = s.assigns.messages
+    end
+
+    test "doesn't tear an answer from the results of its tools", %{session: s} do
+      for upto <- 3..6 do
+        assert {[%{position: 1}], [%{position: 3} | _later]} =
+                 DefaultLoop.split_messages(s, upto)
+
+        s = fold(s, [DefaultLoop.compacted(upto, "so far")])
+        assert Enum.map(s.assigns.messages, & &1.position) == [1, 3, 6, 7, 9, 10]
+        assert hd(s.assigns.messages).content == "so far"
+      end
+    end
+
+    test "leaves an answer whose tool still runs in the background" do
+      s = [DefaultLoop] |> Fold.new() |> fold([Entry.input_received("m1", "one")]) |> ask()
+      s = fold(s, [answer(2, "three", [{"server", %{}}])])
+      {:ok, [server]} = next(s)
+      # Somebody else's is no reason to keep anything.
+      others = Entry.call_requested("tests", %{}, source: SomePlugin)
+      s = s |> fold([server, Entry.call_deferred(4), others, Entry.call_deferred(6)]) |> ask()
+      s = s |> fold([answer(8, "nine")]) |> fold([Entry.input_received("m2", "ten")])
+      s = s |> ask() |> fold([answer(11, "twelve")])
+
+      compacted = fold(s, [DefaultLoop.compacted(10, "so far")])
+
+      assert [%{position: 10, summary: true}, %{position: 3}, %{position: 5}, %{position: 12}] =
+               compacted.assigns.messages
+
+      # Once it is over, the next summary includes it.
+      s =
+        compacted |> fold([Entry.call_finished(4, :ok, :down)]) |> ask() |> fold([answer(15, "")])
+
+      s = fold(s, [DefaultLoop.compacted(15, "all")])
+      assert [%{content: "all"}, %{position: 16}] = s.assigns.messages
+    end
+
+    test "leaves what the model hasn't seen", %{session: s} do
+      beyond = fold(s, [DefaultLoop.compacted(1_000, "so far")])
+
+      assert [%{summary: true, position: 7}, %{position: 9}, %{position: 10}] =
+               beyond.assigns.messages
+
+      assert {:ok, [%{data: %{tool: "model"}}]} = next(beyond)
+
+      # Also while it is being asked. If it fails, the input is still there.
+      s = s |> ask() |> fold([DefaultLoop.compacted(10, "so far")])
+      assert List.last(s.assigns.messages).content == "ten"
+      s = fold(s, [Entry.call_finished(11, :error, :overloaded), DefaultLoop.retract_input("m2")])
+      assert Enum.map(s.assigns.messages, & &1.position) == [7, 9]
+      assert next(s) == {:ok, [Entry.run_finished(:done)]}
+    end
+
+    test "that comes too late, or is of nothing, changes nothing", %{session: s} do
+      compacted = fold(s, [DefaultLoop.compacted(7, "so far")])
+      late = fold(compacted, [DefaultLoop.compacted(3, "a part of it")])
+      assert late.assigns == compacted.assigns
+
+      for upto <- [-1, 0],
+          do: assert(fold(s, [DefaultLoop.compacted(upto, "")]).assigns == s.assigns)
+
+      empty = Fold.new([DefaultLoop])
+      assert fold(empty, [DefaultLoop.compacted(1, "")]).assigns == %{}
+    end
+  end
+
+  describe "a call that isn't part of the conversation" do
+    test "is not there, and doesn't wake the model", %{session: s} do
+      s = s |> fold([Entry.input_received("m1", "hi")]) |> ask() |> fold([answer(2, "hello")])
+      hidden = Entry.call_requested("compact", %{}, source: SomePlugin, message: false)
+      after_it = fold(s, [hidden, Entry.call_deferred(4), Entry.call_finished(4, :ok, "so far")])
+
+      assert after_it.assigns == s.assigns
+      assert next(after_it) == {:ok, [Entry.run_finished(:done)]}
+    end
+
+    test "is none that the model asked for", %{session: s} do
+      s = s |> fold([Entry.input_received("m1", "hi")]) |> ask()
+      s = fold(s, [answer(2, "", [{"search", %{}}])])
+      {:ok, [call]} = next(s)
+      s = fold(s, [put_in(call.data.meta[:message], false), Entry.call_finished(4, :ok, 1)])
+      assert %{role: :tool, name: "search"} = List.last(s.assigns.messages)
+    end
+  end
+
   defp fold(session, entries), do: Fold.apply_entries(session, [DefaultLoop], entries)
   defp next(session), do: session |> Session.view(DefaultLoop) |> DefaultLoop.propose()
 
@@ -635,6 +742,7 @@ defmodule Shifu.DefaultLoopTest do
     [
       Entry.custom("paused", nil),
       Entry.custom("retract_input", "m1"),
+      Entry.custom("compacted", %{upto: nil, summary: "all"}),
       Entry.custom("model", %{input_id: "m1", tools: []})
     ]
   end

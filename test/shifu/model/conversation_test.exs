@@ -121,6 +121,47 @@ defmodule Shifu.Model.ConversationTest do
              ]
     end
 
+    test "start with the summary, also if the answer after it was asked for earlier" do
+      # The answer came after 3, but the model had not seen that yet
+      turns =
+        turns([
+          input("one"),
+          request(),
+          input("two"),
+          answer("1"),
+          request(),
+          answer("2", [], 5),
+          DefaultLoop.compacted(3, "one and two")
+        ])
+
+      assert [
+               {:user, "one and two"},
+               {:assistant, %{text: "1"}, []},
+               {:assistant, %{text: "2"}, []}
+             ] = turns
+    end
+
+    test "start with the summary, also if an answer before its end had to stay" do
+      # The tool of 3 still runs in the background
+      turns =
+        turns([
+          input("one"),
+          request(),
+          answer(nil, [tool("a")]),
+          tool_call("a", {3, 1}),
+          Entry.call_deferred(4, %{note: "job 7"}),
+          request(),
+          answer("wait", [], 6),
+          input("two"),
+          request(),
+          answer("2", [], 9),
+          DefaultLoop.compacted(8, "one, then two")
+        ])
+
+      assert [{:user, "one, then two"}, {:assistant, _asks, ["Running" <> _note]} | _later] =
+               turns
+    end
+
     test "tell how a call ended, and what the loop says about that" do
       again = "Look before you do it again."
 
