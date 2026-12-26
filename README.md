@@ -14,7 +14,7 @@ in [`examples/plugins/`](examples/plugins/). Run the demos with a deterministic 
 
 ```sh
 mix deps.get
-mix run examples/approval.ex
+mix run examples/approval.exs
 mix run examples/pause_and_resume.exs
 mix run examples/compaction.exs
 ```

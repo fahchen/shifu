@@ -1,6 +1,6 @@
 # 应用
 
-应用能从外部写入自定义 Entry，也能停止、转后台和查询。（已定）`Shifu.assign` 和 `Shifu.call` 的写法还没有确认：（提案）
+应用能从外部写入自定义 Entry、改 `assigns`，也能停止、转后台和查询。（已定）`Shifu.call` 的写法还没有确认。（提案）
 
 ```elixir
 Shifu.start_session(options)               # 启动，或接着 Tape 上的继续。只列插件，不登记工具
@@ -27,7 +27,7 @@ Shifu.subscribe(agent, from_position)      # 接收新 Entry 和临时通知
 下面的功能都不在 Shifu 里，用来检验基础能力够不够：
 
 - **暂停。** 应用写一条 `custom`，插件对新的调用返回 `{:hold, :paused}`。已有意图的照常跑完。见 [`Pause`](../../examples/plugins/pause.ex) 和 [`pause_and_resume.exs`](../../examples/pause_and_resume.exs)。
-- **审批。** 插件返回 `{:hold, :needs_approval}`，应用从 `status` 看到它在等，批准后写一条 `custom`，注明来源和当时的参数。检查时参数已经改完，所以用户批准的就是最后写入的。参数变了，就要重新批准。见 [`Approval`](../../examples/plugins/approval.ex) 和 [`approval.ex`](../../examples/approval.ex)。
+- **审批。** 插件返回 `{:hold, :needs_approval}`，应用从 `status` 看到它在等，批准后写一条 `custom`，注明来源和当时的参数。检查时参数已经改完，所以用户批准的就是最后写入的。参数变了，就要重新批准。见 [`Approval`](../../examples/plugins/approval.ex) 和 [`approval.exs`](../../examples/approval.exs)。
 - **权限。** `check_entry` 直接返回 `{:deny, reason}`。
 - **插队和排队。** 直接 `send_input` 就加入当前 Run。要排队就先存成 `custom`，没有 Run 时由插件提议成输入。
 - **结果不明时先问人。** 在默认 Loop 前面放一个插件，见[失败之后](default-loop.md#失败之后)。

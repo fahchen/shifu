@@ -46,7 +46,7 @@ Session 是从 Tape 算出来的当前状态，插件的状态也在上面，像
 
 ## 改 `assigns`
 
-新的值写成一条 `assigned`，和别的 Entry 一样走一遍全部插件，由内核放进 `assigns`，不用自己写 `apply_entry`。（已定）写法还没有确认（提案），代码在 [#14](https://github.com/fahchen/shifu/pull/14)：
+新的值写成一条 `assigned`，和别的 Entry 一样走一遍全部插件，由内核放进 `assigns`，不用自己写 `apply_entry`。（已定）写法见 [#14](https://github.com/fahchen/shifu/pull/14)：
 
 ```elixir
 # 工具，和结果一起。:error 和 :unknown 也能带
@@ -61,7 +61,7 @@ Shifu.assign(agent, :mode, :plan)
 Shifu.append(agent, "a_1", Shifu.Entry.assigned(%{mode: :plan, title: "Fix login"}))
 ```
 
-`assigned` 的内容是 `%{entry_id, by, assigns, beside, meta}`：（提案）
+`assigned` 的内容是 `%{entry_id, by, assigns, beside, meta}`：（已定）
 
 - **只改写了的键。** 其余不变，没有删除，写 `nil` 就行。谁都能改任何键，后写的生效。
 - **`by`。** 是 `:app`、插件的模块名，或工具的名字（字符串）。
