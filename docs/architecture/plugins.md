@@ -130,7 +130,7 @@ Tape 上有意图就代表已经放行，没有意图就肯定没启动过。等
 
 ## 在 Task 里跑
 
-插件可能出错，不能当成纯函数。每一轮用一个 Task 跑完要问的回调。工具的每次运行另有自己的 Task。每个回调默认最多 5 秒，可以按插件改，超时就算坏了。（已定，[TDR-0017](../tdr/plugins/TDR-0017-plugins-run-in-tasks.md)）
+插件可能出错，不能当成纯函数。每一轮用一个 Task 跑完要问的回调。工具的每次运行另有自己的进程。每个回调默认最多 5 秒，可以按插件改，超时就算坏了。（已定，[TDR-0017](../tdr/plugins/TDR-0017-plugins-run-in-tasks.md)）
 
 - **`apply_entry` 只能用传进来的 Session 和 Entry。** 重建时会再算一遍，所以不发消息，不取时间和随机数。其他回调可以查外面，但可能被多问一次，要长期留下的结论写成一条 `custom`。`propose` 只看 Session。（已定）
 - **`init` 是例外。** `init_timeout` 默认是 30_000 毫秒，可在插件配置里改。它由启动 Session 的进程来问，每个插件一个 Task，慢了只拖住启动的人。（已定）
@@ -197,6 +197,7 @@ Tape 上有意图就代表已经放行，没有意图就肯定没启动过。等
 | [`Builds`](../../examples/plugins/builds.ex) | 启动跑几个小时的构建，跑完写成输入 | 见[外面的工作](tools.md#外面的工作) |
 | [`KeepUnclear`](../../examples/plugins/keep_unclear.ex) | 结果不明时先等用户说话 | 在 Loop 前面返回 `{:wait, reason}` |
 | [`Budget`](../../examples/plugins/budget.ex) | 限制请求模型的次数 | 对 `model` 调用返回“等” |
+| [`Compaction`](../../examples/plugins/compaction.ex) | 对话太长时，让模型把旧消息写成摘要 | 附加一条 `compacted`，由默认 Loop 替换消息 |
 | [`Pause`](../../examples/plugins/pause.ex) | 暂停和继续 | 应用写 `custom`，插件拦新的调用 |
 
 插件之间有三种办法配合：

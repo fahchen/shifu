@@ -27,7 +27,7 @@
 
 ## 每个调用只有一个结局
 
-写下 `call_finished` 后不再改。内核在单独的 Task 里跑调用，监视它，写下它怎样结束：（已定，[TDR-0008](../tdr/calls/TDR-0008-one-outcome-per-call.md)）
+写下 `call_finished` 后不再改。内核在单独的进程里跑调用，监视它，写下它怎样结束：（已定，[TDR-0008](../tdr/calls/TDR-0008-one-outcome-per-call.md)）
 
 | 发生什么 | 结局 | 内容 |
 | --- | --- | --- |

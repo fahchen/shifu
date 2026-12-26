@@ -93,10 +93,6 @@ defmodule Shifu.DefaultLoop do
   one. Do that between Runs. While a tool runs, the request for it is gone then, and
   models refuse a result without one.
 
-  Setting it with `Shifu.assign/3` replaces the conversation, and `[]` starts a new
-  one. Do that between Runs. While a tool runs, the request for it is gone then, and
-  models refuse a result without one.
-
   A call that moves to the background has two messages with the same source: a
   note that it is running, and later its result.
 
