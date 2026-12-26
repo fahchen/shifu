@@ -9,9 +9,13 @@ defmodule Shifu.Kernel.Worker do
   A worker does nothing until `begin/1`. The agent monitors it first, so it
   learns why a worker dies, however soon that is.
 
-  The function of the tool may receive messages of its own, so nothing is sent to a
-  worker while that runs. How far it is stands beside its name.
+  The function of the tool runs in this process and not in a task of its own, so
+  that ending the one ends the other, whatever the function traps. It may receive
+  messages of its own, so nothing is sent to a worker while that runs. How far it
+  is stands beside its name. Messages that the function leaves behind are dropped.
   """
+
+  use GenServer, restart: :temporary
 
   require Logger
 
@@ -36,14 +40,10 @@ defmodule Shifu.Kernel.Worker do
   @type result :: {:ok | :error | :unknown, term(), added :: [Entry.t()]}
   @type stage :: :waiting | :running | :done
 
-  @doc false
-  @spec child_spec(job()) :: Supervisor.child_spec()
-  def child_spec(job),
-    do: %{id: __MODULE__, start: {__MODULE__, :start_link, [job]}, restart: :temporary}
-
   @doc "Starts the process. Returns once it is registered."
-  @spec start_link(job()) :: {:ok, pid()}
-  def start_link(job), do: :proc_lib.start_link(__MODULE__, :init, [job])
+  @spec start_link(job()) :: GenServer.on_start()
+  def start_link(job),
+    do: GenServer.start_link(__MODULE__, job, name: Names.via(job.name, {job.deadline, :waiting}))
 
   @doc "The worker of a call with its deadline and how far it is, if there is one."
   @spec find(Names.key()) :: {pid(), {integer() | :infinity, stage()}} | nil
@@ -51,10 +51,7 @@ defmodule Shifu.Kernel.Worker do
 
   @doc "Has a worker start its work."
   @spec begin(pid()) :: :ok
-  def begin(pid) do
-    send(pid, {__MODULE__, :begin})
-    :ok
-  end
+  def begin(pid), do: GenServer.cast(pid, {__MODULE__, :begin})
 
   @doc """
   Has a worker go on for another agent.
@@ -66,18 +63,11 @@ defmodule Shifu.Kernel.Worker do
   @spec attach(pid(), stage()) :: :ok
   def attach(pid, :waiting), do: begin(pid)
   def attach(_pid, :running), do: :ok
-
-  def attach(pid, :done) do
-    send(pid, {__MODULE__, :report})
-    :ok
-  end
+  def attach(pid, :done), do: GenServer.cast(pid, {__MODULE__, :report})
 
   @doc "Lets a worker go whose result is on the Tape."
   @spec release(pid()) :: :ok
-  def release(pid) do
-    send(pid, {__MODULE__, :written})
-    :ok
-  end
+  def release(pid), do: GenServer.cast(pid, {__MODULE__, :written})
 
   @doc """
   Ends a worker, and returns its result if that was there first.
@@ -87,7 +77,7 @@ defmodule Shifu.Kernel.Worker do
   """
   @spec halt({pid(), reference()}, stage() | nil) :: result() | nil
   def halt({pid, monitor} = worker, :done) do
-    send(pid, {__MODULE__, :report})
+    :ok = attach(pid, :done)
 
     receive do
       {:"$gen_cast", {:result, ^pid, result}} -> halt(worker, nil) || result
@@ -118,22 +108,53 @@ defmodule Shifu.Kernel.Worker do
   @spec crashed(term()) :: result()
   def crashed(reason), do: {:error, {:exit, Crash.text(:exit, reason)}, []}
 
-  @doc false
-  @spec init(job()) :: :ok
-  def init(job) do
-    {:ok, _registry} = Registry.register(Shifu.Registry, job.name, {job.deadline, :waiting})
-    :proc_lib.init_ack({:ok, self()})
+  @impl GenServer
+  def init(job), do: {:ok, {:waiting, job}}
 
-    receive do
-      {__MODULE__, :begin} -> :ok
-    end
+  # Tagged, because others send to this process as well, for the tool. Each may come
+  # twice: from an agent, and from the one after it.
 
+  @impl GenServer
+  def handle_cast({__MODULE__, :begin}, {:waiting, job}) do
     at(job, :running)
     result = run(job)
     # First this, then the report: an agent that still finds it running gets that.
     at(job, :done)
-    keep(job, result)
+    report(job.agent, result)
+    {:noreply, {:done, job.agent, result}}
   end
+
+  def handle_cast({__MODULE__, :report}, {:done, agent, result} = state) do
+    report(agent, result)
+    {:noreply, state}
+  end
+
+  def handle_cast({__MODULE__, :written}, {:done, _agent, _result} = state),
+    do: {:stop, :normal, state}
+
+  def handle_cast(_other, state), do: {:noreply, state}
+
+  # Whatever is meant for the tool comes too late. None of it may end this process,
+  # which has a result to keep.
+
+  @impl GenServer
+  def handle_call(_request, _from, state), do: {:noreply, state}
+
+  @impl GenServer
+  def handle_info(_late, state), do: {:noreply, state}
+
+  # No plugin has checked the arguments and the result for a log.
+  @impl GenServer
+  def format_status(status) do
+    Map.new(status, fn
+      {:state, state} -> {:state, elem(state, 0)}
+      {:message, _message} -> {:message, :hidden}
+      other -> other
+    end)
+  end
+
+  # A cast doesn't mind that the agent is restarting.
+  defp report(agent, result), do: GenServer.cast(agent, {:result, self(), result})
 
   defp at(job, stage) do
     {_new, _old} =
@@ -154,15 +175,5 @@ defmodule Shifu.Kernel.Worker do
       trace = Exception.format_stacktrace(Crash.without_args(__STACKTRACE__))
       Logger.error("the call #{inspect(job.name)} broke: #{text}\n#{trace}")
       {:error, {:exit, text}, []}
-  end
-
-  defp keep(job, result) do
-    # A cast doesn't mind that the agent is restarting.
-    GenServer.cast(job.agent, {:result, self(), result})
-
-    receive do
-      {__MODULE__, :report} -> keep(job, result)
-      {__MODULE__, :written} -> :ok
-    end
   end
 end

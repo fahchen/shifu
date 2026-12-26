@@ -19,6 +19,10 @@ defmodule Shifu.Kernel.Names do
   @spec via(key()) :: {:via, Registry, {Shifu.Registry, key()}}
   def via(key), do: {:via, Registry, {Shifu.Registry, key}}
 
+  @doc "The same, with a value beside the name that `lookup/1` returns."
+  @spec via(key(), term()) :: {:via, Registry, {Shifu.Registry, key(), term()}}
+  def via(key, value), do: {:via, Registry, {Shifu.Registry, key, value}}
+
   @doc "The process with that name right now."
   @spec whereis(key()) :: pid() | nil
   def whereis(key), do: with({pid, _value} <- lookup(key), do: pid)

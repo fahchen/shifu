@@ -21,6 +21,8 @@ summary: Agent 崩溃只重启 Agent，正在跑的调用不停，重启后按�
 
 选 1，2026-12-23 确定。所有 Session 共用一个 `Registry`，本地任务放在 `DynamicSupervisor` 下，2026-12-26 确定。之前说的是每个 Session 有自己的 `Registry` 和 `Task.Supervisor`。`Registry` 的名字必须是 atom，每个 Session 建一个，这些 atom 永远不会释放。
 
+本地任务用 GenServer，不手动管理进程，2026-12-26 确定。不用 Task，因为结果写进 Tape 之前进程要留着。工具的 `run` 就在这个 GenServer 里跑：再为它开一个 Task 的话，停止时要结束两个进程，捕获退出信号的工具可能停不下来。
+
 节点重启后找不到进程的，记 `unknown`，内容是 `:lost`。
 
 结构见[进程结构](../../architecture/kernel.md#进程结构)，步骤见[崩溃恢复](../../architecture/kernel.md#崩溃恢复)。

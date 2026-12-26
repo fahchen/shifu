@@ -73,6 +73,7 @@ SessionSupervisor            one_for_one
 ```
 
 - **Agent 崩溃时本地任务接着跑。** 重启后按调用 ID 找回，不会有两份同时跑。任务先留着结果，等 Agent 写进 Tape 才退出。（已定）调用活不过它的节点，见[外面的工作](tools.md#外面的工作)。
+- **一个本地调用是一个 GenServer。** 工具的 `run` 就在它里面跑，不另开 Task，所以停止时只有一个进程要结束，工具捕获退出信号也拦不住。`run` 可以自己收消息，这期间内核不给它发。（已定，[TDR-0013](../tdr/calls/TDR-0013-local-tasks-survive-the-agent.md)）
 - **插件自带的进程放在单独的 Supervisor 下。** 反复崩溃也不影响 Session，内核通知应用。（已定，[TDR-0014](../tdr/plugins/TDR-0014-no-lifecycle-hooks.md)）
 - **为什么要多一层。** 插件的 Supervisor 直接排在 Agent 后面会有两种问题：普通重启时，插件反复崩溃最后会停掉整个 Session，连本地任务一起停；设成 `temporary` 时，Agent 崩溃一次，插件的进程就停了，不会再启动。分成两层后都没有。
 - **Agent 重启时，插件的进程继续活着。** 所以它要监视 Agent，等 Agent 回来后从上次的位置重新订阅。
