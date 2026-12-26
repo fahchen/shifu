@@ -18,7 +18,7 @@ defmodule Shifu.Examples.AddedTest do
     @moduledoc "Adds an entry to everything but its own, so to what others add as well."
     use Shifu.Plugin
 
-    def prepare_entry(_session, %{data: %{by: __MODULE__}} = entry), do: entry
+    def prepare_entry(%{plugin: me}, %{data: %{by: me}} = entry), do: entry
     def prepare_entry(_session, entry), do: {entry, [custom("seen", entry.data)]}
   end
 

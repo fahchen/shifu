@@ -14,6 +14,7 @@ defmodule Shifu.Kernel.PluginTask do
 
   alias Shifu.Kernel.Crash
   alias Shifu.Kernel.PluginConfig
+  alias Shifu.Plugin
   alias Shifu.PluginCrash
 
   typed_structor do
@@ -25,7 +26,7 @@ defmodule Shifu.Kernel.PluginTask do
   end
 
   @typedoc "Callbacks that broke in a task before this one. They are not called again."
-  @type known :: %{optional({module(), atom()}) => PluginCrash.t()}
+  @type known :: %{optional({Plugin.id(), atom()}) => PluginCrash.t()}
 
   @typedoc """
     * `{:done, result}` - what the function returned
@@ -132,7 +133,7 @@ defmodule Shifu.Kernel.PluginTask do
   defp crash(%{at: nil}, reason), do: exit({:shifu_kernel, reason})
 
   defp crash(%{at: {plugin, callback}}, reason),
-    do: %PluginCrash{plugin: plugin.module, callback: callback, reason: reason}
+    do: %PluginCrash{plugin: PluginConfig.id(plugin), callback: callback, reason: reason}
 
   defp deadline(:infinity), do: :infinity
   defp deadline(timeout), do: System.monotonic_time(:millisecond) + timeout
@@ -147,12 +148,14 @@ defmodule Shifu.Kernel.PluginTask do
   """
   @spec enter(PluginConfig.t(), atom()) :: :ok | {:crash, PluginCrash.t()}
   def enter(plugin, callback) do
+    key = {PluginConfig.id(plugin), callback}
+
     case Process.get(__MODULE__) do
       nil ->
         :ok
 
-      {_ref, known} when is_map_key(known, {plugin.module, callback}) ->
-        {:crash, Map.fetch!(known, {plugin.module, callback})}
+      {_ref, known} when is_map_key(known, key) ->
+        {:crash, Map.fetch!(known, key)}
 
       {ref, _known} ->
         send(ref, {ref, :at, %{plugin | opts: []}, callback})

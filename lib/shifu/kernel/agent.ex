@@ -24,6 +24,7 @@ defmodule Shifu.Kernel.Agent do
   alias Shifu.Kernel.CallFlow
   alias Shifu.Kernel.Calls
   alias Shifu.Kernel.Names
+  alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.Round
   alias Shifu.Kernel.Rounds
   alias Shifu.Kernel.Rules
@@ -35,7 +36,7 @@ defmodule Shifu.Kernel.Agent do
   typed_structor do
     field :runtime, Runtime.t(), enforce: true
     field :timer, reference()
-    field :plugins, %{optional(reference()) => module()}, default: %{}
+    field :plugins, %{optional(reference()) => Plugin.id()}, default: %{}
   end
 
   @doc """
@@ -68,8 +69,8 @@ defmodule Shifu.Kernel.Agent do
       max_proposals: Keyword.fetch!(opts, :max_proposals)
     }
 
-    modules = Enum.map(state.config.plugins, & &1.module)
-    agent = Enum.reduce(modules, %__MODULE__{runtime: runtime}, &watch_plugin(&2, &1))
+    plugins = Enum.map(state.config.plugins, &PluginConfig.id/1)
+    agent = Enum.reduce(plugins, %__MODULE__{runtime: runtime}, &watch_plugin(&2, &1))
     {:ok, agent, {:continue, :rebuild}}
   end
 
@@ -96,7 +97,7 @@ defmodule Shifu.Kernel.Agent do
   end
 
   @impl GenServer
-  def handle_cast({:plugin_started, module}, agent), do: {:noreply, watch_plugin(agent, module)}
+  def handle_cast({:plugin_started, plugin}, agent), do: {:noreply, watch_plugin(agent, plugin)}
 
   def handle_cast({:output, call_id, chunk}, agent),
     do: {:noreply, update(agent, &CallFlow.output(&1, call_id, chunk))}
@@ -123,9 +124,9 @@ defmodule Shifu.Kernel.Agent do
       {nil, _plugins} ->
         {:noreply, message(agent, &gone(&1, pid, reason))}
 
-      {module, plugins} ->
+      {plugin, plugins} ->
         agent = %{agent | plugins: plugins}
-        {:noreply, update(agent, &Runtime.notify(&1, {:plugin_processes_stopped, module}))}
+        {:noreply, update(agent, &Runtime.notify(&1, {:plugin_processes_stopped, plugin}))}
     end
   end
 
@@ -218,10 +219,10 @@ defmodule Shifu.Kernel.Agent do
   end
 
   # The supervisor of a plugin's own processes gives up after too many crashes.
-  defp watch_plugin(agent, module) do
-    case Names.whereis({:plugin, Runtime.session_id(agent.runtime), module}) do
+  defp watch_plugin(agent, plugin) do
+    case Names.whereis({:plugin, Runtime.session_id(agent.runtime), plugin}) do
       nil -> agent
-      pid -> put_in(agent.plugins[Process.monitor(pid)], module)
+      pid -> put_in(agent.plugins[Process.monitor(pid)], plugin)
     end
   end
 

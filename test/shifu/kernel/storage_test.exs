@@ -65,6 +65,7 @@ defmodule Shifu.Kernel.StorageTest do
     with_snapshot(tape, initial(level: 1))
     assert {2, _state} = replayed(tape, initial(level: 2))
     assert {2, _state} = replayed(tape, initial([level: 1], "s_2"))
+    assert {2, _state} = replayed(tape, initial(level: 1, as: :other))
 
     :ok = Tape.save_snapshot(tape, %{format: 0})
     assert {2, _state} = replayed(tape, initial(level: 1))

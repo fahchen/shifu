@@ -38,7 +38,7 @@ defmodule Shifu.Examples.SlackBridge do
   end
 
   @impl Shifu.Plugin
-  def apply_entry(session, %{type: :call_requested, data: %{source: __MODULE__}} = entry) do
+  def apply_entry(%{plugin: me} = session, %{type: :call_requested, data: %{source: me}} = entry) do
     [{text, tries} | rest] = session.private.queue
 
     session
