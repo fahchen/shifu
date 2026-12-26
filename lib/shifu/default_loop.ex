@@ -20,12 +20,9 @@ defmodule Shifu.DefaultLoop do
 
   ## Options
 
-    * `:model` - the options of `Shifu.Model`, such as the service and the
-      instructions. The loop then brings the tool `"model"` along. Without it
-      another plugin has to.
     * `:request` - the arguments of every model request, such as the name of the
-      model. They are written to the Tape, so keep secrets in `:model`. `%{}` by
-      default.
+      model. They are written to the Tape, so keep secrets in the options of the
+      plugin that brings the tool `"model"`. `%{}` by default.
     * `:max_retries` - how often a request that failed is sent again before the
       loop waits for `retry_model/0`. 3 by default. One that is denied is not sent
       again.
@@ -45,8 +42,16 @@ defmodule Shifu.DefaultLoop do
   request that succeeded. There is one request at a time: it can't be moved to
   the background.
 
-  With the `:model` option it is `Shifu.Model`. Otherwise another plugin has to bring
-  the tool, or the Session doesn't start. A tool of your own has to be
+  The loop doesn't bring the tool. A plugin does, usually `Shifu.Model`:
+
+      plugins: [
+        MyApp.Files,
+        {Shifu.Model, provider: {Shifu.Model.OpenAI, base_url: url}, system: "..."},
+        {Shifu.DefaultLoop, request: %{model: "qwen3"}}
+      ]
+
+  Without one the Session doesn't start, with
+  `{:missing_tool, "model", Shifu.DefaultLoop}`. A tool of your own has to be
   `internal: true`, or the model is offered itself, and should use
   `answer_schema/0`. An answer that doesn't fit counts as a failed request. So does one
   with strings as keys, which the schema allows and the loop can't read.
@@ -105,7 +110,6 @@ defmodule Shifu.DefaultLoop do
   require Logger
 
   alias Shifu.Entry
-  alias Shifu.Model
   alias Shifu.Session
   alias Shifu.Session.Call
 
@@ -264,9 +268,6 @@ defmodule Shifu.DefaultLoop do
   #               one succeeded
   @impl Shifu.Plugin
   def init(_agent, opts) do
-    # State ends up in snapshots, and the options of the model may be secret.
-    {model, opts} = Keyword.pop(opts, :model)
-
     private = %{
       opts: opts |> Keyword.validate!(@defaults) |> Map.new(),
       todo: [],
@@ -278,8 +279,7 @@ defmodule Shifu.DefaultLoop do
       repeats: %{}
     }
 
-    parts = %{private: private, required_tools: [@model]}
-    if model, do: Map.put(parts, :tools, [Model.tool(model)]), else: parts
+    %{private: private, required_tools: [@model]}
   end
 
   # The answer of the model has both keys, for everybody who reads it.

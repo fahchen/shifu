@@ -71,7 +71,7 @@ defmodule Shifu.ModelTest do
 
       assert tool.output_schema == DefaultLoop.answer_schema()
       assert tool.timeout == :infinity
-      assert Model.tool(provider: Provider, timeout: 50).timeout == 50
+      assert Model.tool(provider: Provider, request_timeout: 50).timeout == 50
     end
 
     test "names options it doesn't know, but not their values" do
@@ -83,17 +83,19 @@ defmodule Shifu.ModelTest do
     end
   end
 
-  describe "in the default loop" do
-    test "is there if the loop has options for it, which stay out of the state" do
-      assert %{tools: [tool], private: private, required_tools: ["model"]} =
-               DefaultLoop.init(self(), request: %{}, model: [provider: {Provider, url: "x"}])
+  describe "as a plugin" do
+    test "brings the tool, and keeps its options out of the state" do
+      assert %{tools: [%Tool{name: "model"}]} =
+               parts = Model.init(self(), provider: {Provider, url: "x"}, system: "Be brief.")
 
-      assert %Tool{name: "model"} = tool
+      assert Map.keys(parts) == [:tools]
+    end
 
-      assert DefaultLoop.init(self(), request: %{}) == %{
-               private: private,
-               required_tools: ["model"]
-             }
+    test "is what the default loop requires, which brings no tool itself" do
+      assert %{private: _private, required_tools: ["model"]} =
+               parts = DefaultLoop.init(self(), request: %{})
+
+      refute is_map_key(parts, :tools)
     end
   end
 

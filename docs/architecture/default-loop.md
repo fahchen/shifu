@@ -19,7 +19,7 @@
 
 ## 请求模型的工具
 
-请求模型就是调用一个叫 `model` 的工具。配了默认 Loop 的 `:model` 选项，它就自己带上，见[模型](model.md)。没配就由别的插件带来。（已定）
+请求模型就是调用一个叫 `model` 的工具。默认 Loop 不带它，只用 `required_tools` 说明离不开它。它由一个插件带来，通常是 `Shifu.Model`，见[模型](model.md)。没有插件带来，启动失败。（已定）
 
 - **自己写的，** 要写 `internal: true`，`output_schema` 用 `DefaultLoop.answer_schema()`。不合格的回答就算一次失败的请求。（已定）
 - **回答可以缺 `text` 或 `tools`，** 当作没有。（已定）Loop 在写入前补上 `nil` 和 `[]`，所以从 Tape 上读到的两个都有。
