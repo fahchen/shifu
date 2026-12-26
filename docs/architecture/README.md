@@ -83,6 +83,7 @@ Run 和 Turn 的说法沿用 [Pi](../research/pi-state-hooks-lifecycle.md)。
 
 - **写错的撤回只拦应用写的。** 写错的 `compacted` 也一样。见[对话](default-loop.md#对话)。
 - **Loop 读不懂的回答算请求失败。** 见[请求模型的工具](default-loop.md#请求模型的工具)。
+- **失败的请求等多久再发，哪些不重发。** 见[失败之后](default-loop.md#失败之后)和[回答和失败](model.md#回答和失败)。
 - **应用启动的工具被要求等。** 不写，由应用再发，见[应用](application.md)。
 
 ## 讨论来源

@@ -226,7 +226,8 @@ defmodule Shifu.Model.OpenAITest do
                api_key: fn -> @key end,
                headers: fn -> [{"x-token", "token-12345678"}] end
              ) ==
-               {:error, {:http_status, 401, %{"message" => "Wrong key: [secret], [secret]"}}}
+               {:error,
+                {:no_retry, {:http_status, 401, %{"message" => "Wrong key: [secret], [secret]"}}}}
 
       service =
         FakeService.start([[{:response, 500, []}, {:send, String.duplicate("a", 5_000)}]])
@@ -239,7 +240,7 @@ defmodule Shifu.Model.OpenAITest do
       service = FakeService.start([[{:response, 404, []}, {:send, "try ollama pull"}]])
 
       assert request(%{}, service, api_key: fn -> "ollama" end) ==
-               {:error, {:http_status, 404, "try ollama pull"}}
+               {:error, {:no_retry, {:http_status, 404, "try ollama pull"}}}
     end
 
     test "is an answer that ends early" do
@@ -268,7 +269,7 @@ defmodule Shifu.Model.OpenAITest do
     test "is a function that returns no key" do
       for key <- [nil, {:ok, @key}, " \n", "sk-“secret”", "sk-\nsecret", <<255>>] do
         assert request(%{}, FakeService.start([]), api_key: fn -> key end) ==
-                 {:error, :invalid_api_key}
+                 {:error, {:no_retry, :invalid_api_key}}
       end
     end
 

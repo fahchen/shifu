@@ -397,8 +397,9 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
 
       assert request(%{}, service, secret) ==
                {:error,
-                {:http_status, 401,
-                 %{"message" => "bad [secret]", "type" => "invalid_request_error", "code" => nil}}}
+                {:no_retry,
+                 {:http_status, 401,
+                  %{"message" => "bad [secret]", "type" => "invalid_request_error", "code" => nil}}}}
     end
   end
 

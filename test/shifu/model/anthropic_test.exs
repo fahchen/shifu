@@ -429,7 +429,7 @@ defmodule Shifu.Model.AnthropicTest do
     refused = {:response, 401, [{"content-type", "application/json"}]}
     service = FakeService.start([[refused, {:send, body}]])
 
-    assert {:error, {:http_status, 401, %{"message" => "bad [secret]"}}} =
+    assert {:error, {:no_retry, {:http_status, 401, %{"message" => "bad [secret]"}}}} =
              ask(%{}, service, api_key: fn -> @key end)
   end
 

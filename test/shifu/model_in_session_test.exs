@@ -415,7 +415,7 @@ defmodule Shifu.ModelInSessionTest do
     log =
       capture_log(fn ->
         garbage = [@events, {:send, "nonsense"}, {:error, :closed}]
-        denied = [{:response, 401, []}, {:send, "wrong key #{@key}"}]
+        denied = [{:response, 500, []}, {:send, "wrong key #{@key}"}]
         service = FakeService.start([garbage, denied, [@events, {:repeat, ": ping\n"}]])
         agent = start_model(context, service, snapshot_every: 1)
         :ok = Shifu.send_input(agent, "m1", "hi")

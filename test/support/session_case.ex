@@ -5,6 +5,7 @@ defmodule Shifu.SessionCase do
 
   use ExUnit.CaseTemplate
 
+  alias Shifu.DefaultLoop
   alias Shifu.FaultyTape
   alias Shifu.Kernel.Names
   alias Shifu.Tape
@@ -42,7 +43,17 @@ defmodule Shifu.SessionCase do
     {toolbox, opts} = Keyword.pop(opts, :toolbox, %{})
     {plugins, opts} = Keyword.pop(opts, :plugins, [])
     plugins = Enum.concat(plugins, [{Toolbox, tools: toolbox}])
-    [id: context.id, tape: context.storage, plugins: plugins] ++ opts
+    [id: context.id, tape: context.storage, plugins: without_delay(plugins)] ++ opts
+  end
+
+  @doc "The plugins, with a loop that sends a failed request again at once by default."
+  @spec without_delay([Shifu.Plugin.spec()]) :: [Shifu.Plugin.spec()]
+  def without_delay(plugins) do
+    Enum.map(plugins, fn
+      DefaultLoop -> {DefaultLoop, retry_delay: 0}
+      {DefaultLoop, opts} -> {DefaultLoop, Keyword.put_new(opts, :retry_delay, 0)}
+      other -> other
+    end)
   end
 
   @doc "Starts the Session again after it broke. Its names may still be taken for a moment."
