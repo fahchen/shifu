@@ -26,7 +26,7 @@ defmodule Shifu.Examples.BackgroundTests do
   end
 
   @impl Shifu.Plugin
-  def apply_entry(session, %{type: :call_requested, data: %{source: __MODULE__}} = entry),
+  def apply_entry(%{plugin: me} = session, %{type: :call_requested, data: %{source: me}} = entry),
     do: session |> put_private(:id, entry.position) |> put_private(:needed, false)
 
   def apply_entry(session, %{type: :call_finished, data: %{call_id: id}}) do

@@ -31,7 +31,7 @@ defmodule Shifu.Kernel.Round do
           {:error, Rules.violation()} | {:rejected, term()} | {:crash, PluginCrash.t()}
 
   @typedoc "A call that a plugin proposed and another one holds."
-  @type held :: %{plugin: module(), entry: Entry.t(), reason: term()}
+  @type held :: %{plugin: Plugin.id(), entry: Entry.t(), reason: term()}
 
   @typedoc """
   Why there is nothing to write right now.
@@ -82,7 +82,7 @@ defmodule Shifu.Kernel.Round do
   defp ask(draft, []), do: {:idle, @idle, draft}
 
   defp ask(draft, [plugin | later]) do
-    view = Session.view(draft.state.session, plugin.module)
+    view = Session.view(draft.state.session, PluginConfig.id(plugin))
 
     case PluginConfig.call(plugin, :propose, [view]) do
       {:ok, :pass} ->
@@ -130,7 +130,7 @@ defmodule Shifu.Kernel.Round do
 
   # It is all of the proposal or nothing. Nobody else has to wait for that plugin.
   defp invalid(draft, plugin, {:invalid, reason, entry}),
-    do: Draft.notify(draft, {:invalid_proposal, plugin.module, reason, entry})
+    do: Draft.notify(draft, {:invalid_proposal, PluginConfig.id(plugin), reason, entry})
 
   defp add(draft, plugin, entry) do
     with {:ok, entry} <- owned(entry, plugin),
@@ -144,15 +144,17 @@ defmodule Shifu.Kernel.Round do
   # A call nobody could be asked about is held. Everything else that goes wrong
   # takes the whole proposal with it.
   defp put(draft, plugin, entry) do
+    id = PluginConfig.id(plugin)
+
     case Gate.put(draft, entry) do
       {:hold, reason, entry} ->
-        {:hold, %{plugin: plugin.module, entry: entry, reason: reason}, draft}
+        {:hold, %{plugin: id, entry: entry, reason: reason}, draft}
 
       {:crash, %PluginCrash{callback: callback} = crash, crashed}
       when callback in [:prepare_entry, :revise_entry, :check_entry] and
              entry.type == :call_requested ->
         kept = %{draft | notices: crashed.notices}
-        {:hold, %{plugin: plugin.module, entry: entry, reason: {:plugin_crashed, crash}}, kept}
+        {:hold, %{plugin: id, entry: entry, reason: {:plugin_crashed, crash}}, kept}
 
       result ->
         result
@@ -172,26 +174,26 @@ defmodule Shifu.Kernel.Round do
   # What a plugin may propose, with the fields that say where it comes from.
   defp owned(entry, plugin) do
     if Rules.well_formed?(entry),
-      do: owned(entry, entry.type, plugin.module),
+      do: owned(entry, entry.type, PluginConfig.id(plugin)),
       else: {:error, :malformed}
   end
 
-  defp owned(%{data: %{source: nil} = data} = entry, :call_requested, module),
-    do: {:ok, %{entry | data: %{data | source: module}}}
+  defp owned(%{data: %{source: nil} = data} = entry, :call_requested, plugin_id),
+    do: {:ok, %{entry | data: %{data | source: plugin_id}}}
 
-  defp owned(%{data: data} = entry, type, module) when type in [:custom, :assigned],
-    do: {:ok, %{entry | data: %{data | by: module, beside: nil, entry_id: nil}}}
+  defp owned(%{data: data} = entry, type, plugin_id) when type in [:custom, :assigned],
+    do: {:ok, %{entry | data: %{data | by: plugin_id, beside: nil, entry_id: nil}}}
 
-  defp owned(%{data: data} = entry, :input_received, _module),
+  defp owned(%{data: data} = entry, :input_received, _plugin_id),
     do: {:ok, %{entry | data: %{data | input_id: nil}}}
 
-  defp owned(%{data: %{target: :run}}, :stop_requested, _module), do: {:error, :stops_the_run}
+  defp owned(%{data: %{target: :run}}, :stop_requested, _plugin_id), do: {:error, :stops_the_run}
 
-  defp owned(%{data: data} = entry, :stop_requested, _module),
+  defp owned(%{data: data} = entry, :stop_requested, _plugin_id),
     do: {:ok, %{entry | data: %{data | stop_id: nil}}}
 
-  defp owned(_entry, :call_finished, _module), do: {:error, :not_a_plugins_result}
-  defp owned(entry, _type, _module), do: {:ok, entry}
+  defp owned(_entry, :call_finished, _plugin_id), do: {:error, :not_a_plugins_result}
+  defp owned(entry, _type, _plugin_id), do: {:ok, entry}
 
   defp from_app(%Entry{type: type, data: data} = entry) when type in [:custom, :assigned],
     do: %{entry | data: %{data | by: :app, beside: nil}}

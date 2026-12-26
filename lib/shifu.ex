@@ -49,7 +49,7 @@ defmodule Shifu do
           {:id, String.t()}
           | {:tape, Shifu.Tape.spec()}
           | {:plugins, [Shifu.Plugin.spec()]}
-          | {:tools, %{optional(String.t()) => module()}}
+          | {:tools, %{optional(String.t()) => Shifu.Plugin.id()}}
           | {:snapshot_every, pos_integer()}
           | {:max_proposals, pos_integer() | :infinity}
 
@@ -63,7 +63,8 @@ defmodule Shifu do
     * `:plugins` - in the order they are asked, see `Shifu.Plugin` for the options
       each of them has. If none of them has a `propose/1`, a warning is logged.
     * `:tools` - which plugin a tool is from if several bring one of that name, as
-      `%{"search" => MyApp.Search}`. Without it such a Session doesn't start.
+      `%{"search" => MyApp.Search}`, or `{MyApp.Search, :docs}` for a plugin with an
+      alias. Without it such a Session doesn't start.
     * `:snapshot_every` - number of entries between two snapshots, 100 by default
     * `:max_proposals` - how many proposals in a row are written while nothing else
       happens, 100 by default. After that the plugins aren't asked any more until the
@@ -217,6 +218,8 @@ defmodule Shifu do
   got.
 
   ## Notices
+
+  A `plugin` in here is its module, or `{module, alias}`, see `t:Shifu.Plugin.id/0`.
 
     * `{:plugin_crashed, crash}` - see `Shifu.PluginCrash`
     * `{:invalid_proposal, plugin, reason, entry}` - the plugin proposed something that

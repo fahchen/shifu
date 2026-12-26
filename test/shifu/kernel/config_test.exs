@@ -83,8 +83,20 @@ defmodule Shifu.Kernel.ConfigTest do
         do: assert(Config.new([module]) == {:error, {:no_callbacks, module}})
   end
 
-  test "a module can be configured once" do
+  test "a module can be configured once without an alias, and once with each" do
     assert Config.new([Lint, Plain, {Lint, level: 2}]) == {:error, {:duplicate_plugin, Lint}}
+
+    docs = {Lint, as: :docs, level: 2}
+    assert Config.new([docs, Lint, docs]) == {:error, {:duplicate_plugin, {Lint, :docs}}}
+
+    # The same alias of another module can't be mistaken for it.
+    plugins = [Lint, docs, {Lint, as: :code}, {OtherLint, as: :docs}, {Plain, as: nil}]
+    assert {:ok, config} = Config.new(plugins)
+
+    assert Enum.map(config.plugins, &PluginConfig.id/1) ==
+             [Lint, {Lint, :docs}, {Lint, :code}, {OtherLint, :docs}, Plain]
+
+    assert Enum.at(config.plugins, 1).opts == [level: 2]
   end
 
   test "only a plugin can be configured, with options that make sense" do
@@ -93,6 +105,11 @@ defmodule Shifu.Kernel.ConfigTest do
 
     for option <- [on_crash: :ignore, timeout: 0, init_timeout: nil],
         do: assert(Config.new([{Lint, [option]}]) == {:error, {:invalid_option, Lint, option}})
+
+    assert Config.new([{Lint, as: "docs"}]) == {:error, {:invalid_option, Lint, {:as, "docs"}}}
+
+    assert Config.new([Lint, {Lint, as: :docs, timeout: 0}]) ==
+             {:error, {:invalid_option, {Lint, :docs}, {:timeout, 0}}}
   end
 
   describe "what a plugin brings" do
@@ -102,6 +119,18 @@ defmodule Shifu.Kernel.ConfigTest do
       assert %{"lint" => {%Tool{name: "lint"}, :any, :any}} = state.config.tools
       assert state.session.private == %{Lint => %{count: 1}, Plain => %{}}
       assert children == [{Lint, [Agent]}]
+    end
+
+    test "belongs to one of several with the same module" do
+      parts = fn count, name ->
+        brings(%{tools: [tool(name: name)], private: %{count: count}, children: [Agent]})
+      end
+
+      plugins = [{Lint, parts.(1, "lint")}, {Lint, [as: :docs] ++ parts.(2, "lint_docs")}]
+      assert {:ok, state, children} = started(plugins)
+      assert state.session.private == %{Lint => %{count: 1}, {Lint, :docs} => %{count: 2}}
+      assert children == [{Lint, [Agent]}, {{Lint, :docs}, [Agent]}]
+      assert Map.keys(state.session.tools) == ["lint", "lint_docs"]
     end
 
     test "has to be right" do
@@ -197,6 +226,13 @@ defmodule Shifu.Kernel.ConfigTest do
       assert {%Tool{background: false}, _input, _output} = state.config.tools["lint"]
 
       assert started(plugins, %{"lint" => Empty}) == {:error, {:no_such_tool, "lint", Empty}}
+
+      docs = {Lint, [as: :docs] ++ brings(%{tools: [tool(background: true)]})}
+      plugins = [hd(plugins), docs]
+      assert started(plugins) == {:error, {:duplicate_tool, "lint", [Lint, {Lint, :docs}]}}
+
+      assert {:ok, state, []} = started(plugins, %{"lint" => {Lint, :docs}})
+      assert {%Tool{background: true}, _input, _output} = state.config.tools["lint"]
     end
 
     test "have to be right" do
@@ -252,6 +288,10 @@ defmodule Shifu.Kernel.ConfigTest do
       bring = fn names -> {OtherLint, brings(%{tools: Enum.map(names, &tool(name: &1))})} end
 
       assert started([requires]) == {:error, {:missing_tool, "lint", Lint}}
+
+      assert started([put_in(requires, [Access.elem(1), :as], :docs)]) ==
+               {:error, {:missing_tool, "lint", {Lint, :docs}}}
+
       assert started([requires, bring.(["lint"])]) == {:error, {:missing_tool, "model", Lint}}
       assert {:ok, _state, []} = started([requires, bring.(["model", "lint"])])
     end

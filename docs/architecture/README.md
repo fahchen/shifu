@@ -71,7 +71,6 @@ Run 和 Turn 的说法沿用 [Pi](../research/pi-state-hooks-lifecycle.md)。
 
 | 设计或文档 | 当前状态 | 在哪里做 |
 | --- | --- | --- |
-| 同一个插件配多个实例 | 仍会报 `duplicate_plugin` | 还没有安排 |
 | 应用启动工具（A13） | 尚未实现；方案仍待确认 | 待定 |
 | 单次调用指定后台运行（A17） | 尚未实现；方案仍待确认 | 待定 |
 | 读取旧格式的 Entry 时转换数据 | 通用转换尚未实现；旧 Entry 缺少新增 `meta` 时仍可重放 | `version` 的含义见 [Tape](tape.md#结构) |
@@ -85,7 +84,6 @@ Run 和 Turn 的说法沿用 [Pi](../research/pi-state-hooks-lifecycle.md)。
 - **写错的撤回只拦应用写的。** 写错的 `compacted` 也一样。见[对话](default-loop.md#对话)。
 - **Loop 读不懂的回答算请求失败。** 见[请求模型的工具](default-loop.md#请求模型的工具)。
 - **应用启动的工具被要求等。** 不写，由应用再发，见[应用](application.md)。
-- **同一个插件配多次时，Tape 上写哪个名字。** 见[启动时](plugins.md#启动时)。
 
 ## 讨论来源
 

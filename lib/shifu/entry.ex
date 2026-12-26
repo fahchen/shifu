@@ -42,8 +42,9 @@ defmodule Shifu.Entry do
 
   `source`, `by` and `beside` say where an entry comes from. The kernel fills
   in `by`, `beside` and the `source` a plugin leaves out, so a plugin can't
-  pass its own entry off as the application's. `by` is `:app`, the module of a
-  plugin, or the name of a tool, which is a string.
+  pass its own entry off as the application's. `by` is `:app`, a plugin, or the name of
+  a tool, which is a string. A plugin is its module, or `{module, alias}` if it is
+  configured with an alias, see `t:Shifu.Plugin.id/0`.
 
   ## Values the kernel writes
 
