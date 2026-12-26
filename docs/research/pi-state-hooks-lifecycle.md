@@ -16,9 +16,9 @@
 
 ### 内存、持久化与恢复
 
-- 普通消息路径在 `message_end` 时先进入 `Agent.state.messages`。Session 层处理扩展对消息的同角色改写，通知订阅者，随后追加 Session Entry。扩展的 `turn_end` 边界发生得更晚，可以引用已经追加的模型及工具结果 Entry IDs。Pi 的消息可见性顺序因此与 Shifu 已确认的 Entry-first 不同。[Agent 状态更新](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/agent/src/agent.ts#L575-L621) · [Session 消息追加](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/coding-agent/src/core/agent-session.ts#L1211-L1237) · [Turn 结束边界](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/coding-agent/src/core/agent-session.ts#L911-L959)
-- Session 文件按需创建，后续逐条追加。写入抛错时，`SessionManager` 回退该条的内存索引和 leaf。重开时 SDK 从当前分支投影构建新 Agent 的上下文，并据设置与可用性恢复模型等配置。运行期 Promise、取消句柄、流式缓冲和待处理队列由新实例重新建立。leaf 是分支头，Shifu 的持久 cursor 表达的是消费确认。[文件追加与内存回退](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/coding-agent/src/core/session-manager.ts#L1180-L1213) · [分支投影](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/coding-agent/src/core/session-manager.ts#L1488-L1517) · [SDK 恢复](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/coding-agent/src/core/sdk.ts#L209-L228)
-- `pendingToolCalls` 在 `tool_execution_start` 加入 ID，在 `tool_execution_end` 删除。后者先于对应工具结果的 `message_end`，因此集合归零早于工具结果的持久化。Shifu 若用待完成集合判断 Turn 能否结束，删除时点应以结果 Entry 完成消费及 Ack 为准。[工具执行状态](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/agent/src/agent.ts#L590-L601) · [工具结果事件顺序](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/agent/src/agent-loop.ts#L924-L951)
+- 普通消息路径在 `message_end` 时先进入 `Agent.state.messages`。Session 层处理扩展对消息的同角色改写，通知订阅者，随后追加 Session Entry。扩展的 `turn_end` 边界发生得更晚，可以引用已经追加的模型及工具结果 Entry IDs。Shifu 的顺序相反：Entry 先写进 Tape，新的 Session 才生效。[Agent 状态更新](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/agent/src/agent.ts#L575-L621) · [Session 消息追加](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/coding-agent/src/core/agent-session.ts#L1211-L1237) · [Turn 结束边界](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/coding-agent/src/core/agent-session.ts#L911-L959)
+- Session 文件按需创建，后续逐条追加。写入抛错时，`SessionManager` 回退该条的内存索引和 leaf。重开时 SDK 从当前分支投影构建新 Agent 的上下文，并据设置与可用性恢复模型等配置。运行期 Promise、取消句柄、流式缓冲和待处理队列由新实例重新建立。leaf 是分支头。Shifu 的 Tape 没有分支，Session 总是对应整条 Tape。[文件追加与内存回退](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/coding-agent/src/core/session-manager.ts#L1180-L1213) · [分支投影](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/coding-agent/src/core/session-manager.ts#L1488-L1517) · [SDK 恢复](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/coding-agent/src/core/sdk.ts#L209-L228)
+- `pendingToolCalls` 在 `tool_execution_start` 加入 ID，在 `tool_execution_end` 删除。后者先于对应工具结果的 `message_end`，因此集合归零早于工具结果的持久化。Shifu 以 `call_finished` 写进 Tape 为准，之前调用都算没结束。[工具执行状态](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/agent/src/agent.ts#L590-L601) · [工具结果事件顺序](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/agent/src/agent-loop.ts#L924-L951)
 
 ## Hook 契约
 
@@ -37,7 +37,7 @@
 
 `turn_end` 与 `agent_before_settle` 共用 `emitBoundary`。每个 handler 可返回 Entries 与 `continue`，runner 用当前草稿重算上下文。中间草稿无效时会报告错误，后续 handler 仍可修正。最终草稿无效时丢弃草稿和续跑决定。草稿类型包括扩展记录、自定义消息、上下文编辑和压缩。[草稿类型](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/coding-agent/src/core/extensions/types.ts#L1022-L1058) · [草稿派发](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/coding-agent/src/core/extensions/runner.ts#L1047-L1095)
 
-校验过的草稿由 Session 层逐条追加，随后刷新上下文，再发出 Entry 通知。续跑还要检查下一次请求是否有可用上下文。逐条追加保留各次写入的边界，跟 Shifu 把衍生 Events 和 Ack 放进同一事务的保证不同。[上下文校验与追加](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/coding-agent/src/core/agent-session.ts#L1052-L1093) · [Pi 扩展文档 · Agent Events](https://docs.pi.dev/latest/extensions#agent-events)
+校验过的草稿由 Session 层逐条追加，随后刷新上下文，再发出 Entry 通知。续跑还要检查下一次请求是否有可用上下文。逐条追加保留各次写入的边界。Shifu 把一轮产生的 Entries 整组写入，要么全有，要么全无。[上下文校验与追加](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/coding-agent/src/core/agent-session.ts#L1052-L1093) · [Pi 扩展文档 · Agent Events](https://docs.pi.dev/latest/extensions#agent-events)
 
 ## 生命周期
 
@@ -61,7 +61,7 @@
 | 工具执行 | `tool_execution_start` → 参数验证 → `tool_call` → 执行与增量更新 → `tool_result` → `tool_execution_end` → 工具结果消息。未知工具和无效参数提前结束，阻止或取消也可跳过执行 |
 | 收尾与下一轮 | 正常路径等工具批次返回后执行 `finishTurn`，随后发出底层 `turn_end`。编码 Agent 把扩展的 `turn_end` 接在 `finishTurn` 中。底层循环再根据工具、`steering`、`followUp` 和显式继续决定下一步 |
 
-`steering` 用于下一次模型响应前的消息注入，`followUp` 在底层循环原本要停止时才读取。两条队列默认每次取一条，也可配置批量读取。它们表达用户消息的调度时点，Tape Entries 在 Shifu 中另由持久 cursor 决定消费顺序。[队列默认值](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/agent/src/agent.ts#L149-L179) · [队列初始化](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/agent/src/agent.ts#L249-L256) · [Turn 与队列检查](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/agent/src/agent-loop.ts#L184-L329) · [Pi 扩展文档 · 请求与工具 Hook](https://docs.pi.dev/latest/extensions#lifecycle-overview)
+`steering` 用于下一次模型响应前的消息注入，`followUp` 在底层循环原本要停止时才读取。两条队列默认每次取一条，也可配置批量读取。它们表达用户消息的调度时点。Shifu 没有这两条队列，插队还是排队由应用决定。[队列默认值](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/agent/src/agent.ts#L149-L179) · [队列初始化](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/agent/src/agent.ts#L249-L256) · [Turn 与队列检查](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/agent/src/agent-loop.ts#L184-L329) · [Pi 扩展文档 · 请求与工具 Hook](https://docs.pi.dev/latest/extensions#lifecycle-overview)
 
 ### Session 与扩展实例
 
@@ -69,8 +69,10 @@
 
 ## 对 Shifu 的参考
 
-- **复用 Run、Turn 和结束边界。** 先明确 Run 指整次用户交互还是一次底层调用。若只向插件暴露整次活动，可以先使用 `turn_start`、`turn_end` 和最终 `agent_settled`，按实际续跑需求再确定是否需要 `agent_before_settle`。
-- **按 Hook 规定契约。** 区分通知、链式变换、拦截和提出后续动作。对有副作用的拦截、提出 Event 的 Hook 及只读通知分别明确失败语义。应先决定 Hook 看见的 Session 对应哪个 Tape 前缀。
-- **保留 Shifu 已定的消费边界。** 业务状态由已消费的 Entry 推进，衍生 Events 与 Ack 原子提交。请求前消费待处理 Entries 的规则可独立于 Run / Turn 命名。是否持久化 Run、模型请求和工具任务的执行意图，仍是 Shifu 的开放问题。
+研究时留下的问题，现在的答案是：
 
-对照 [Shifu 事件溯源框架设计](../architecture/event-sourcing.md)。本研究依据静态源码与公开文档，复核了 [Pi 边界测试](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/coding-agent/test/suite/agent-session-boundaries.test.ts#L269-L438) 中的续跑及收尾用例。
+- **Run 和 Turn。** Run 留在内核，用来界定停止的范围，从 Tape 上的 Entries 推导，跨重启保留。Turn 只是默认 Loop 的说法。
+- **Hook。** Shifu 不用按 Run 或 Turn 触发的 Hook。提出后续动作用 `propose`，变换用 `prepare_entry`，拦截用 `check_entry`，通知由应用用 `subscribe` 接收。`agent_before_settle` 由 `propose` 代替。
+- **执行意图。** 模型请求和工具的意图都先写进 Tape，再执行。
+
+对照 [Shifu 设计总览](../architecture/README.md)。本研究依据静态源码与公开文档，复核了 [Pi 边界测试](https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/packages/coding-agent/test/suite/agent-session-boundaries.test.ts#L269-L438) 中的续跑及收尾用例。

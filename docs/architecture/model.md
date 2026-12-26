@@ -1,0 +1,42 @@
+# 模型
+
+默认 Loop 只知道有一个叫 `model` 的工具。`Shifu.Model` 就是 Shifu 自带的这个工具，配在默认 Loop 的 `:model` 选项里。它只是一个普通的工具，内核不认识它，应用可以换成自己的。
+
+```elixir
+plugins: [
+  MyApp.Files,
+  {Shifu.DefaultLoop,
+   request: %{model: "qwen3"},
+   model: [
+     provider: {Shifu.Model.OpenAI, base_url: "http://localhost:11434/v1"},
+     system: "You review Elixir code."
+   ]}
+]
+```
+
+先接 OpenAI 兼容接口，HTTP 用 Req。（已定，[TDR-0025](../tdr/loop/TDR-0025-openai-compatible-first.md)）下面标（已定）的，写在 [#10](https://github.com/fahchen/shifu/pull/10) 的说明里，随它的 approve 一起定下。还没连过真的模型。
+
+## 分成三层
+
+| 层 | 做什么 |
+| --- | --- |
+| `Shifu.Model` | 对每种服务都一样的事：从 Session 取对话和工具，做成一个请求 |
+| `Shifu.Model.Provider` | 一种服务的 behaviour，两个回调：`init` 检查选项，`request` 发请求并等到完整的回答 |
+| `Shifu.Model.OpenAI` | 自带的 Provider，接有 chat completions 接口的服务，比如 Ollama、llama.cpp、vLLM 和 DeepSeek |
+
+换一种服务，只写一个 Provider。
+
+## 请求
+
+- **参数原样发出。** `:request` 里写什么，就发什么，比如 `model` 和 `temperature`。它会写进 Tape，所以密钥放在 `:model` 里，那些选项不写进 Tape 和 Snapshot。
+- **对话的顺序。** 模型要求每个工具调用后面紧跟一个结果，所以中间来的输入排到结果后面。请求期间来的内容排在回答后面，因为模型回答时还没看到。（已定）
+- **迟到的后台结果写成一条用户消息。** 那个调用已经有了“在后台运行”的结果，不能再有第二个。插件自己发起的调用也这样写。（已定）
+- **密钥只能是函数。** 直接写密钥，启动失败，因为进程崩溃时选项会出现在日志里。服务返回的错误里带着密钥的话，会先去掉。（已定）
+
+## 回答和失败
+
+- **边生成边显示。** 回答的片段用 `emit` 发出，见[流式输出](tools.md#流式输出)。
+- **不完整的回答算失败。** 断掉的、工具调用读不出来的，整条回答作废，由 Loop 重发。（已定）只是文字到了长度上限的，照样留下。
+- **自己不重试。** Req 的重试关掉了，不然片段会重复。重试由 Loop 负责，见[失败之后](default-loop.md#失败之后)。（已定）
+- **停止就断开连接。** 服务不会接着生成没人看的回答。（已定）
+- **并发。** 同一个服务默认最多同时 50 个请求，超过就排队。代理、证书和超时都通过 `:req_options` 传给 Req。（已定）

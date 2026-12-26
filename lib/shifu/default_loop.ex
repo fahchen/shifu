@@ -20,8 +20,12 @@ defmodule Shifu.DefaultLoop do
 
   ## Options
 
+    * `:model` - the options of `Shifu.Model`, such as the service and the
+      instructions. The loop then brings the tool `"model"` along. Without it
+      another plugin has to.
     * `:request` - the arguments of every model request, such as the name of the
-      model. They are written to the Tape, so keep secrets out. `%{}` by default.
+      model. They are written to the Tape, so keep secrets in `:model`. `%{}` by
+      default.
     * `:max_retries` - how often a request that failed is sent again before the
       loop waits for `retry_model/0`. 3 by default. One that is denied is not sent
       again.
@@ -41,9 +45,9 @@ defmodule Shifu.DefaultLoop do
   request that succeeded. There is one request at a time: it can't be moved to
   the background.
 
-  Another plugin brings the tool. It has to be `internal: true`, or the model is
-  offered itself, and should use `answer_schema/0`: an answer that doesn't fit then
-  counts as a failed request.
+  With the `:model` option it is `Shifu.Model`. A tool of your own has to be
+  `internal: true`, or the model is offered itself, and should use
+  `answer_schema/0`: an answer that doesn't fit then counts as a failed request.
 
   A request that is stopped is cancelled. If the answer was there first, it stays in
   the conversation, but the tools it asks for don't start.
@@ -65,6 +69,10 @@ defmodule Shifu.DefaultLoop do
 
   `assigns.messages` holds every `t:message/0`, oldest first. Other plugins can
   read it. It is not there before the first message.
+
+  Setting it with `Shifu.assign/3` replaces the conversation, and `[]` starts a new
+  one. Do that between Runs. While a tool runs, the request for it is gone then, and
+  models refuse a result without one.
 
   Setting it with `Shifu.assign/3` replaces the conversation, and `[]` starts a new
   one. Do that between Runs. While a tool runs, the request for it is gone then, and
@@ -93,6 +101,7 @@ defmodule Shifu.DefaultLoop do
   use Shifu.Plugin
 
   alias Shifu.Entry
+  alias Shifu.Model
   alias Shifu.Session
   alias Shifu.Session.Call
 
@@ -238,6 +247,9 @@ defmodule Shifu.DefaultLoop do
   #               one succeeded
   @impl Shifu.Plugin
   def init(_agent, opts) do
+    # State ends up in snapshots, and the options of the model may be secret.
+    {model, opts} = Keyword.pop(opts, :model)
+
     private = %{
       opts: opts |> Keyword.validate!(@defaults) |> Map.new(),
       todo: [],
@@ -249,7 +261,7 @@ defmodule Shifu.DefaultLoop do
       repeats: %{}
     }
 
-    %{private: private}
+    if model, do: %{private: private, tools: [Model.tool(model)]}, else: %{private: private}
   end
 
   @impl Shifu.Plugin
@@ -401,7 +413,7 @@ defmodule Shifu.DefaultLoop do
   defp finish_request(session, call, %{data: %{outcome: :ok} = data} = entry) do
     session =
       session
-      |> say(entry, %{role: :assistant, content: data.value})
+      |> say(entry, %{role: :assistant, request: data.call_id, content: data.value})
       |> put_private(:seen, data.call_id)
       |> put_private(:news, Enum.filter(session.private.news, &(&1 > data.call_id)))
       |> put_private(:failures, 0)

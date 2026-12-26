@@ -29,7 +29,12 @@ defmodule Shifu.DefaultLoopTest do
 
       assert s.assigns.messages == [
                %{role: :user, position: 1, content: "hi"},
-               %{role: :assistant, position: 3, content: %{text: "hello", tools: []}}
+               %{
+                 role: :assistant,
+                 position: 3,
+                 request: 2,
+                 content: %{text: "hello", tools: []}
+               }
              ]
     end
 
