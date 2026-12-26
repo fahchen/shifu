@@ -167,14 +167,15 @@ defmodule Shifu.SessionProcessTest do
       agent = start(context, plugins: [{First, propose: step}])
       assert_receive {:asked, 0}
       assert_receive {:asked, 0}
-      assert %{wait: :backoff} = Shifu.status(agent)
+      # The test hears of it before the agent has the answer.
+      await(fn -> match?(%{wait: :backoff}, Shifu.status(agent)) end)
 
       assert Shifu.send_input(agent, "m1", "hi") == :ok
       assert_receive {:asked, 1}
       refute_receive {:asked, 1}, 50
       assert Shifu.ask_again(agent) == :ok
       assert_receive {:asked, 1}
-      assert %{wait: :never} = Shifu.status(agent)
+      await(fn -> match?(%{wait: :never}, Shifu.status(agent)) end)
     end
 
     test "is not asked for ever", context do
