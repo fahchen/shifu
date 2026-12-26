@@ -79,8 +79,7 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
                "name" => "search",
                "arguments" => "{}"
              },
-             %{"type" => "function_call_output", "call_id" => "call_1", "output" => "ok"},
-             %{"type" => "message", "role" => "assistant", "content" => []}
+             %{"type" => "function_call_output", "call_id" => "call_1", "output" => "ok"}
            ]
   end
 
@@ -184,13 +183,13 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
   test "reports incomplete and malformed streams" do
     incomplete = %{
       "type" => "response.incomplete",
-      "response" => %{"incomplete_details" => %{"reason" => "max_output_tokens"}}
+      "response" => %{"incomplete_details" => %{"reason" => "something_new"}}
     }
 
     url = FakeService.start([[stream(), events([incomplete])]])
 
     assert request(%{}, base_url: url.url, req_options: url.options) ==
-             {:error, {:service, %{"reason" => "max_output_tokens"}}}
+             {:error, {:service, %{"reason" => "something_new"}}}
 
     url = FakeService.start([[stream(), events(["not-json"])]])
 
@@ -212,6 +211,51 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
       ])
 
     assert request(%{}, base_url: url.url, req_options: url.options) == {:error, :cut_off}
+  end
+
+  test "keeps the text of an answer that was cut off, but not its tools" do
+    text = %{"type" => "response.output_text.delta", "delta" => "half a story"}
+    message = message(%{"type" => "output_text", "text" => "half a story"})
+
+    call = %{
+      "type" => "function_call",
+      "call_id" => "call_1",
+      "name" => "search",
+      "arguments" => ~s({"q":)
+    }
+
+    for reason <- ["max_output_tokens", "content_filter"] do
+      assert {:ok, answer} = answer_to([text, incomplete(reason, [message])])
+      assert %{text: "half a story", tools: [], finish_reason: ^reason} = answer
+      refute Map.has_key?(answer, :responses_output)
+
+      assert body(%{turns: [{:assistant, answer, []}]})["input"] == [message]
+
+      assert answer_to([text, incomplete(reason, [message, call])]) ==
+               {:error, {:unfinished_answer, reason}}
+
+      # The last event may leave out what came before.
+      added = %{"type" => "response.output_item.added", "output_index" => 0, "item" => call}
+
+      assert answer_to([added, incomplete(reason, [])]) ==
+               {:error, {:unfinished_answer, reason}}
+    end
+
+    assert {:ok, %{text: nil} = nothing} = answer_to([incomplete("max_output_tokens", [])])
+    assert body(%{turns: [{:assistant, nothing, []}]})["input"] == []
+  end
+
+  test "the text of a refusal is the text of the answer" do
+    refusal = message(%{"type" => "refusal", "refusal" => "I can't help"})
+    delta = %{"type" => "response.refusal.delta", "delta" => "I can't help"}
+    done = %{"type" => "response.completed", "response" => %{"output" => [refusal]}}
+
+    for events <- [[delta, done], [done]] do
+      assert {:ok, %{text: "I can't help", tools: []} = answer} = answer_to(events)
+      assert body(%{turns: [{:assistant, answer, []}]})["input"] == [refusal]
+    end
+
+    assert_received {:emitted, {:text, "I can't help"}}
   end
 
   test "reads reasoning and output item events and reports provider errors" do
@@ -374,6 +418,20 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
     {:ok, _answer} = request(request_map, base_url: url.url, req_options: url.options)
     assert_receive {:request, 1, %{body: body}}
     JSON.decode!(body)
+  end
+
+  defp answer_to(events) do
+    url = FakeService.start([[stream(), events(events)]])
+    result = request(%{}, base_url: url.url, req_options: url.options)
+    assert_receive {:request, 1, _request}
+    result
+  end
+
+  defp message(part), do: %{"type" => "message", "role" => "assistant", "content" => [part]}
+
+  defp incomplete(reason, output) do
+    response = %{"incomplete_details" => %{"reason" => reason}, "output" => output}
+    %{"type" => "response.incomplete", "response" => response}
   end
 
   defp completed(text, output) do

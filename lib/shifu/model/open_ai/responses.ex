@@ -2,6 +2,12 @@ defmodule Shifu.Model.OpenAI.Responses do
   @moduledoc """
   A provider for OpenAI's Responses API, using stateless input replay from the
   conversation stored by Shifu.
+
+  The text of a refusal counts as text.
+
+  `:finish_reason` is `"completed"`, or why the answer is incomplete:
+  `"max_output_tokens"` or `"content_filter"`. The text of an incomplete one counts, but
+  if it also asks for tools it is an error, `{:unfinished_answer, reason}`.
   """
 
   @behaviour Shifu.Model.Provider
@@ -10,6 +16,9 @@ defmodule Shifu.Model.OpenAI.Responses do
   alias Shifu.Model.HTTP
   alias Shifu.Model.Request
   alias Shifu.Model.SSE
+
+  # The model was cut off. Text is still of use, but a tool call may be incomplete.
+  @cut_off ["max_output_tokens", "content_filter"]
 
   @impl Shifu.Model.Provider
   def init(opts), do: Request.init(opts, __MODULE__)
@@ -27,7 +36,7 @@ defmodule Shifu.Model.OpenAI.Responses do
         output: [],
         usage: nil,
         seen?: false,
-        completed?: false,
+        finish_reason: nil,
         error: nil
       }
 
@@ -150,12 +159,12 @@ defmodule Shifu.Model.OpenAI.Responses do
         do: %{id: id, name: name, args: args}
   end
 
+  # Nothing for an answer that says nothing.
   defp fallback_output(answer) do
     message = %{
       "type" => "message",
       "role" => "assistant",
-      "content" =>
-        if(answer.text, do: [%{"type" => "output_text", "text" => answer.text}], else: [])
+      "content" => [%{"type" => "output_text", "text" => answer.text}]
     }
 
     calls =
@@ -168,7 +177,7 @@ defmodule Shifu.Model.OpenAI.Responses do
         }
       end
 
-    if calls == [], do: [message], else: if(answer.text, do: [message], else: []) ++ calls
+    if answer.text, do: [message | calls], else: calls
   end
 
   defp read(piece, state, emit, secrets) do
@@ -179,7 +188,8 @@ defmodule Shifu.Model.OpenAI.Responses do
   # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   defp read_event(event, state, emit, secrets) do
     case JSON.decode(event) do
-      {:ok, %{"type" => "response.output_text.delta", "delta" => delta}} when is_binary(delta) ->
+      {:ok, %{"type" => type, "delta" => delta}}
+      when type in ["response.output_text.delta", "response.refusal.delta"] and is_binary(delta) ->
         emit.({:text, delta})
         {:cont, %{state | text: [delta | state.text], seen?: true}}
 
@@ -195,17 +205,15 @@ defmodule Shifu.Model.OpenAI.Responses do
         {:cont, put_output(state, index, item)}
 
       {:ok, %{"type" => "response.completed", "response" => response}} ->
-        {:halt,
-         %{
-           state
-           | output:
-               (response["output"] || Enum.map(state.output, &elem(&1, 1)))
-               |> Enum.with_index()
-               |> Enum.map(fn {item, index} -> {index, item} end),
-             usage: response["usage"],
-             seen?: true,
-             completed?: true
-         }}
+        {:halt, complete(state, response, "completed")}
+
+      {:ok,
+       %{
+         "type" => "response.incomplete",
+         "response" => %{"incomplete_details" => %{"reason" => reason}} = response
+       }}
+      when reason in @cut_off ->
+        {:halt, complete(state, response, reason)}
 
       {:ok, %{"type" => "response.incomplete", "response" => response}} ->
         {:halt,
@@ -231,34 +239,54 @@ defmodule Shifu.Model.OpenAI.Responses do
     end
   end
 
+  # The last event repeats the output, but may leave it empty.
+  defp complete(state, response, reason) do
+    output =
+      case response["output"] do
+        [_item | _more] = output ->
+          output |> Enum.with_index() |> Enum.map(fn {item, index} -> {index, item} end)
+
+        _none ->
+          state.output
+      end
+
+    %{state | output: output, usage: response["usage"], seen?: true, finish_reason: reason}
+  end
+
   defp put_output(state, index, item) do
     output = Enum.sort_by(List.keystore(state.output, index, 0, {index, item}), &elem(&1, 0))
     %{state | output: output, seen?: true}
   end
 
-  defp result({:error, reason, %{completed?: false}}, secrets),
+  defp result({:error, reason, %{finish_reason: nil}}, secrets),
     do: {:error, Request.reason(reason, secrets)}
 
   defp result({:ok, %{error: error}}, _secrets) when error != nil, do: {:error, error}
   defp result({:ok, %{seen?: false}}, _secrets), do: {:error, :not_a_stream}
   defp result({:ok, state}, secrets), do: finish(state, secrets)
 
-  defp finish(%{completed?: false}, _secrets), do: {:error, :cut_off}
+  defp finish(%{finish_reason: nil}, _secrets), do: {:error, :cut_off}
 
-  defp finish(%{output: indexed, text: text, reasoning: reasoning, usage: usage}, secrets) do
+  defp finish(%{finish_reason: finish_reason} = state, secrets) do
+    %{output: indexed, text: text, reasoning: reasoning, usage: usage} = state
     output = Enum.map(indexed, &elem(&1, 1))
     text = IO.iodata_to_binary(Enum.reverse(text))
     text = if text == "", do: output_text(output), else: text
 
-    with {:ok, tools} <- tools(output, secrets) do
+    with :ok <- usable(finish_reason, output),
+         {:ok, tools} <- tools(output, secrets) do
       answer = %{
         text: if(text == "", do: nil, else: text),
         tools: tools,
-        finish_reason: "completed",
+        finish_reason: finish_reason,
         usage: usage
       }
 
-      answer = if output == [], do: answer, else: Map.put(answer, :responses_output, output)
+      # Items that broke off are not sent back, only their text.
+      answer =
+        if output == [] or finish_reason in @cut_off,
+          do: answer,
+          else: Map.put(answer, :responses_output, output)
 
       answer =
         if reasoning == [],
@@ -267,6 +295,12 @@ defmodule Shifu.Model.OpenAI.Responses do
 
       {:ok, answer}
     end
+  end
+
+  defp usable(reason, output) do
+    if reason in @cut_off and Enum.any?(output, &(&1["type"] == "function_call")),
+      do: {:error, {:unfinished_answer, reason}},
+      else: :ok
   end
 
   defp tools(output, secrets) do
@@ -306,8 +340,8 @@ defmodule Shifu.Model.OpenAI.Responses do
 
   defp output_text(output) do
     for %{"type" => "message", "content" => content} <- output,
-        %{"type" => "output_text", "text" => text} <- content,
+        %{"type" => type} = part when type in ["output_text", "refusal"] <- content,
         into: "",
-        do: text
+        do: part["text"] || part["refusal"]
   end
 end
