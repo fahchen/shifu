@@ -14,6 +14,10 @@ defmodule Shifu.Model.Anthropic do
   goes on without what it thought. One with a budget for thinking doesn't think again
   until the next input, if that answer asked for a tool.
 
+  The thinking also stays away once a summary has replaced older messages, for the
+  answers from before that. The signature of a thinking block is about everything that
+  came before it, and newer models refuse a request in which that has changed.
+
   ## Answers that end early
 
   `:finish_reason` is the `stop_reason` of the service. With `"max_tokens"`,
@@ -106,7 +110,8 @@ defmodule Shifu.Model.Anthropic do
   defp message({:note, text}), do: [%{"role" => "user", "content" => text}]
 
   defp message({:assistant, answer, results}) do
-    content = Enum.reject(Native.items(answer, :anthropic) || content(answer), &blank?/1)
+    blocks = Native.items(answer, :anthropic) || content(answer)
+    content = Enum.reject(blocks, &(blank?(&1) or outdated?(answer, &1)))
 
     tool_results =
       for {tool, result} <- Enum.zip(answer.tools, results),
@@ -117,6 +122,10 @@ defmodule Shifu.Model.Anthropic do
     for {role, [_block | _more] = content} <- [{"assistant", content}, {"user", tool_results}],
         do: %{"role" => role, "content" => content}
   end
+
+  # The signature is about all that came before, and some of that is gone.
+  defp outdated?(answer, block),
+    do: is_map_key(answer, :before_summary) and block["type"] in ["thinking", "redacted_thinking"]
 
   # The service sends such blocks, but doesn't take them back.
   defp blank?(%{"type" => "text", "text" => text}), do: String.trim(text) == ""

@@ -715,7 +715,7 @@ defmodule Shifu.DefaultLoopTest do
 
     test "takes the place of the messages up to a position", %{session: s} do
       compacted = fold(s, [DefaultLoop.compacted(7, "so far")])
-      summary = %{role: :user, position: 7, content: "so far", summary: true}
+      summary = %{role: :user, position: 7, content: "so far", summary: true, since: 11}
       assert [^summary, %{position: 9}, %{position: 10}] = compacted.assigns.messages
       assert compacted.private == s.private
 

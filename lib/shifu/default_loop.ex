@@ -200,13 +200,16 @@ defmodule Shifu.DefaultLoop do
   position is higher than that of the request.
 
   A `summary` stands for all messages up to its position that aren't there any more.
+  `since` is the entry that put it there. The model gave the answers to requests before
+  that with the old messages in view.
   """
   @type message ::
           %{
             required(:role) => :user,
             required(:position) => Entry.position(),
             required(:content) => term(),
-            optional(:summary) => true
+            optional(:summary) => true,
+            optional(:since) => Entry.position()
           }
           | %{
               role: :assistant,
@@ -397,7 +400,8 @@ defmodule Shifu.DefaultLoop do
 
   def apply_entry(session, %{
         type: :custom,
-        data: %{name: @compacted, data: %{upto: upto, summary: summary}}
+        data: %{name: @compacted, data: %{upto: upto, summary: summary}},
+        position: since
       })
       when is_integer(upto) and is_binary(summary) do
     {old, rest} = split_messages(session, min(upto, session.private.seen))
@@ -406,7 +410,8 @@ defmodule Shifu.DefaultLoop do
       session
     else
       position = old |> Enum.map(& &1.position) |> Enum.max()
-      message = %{role: :user, position: position, content: summary, summary: true}
+      message = %{role: :user, position: position, content: summary}
+      message = Map.merge(message, %{summary: true, since: since})
       assign(session, :messages, [message | rest])
     end
   end

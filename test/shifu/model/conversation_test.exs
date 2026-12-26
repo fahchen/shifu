@@ -162,6 +162,28 @@ defmodule Shifu.Model.ConversationTest do
                turns
     end
 
+    test "say which answers the model gave while it still saw what a summary stands for" do
+      # The summary at 7 comes while the request at 5 runs. The one at 9 is sent after it.
+      turns =
+        turns([
+          input("one"),
+          request(),
+          answer("1"),
+          input("two"),
+          request(),
+          input("three"),
+          DefaultLoop.compacted(1, "one"),
+          answer("2", [], 5),
+          request(),
+          answer("3", [], 9)
+        ])
+
+      assert [{:user, "one"} | said] = turns
+
+      assert for({:assistant, answer, []} <- said, do: {answer.text, answer[:before_summary]}) ==
+               [{"1", true}, {"2", true}, {"3", nil}]
+    end
+
     test "tell how a call ended, and what the loop says about that" do
       again = "Look before you do it again."
 
