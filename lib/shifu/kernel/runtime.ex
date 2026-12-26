@@ -144,6 +144,7 @@ defmodule Shifu.Kernel.Runtime do
   defp taken({{:error, {:duplicate, _position}}, _draft, runtime}), do: {:ok, runtime}
   defp taken({{:error, violation}, _draft, runtime}), do: {{:refused, violation}, runtime}
   defp taken({{:rejected, reason}, _draft, runtime}), do: {{:rejected, reason}, runtime}
+  defp taken({{:held, reason}, _draft, runtime}), do: {{:error, {:held, reason}}, runtime}
   defp taken({{:crash, crash}, _draft, runtime}), do: {{:error, crash}, runtime}
   defp taken({:stuck, reason, runtime}), do: {{:error, reason}, runtime}
 

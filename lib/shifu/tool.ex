@@ -34,8 +34,9 @@ defmodule Shifu.Tool do
       `:error`, and is kept in its reason. Without one, any value will do.
     * `:description` - what the tool is for, in words for a model
     * `:timeout` - how many milliseconds `run` may take, `:infinity` by default
-    * `:background` - whether the call belongs to the background from the start, so
-      that no Run waits for it. `false` by default.
+    * `:background` - whether a call belongs to the background from the start, so
+      that no Run waits for it. `false` by default. A single call may say otherwise,
+      see below.
     * `:internal` - whether models don't get to see the tool, `false` by default
 
   The schema `%{}` allows anything, also what is not JSON. A Session reads its tools
@@ -57,6 +58,35 @@ defmodule Shifu.Tool do
   Processes that `run` starts are its own business. If one crashes, Erlang writes a
   report to the log, and that may hold the arguments of its functions. The kernel
   can't prevent it.
+
+  ## In the background or not
+
+  `:background` is what goes for calls that don't say anything themselves. One that
+  a plugin proposes or the application starts can have a `:background` of its own:
+
+      Shifu.Plugin.call("run_tests", %{}, background: true)
+
+  A model only knows arguments. To let it choose, give the tool an argument for that,
+  and have the plugin that brings the tool go by it:
+
+      input_schema: %{
+        type: "object",
+        properties: %{
+          command: %{type: "string"},
+          background: %{
+            type: "boolean",
+            description: "Don't wait for it, for instance for a server. The result comes later."
+          }
+        },
+        required: ["command"]
+      }
+
+      def prepare_entry(_session, %{data: %{tool: "bash", args: %{"background" => choice}}} = entry)
+          when is_boolean(choice),
+          do: put_in(entry.data.background, choice)
+
+  A plugin that wants the Run to wait changes it back there, or denies the call in
+  `c:Shifu.Plugin.check_entry/2`.
 
   ## Setting values
 

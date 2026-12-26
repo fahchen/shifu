@@ -25,10 +25,14 @@ defmodule Shifu.Kernel.Round do
 
     * `{:error, violation}` - the rules of the Tape don't allow it
     * `{:rejected, reason}` - a plugin denied it
+    * `{:held, reason}` - a plugin has it wait, which is only for a call
     * `{:crash, crash}` - a plugin broke. The message can be sent again later.
   """
   @type refusal ::
-          {:error, Rules.violation()} | {:rejected, term()} | {:crash, PluginCrash.t()}
+          {:error, Rules.violation()}
+          | {:rejected, term()}
+          | {:held, term()}
+          | {:crash, PluginCrash.t()}
 
   @typedoc "A call that a plugin proposed and another one holds."
   @type held :: %{plugin: Plugin.id(), entry: Entry.t(), reason: term()}
@@ -47,10 +51,10 @@ defmodule Shifu.Kernel.Round do
   @doc """
   Takes an entry that came from outside.
 
-  That is an input or another entry of the application, a move to the background, or
-  the result of a call, with the values that the tool has `added` for `assigns`.
-  Plugins are asked about it. A stop goes
-  through `Shifu.Kernel.Runtime.force/2` instead.
+  That is an input, a call or another entry of the application, a move to the
+  background, or the result of a call, with the values that the tool has `added` for
+  `assigns`. Plugins are asked about it. A stop goes through
+  `Shifu.Kernel.Runtime.force/2` instead.
   """
   @spec take(State.t(), Entry.t(), [Entry.t()], DateTime.t()) :: {:ok | refusal(), Draft.t()}
   def take(%State{} = state, %Entry{} = entry, added \\ [], at) do
@@ -62,6 +66,7 @@ defmodule Shifu.Kernel.Round do
     else
       {:error, violation} -> {{:error, violation}, draft}
       {:deny, reason} -> {{:rejected, reason}, draft}
+      {:hold, reason, _entry} -> {{:held, reason}, draft}
       {:crash, crash, crashed} -> {{:crash, crash}, Draft.drop(crashed, state)}
     end
   end
@@ -180,6 +185,10 @@ defmodule Shifu.Kernel.Round do
 
   defp owned(%{data: %{source: nil} = data} = entry, :call_requested, plugin_id),
     do: {:ok, %{entry | data: %{data | source: plugin_id}}}
+
+  # Or it would use up an ID of the application.
+  defp owned(%{data: %{source: {:app, _id}}}, :call_requested, _plugin_id),
+    do: {:error, :not_the_application}
 
   defp owned(%{data: data} = entry, type, plugin_id) when type in [:custom, :assigned],
     do: {:ok, %{entry | data: %{data | by: plugin_id, beside: nil, entry_id: nil}}}

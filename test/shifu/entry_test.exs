@@ -45,7 +45,13 @@ defmodule Shifu.EntryTest do
 
   test "a call without a source or metadata" do
     assert Entry.call_requested("lint", %{}).data ==
-             %{tool: "lint", args: %{}, source: nil, meta: %{}}
+             %{tool: "lint", args: %{}, background: nil, source: nil, meta: %{}}
+  end
+
+  test "a call that says whether it is in the background, which isn't metadata" do
+    data = Entry.call_requested("lint", %{}, background: true, wake: false).data
+    assert %{background: true, meta: %{wake: false}} = data
+    refute is_map_key(data.meta, :background)
   end
 
   test "a call can only end in a known outcome" do
