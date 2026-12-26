@@ -256,8 +256,11 @@ defmodule Shifu.ModelInSessionTest do
     await(fn -> :run_finished in types(context) end)
 
     assert [
-             %{outcome: :error, value: {:invalid_output, [no_tools]}},
-             %{outcome: :error, value: {:invalid_output, [_no_name | _more]}},
+             %{outcome: :error, value: {:invalid_output, [no_tools], %{text: "hi"}}},
+             %{
+               outcome: :error,
+               value: {:invalid_output, [_no_name | _more], %{text: nil, tools: [%{args: %{}}]}}
+             },
              %{outcome: :ok, value: %{text: "ok"}}
            ] = all_finished(context)
 

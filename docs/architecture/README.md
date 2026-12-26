@@ -73,7 +73,7 @@ Run 和 Turn 的说法沿用 [Pi](../research/pi-state-hooks-lifecycle.md)。
 | --- | --- | --- |
 | [改 `assigns`](state.md#改-assigns) 的 `assigned` 和 `Shifu.assign` | 只有 `apply_entry` 能写 `assigns`，Entry 有 7 种 | [#14](https://github.com/fahchen/shifu/pull/14)，还在 review |
 | [压缩对话](default-loop.md#压缩对话)和 `message: false` | 默认 Loop 不认 `compacted` | [#16](https://github.com/fahchen/shifu/pull/16)，还在 review |
-| [TDR-0002](../tdr/architecture/TDR-0002-strict-only-where-data-would-be-wrong.md) 里放松和收严的各条 | 仍是旧的限制，只有“存储坏了时停止也有效”已经改好 | 还没有开 PR |
+| [TDR-0002](../tdr/architecture/TDR-0002-strict-only-where-data-would-be-wrong.md) 里放松和收严的各条 | F2 已实现第一批放松；收严和每种 Entry 的 `meta` 仍待后续 PR | F2 (`feat/loosen-kernel`) |
 | 读取旧格式的 Entry 时先转换 | 没有这一步。现在只有版本 1 | 还没有安排 |
 
 ## 还没确认的写法
