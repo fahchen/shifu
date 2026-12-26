@@ -61,7 +61,7 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 | Run | 从第一条输入或调用意图到 `run_finished`。一个 Session 同时只有一个 Run | 已定 |
 | Turn | 一次模型请求加上它触发的工具调用。只是 Loop 插件的说法，内核不认识 | 已定 |
 | 插件 | 决定下一步，改写、放行或否决，并带来工具。状态放在 Session 上，回调都在 Task 里跑 | 已定 |
-| 工具 | 插件带来的 `%Shifu.Tool{}`，每次运行都在自己的 Task 里 | 已定 |
+| 工具 | 插件带来的 `%Shifu.Tool{}`，每次运行都在自己的进程里 | 已定 |
 
 Run 和 Turn 的说法沿用 [Pi](../research/pi-state-hooks-lifecycle.md)。
 
@@ -71,20 +71,17 @@ Run 和 Turn 的说法沿用 [Pi](../research/pi-state-hooks-lifecycle.md)。
 
 | 设计或文档 | 当前状态 | 在哪里做 |
 | --- | --- | --- |
-| 应用启动工具（A13） | 尚未实现；方案仍待确认 | 待定 |
-| 单次调用指定后台运行（A17） | 尚未实现；方案仍待确认 | 待定 |
+| 应用用 `Shifu.call` 启动工具（A13） | 写法已定，尚未实现 | 见[应用](application.md) |
+| 单次调用指定后台运行（A17） | 要做已定，尚未实现；写法还没确认 | 见[前台和后台](calls.md#前台和后台) |
 | 读取旧格式的 Entry 时转换数据 | 先不做，等格式第一次要变时再定；读到不认识的版本会报错。旧 Entry 缺少新增 `meta` 时仍可重放 | 见 [TDR-0027](../tdr/tape/TDR-0027-refuse-unknown-versions.md) |
 
-每种 Entry 的 metadata 和 F2/F3 的其余已实现项都在当前代码里。逐条状态见 [TDR-0002](../tdr/architecture/TDR-0002-strict-only-where-data-would-be-wrong.md)。
+其余的都在当前代码里。内核放松和收严了哪些，逐条见 [TDR-0002](../tdr/architecture/TDR-0002-strict-only-where-data-would-be-wrong.md)。
 
 ## 还没确认的写法
 
-决定都已经定了，下面是写代码时才出现的细节，跟着各自的 PR 确认：
+大的决定都已经定了。写代码时才出现的细节，跟着各自的 PR 确认，合并后就改标（已定）。现在剩下：
 
-- **写错的撤回只拦应用写的。** 写错的 `compacted` 也一样。见[对话](default-loop.md#对话)。
-- **Loop 读不懂的回答算请求失败。** 见[请求模型的工具](default-loop.md#请求模型的工具)。
-- **失败的请求等多久再发，哪些不重发。** 见[失败之后](default-loop.md#失败之后)和[回答和失败](model.md#回答和失败)。
-- **应用启动的工具被要求等。** 不写，由应用再发，见[应用](application.md)。
+- **单个调用怎样指定在后台运行。** 见[前台和后台](calls.md#前台和后台)。
 
 ## 讨论来源
 
