@@ -30,7 +30,7 @@
 | 返回 `:ok` | `ok` | `nil` |
 | 返回 `{:error, reason}` | `error` | `reason` |
 | 返回的值不符合 `output_schema` | `error` | `{:invalid_output, errors, value}`，保留原来的值 |
-| 返回不认识的东西 | `error` | `{:invalid_output, errors}` |
+| 返回不认识的东西 | `error` | `{:invalid_output, errors, returned}`，保留原来的返回值 |
 | 崩溃 | `error` | `{:exit, text}` |
 | 超过 `timeout`，被结束 | `error` | `:timeout` |
 | 返回 `{:unknown, reason}` | `unknown` | `reason` |

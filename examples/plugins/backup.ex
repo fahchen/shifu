@@ -17,7 +17,6 @@ defmodule Shifu.Examples.Backup do
     backup = %Shifu.Tool{
       name: "backup",
       input_schema: %{type: "object"},
-      output_schema: %{},
       run: fn _args, _context -> save.() end,
       internal: true
     }

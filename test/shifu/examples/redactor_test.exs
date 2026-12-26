@@ -25,6 +25,8 @@ defmodule Shifu.Examples.RedactorTest do
 
   # The model reads a file with a secret in it.
   defp read(context, plugins, opts \\ []) do
+    {schema, opts} = Keyword.pop(opts, :schema, %{})
+
     model = fn _args, %{session: %{assigns: %{messages: messages}}} ->
       tools = if length(messages) == 1, do: [%{name: "read", args: %{}}], else: []
       {:ok, %{text: "", tools: tools}}
@@ -37,7 +39,7 @@ defmodule Shifu.Examples.RedactorTest do
         context,
         [
           plugins: Enum.concat(plugins, [DefaultLoop]),
-          toolbox: %{"model" => [run: model], "read" => [run: read]}
+          toolbox: %{"model" => [run: model], "read" => [output_schema: schema, run: read]}
         ] ++ opts
       )
 
@@ -53,6 +55,11 @@ defmodule Shifu.Examples.RedactorTest do
 
     assert %Entry{type: :custom, data: %{name: "redacted", beside: 5, data: %{count: 2}}} =
              Enum.at(entries(context), 5)
+  end
+
+  test "a result that isn't as expected is kept, but without the secrets", context do
+    value = read(context, [@redactor], schema: %{type: "integer"}).data.value
+    assert {:invalid_output, [_message], "a *** and a ***"} = value
   end
 
   test "one without secrets stays as it is" do

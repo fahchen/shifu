@@ -138,6 +138,9 @@ defmodule Shifu.Model.Conversation do
   defp outcome({:error, {:invalid_output, [_error | _more] = errors}}),
     do: "Error: the output is wrong:\n#{lines(errors)}"
 
+  defp outcome({:error, {:invalid_output, [_error | _more] = errors, returned}}),
+    do: "Error: the output is wrong:\n#{lines(errors)}\nReturned value: #{text(returned)}"
+
   defp outcome({:error, reason}), do: detail("Error", reason)
 
   # From the loop, and from the kernel.

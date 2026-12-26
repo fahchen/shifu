@@ -28,6 +28,7 @@ defmodule Shifu.Kernel.RoundTest do
     "lint" => @run,
     "deploy" => @run,
     "model" => @run,
+    "loose" => [input_schema: %{type: "object"}] ++ @run,
     "tests" => [background: true] ++ @run,
     "strict" => [input_schema: %{type: "object", additionalProperties: false}] ++ @run,
     "edit" =>
@@ -606,17 +607,76 @@ defmodule Shifu.Kernel.RoundTest do
       assert [_request, {2, :call_finished, %{outcome: :denied, value: value}}] = written(draft)
       assert value == {:invalid_args, ["#/path: value is not of type string"]}
       refute_received {:asked, _entry}
+
+      assert {:write, draft} = edit(%{"path" => ~D[2026-12-26]}, ask)
+      assert [_request, {2, :call_finished, %{outcome: :denied, value: value}}] = written(draft)
+      assert value == {:invalid_args, ["it is not JSON"]}
+      refute_received {:asked, _entry}
     end
 
     test "are JSON" do
       for {tool, args} <- [
-            {"edit", %{path: "a"}},
+            {"edit", %{path: :a}},
             {"edit", {:path, "a"}},
-            {"strict", %{path: "a"}}
+            {"strict", %{path: "a"}},
+            {"strict", %{:path => "a", "path" => "b"}}
           ] do
         assert {:write, draft} = Round.next(state([{First, propose([call(tool, args)])}]), @at)
         assert [_request, {2, :call_finished, %{outcome: :denied}}] = written(draft)
       end
+    end
+
+    test "a permissive schema still rejects values that are not JSON" do
+      for args <- [
+            ~D[2026-12-26],
+            %{"nested" => ~D[2026-12-26]},
+            %{"nested" => [~D[2026-12-26]]},
+            %{:value => 1, "value" => 2}
+          ] do
+        assert {:write, draft} =
+                 Round.next(state([{First, propose([call("loose", args)])}]), @at)
+
+        assert [_request, {2, :call_finished, %{outcome: :denied, value: value}}] =
+                 written(draft)
+
+        assert value == {:invalid_args, ["it is not JSON"]}
+      end
+    end
+
+    test "have strings as keys for everybody, whoever wrote them" do
+      test = self()
+
+      look = fn _session, entry ->
+        send(test, {:seen, entry.data.args})
+        entry
+      end
+
+      put = fn key ->
+        fn session, entry ->
+          entry = look.(session, entry)
+          put_in(entry.data.args[key], %{line: 1})
+        end
+      end
+
+      check = fn _session, entry -> look.(nil, entry) && :ok end
+
+      plugins = [
+        {First, prepare(look) ++ revise(look) ++ check(check)},
+        {Second, prepare(put.(:from)) ++ revise(put.(:to))},
+        {Watcher, propose([call("edit", %{path: "a"})])}
+      ]
+
+      assert {:write, draft} = Round.next(state(plugins), @at)
+      args = %{"path" => "a", "from" => %{"line" => 1}, "to" => %{"line" => 1}}
+      assert [{1, :call_requested, %{args: ^args}}] = written(draft)
+
+      # Twice while it is prepared, twice while it is revised, once when it is checked.
+      for keys <- [["path"], ["path"], ["from", "path"], Map.keys(args), Map.keys(args)] do
+        assert_received {:seen, seen}
+        assert seen == Map.take(args, keys)
+      end
+
+      refute_received {:seen, _args}
     end
 
     test "can be anything without a schema" do
@@ -801,7 +861,7 @@ defmodule Shifu.Kernel.RoundTest do
       assert draft.requests == %{}
     end
 
-    test "is nothing after a proposal that isn't allowed" do
+    test "is up to the next plugin after a proposal that isn't allowed" do
       mistakes = [
         :busy,
         :malformed,
@@ -822,22 +882,28 @@ defmodule Shifu.Kernel.RoundTest do
           {Second, propose([call("lint")])}
         ]
 
-        assert {:idle, _idle, draft} = Round.next(state(plugins, @open), @at)
+        assert {:write, draft} = Round.next(state(plugins, @open), @at)
+        assert draft.notices == [{:invalid_proposal, First, reason, entry}]
+        assert [{3, :call_requested, %{tool: "lint", source: Second}}] = written(draft)
+      end
+    end
 
-        assert [
-                 %PluginCrash{
-                   plugin: First,
-                   callback: :propose,
-                   reason: {:invalid_proposal, ^reason, _value}
-                 }
-               ] = crashes(draft)
+    test "is up to the next plugin if one proposes no entries" do
+      plugins = [{First, propose([])}, {Second, propose([call("lint")])}]
+      assert {:write, draft} = Round.next(state(plugins), @at)
+      assert [{1, :call_requested, %{source: Second}}] = written(draft)
+      assert draft.notices == []
+    end
 
-        assert draft.entries == []
+    test "comes a moment later if the time to wait is over already" do
+      for {given, wait} <- [{5, 5}, {0, 1}, {-20, 1}] do
+        plugins = [{First, step(fn _session -> {:wait, :later, after: given} end)}]
+        assert {:idle, %{wait: :later, after: ^wait}, _draft} = Round.next(state(plugins), @at)
       end
     end
 
     test "is nothing after a plugin broke" do
-      for answer <- [fn _session -> raise "oops" end, fn _session -> {:ok, []} end] do
+      for answer <- [fn _session -> raise "oops" end, fn _session -> {:ok, :lint} end] do
         plugins = [{First, step(answer)}, {Second, propose([call("lint")])}]
 
         assert {:idle, _idle, draft} = Round.next(state(plugins), @at)
@@ -895,7 +961,7 @@ defmodule Shifu.Kernel.RoundTest do
     end
 
     test "is left out once it breaks on what to do next" do
-      for answer <- [fn _session -> raise "oops" end, fn _session -> {:ok, [:lint]} end] do
+      for answer <- [fn _session -> raise "oops" end, fn _session -> {:ok, :lint} end] do
         plugins = [skippable(step(answer)), {Second, propose([call("lint")])}]
 
         assert {:write, draft} = Round.next(state(plugins), @at)

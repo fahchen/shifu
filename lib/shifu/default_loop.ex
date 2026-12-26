@@ -74,6 +74,10 @@ defmodule Shifu.DefaultLoop do
   one. Do that between Runs. While a tool runs, the request for it is gone then, and
   models refuse a result without one.
 
+  Setting it with `Shifu.assign/3` replaces the conversation, and `[]` starts a new
+  one. Do that between Runs. While a tool runs, the request for it is gone then, and
+  models refuse a result without one.
+
   A call that moves to the background has two messages with the same source: a
   note that it is running, and later its result.
 
@@ -515,6 +519,10 @@ defmodule Shifu.DefaultLoop do
   defp note({:error, :timeout}),
     do: "It took too long and was ended. Part of it may have been done. #{@look_first}"
 
+  defp note({:error, {:invalid_output, _errors, _returned}}),
+    do: "It ran, but what it returned isn't as expected. It may have been done. #{@look_first}"
+
+  # Tapes written before invalid outputs started retaining their returned value.
   defp note({:error, {:invalid_output, _errors}}),
     do: "It ran, but what it returned can't be used. It may have been done. #{@look_first}"
 

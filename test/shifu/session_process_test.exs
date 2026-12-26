@@ -189,6 +189,48 @@ defmodule Shifu.SessionProcessTest do
       assert length(types(context)) == 200
     end
 
+    test "is asked as often as the application allows", context do
+      count = fn session ->
+        if session.position < 250, do: {:ok, [custom("more", 1)]}, else: :pass
+      end
+
+      for {max, written, wait} <- [
+            {3, 3, {:too_many_steps, 3}},
+            {250, 250, {:too_many_steps, 250}},
+            {251, 250, nil},
+            {:infinity, 250, nil}
+          ] do
+        context = %{context | id: "#{context.id} #{max}"}
+        on_exit(fn -> Shifu.close_session(context.id) end)
+        agent = start(context, plugins: [{First, propose: count}], max_proposals: max)
+
+        await(fn ->
+          status = Shifu.status(agent)
+          status.position == written and status.wait == wait
+        end)
+      end
+    end
+
+    test "can be stopped even if nothing limits it", context do
+      endless = fn
+        %{run: nil} -> :pass
+        _session -> {:ok, [custom("again", nil)]}
+      end
+
+      agent = start(context, plugins: [{First, propose: endless}], max_proposals: :infinity)
+      :ok = Shifu.send_input(agent, "m1", "hi")
+      await(fn -> Shifu.status(agent).position > 150 end)
+      assert Shifu.stop(agent, "s1", :run) == :ok
+      await(fn -> List.last(types(context)) == :run_finished end)
+    end
+
+    test "is not asked at all if the limit makes no sense", context do
+      for max <- [0, "100", nil] do
+        options = [id: context.id, tape: context.storage, max_proposals: max]
+        assert Shifu.start_session(options) == {:error, {:invalid_option, {:max_proposals, max}}}
+      end
+    end
+
     test "shows the calls that a plugin holds", context do
       hold = [check_entry: fn _session, _entry -> {:hold, :approval} end]
       call = Shifu.Plugin.call("deploy", %{to: "prod"})
@@ -272,6 +314,27 @@ defmodule Shifu.SessionProcessTest do
 
       assert log =~ "SessionProcessTest.First.propose broke"
       assert log =~ "session_process_test.exs"
+    end
+
+    test "is told of a proposal that isn't allowed, and the log says less", context do
+      wrong = Entry.call_deferred(7, %{note: "hunter2"})
+
+      log =
+        capture_log(fn ->
+          agent = start(context, plugins: [{First, propose: fn _session -> {:ok, [wrong]} end}])
+          assert Shifu.subscribe(agent) == :ok
+          assert Shifu.ask_again(agent) == :ok
+
+          assert_receive {:shifu, _id, {:notice, notice}}
+          assert notice == {:invalid_proposal, First, :not_open, wrong}
+
+          # Nothing is held up by that.
+          assert Shifu.status(agent).broken == []
+          assert Shifu.send_input(agent, "m1", "hi") == :ok
+        end)
+
+      assert log =~ "{:invalid_proposal, Shifu.SessionProcessTest.First, :not_open}"
+      refute log =~ "hunter2"
     end
   end
 

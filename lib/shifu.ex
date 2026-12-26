@@ -51,6 +51,7 @@ defmodule Shifu do
           | {:plugins, [Shifu.Plugin.spec()]}
           | {:tools, %{optional(String.t()) => module()}}
           | {:snapshot_every, pos_integer()}
+          | {:max_proposals, pos_integer() | :infinity}
 
   @doc """
   Starts a Session, or continues the one that is on the Tape.
@@ -64,6 +65,10 @@ defmodule Shifu do
     * `:tools` - which plugin a tool is from if several bring one of that name, as
       `%{"search" => MyApp.Search}`. Without it such a Session doesn't start.
     * `:snapshot_every` - number of entries between two snapshots, 100 by default
+    * `:max_proposals` - how many proposals in a row are written while nothing else
+      happens, 100 by default. After that the plugins aren't asked any more until the
+      next message, and subscribers get a notice: usually a plugin forgot when to stop.
+      With `:infinity` such a plugin fills the Tape, until somebody notices.
 
   The Session runs under a supervisor of Shifu and isn't linked to the caller.
   If it keeps crashing it is given up, and has to be started again. To have it
@@ -198,6 +203,10 @@ defmodule Shifu do
   ## Notices
 
     * `{:plugin_crashed, crash}` - see `Shifu.PluginCrash`
+    * `{:invalid_proposal, plugin, reason, entry}` - the plugin proposed something that
+      isn't allowed, so all of its proposal was dropped and the next plugin was asked
+    * `{:left_processes, plugin, callback}` - the callback returned and left processes that
+      were linked to it, which are killed. Only told the first time.
     * `{:unchecked_result, call_id, result}` - a plugin crashed on it, and then the
       call was stopped. The Tape says that there was a result, but not which. What the
       tool wanted in `assigns` is dropped.

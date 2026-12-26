@@ -74,8 +74,11 @@ defmodule Shifu.Kernel.Rounds do
 
   defp await(runtime, job, known, task) do
     case PluginTask.await(task, [:calls]) do
-      {{:done, result}, _task} ->
-        finish(runtime, result)
+      {{:done, result}, task} ->
+        task.notices
+        |> Enum.reverse()
+        |> Enum.reduce(runtime, &Runtime.notify_once(&2, &1))
+        |> finish(result)
 
       {{:crash, crash}, _task} ->
         attempt(runtime, job, Map.put(known, {crash.plugin, crash.callback}, crash))

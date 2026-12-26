@@ -71,7 +71,7 @@ Run 和 Turn 的说法沿用 [Pi](../research/pi-state-hooks-lifecycle.md)。
 
 | 设计 | main 上现在 | 在哪里做 |
 | --- | --- | --- |
-| [TDR-0002](../tdr/architecture/TDR-0002-strict-only-where-data-would-be-wrong.md) 里放松和收严的各条 | 仍是旧的限制，只有“存储坏了时停止也有效”已经改好 | 还没有开 PR |
+| [TDR-0002](../tdr/architecture/TDR-0002-strict-only-where-data-would-be-wrong.md) 里放松和收严的各条 | F2 已实现第一批放松；F3 收严和 `meta` 随后，A13/A17 和 A8 仍待安排 | F2 (`feat/loosen-kernel`) |
 | 读取旧格式的 Entry 时先转换 | 没有这一步。现在只有版本 1 | 还没有安排 |
 
 ## 还没确认的写法

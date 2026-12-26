@@ -21,6 +21,7 @@ defmodule Shifu.Kernel.PluginTask do
     field :ref, reference(), enforce: true
     field :at, {PluginConfig.t(), atom()}
     field :deadline, integer() | :infinity, default: :infinity
+    field :notices, [term()], default: []
   end
 
   @typedoc "Callbacks that broke in a task before this one. They are not called again."
@@ -77,6 +78,8 @@ defmodule Shifu.Kernel.PluginTask do
 
   With `:calls`, a call of this process as a `GenServer` that has to be answered
   meanwhile interrupts the wait: a stop, or a question for the status.
+
+  The task that comes with the event has the `notices` so far, newest first.
   """
   @spec await(t(), [:calls]) :: {event(), t()}
   def await(%__MODULE__{ref: ref} = task, opts \\ []) do
@@ -85,6 +88,9 @@ defmodule Shifu.Kernel.PluginTask do
     receive do
       {^ref, :at, plugin, callback} ->
         await(%{task | at: {plugin, callback}, deadline: deadline(plugin.timeout)}, opts)
+
+      {^ref, :notice, notice} ->
+        await(%{task | notices: [notice | task.notices]}, opts)
 
       {^ref, :done, result} ->
         Process.demonitor(ref, [:flush])
@@ -152,6 +158,13 @@ defmodule Shifu.Kernel.PluginTask do
         send(ref, {ref, :at, %{plugin | opts: []}, callback})
         :ok
     end
+  end
+
+  @doc "Has whoever waits for the task learn of something. Outside of one nobody does."
+  @spec tell(term()) :: :ok
+  def tell(notice) do
+    with {ref, _known} <- Process.get(__MODULE__), do: send(ref, {ref, :notice, notice})
+    :ok
   end
 
   @doc "Whether this process is such a task, so the Session waits for it."

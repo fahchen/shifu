@@ -115,14 +115,18 @@ defmodule Shifu.Plugin do
   the entry. The other callbacks may look outside, but don't count on being
   asked once. What has to last goes on the Tape, as a custom entry.
 
-  They must not call the Session they run for: it waits for them.
+  They must not call the Session they run for: it waits for them. A process that a
+  callback starts and links to doesn't outlive it. What has to go on is a call, or a
+  process in `:children`.
 
   ## Options
 
-  A plugin is configured as a module or as `{module, options}`. Two options are
+  A plugin is configured as a module or as `{module, options}`. Three options are
   for the kernel, the others go to `c:init/2`:
 
     * `:timeout` - how many milliseconds a callback may take, 5000 by default
+    * `:init_timeout` - the same for `c:init/2`, 30000 by default. Nothing waits for it
+      but the start of the Session.
     * `:on_crash` - with `:skip` the Session goes on without the plugin once it
       crashes, until the agent restarts. What the plugin checks is not checked any
       more then: without the one that asks for approval, calls run unapproved.
@@ -160,17 +164,18 @@ defmodule Shifu.Plugin do
   `{:ok, entries}` asks the kernel to write entries as one group. `{:wait,
   reason}` keeps later plugins from being asked, and the reason shows up in the
   status of the Session. With `:after`, plugins are asked again after that many
-  milliseconds even if nothing happened.
+  milliseconds even if nothing happened, or right away if that is over already. No
+  entries are the same as `:pass`.
   """
   @type step ::
           :pass
-          | {:ok, [Entry.t(), ...]}
+          | {:ok, [Entry.t()]}
           | {:wait, reason :: term()}
-          | {:wait, reason :: term(), [{:after, pos_integer()}]}
+          | {:wait, reason :: term(), [{:after, integer()}]}
 
   @doc """
   Says what the plugin brings along. Asked once, when the Session starts. If it
-  crashes, the Session doesn't start.
+  crashes or takes too long, the Session doesn't start.
   """
   @callback init(Shifu.agent(), opts :: keyword()) :: parts()
 
@@ -179,7 +184,9 @@ defmodule Shifu.Plugin do
 
   It should look at nothing but the Session. The first plugin that doesn't answer
   `:pass` decides. If other plugins deny its proposal and nothing gets written,
-  the next plugin is asked. Plugins are also asked when no Run is open, but not
+  the next plugin is asked. The same goes if an entry isn't allowed, such as the end
+  of a Run while there is none: then nothing of the proposal is written, and the
+  application gets a notice. Plugins are also asked when no Run is open, but not
   while one is being stopped: nothing may start then, and the kernel ends it.
   """
   @callback propose(Session.t()) :: step()
@@ -190,6 +197,16 @@ defmodule Shifu.Plugin do
   It returns the entry, possibly with other content. Change it with
   `%{entry | data: data}`. Arguments, content, values and metadata may change. The
   type, tool, source, IDs, outcome and name may not.
+
+  A model that gets the name of a tool wrong is corrected in its answer, before
+  anything comes of it. Then the calls, the results and the conversation all have the
+  right name, and the model knows its call again:
+
+      def prepare_entry(_session, %{data: %{value: %{tools: [_first | _more]}}} = entry),
+        do: update_in(entry.data.value.tools, fn tools -> Enum.map(tools, &rename/1) end)
+
+      defp rename(%{name: "Edit"} = tool), do: %{tool | name: "edit_file"}
+      defp rename(tool), do: tool
 
   With `{entry, added}` it adds custom entries and values for `assigns`, which come
   right after the entry. They are written together or not at all.
@@ -374,6 +391,9 @@ defmodule Shifu.Plugin do
 
   @doc """
   Proposes a call.
+
+  The keys of the arguments may be atoms if the tool has a schema for them: they are
+  written as strings.
 
   Without a `:source` the kernel fills in the plugin that proposed it. See
   `Shifu.Entry.call_requested/3` for the options.

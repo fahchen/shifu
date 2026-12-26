@@ -68,7 +68,7 @@ defmodule Shifu.Kernel.Config do
   end
 
   defp plugin({module, opts}) when is_atom(module) and is_list(opts) do
-    {own, opts} = Keyword.split(opts, [:on_crash, :timeout])
+    {own, opts} = Keyword.split(opts, [:on_crash, :timeout, :init_timeout])
     plugin = struct!(%PluginConfig{module: module, opts: opts}, own)
 
     cond do
@@ -76,6 +76,7 @@ defmodule Shifu.Kernel.Config do
       not Enum.any?(Plugin.callbacks(), &has?(plugin, &1)) -> {:error, {:no_callbacks, module}}
       plugin.on_crash not in [:stop, :skip] -> invalid(plugin, :on_crash)
       not timeout?(plugin.timeout) -> invalid(plugin, :timeout)
+      not timeout?(plugin.init_timeout) -> invalid(plugin, :init_timeout)
       true -> {:ok, plugin}
     end
   end
@@ -122,6 +123,12 @@ defmodule Shifu.Kernel.Config do
   end
 
   defp tool({module, other}), do: {:error, {:invalid_tool, module, other}}
+
+  # A model has to know what the arguments are. `%{}` says that anything is fine.
+  defp schema(%{internal: false, input_schema: nil} = tool, :input_schema),
+    do: {:error, {tool.name, :input_schema, :missing}}
+
+  defp schema(%{input_schema: nil}, :input_schema), do: {:ok, :any}
 
   defp schema(tool, field) do
     with {:error, reason} <- Schema.build(Map.fetch!(tool, field)),

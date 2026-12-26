@@ -58,6 +58,7 @@ defmodule Shifu.Kernel.Runtime do
       * `steps` - proposals since the last message
       * `failures` - of the storage, since the last group that was written
       * `advancing?` - an `:advance` is on its way
+      * `told` - notices that are sent only once
       * `last` - the Session before the Tape failed, `nil` if there was none
       * `stops` - what to write first once the Tape works again
     """
@@ -68,6 +69,7 @@ defmodule Shifu.Kernel.Runtime do
     field :subscribers, Subscribers.t(), enforce: true
     field :calls, Calls.t(), enforce: true
     field :snapshot_every, pos_integer(), enforce: true
+    field :max_proposals, pos_integer() | :infinity, enforce: true
     field :behind, {State.t(), [Entry.t()]}
     field :crash, PluginCrash.t()
     field :later, reference()
@@ -77,6 +79,7 @@ defmodule Shifu.Kernel.Runtime do
     field :steps, non_neg_integer(), default: 0
     field :failures, non_neg_integer(), default: 0
     field :advancing?, boolean(), default: false
+    field :told, MapSet.t(), default: MapSet.new()
     field :last, Session.t()
     field :stops, [Entry.t()], default: []
   end
@@ -269,11 +272,10 @@ defmodule Shifu.Kernel.Runtime do
   defp noted(runtime, %Draft{notices: notices, state: %State{skipped: skipped}}) do
     runtime = notices |> Enum.reverse() |> Enum.reduce(runtime, &notify(&2, &1))
 
-    crash =
-      Enum.find_value(notices, fn {:plugin_crashed, crash} ->
-        if not is_map_key(skipped, crash.plugin), do: crash
-      end)
+    crashes =
+      for {:plugin_crashed, crash} <- notices, not is_map_key(skipped, crash.plugin), do: crash
 
+    crash = List.first(crashes)
     if crash, do: ask_later(%{runtime | crash: crash}), else: %{runtime | crash: nil}
   end
 
@@ -299,6 +301,14 @@ defmodule Shifu.Kernel.Runtime do
     log(runtime, notice)
     :ok = Subscribers.send_notice(runtime.subscribers, notice)
     runtime
+  end
+
+  @doc "The same, unless they have been told already."
+  @spec notify_once(t(), term()) :: t()
+  def notify_once(%__MODULE__{told: told} = runtime, notice) do
+    if notice in told,
+      do: runtime,
+      else: notify(%{runtime | told: MapSet.put(told, notice)}, notice)
   end
 
   @doc "Adds a subscriber and sends it what is there already."
@@ -370,6 +380,10 @@ defmodule Shifu.Kernel.Runtime do
         inspect(crash.reason) <> "\n" <> Exception.format_stacktrace(crash.stacktrace)
     end)
   end
+
+  # The entry may hold anything.
+  defp log(runtime, {:invalid_proposal, plugin, reason, _entry}),
+    do: log(runtime, {:invalid_proposal, plugin, reason})
 
   # Nobody could check whether it may be seen.
   defp log(runtime, {:unchecked_result, call_id, _result}),

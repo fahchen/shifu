@@ -28,7 +28,8 @@ defmodule Shifu.Kernel.SessionSupervisor do
   @defaults [
     plugins: [],
     tools: %{},
-    snapshot_every: 100
+    snapshot_every: 100,
+    max_proposals: 100
   ]
   @required [:id, :tape]
 
@@ -44,11 +45,15 @@ defmodule Shifu.Kernel.SessionSupervisor do
     opts = Keyword.validate!(opts, @required ++ @defaults)
     _tape = Keyword.fetch!(opts, :tape)
 
-    with {:ok, setup} <- Setup.new(opts) do
+    with :ok <- max_proposals(opts[:max_proposals]),
+         {:ok, setup} <- Setup.new(opts) do
       if setup.state.config.pipeline.propose == [], do: warn(setup.id)
       {:ok, {:prepared, setup, opts}}
     end
   end
+
+  defp max_proposals(max) when max == :infinity or (is_integer(max) and max > 0), do: :ok
+  defp max_proposals(other), do: {:error, {:invalid_option, {:max_proposals, other}}}
 
   # That may be what somebody wants, but more likely a plugin is missing.
   defp warn(id) do
@@ -70,7 +75,8 @@ defmodule Shifu.Kernel.SessionSupervisor do
     agent = [
       state: setup.state,
       tape: Tape.new(id, opts[:tape]),
-      snapshot_every: opts[:snapshot_every]
+      snapshot_every: opts[:snapshot_every],
+      max_proposals: opts[:max_proposals]
     ]
 
     workers = {DynamicSupervisor, name: Names.via({:workers, id})}

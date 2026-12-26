@@ -49,7 +49,7 @@ defmodule Shifu.Kernel.Gate do
 
     with :ok <- registered(state, entry),
          {:ok, [prepared | rest] = group} <-
-           prepare(state, entry, added, Draft.next_position(draft)),
+           prepare(state, string_keys(state, entry), added, Draft.next_position(draft)),
          :ok <- valid_args(state, prepared),
          :ok <- check(state, group) do
       put_all(draft, [prepared | background(draft, prepared) ++ rest])
@@ -96,7 +96,7 @@ defmodule Shifu.Kernel.Gate do
       with {:ok, answer} <- call(state, plugin, :prepare_entry, entry),
            {:ok, entry, more} <- split(plugin, entry, answer),
            {:ok, count} <- count(plugin, count + length(more)) do
-        {:cont, {:ok, entry, added ++ more, count}}
+        {:cont, {:ok, string_keys(state, entry), added ++ more, count}}
       else
         crash -> {:halt, crash}
       end
@@ -111,7 +111,7 @@ defmodule Shifu.Kernel.Gate do
     |> Enum.reduce_while({:ok, entry}, fn plugin, {:ok, entry} ->
       with {:ok, answer} <- call(state, plugin, :revise_entry, entry),
            {:ok, entry} <- revised(plugin, entry, answer) do
-        {:cont, {:ok, entry}}
+        {:cont, {:ok, string_keys(state, entry)}}
       else
         crash -> {:halt, crash}
       end
@@ -150,6 +150,14 @@ defmodule Shifu.Kernel.Gate do
 
   defp may_be_added?(entry),
     do: Rules.well_formed?(entry) and entry.type in [:custom, :assigned]
+
+  # Before the next plugin looks for a key, and may not find it.
+  defp string_keys(state, %Entry{type: :call_requested} = entry) do
+    {_tool, input, _output} = Map.fetch!(state.config.tools, entry.data.tool)
+    update_in(entry.data.args, &Schema.string_keys(input, &1))
+  end
+
+  defp string_keys(_state, entry), do: entry
 
   defp valid_args(state, %Entry{type: :call_requested, data: data} = entry) do
     {_tool, input, _output} = Map.fetch!(state.config.tools, data.tool)
