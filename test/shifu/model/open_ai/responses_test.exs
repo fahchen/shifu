@@ -1,15 +1,73 @@
 defmodule Shifu.Model.OpenAI.ResponsesTest do
   use ExUnit.Case, async: true
 
-  import Shifu.FakeService, only: [events: 1, stream: 0, stream: 1]
-
   alias Shifu.FakeService
   alias Shifu.Model.OpenAI.Responses
 
   @key "sk-responses-secret"
+  @url "http://service.test/v1"
+  @events {:response, 200, [{"content-type", "text/event-stream; charset=utf-8"}]}
+
+  # After OpenAI's documentation of streaming, with some fields left out.
+  @stream """
+  event: response.created
+  data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_1","object":"response","status":"in_progress","output":[],"usage":null}}
+
+  event: response.in_progress
+  data: {"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_1","object":"response","status":"in_progress","output":[],"usage":null}}
+
+  event: response.output_item.added
+  data: {"type":"response.output_item.added","sequence_number":2,"output_index":0,"item":{"id":"rs_1","type":"reasoning","summary":[]}}
+
+  event: response.reasoning_summary_text.delta
+  data: {"type":"response.reasoning_summary_text.delta","sequence_number":3,"item_id":"rs_1","output_index":0,"summary_index":0,"delta":"Checking"}
+
+  event: response.output_item.done
+  data: {"type":"response.output_item.done","sequence_number":4,"output_index":0,"item":{"id":"rs_1","type":"reasoning","summary":[{"type":"summary_text","text":"Checking"}],"encrypted_content":"gAAAAAB"}}
+
+  event: response.output_item.added
+  data: {"type":"response.output_item.added","sequence_number":5,"output_index":1,"item":{"id":"msg_1","type":"message","status":"in_progress","role":"assistant","content":[]}}
+
+  event: response.content_part.added
+  data: {"type":"response.content_part.added","sequence_number":6,"item_id":"msg_1","output_index":1,"content_index":0,"part":{"type":"output_text","text":"","annotations":[]}}
+
+  event: response.output_text.delta
+  data: {"type":"response.output_text.delta","sequence_number":7,"item_id":"msg_1","output_index":1,"content_index":0,"delta":"Searching "}
+
+  event: response.output_text.delta
+  data: {"type":"response.output_text.delta","sequence_number":8,"item_id":"msg_1","output_index":1,"content_index":0,"delta":"thé"}
+
+  event: response.output_text.done
+  data: {"type":"response.output_text.done","sequence_number":9,"item_id":"msg_1","output_index":1,"content_index":0,"text":"Searching thé"}
+
+  event: response.content_part.done
+  data: {"type":"response.content_part.done","sequence_number":10,"item_id":"msg_1","output_index":1,"content_index":0,"part":{"type":"output_text","text":"Searching thé","annotations":[]}}
+
+  event: response.output_item.done
+  data: {"type":"response.output_item.done","sequence_number":11,"output_index":1,"item":{"id":"msg_1","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Searching thé","annotations":[]}]}}
+
+  event: response.output_item.added
+  data: {"type":"response.output_item.added","sequence_number":12,"output_index":2,"item":{"id":"fc_1","type":"function_call","status":"in_progress","call_id":"call_1","name":"search","arguments":""}}
+
+  event: response.function_call_arguments.delta
+  data: {"type":"response.function_call_arguments.delta","sequence_number":13,"item_id":"fc_1","output_index":2,"delta":"{\\"q\\":"}
+
+  event: response.function_call_arguments.delta
+  data: {"type":"response.function_call_arguments.delta","sequence_number":14,"item_id":"fc_1","output_index":2,"delta":"\\"thé\\"}"}
+
+  event: response.function_call_arguments.done
+  data: {"type":"response.function_call_arguments.done","sequence_number":15,"item_id":"fc_1","output_index":2,"arguments":"{\\"q\\":\\"thé\\"}"}
+
+  event: response.output_item.done
+  data: {"type":"response.output_item.done","sequence_number":16,"output_index":2,"item":{"id":"fc_1","type":"function_call","status":"completed","call_id":"call_1","name":"search","arguments":"{\\"q\\":\\"thé\\"}"}}
+
+  event: response.completed
+  data: {"type":"response.completed","sequence_number":17,"response":{"id":"resp_1","object":"response","status":"completed","output":[{"id":"rs_1","type":"reasoning","summary":[{"type":"summary_text","text":"Checking"}],"encrypted_content":"gAAAAAB"},{"id":"msg_1","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Searching thé","annotations":[]}]},{"id":"fc_1","type":"function_call","status":"completed","call_id":"call_1","name":"search","arguments":"{\\"q\\":\\"thé\\"}"}],"usage":{"input_tokens":36,"output_tokens":87,"total_tokens":123}}}
+
+  """
 
   test "sends stateless input, instructions, parameters, and tools" do
-    url = FakeService.start([[stream(), events([completed("hello", [])])]])
+    service = FakeService.start([[@events, {:send, sse([completed("hello", [])])}]])
 
     assert {:ok, %{text: "hello"}} =
              request(
@@ -21,15 +79,14 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
                  ],
                  turns: [{:user, "hi"}]
                },
-               base_url: url.url <> "/v1/",
-               api_key: fn -> @key end,
-               req_options: url.options
+               service,
+               base_url: @url <> "/",
+               api_key: fn -> @key end
              )
 
-    assert_receive {:request, 1,
-                    %{method: "POST", path: "/v1/responses", headers: headers, body: body}}
-
-    assert headers["authorization"] == "Bearer #{@key}"
+    assert_receive {:request, 1, request}
+    assert %{method: :post, url: @url <> "/responses", headers: headers, body: body} = request
+    assert headers["authorization"] == ["Bearer #{@key}"]
 
     assert JSON.decode!(body) == %{
              "model" => "gpt-test",
@@ -110,40 +167,40 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
       %{
         "id" => "rs_1",
         "type" => "reasoning",
-        "summary" => [%{"type" => "summary_text", "text" => "Checking"}]
+        "summary" => [%{"type" => "summary_text", "text" => "Checking"}],
+        "encrypted_content" => "gAAAAAB"
       },
       %{
         "id" => "msg_1",
         "type" => "message",
+        "status" => "completed",
         "role" => "assistant",
-        "content" => [%{"type" => "output_text", "text" => "Searching"}]
+        "content" => [
+          %{"type" => "output_text", "text" => "Searching thé", "annotations" => []}
+        ]
       },
       %{
         "id" => "fc_1",
         "type" => "function_call",
+        "status" => "completed",
         "call_id" => "call_1",
         "name" => "search",
-        "arguments" => ~s({"q":"tea"})
+        "arguments" => ~s({"q":"thé"})
       }
     ]
 
-    stream = [
-      %{"type" => "response.output_text.delta", "delta" => "Searching"},
-      %{"type" => "response.output_item.done", "output_index" => 2, "item" => Enum.at(output, 2)},
-      %{
-        "type" => "response.completed",
-        "response" => %{"output" => output, "usage" => %{"input_tokens" => 2}}
-      }
-    ]
+    assert {:ok, answer} = request(%{}, FakeService.start([[@events, {:send, @stream}]]))
+    assert emitted() == [reasoning: "Checking", text: "Searching ", text: "thé"]
 
-    url = FakeService.start([[stream(), events(stream)]])
-    assert {:ok, answer} = request(%{}, base_url: url.url, req_options: url.options)
-    assert answer.text == "Searching"
-    assert answer.tools == [%{id: "call_1", name: "search", args: %{"q" => "tea"}}]
-    assert answer.usage == %{"input_tokens" => 2}
-    assert answer.responses_output == output
-    refute Map.has_key?(answer, :extra)
-    assert_received {:emitted, {:text, "Searching"}}
+    assert answer == %{
+             text: "Searching thé",
+             reasoning: "Checking",
+             tools: [%{id: "call_1", name: "search", args: %{"q" => "thé"}}],
+             finish_reason: "completed",
+             usage: %{"input_tokens" => 36, "output_tokens" => 87, "total_tokens" => 123},
+             responses_output: output
+           }
+
     assert_receive {:request, 1, _request}
 
     body = body(%{turns: [{:assistant, answer, ["found"]}]})
@@ -180,37 +237,43 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
            ]
   end
 
+  test "an answer is the same wherever the network cuts it into pieces" do
+    {:ok, answer} = request(%{}, FakeService.start([[@events, {:send, @stream}]]))
+    emitted = emitted()
+
+    for size <- [1, 7, 100] do
+      pieces = @stream |> :binary.bin_to_list() |> Enum.chunk_every(size)
+      service = FakeService.start([[@events | for(piece <- pieces, do: {:send, piece})]])
+      assert request(%{}, service) == {:ok, answer}
+      assert emitted() == emitted
+    end
+  end
+
+  test "an answer whose connection breaks midway is an error, and nothing after it counts" do
+    [start, _rest] = String.split(@stream, "event: response.output_text.done")
+    service = FakeService.start([[@events, {:send, start}, {:error, :closed}]])
+    assert request(%{}, service) == {:error, {:connection, :closed}}
+    assert emitted() == [reasoning: "Checking", text: "Searching ", text: "thé"]
+  end
+
   test "reports incomplete and malformed streams" do
     incomplete = %{
       "type" => "response.incomplete",
       "response" => %{"incomplete_details" => %{"reason" => "something_new"}}
     }
 
-    url = FakeService.start([[stream(), events([incomplete])]])
+    assert answer_to([incomplete]) == {:error, {:service, %{"reason" => "something_new"}}}
 
-    assert request(%{}, base_url: url.url, req_options: url.options) ==
-             {:error, {:service, %{"reason" => "something_new"}}}
+    service = FakeService.start([[@events, {:send, "event: error\ndata: not-json\n\n"}]])
+    assert request(%{}, service) == {:error, {:service, "not-json"}}
 
-    url = FakeService.start([[stream(), events(["not-json"])]])
+    added = %{
+      "type" => "response.output_item.added",
+      "output_index" => 0,
+      "item" => %{"type" => "message"}
+    }
 
-    assert request(%{}, base_url: url.url, req_options: url.options) ==
-             {:error, {:service, "not-json"}}
-
-    url =
-      FakeService.start([
-        [
-          stream(),
-          events([
-            %{
-              "type" => "response.output_item.added",
-              "output_index" => 0,
-              "item" => %{"type" => "message"}
-            }
-          ])
-        ]
-      ])
-
-    assert request(%{}, base_url: url.url, req_options: url.options) == {:error, :cut_off}
+    assert answer_to([added]) == {:error, :cut_off}
   end
 
   test "keeps the text of an answer that was cut off, but not its tools" do
@@ -265,48 +328,34 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
       "content" => [%{"type" => "output_text", "text" => "done"}]
     }
 
-    url =
-      FakeService.start([
-        [
-          stream(),
-          events([
-            %{"type" => "response.created"},
-            %{"type" => "response.reasoning_summary_text.delta", "delta" => "thinking"},
-            %{"type" => "response.output_item.added", "output_index" => 0, "item" => item},
-            %{"type" => "response.output_item.done", "output_index" => 0, "item" => item},
-            %{"type" => "response.completed", "response" => %{"usage" => %{}}}
-          ])
-        ]
-      ])
+    events = [
+      %{"type" => "response.created"},
+      %{"type" => "response.reasoning_summary_text.delta", "delta" => "thinking"},
+      %{"type" => "response.output_item.added", "output_index" => 0, "item" => item},
+      %{"type" => "response.output_item.done", "output_index" => 0, "item" => item},
+      %{"type" => "response.completed", "response" => %{"usage" => %{}}}
+    ]
 
-    assert {:ok, %{text: "done", reasoning: "thinking"}} =
-             request(%{}, base_url: url.url, req_options: url.options)
-
+    assert {:ok, %{text: "done", reasoning: "thinking"}} = answer_to(events)
     assert_received {:emitted, {:reasoning, "thinking"}}
 
     for event <- [
           %{"type" => "response.failed", "response" => %{"error" => %{"code" => "bad"}}},
           %{"type" => "error", "message" => "bad"}
         ] do
-      url = FakeService.start([[stream(), events([event])]])
-
-      assert {:error, {:service, _detail}} =
-               request(%{}, base_url: url.url, req_options: url.options)
+      assert {:error, {:service, _detail}} = answer_to([event])
     end
   end
 
   test "returns as soon as response.completed arrives" do
-    url =
-      FakeService.start([
-        [stream(), events([completed("done", [])]), {:repeat, ": still connected\n\n"}]
-      ])
-
-    assert {:ok, %{text: "done"}} = request(%{}, base_url: url.url, req_options: url.options)
+    done = {:send, sse([completed("done", [])])}
+    service = FakeService.start([[@events, done, :until_closed]])
+    assert {:ok, %{text: "done"}} = request(%{}, service)
+    assert_receive {:closed, 1}
   end
 
   test "reports a stream with no events" do
-    url = FakeService.start([[stream()]])
-    assert {:error, :not_a_stream} = request(%{}, base_url: url.url, req_options: url.options)
+    assert request(%{}, FakeService.start([[@events]])) == {:error, :not_a_stream}
   end
 
   test "rejects malformed function calls and redacts their arguments" do
@@ -325,15 +374,8 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
             "arguments" => "not-json #{@key}"
           }
         ] do
-      url =
-        FakeService.start([
-          [
-            stream(),
-            events([%{"type" => "response.completed", "response" => %{"output" => [item]}}])
-          ]
-        ])
-
-      result = request(%{}, base_url: url.url, api_key: fn -> @key end, req_options: url.options)
+      done = %{"type" => "response.completed", "response" => %{"output" => [item]}}
+      result = answer_to([done], api_key: fn -> @key end)
       assert match?({:error, {:invalid_tool_call, _name, _arguments}}, result)
       refute inspect(result) =~ @key
     end
@@ -343,45 +385,22 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
       %{"type" => "function_call", "call_id" => "c", "name" => "again", "arguments" => "{}"}
     ]
 
-    url =
-      FakeService.start([
-        [
-          stream(),
-          events([%{"type" => "response.completed", "response" => %{"output" => calls}}])
-        ]
-      ])
-
-    assert {:error, {:invalid_tool_call, nil, _detail}} =
-             request(%{}, base_url: url.url, req_options: url.options)
+    done = %{"type" => "response.completed", "response" => %{"output" => calls}}
+    assert {:error, {:invalid_tool_call, nil, _detail}} = answer_to([done])
   end
 
-  test "redacts keys from HTTP errors" do
-    url =
-      FakeService.start([
-        [
-          stream(401),
-          events([%{"error" => %{"message" => "bad #{@key}"}}])
-        ]
-      ])
+  test "redacts keys and the values of function headers from HTTP errors" do
+    body = ~s({"error":{"message":"bad #{@key}","type":"invalid_request_error","code":null}})
+    refused = {:response, 401, [{"content-type", "application/json"}]}
 
-    assert {:error, {:http_status, 401, error}} =
-             request(%{}, base_url: url.url, api_key: fn -> @key end, req_options: url.options)
+    for secret <- [[api_key: fn -> @key end], [headers: fn -> [{"x-token", @key}] end]] do
+      service = FakeService.start([[refused, {:send, body}]])
 
-    refute inspect(error) =~ @key
-  end
-
-  test "redacts values from function headers" do
-    url =
-      FakeService.start([[stream(401), events([%{"error" => %{"message" => "bad #{@key}"}}])]])
-
-    assert {:error, {:http_status, 401, error}} =
-             request(%{},
-               base_url: url.url,
-               headers: fn -> [{"x-token", @key}] end,
-               req_options: url.options
-             )
-
-    refute inspect(error) =~ @key
+      assert request(%{}, service, secret) ==
+               {:error,
+                {:http_status, 401,
+                 %{"message" => "bad [secret]", "type" => "invalid_request_error", "code" => nil}}}
+    end
   end
 
   test "defaults server storage off and validates options" do
@@ -400,31 +419,47 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
     end
   end
 
-  defp request(request, opts) do
+  defp request(request, service, opts \\ []) do
     request = Map.merge(%{params: %{}, system: nil, tools: [], turns: []}, request)
+    opts = Responses.init(Keyword.merge([base_url: @url, req_options: service], opts))
+    test = self()
 
     Responses.request(
       request,
       fn output ->
-        send(self(), {:emitted, output})
+        send(test, {:emitted, output})
         :ok
       end,
-      Responses.init(opts)
+      opts
     )
   end
 
-  defp body(request_map) do
-    url = FakeService.start([[stream(), events([completed(nil, [])])]])
-    {:ok, _answer} = request(request_map, base_url: url.url, req_options: url.options)
+  defp body(request) do
+    service = FakeService.start([[@events, {:send, sse([completed(nil, [])])}]])
+    {:ok, _answer} = request(request, service)
     assert_receive {:request, 1, %{body: body}}
     JSON.decode!(body)
   end
 
-  defp answer_to(events) do
-    url = FakeService.start([[stream(), events(events)]])
-    result = request(%{}, base_url: url.url, req_options: url.options)
+  defp answer_to(events, opts \\ []) do
+    result = request(%{}, FakeService.start([[@events, {:send, sse(events)}]]), opts)
     assert_receive {:request, 1, _request}
     result
+  end
+
+  # OpenAI names each event twice
+  defp sse(events) do
+    for event <- events,
+        do: ["event: ", event["type"], "\ndata: ", JSON.encode!(event), "\n\n"]
+  end
+
+  # What was streamed until now
+  defp emitted do
+    receive do
+      {:emitted, output} -> [output | emitted()]
+    after
+      0 -> []
+    end
   end
 
   defp message(part), do: %{"type" => "message", "role" => "assistant", "content" => [part]}

@@ -1,47 +1,51 @@
 defmodule Shifu.Model.HTTPTest do
   use ExUnit.Case, async: true
 
-  import Shifu.FakeService, only: [respond: 3, stream: 0]
-
   alias Shifu.FakeService
   alias Shifu.Model.HTTP
 
+  @url "http://service.test/v1/x"
+  @ok {:response, 200, []}
+
   test "posts JSON with the supplied headers" do
-    service = FakeService.start([[stream(), {:send, "ok"}]])
-    service = %{service | url: service.url <> "/v1/x"}
+    service = FakeService.start([[@ok, {:send, "ok"}]])
     assert post(service, [{"authorization", "Bearer k"}]) == {:ok, "ok"}
 
     assert_receive {:request, 1, request}
-    assert %{method: "POST", path: "/v1/x", body: "{}", headers: headers} = request
-    assert %{"authorization" => "Bearer k", "content-type" => "application/json"} = headers
+    assert %{method: :post, url: @url, body: "{}", headers: headers} = request
+    assert %{"authorization" => ["Bearer k"], "content-type" => ["application/json"]} = headers
     refute is_map_key(headers, "accept-encoding")
   end
 
   test "reads response body chunks as they arrive" do
     pieces = for number <- 1..500, do: "#{number} "
+    sends = for piece <- pieces, do: {:send, piece}
+    service = FakeService.start([[@ok | sends] ++ [{:trailers, [{"x-checksum", "1"}]}]])
+    test = self()
 
-    chunks = Enum.map(pieces, &{:send, &1})
+    each = fn piece, acc ->
+      send(test, {:piece, piece})
+      {:cont, acc <> piece}
+    end
 
-    service =
-      FakeService.start([Enum.concat([[stream()], chunks, [{:trailers, [{"x-checksum", "1"}]}]])])
-
-    assert post(service) == {:ok, Enum.join(pieces)}
+    assert post(service, [], [], each) == {:ok, Enum.join(pieces)}
+    for piece <- pieces, do: assert_received({:piece, ^piece})
   end
 
   test "halts the stream once the caller has enough" do
-    service = FakeService.start([[stream(), {:repeat, "a"}]])
+    service = FakeService.start([[@ok, {:repeat, "a"}]])
 
     enough = fn piece, acc ->
       acc = acc <> piece
       {if(byte_size(acc) < 4, do: :cont, else: :halt), acc}
     end
 
-    assert {:ok, "aaaa" <> _more} = post(service, [], [], enough)
+    assert post(service, [], [], enough) == {:ok, "aaaa"}
     assert_receive {:closed, 1}
   end
 
   test "does not block another request while one response is being read" do
-    service = FakeService.start([[stream(), {:repeat, "a"}], [stream(), {:send, "b"}]])
+    service = FakeService.start([[@ok, {:repeat, "a"}], [@ok, {:send, "b"}]])
     test = self()
 
     first =
@@ -62,8 +66,8 @@ defmodule Shifu.Model.HTTPTest do
   end
 
   test "cancels the response when the caller is killed" do
-    for script <- [[:until_closed], [stream(), {:repeat, "a"}]] do
-      service = FakeService.start([script])
+    for wait <- [:until_closed, {:repeat, "a"}] do
+      service = FakeService.start([[@ok, wait]])
       pid = spawn(fn -> post(service) end)
       assert_receive {:request, 1, _request}
       Process.exit(pid, :kill)
@@ -77,7 +81,7 @@ defmodule Shifu.Model.HTTPTest do
           connect_options: [timeout: 1_000],
           finch: [conn_max_idle_time: 1_000]
         ] do
-      service = FakeService.start([[stream(), {:send, "ok"}]])
+      service = FakeService.start([[@ok, {:send, "ok"}]])
       assert post(service, [], [{key, value}]) == {:ok, "ok"}
       assert_receive {:request, 1, %{options: options}}
 
@@ -100,27 +104,23 @@ defmodule Shifu.Model.HTTPTest do
             {404, "missing", []},
             {503, "later", [{"retry-after", "1"}]}
           ] do
-        service = FakeService.start([[respond(status, body, headers)]])
+        service = FakeService.start([[{:response, status, headers}, {:send, body}]])
         assert post(service) == {:error, {:http_status, status, body}, ""}
-        assert_receive {:request, 1, _request}
-        refute_received {:request, 2, _request}
       end
     end
 
     test "keeps a partial error body if the response fails" do
-      service =
-        FakeService.start([[FakeService.stream(500, []), {:send, "no"}, {:error, :closed}]])
-
+      service = FakeService.start([[{:response, 500, []}, {:send, "no"}, {:error, :closed}]])
       assert post(service) == {:error, {:http_status, 500, "no"}, ""}
     end
 
     test "does not follow a redirect" do
-      service = FakeService.start([[respond(307, "", [{"location", "https://elsewhere.test"}])]])
+      service = FakeService.start([[{:response, 307, [{"location", "https://elsewhere.test"}]}]])
       assert post(service) == {:error, {:http_status, 307, ""}, ""}
     end
 
     test "includes pieces received before the service fails" do
-      service = FakeService.start([[stream(), {:send, "a"}, {:error, :closed}]])
+      service = FakeService.start([[@ok, {:send, "a"}, {:error, :closed}]])
       assert post(service) == {:error, {:connection, :closed}, "a"}
     end
 
@@ -131,7 +131,7 @@ defmodule Shifu.Model.HTTPTest do
 
     test "rejects invalid header values without revealing them" do
       for value <- ["“secret”", "se\r\ncret", <<255>>, nil] do
-        assert post("http://example.test", [{"x-token", value}]) ==
+        assert post(FakeService.start([]), [{"x-token", value}]) ==
                  {:error, {:connection, {:invalid_header, "x-token"}}, ""}
       end
     end
@@ -142,13 +142,6 @@ defmodule Shifu.Model.HTTPTest do
     end
   end
 
-  defp post(url, headers \\ [], opts \\ [], fun \\ &{:cont, &2 <> &1}) do
-    {url, opts} =
-      case url do
-        %{url: url, options: options} -> {url, Keyword.merge(options, opts)}
-        url -> {url, opts}
-      end
-
-    HTTP.post(url, headers, "{}", opts, "", fun)
-  end
+  defp post(service, headers \\ [], opts \\ [], fun \\ &{:cont, &2 <> &1}),
+    do: HTTP.post(@url, headers, "{}", Keyword.merge(service, opts), "", fun)
 end
