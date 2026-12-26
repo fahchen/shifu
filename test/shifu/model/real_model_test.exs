@@ -61,9 +61,10 @@ defmodule Shifu.RealModelTest do
   end
 
   test "reports the error response of the service", context do
-    # Services differ in what they forgive, but not in a temperature that is no number.
+    # Services differ in what they forgive, but not in a limit that is no number. A
+    # temperature may be ignored while the model thinks, as DeepSeek does.
     assert {:failed, {:http_status, status, _error}} =
-             ask(context, "hi", model_params: %{temperature: "hot"})
+             ask(context, "hi", model_params: %{max_tokens: "many"})
 
     assert status in 400..599
   end

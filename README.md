@@ -29,7 +29,7 @@ run the tests tagged `real_model`:
 
 | Variable | |
 | --- | --- |
-| `SHIFU_MODEL_BASE_URL` | Required. Up to and including the version, such as `https://api.openai.com/v1` |
+| `SHIFU_MODEL_BASE_URL` | Required. What comes before `/chat/completions`, such as `https://api.openai.com/v1` or `https://api.deepseek.com` |
 | `SHIFU_MODEL` | Required. A model of that service which can call tools |
 | `SHIFU_MODEL_API_KEY` | The key, if the service wants one |
 
