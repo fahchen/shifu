@@ -10,8 +10,6 @@ defmodule Shifu.ModelInSessionTest do
   alias Shifu.FakeService
 
   @key "sk-very-secret-key"
-  @chunked {:send, "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n"}
-
   @schema %{type: "object", properties: %{q: %{type: "string"}}, required: ["q"]}
 
   # Brings a tool for the model and one that isn't, and refuses some of it.
@@ -212,11 +210,13 @@ defmodule Shifu.ModelInSessionTest do
   end
 
   test "a request that a plugin denies is not repeated", context do
-    agent = start_model(context, "http://localhost:1", request: %{model: "forbidden"})
+    service = FakeService.start([[]])
+    agent = start_model(context, service, request: %{model: "forbidden"})
     :ok = Shifu.send_input(agent, "m1", "hi")
     await(fn -> Shifu.status(agent)[:wait] == :model_failed end)
     assert types(context) == [:input_received, :call_requested, :call_finished]
     assert %{outcome: :denied, value: "too expensive"} = finished(context)
+    refute_received {:request, _, _}
   end
 
   test "a request that takes too long is sent once more and then given up", context do
@@ -379,7 +379,7 @@ defmodule Shifu.ModelInSessionTest do
   test "failed requests are tried again, up to a point", context do
     broken = [stream(), events([%{"choices" => [%{"delta" => %{"content" => "hel"}}]}])]
     error = [respond(500, ~s({"error":"no"}))]
-    url = FakeService.start([error, broken, [], says("ok")])
+    url = FakeService.start([error, broken, [{:error, :econnrefused}], says("ok")])
     agent = start_model(context, url, max_retries: 2)
     :ok = Shifu.send_input(agent, "m1", "hi")
     await(fn -> Shifu.status(agent)[:wait] == :model_failed end)
@@ -395,9 +395,9 @@ defmodule Shifu.ModelInSessionTest do
   test "the key is neither on the Tape nor in a snapshot or the log", context do
     log =
       capture_log(fn ->
-        garbage = [@chunked, {:send, "zz\r\nnonsense"}, :until_closed]
+        garbage = [stream(), {:send, "nonsense"}, {:error, :closed}]
         denied = [respond(401, "wrong key #{@key}")]
-        url = FakeService.start([garbage, denied, [@chunked, {:repeat, ": ping\n"}]])
+        url = FakeService.start([garbage, denied, [stream(), {:repeat, ": ping\n"}]])
         agent = start_model(context, url, snapshot_every: 1)
         :ok = Shifu.send_input(agent, "m1", "hi")
         assert_receive {:repeating, 3, _service}, 1_000
@@ -421,7 +421,12 @@ defmodule Shifu.ModelInSessionTest do
     log =
       capture_log(fn ->
         broken = fn -> {:ok, _key} = Process.get(:vault, {:error, @key}) end
-        provider = {Shifu.Model.OpenAI, base_url: "http://localhost:1", api_key: broken}
+        service = FakeService.start([[]])
+
+        provider =
+          {Shifu.Model.OpenAI,
+           base_url: service.url, api_key: broken, req_options: service.options}
+
         agent = start(context, plugins: [{DefaultLoop, model: [provider: provider]}])
         :ok = Shifu.send_input(agent, "m1", "hi")
         await(fn -> Shifu.status(agent)[:wait] == :model_failed end)
@@ -436,7 +441,16 @@ defmodule Shifu.ModelInSessionTest do
   defp start_model(context, url, opts \\ []) do
     {model, opts} = Keyword.pop(opts, :model, [])
     {loop, opts} = Keyword.split(opts, [:request, :max_retries])
-    provider = {Shifu.Model.OpenAI, base_url: url, api_key: &__MODULE__.key/0}
+
+    {base_url, req_options} =
+      case url do
+        %{url: url, options: options} -> {url, options}
+        url -> {url, []}
+      end
+
+    provider =
+      {Shifu.Model.OpenAI,
+       [base_url: base_url, api_key: &__MODULE__.key/0, req_options: req_options]}
 
     loop =
       Keyword.merge([request: %{model: "large"}, model: [provider: provider] ++ model], loop)

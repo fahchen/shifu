@@ -16,7 +16,7 @@ defmodule Shifu.Model.OpenAITest do
 
       assert {:ok, %{text: "hello"}} =
                request(%{params: %{model: "large", temperature: 0.2}, turns: [{:user, "hi"}]},
-                 base_url: url <> "/v1/",
+                 base_url: %{url | url: url.url <> "/v1/"},
                  api_key: fn -> @key <> "\n" end
                )
 
@@ -130,17 +130,8 @@ defmodule Shifu.Model.OpenAITest do
     end
 
     test "is complete without [DONE], even if the connection breaks" do
-      chunked = {:send, "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n"}
-      event = "data: #{JSON.encode!(@hello)}\n\n"
-      chunk = "#{Integer.to_string(byte_size(event), 16)}\r\n#{event}\r\n"
-      url = FakeService.start([[chunked, {:repeat, chunk}, {:send, "5\r\nda"}]])
-
-      test = self()
-      task = Task.async(fn -> request(%{}, [base_url: url], test) end)
-      assert_receive {:repeating, 1, service}
-      assert_receive {:emitted, {:text, "hello"}}
-      FakeService.stop(service)
-      assert {:ok, %{text: "hello" <> _more}} = Task.await(task)
+      service = FakeService.start([[stream(), events([@hello]), {:error, :closed}]])
+      assert {:ok, %{text: "hello"}} = request(%{}, base_url: service)
     end
   end
 
@@ -208,29 +199,36 @@ defmodule Shifu.Model.OpenAITest do
     end
 
     test "is no connection" do
-      assert {:error, {:connection, :econnrefused}} =
-               request(%{}, base_url: "http://localhost:1")
+      service = FakeService.start([[{:error, :econnrefused}]])
+      assert {:error, {:connection, :econnrefused}} = request(%{}, base_url: service)
     end
 
     test "is a function that returns no key" do
       for key <- [nil, {:ok, @key}, " \n", "sk-“secret”", "sk-\nsecret", <<255>>] do
-        assert request(%{}, base_url: "http://localhost:1", api_key: fn -> key end) ==
+        service = FakeService.start([[]])
+
+        assert request(%{}, base_url: service, api_key: fn -> key end) ==
                  {:error, :invalid_api_key}
+
+        refute_received {:request, _, _}
       end
     end
 
     test "doesn't show a secret if the function for it breaks" do
       # The message of a match that fails shows the value.
       broken = fn -> {:ok, _key} = Process.get(:vault, {:error, @key}) end
+      service = FakeService.start([[]])
 
       for option <- [:api_key, :headers] do
         error =
           assert_raise RuntimeError, fn ->
-            request(%{}, [{option, broken}, base_url: "http://localhost:1"])
+            request(%{}, [{option, broken}, base_url: service])
           end
 
         assert error.message == "the function for #{inspect(option)} broke with MatchError"
       end
+
+      refute_received {:request, _, _}
     end
   end
 
@@ -247,6 +245,17 @@ defmodule Shifu.Model.OpenAITest do
 
   defp request(request, opts, test \\ self()) do
     request = Map.merge(%{params: %{}, system: nil, tools: [], turns: []}, request)
+
+    opts =
+      case Keyword.get(opts, :base_url) do
+        %{url: url, options: service_options} ->
+          opts
+          |> Keyword.put(:base_url, url)
+          |> Keyword.update(:req_options, service_options, &Keyword.merge(service_options, &1))
+
+        _url ->
+          opts
+      end
 
     OpenAI.request(
       request,
