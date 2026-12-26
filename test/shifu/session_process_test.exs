@@ -88,6 +88,42 @@ defmodule Shifu.SessionProcessTest do
     end
   end
 
+  describe "sending" do
+    test "answers once the entry is written, and writes it once", context do
+      agent = start(context)
+
+      assert Shifu.send_input(agent, "m1", "hi") == :ok
+      assert Shifu.send_input(agent, "m1", "hi") == :ok
+      assert Shifu.append(agent, "m1", custom("paused", nil)) == :ok
+
+      assert {:ok, [input, custom]} = Tape.read(context.tape)
+      assert %Entry{position: 1, data: %{input_id: "m1", content: "hi"}} = input
+      assert %Entry{position: 2, data: %{entry_id: "m1", by: :app, name: "paused"}} = custom
+    end
+
+    test "tells the sender why a plugin refused", context do
+      deny = [check_entry: fn _session, _entry -> {:deny, :closed} end]
+      agent = start(context, plugins: [{First, deny}])
+
+      assert Shifu.send_input(agent, "m1", "hi") == {:rejected, :closed}
+      assert types(context) == []
+    end
+
+    test "can be tried again after a plugin broke", context do
+      broken = start_supervised!({Agent, fn -> true end})
+
+      flaky = fn _session, _entry ->
+        if Agent.get(broken, & &1), do: raise("oops"), else: :ok
+      end
+
+      agent = start(context, plugins: [{First, check_entry: flaky}])
+
+      assert {:error, %PluginCrash{plugin: First}} = Shifu.send_input(agent, "m1", "hi")
+      Agent.update(broken, &not/1)
+      assert Shifu.send_input(agent, "m1", "hi") == :ok
+    end
+  end
+
   describe "a mistake in the kernel" do
     test "is logged without the Session, the options of plugins and the message", context do
       keep = &Shifu.Plugin.assign(&1, :last, &2.data.content)
@@ -125,42 +161,6 @@ defmodule Shifu.SessionProcessTest do
       status = inspect(:sys.get_status(pid(context)), limit: :infinity)
       assert status =~ "position: :rebuilding"
       refute status =~ "secret"
-    end
-  end
-
-  describe "sending" do
-    test "answers once the entry is written, and writes it once", context do
-      agent = start(context)
-
-      assert Shifu.send_input(agent, "m1", "hi") == :ok
-      assert Shifu.send_input(agent, "m1", "hi") == :ok
-      assert Shifu.append(agent, "m1", custom("paused", nil)) == :ok
-
-      assert {:ok, [input, custom]} = Tape.read(context.tape)
-      assert %Entry{position: 1, data: %{input_id: "m1", content: "hi"}} = input
-      assert %Entry{position: 2, data: %{entry_id: "m1", by: :app, name: "paused"}} = custom
-    end
-
-    test "tells the sender why a plugin refused", context do
-      deny = [check_entry: fn _session, _entry -> {:deny, :closed} end]
-      agent = start(context, plugins: [{First, deny}])
-
-      assert Shifu.send_input(agent, "m1", "hi") == {:rejected, :closed}
-      assert types(context) == []
-    end
-
-    test "can be tried again after a plugin broke", context do
-      broken = start_supervised!({Agent, fn -> true end})
-
-      flaky = fn _session, _entry ->
-        if Agent.get(broken, & &1), do: raise("oops"), else: :ok
-      end
-
-      agent = start(context, plugins: [{First, check_entry: flaky}])
-
-      assert {:error, %PluginCrash{plugin: First}} = Shifu.send_input(agent, "m1", "hi")
-      Agent.update(broken, &not/1)
-      assert Shifu.send_input(agent, "m1", "hi") == :ok
     end
   end
 
