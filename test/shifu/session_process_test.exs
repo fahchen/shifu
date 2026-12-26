@@ -82,6 +82,8 @@ defmodule Shifu.SessionProcessTest do
 
     test "under a supervisor of the application", context do
       start_supervised!({Shifu, id: context.id, tape: context.storage})
+      # Not started by that, so not closed by it.
+      assert Shifu.close_session(context.id) == {:error, :not_found}
       assert Shifu.send_input(Shifu.agent(context.id), "m1", "hi") == :ok
       stop_supervised!({Shifu, context.id})
       assert Shifu.close_session(context.id) == {:error, :not_found}
@@ -126,6 +128,7 @@ defmodule Shifu.SessionProcessTest do
       send(starting, :go_on)
       await(fn -> Names.whereis({:plugin, context.id, Starting}) end)
       assert Shifu.send_input(Shifu.agent(context.id), "m1", "hi") == :ok
+      await(fn -> types(context) == [:input_received, :run_finished] end)
     end
 
     test "to start has others wait who start or close the same", context do
@@ -181,7 +184,7 @@ defmodule Shifu.SessionProcessTest do
       await(fn -> pid(context) == nil end)
 
       Process.exit(session, :kill)
-      assert Task.await(closing) == {:error, :not_found}
+      assert Task.await(closing) == :ok
       Process.exit(tool, :kill)
     end
 
@@ -293,9 +296,25 @@ defmodule Shifu.SessionProcessTest do
                List.last(entries(context))
 
       # From then on an agent doesn't wait when it restarts.
+      assert_receive {:asked, 3}
       crash(context)
       assert_receive {:asked, 3}
-      assert_receive {:asked, 3}
+    end
+
+    test "has a Run stopped before all of them are there", context do
+      agent = start(context, plugins: [Echo])
+      assert Shifu.send_input(agent, "m1", "hi") == :ok
+      assert Shifu.close_session(context.id) == :ok
+
+      plugins = [Echo, {Starting, fun: slow(self())}]
+      options = [id: context.id, tape: context.storage, plugins: plugins]
+      starting = Task.async(fn -> Shifu.start_session(options) end)
+      assert_receive {:starting, one}
+      assert Shifu.stop(agent, "s1", :run) == :ok
+      await(fn -> List.last(types(context)) == :run_finished end)
+
+      send(one, :go_on)
+      assert Task.await(starting) == {:ok, agent}
     end
 
     test "doesn't have to be there under a supervisor of the application", context do

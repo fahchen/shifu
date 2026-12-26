@@ -19,7 +19,7 @@ defmodule Shifu.Kernel.Agent do
   After a crash of this process the same code runs.
 
   The processes of plugins start after this one. Until all of them have, it writes what
-  it is sent, but doesn't look for what to do next.
+  it is sent and ends what is stopped, but starts nothing and asks for no proposal.
 
   A Session may be idle for days between two inputs. So after a while without a
   message this process hibernates, which frees what earlier messages have left in its
@@ -202,7 +202,7 @@ defmodule Shifu.Kernel.Agent do
   defp handle(agent, {:info, :ask_later}), do: message(agent, &Runtime.ask_again/1)
 
   defp handle(%{ready?: false} = agent, {:info, :advance}),
-    do: update(agent, &%{&1 | advancing?: false})
+    do: update(agent, &end_stopped(%{&1 | advancing?: false}))
 
   defp handle(agent, {:info, :advance}), do: update(agent, &step(%{&1 | advancing?: false}))
 
@@ -253,6 +253,18 @@ defmodule Shifu.Kernel.Agent do
 
   defp step(%{kernel: nil} = runtime), do: runtime
   defp step(runtime), do: runtime |> stop_waiting() |> CallFlow.work(&decide/1)
+
+  # The part of it that needs no plugin.
+  defp end_stopped(%{kernel: nil} = runtime), do: runtime
+
+  defp end_stopped(runtime) do
+    runtime = runtime |> stop_waiting() |> CallFlow.end_stopped()
+
+    if not runtime.advancing? and runtime.kernel != nil and
+         Plugin.stopping?(runtime.kernel.session),
+       do: finish_stopped(runtime),
+       else: runtime
+  end
 
   # If something was written, an :advance is on its way.
   defp decide(runtime) do

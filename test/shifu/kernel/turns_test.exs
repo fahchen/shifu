@@ -1,6 +1,8 @@
 defmodule Shifu.Kernel.TurnsTest do
   use ExUnit.Case, async: true
 
+  import Shifu.SessionCase, only: [await: 1]
+
   alias Shifu.Kernel.Turns
 
   @moduletag :capture_log
@@ -23,8 +25,10 @@ defmodule Shifu.Kernel.TurnsTest do
   end
 
   defp waiting(id, many) do
-    queue = :sys.get_state(Turns).waiting[id]
-    if queue == nil or :queue.len(queue) != many, do: waiting(id, many)
+    await(fn ->
+      queue = :sys.get_state(Turns).waiting[id]
+      queue && :queue.len(queue) == many
+    end)
   end
 
   test "runs one job of an ID after the other, in the order they came", %{id: id} do
@@ -67,5 +71,13 @@ defmodule Shifu.Kernel.TurnsTest do
     assert_receive {:runs, 2, pid}
     send(pid, {:return, :ok})
     assert Task.await(two) == :ok
+  end
+
+  test "goes on after a message that isn't for it", %{id: id} do
+    turns = Process.whereis(Turns)
+    send(turns, :hello)
+    send(turns, {:DOWN, make_ref(), :process, self(), :normal})
+    assert Turns.run(id, fn -> :done end) == :done
+    assert Process.whereis(Turns) == turns
   end
 end

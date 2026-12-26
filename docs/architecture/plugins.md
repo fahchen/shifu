@@ -143,7 +143,7 @@ Tape 上有意图就代表已经放行，没有意图就肯定没启动过。等
 
 用 `Shifu.Plugin.name(agent, key)` 起名，工具用同一个名字找它，重启后也不变。`key` 在一个 Session 里不能重复。（已定）
 
-- **先都起来，再开始做事。** `children` 在 Agent 之后按插件的顺序启动，因为它们启动时可能要用 Agent。全部起来之前，Agent 照样收输入、写 Tape，但不问 `propose`，也不启动工具，所以工具总能找到它要用的进程。启动途中 Agent 崩溃重启也一样。
+- **先都起来，再开始做事。** `children` 在 Agent 之后按插件的顺序启动，因为它们启动时可能要用 Agent。全部起来之前，Agent 照样收输入、写 Tape，但不问 `propose`，也不启动工具，所以工具总能找到它要用的进程。启动途中 Agent 崩溃重启也一样。停止照样有效。进程不要在自己的 `init` 里等工具跑完或等提议，会一直等下去，放到 `handle_continue` 里做。
 - **启动得慢，只拖住同一个 Session。** 用 `Shifu.start_session` 时，别的 Session 照常启动和关闭。同一个 ID 的启动和关闭排队：正在关的，等它关完再启动；正在启动的，等它启动完再关。放在应用自己的 Supervisor 下时，等的是那个 Supervisor。
 
 ## 插件出错时

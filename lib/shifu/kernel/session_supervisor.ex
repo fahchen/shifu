@@ -16,8 +16,8 @@ defmodule Shifu.Kernel.SessionSupervisor do
   restarts.
 
   The agent is there before them, because they may call it while they start. Until all
-  of them have started it only takes what it is sent: no plugin is asked what to do
-  next, and no tool runs that may need one of them. How far that is stands beside the
+  of them have started it only takes what it is sent and ends what is stopped: no plugin
+  is asked what to do next, and no tool runs that may need one of them. How far that is stands beside the
   name of this supervisor, where the next agent finds it as well.
 
   All Sessions of `Shifu.start_session/1` are under one supervisor, which does one
@@ -101,10 +101,15 @@ defmodule Shifu.Kernel.SessionSupervisor do
     core = Supervisor.child_spec(__MODULE__, start: {__MODULE__, :start_link, [prepared, []]})
 
     # Not in the calling process, which may be killed when only some of them are there.
-    Turns.run(setup.id, fn ->
-      with {:ok, session} <- DynamicSupervisor.start_child(Shifu.Sessions, core),
-           do: start_beside(session, plugins(setup))
-    end)
+    Turns.run(setup.id, fn -> start_all(core, plugins(setup)) end)
+  end
+
+  defp start_all(core, beside) do
+    with {:ok, session} <- DynamicSupervisor.start_child(Shifu.Sessions, core),
+         do: start_beside(session, beside)
+  catch
+    # A supervisor broke meanwhile. The call has the options of the plugins in it.
+    :exit, {reason, _call} -> {:error, reason}
   end
 
   defp start_beside(session, []), do: {:ok, session}
@@ -115,13 +120,10 @@ defmodule Shifu.Kernel.SessionSupervisor do
         start_beside(session, specs)
 
       {:error, {reason, _child}} ->
-        _ended = stop(session)
+        :ok = stop(session)
         # As from a supervisor that starts it with the others.
         {:error, {:shutdown, {:failed_to_start_child, spec.id, reason}}}
     end
-  catch
-    # The Session broke meanwhile.
-    :exit, {reason, _call} -> {:error, reason}
   end
 
   @doc """
@@ -143,8 +145,8 @@ defmodule Shifu.Kernel.SessionSupervisor do
   defp stop(session) do
     Supervisor.stop(session, :shutdown)
   catch
-    # It broke before that.
-    :exit, _reason -> {:error, :not_found}
+    # It broke meanwhile, so it is gone as well.
+    :exit, _reason -> :ok
   end
 
   @impl Supervisor

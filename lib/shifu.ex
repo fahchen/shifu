@@ -74,6 +74,9 @@ defmodule Shifu do
   The Session runs under a supervisor of Shifu and isn't linked to the caller.
   If it keeps crashing it is given up, and has to be started again. To have it
   started again by itself, add `{Shifu, options}` to a supervisor of your own instead.
+
+  Waits until the processes of all plugins have started, and until earlier starts and
+  closes of the same ID are done. There is no time limit.
   """
   @spec start_session([option()]) :: {:ok, agent()} | {:error, term()}
   def start_session(opts) do
@@ -100,7 +103,7 @@ defmodule Shifu do
   Ends the processes of a Session that `start_session/1` started.
 
   Its Tape stays. This is not a stop: a Run that is open goes on when the
-  Session is started again.
+  Session is started again. If the Session is still starting, this waits for that.
   """
   @spec close_session(String.t()) :: :ok | {:error, :not_found}
   def close_session(id), do: SessionSupervisor.close(id)

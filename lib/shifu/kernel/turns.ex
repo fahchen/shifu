@@ -1,6 +1,7 @@
 defmodule Shifu.Kernel.Turns do
   @moduledoc """
-  Has everything that starts or closes the Session of one ID take turns.
+  Has all calls of `Shifu.start_session/1` and `Shifu.close_session/1` for one ID take
+  turns.
 
   Whoever starts a Session that is just being closed waits until it is gone, and
   whoever starts one that somebody else is starting learns what became of that. Other
@@ -11,6 +12,10 @@ defmodule Shifu.Kernel.Turns do
 
   alias Shifu.Kernel.Crash
 
+  # In milliseconds. Each job comes with the options of its Session, and what is left of
+  # those stays in memory until this process collects its garbage.
+  @hibernate_after 15_000
+
   @typep job :: {(-> term()), GenServer.from()}
   @typep state :: %{
            running: %{optional(reference()) => {id :: String.t(), GenServer.from()}},
@@ -19,7 +24,8 @@ defmodule Shifu.Kernel.Turns do
 
   @doc "Starts the process. There is one for all Sessions."
   @spec start_link(term()) :: GenServer.on_start()
-  def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
+  def start_link(_opts),
+    do: GenServer.start_link(__MODULE__, nil, name: __MODULE__, hibernate_after: @hibernate_after)
 
   @doc """
   Runs the function once nothing else runs for that ID, and returns what it does.
@@ -46,8 +52,12 @@ defmodule Shifu.Kernel.Turns do
     {:noreply, ended(state, ref, result)}
   end
 
-  def handle_info({:DOWN, ref, :process, _pid, reason}, state),
-    do: {:noreply, ended(state, ref, {:error, {:exit, Crash.without_args(reason)}})}
+  def handle_info({:DOWN, ref, :process, _pid, reason}, state)
+      when is_map_key(state.running, ref),
+      do: {:noreply, ended(state, ref, {:error, {:exit, Crash.without_args(reason)}})}
+
+  # All Sessions of the node would end with this process if it kept breaking.
+  def handle_info(_unknown, state), do: {:noreply, state}
 
   # An ID has a queue as long as a job runs for it.
   @spec begin(state(), String.t(), job(), :queue.queue(job())) :: state()
