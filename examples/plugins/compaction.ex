@@ -18,8 +18,10 @@ defmodule Shifu.Examples.Compaction do
       `{:error, reason}`. It gets the older messages, and after them a user who asks
       for the summary. Any model will do, a small one too. Required.
     * `:max_tokens` - how long the conversation may be before the next request to
-      the model. 100,000 by default. Leave room: this is an estimate, and other
-      things count for the model as well.
+      the model. 100,000 by default. It goes by what the service counted for the last
+      answer, with whichever provider Shifu brings, and an estimate of what came after
+      it. Without a count all of it is an estimate, which rather comes out too high.
+      Leave room for the next messages and the answer.
     * `:keep` - how many of the last messages stay word for word, 10 by default.
       More of them stay if they belong together, see
       `Shifu.DefaultLoop.split_messages/2`, or if the model hasn't seen them yet.
@@ -205,7 +207,15 @@ defmodule Shifu.Examples.Compaction do
     Enum.sum(for answer <- Enum.take(before, 1), do: counted(answer)) + estimate(later)
   end
 
+  # Both APIs of OpenAI add it up. Anthropic doesn't, and counts what it had in its cache
+  # apart from the rest.
   defp counted(%{role: :assistant, content: %{usage: %{"total_tokens" => count}}}), do: count
+
+  defp counted(%{role: :assistant, content: %{usage: %{"input_tokens" => _count} = usage}}) do
+    keys = ~w(input_tokens cache_creation_input_tokens cache_read_input_tokens output_tokens)
+    Enum.sum(for key <- keys, do: usage[key] || 0)
+  end
+
   defp counted(_message), do: nil
 
   # Three bytes for a token. Most text has more, so this rather comes out too high.
