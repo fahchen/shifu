@@ -14,7 +14,7 @@ plugins: [
 
 `:request_timeout` 是一个请求最多花多少毫秒，默认不限，因为 Provider 会发现服务不出声。不叫 `:timeout`，因为那是内核给每个插件的选项。选项写错，`init` 崩溃，Session 启动失败。
 
-HTTP 用 Req。自带三个 Provider：`Shifu.Model.OpenAI` 接 OpenAI Chat Completions 兼容接口，`Shifu.Model.OpenAI.Responses` 接 OpenAI Responses API，`Shifu.Model.Anthropic` 接 Anthropic Messages API。历史上的先接兼容接口决定见 [TDR-0025](../tdr/loop/TDR-0025-openai-compatible-first.md)。下面标（已定）的，写在 [#10](https://github.com/fahchen/shifu/pull/10) 的说明里，随它的 approve 一起定下。三种接口都有连真实服务的测试，默认不跑，见 [README](../../README.md#test-against-a-real-model)。
+HTTP 用 Req。自带三个 Provider：`Shifu.Model.OpenAI` 接 OpenAI Chat Completions 兼容接口，`Shifu.Model.OpenAI.Responses` 接 OpenAI Responses API，`Shifu.Model.Anthropic` 接 Anthropic Messages API。历史上的先接兼容接口决定见 [TDR-0025](../tdr/loop/TDR-0025-openai-compatible-first.md)。下面标（已定）的，最早的随 [#10](https://github.com/fahchen/shifu/pull/10) 定下，后来的随各自的 PR 定下。有一套连真实服务的测试，三种接口都能跑，默认不跑，见 [README](../../README.md#test-against-a-real-model)。OpenAI 和 Anthropic 自己的服务还没有试过，见 [TDR-0025](../tdr/loop/TDR-0025-openai-compatible-first.md#后续实现)。
 
 ## 分成三层
 
@@ -47,8 +47,8 @@ HTTP 用 Req。自带三个 Provider：`Shifu.Model.OpenAI` 接 OpenAI Chat Comp
 - **停止就断开连接。** 服务不会接着生成没人看的回答。（已定）
 - **并发。** 同一个服务默认最多同时 50 个请求，超过就排队。代理、证书和超时都通过 `:req_options` 传给 Req。（已定）
 - **原样发回。** Responses 和 Anthropic 的回答里，除了文字和工具调用，还有加密或签名的推理内容，下次请求要带上。Provider 把服务发来的每一项原样存在回答的 `:native` 里，回答没被改过就原样发回。别家的服务读不了，换了服务就只发文字和工具调用。
-- **回答被插件改过，`:native` 就整份去掉。** 不写进 Tape，也不发回。因为里面有同样的文字，而加密的推理内容可能也提到了插件去掉的东西，读不了也改不了。[Anthropic 的文档](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/change-tools-or-instructions#remove-sensitive-content)也要求把它删掉。代价是模型丢了这条回答的推理，只改工具名字也一样。（提案）
+- **回答被插件改过，`:native` 就整份去掉。** 不写进 Tape，也不发回。因为里面有同样的文字，而加密的推理内容可能也提到了插件去掉的东西，读不了也改不了。[Anthropic 的文档](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/change-tools-or-instructions#remove-sensitive-content)也要求把它删掉。代价是模型丢了这条回答的推理，只改工具名字也一样。（已定）
   - **怎么算改过。** `:text`、`:tools`、`:reasoning` 或 `:native` 本身和 Provider 给出时不一样，用一个 hash 比较。
   - **谁来去掉。** `Shifu.Model` 的 `revise_entry`。排在它前面的插件如果只在 `revise_entry` 里改回答，就改得太晚，这条回答会被拒绝，原因是 `{:changed_after, Shifu.Model}`。这时把 `Shifu.Model` 排到第一个。`prepare_entry` 里也改的，比如 [`Redactor`](../../examples/plugins/redactor.ex)，排在哪都行。
   - **插件要自己看的。** `:reasoning` 是另一个字段，会留在 Tape 上。Chat Completions 没有 `:native`，它的推理内容在 `:extra` 里，会写进 Tape，也会发回。
-- **压缩之后。** 摘要换掉了旧消息，在那之前要来的回答如果还留着，它们的推理就对不上前文了。[Anthropic 的新模型](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks#outcomes)会因此返回 400，所以 `Shifu.Model.Anthropic` 发回这些回答时不带推理，别的都照原样。Tape 上的不变。OpenAI 的服务会自己丢掉这样的推理，不报错，所以 Responses 照旧发。（提案）
+- **压缩之后。** 摘要换掉了旧消息，在那之前要来的回答如果还留着，它们的推理就对不上前文了。[Anthropic 的新模型](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks#outcomes)会因此返回 400，所以 `Shifu.Model.Anthropic` 发回这些回答时不带推理，别的都照原样。Tape 上的不变。OpenAI 的服务会自己丢掉这样的推理，不报错，所以 Responses 照旧发。（已定）

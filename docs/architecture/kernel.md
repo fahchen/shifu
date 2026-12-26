@@ -5,7 +5,7 @@
 ## 一轮处理
 
 ```text
-Mailbox 里的一条消息（输入、应用的 Entry、调用结果、:advance）
+Mailbox 里的一条消息（输入、应用的 Entry 和调用、调用结果、:advance）
   → 检查，变成一组 Entries
   → 在一个 Task 里，每条依次：
        prepare_entry    所有插件按顺序改写，或附加 custom 和 assigned。
@@ -44,7 +44,7 @@ Mailbox 里的一条消息（输入、应用的 Entry、调用结果、:advance�
 
 | 丢掉的消息 | 怎么补 |
 | --- | --- |
-| 输入、应用的 Entry、停止 | 没收到回复，发送方用同一个 ID 重发 |
+| 输入、应用的 Entry 和调用、停止 | 没收到回复，发送方用同一个 ID 重发 |
 | 调用结果 | 跑它的进程先留着结果，Agent 重启后再拿。节点重启的话，记 `unknown` |
 | `:advance`、定时再问 | 重启后重新发 `:advance`，插件重新决定等多久 |
 
@@ -86,4 +86,4 @@ SessionSupervisor            one_for_one
 - **Agent 重启时，插件的进程继续活着。** 所以它要监视 Agent，等 Agent 回来后从上次的位置重新订阅。
 - **空闲的 Session 少占内存。** Agent 和本地调用的 Supervisor 15 秒没有消息就休眠，清掉之前的消息留下的垃圾。1,000 条输入后，两个进程的堆从 3.1 MB 降到 0.14 MB。
 - **所有 Session 共用一个 `Registry`。** 它的名字必须是 atom，每个 Session 建一个，这些 atom 永远不会释放。代价是它一崩溃，这个节点上的 Session 和本地任务全停，要由应用重新启动。（已定）
-- **反复崩溃的 Session 会被放弃。** 免得拖垮别的 Session。应用想让它自动重启，就放在自己的 Supervisor 下。（已定）
+- **反复崩溃的 Session 会被放弃。** 免得拖垮别的 Session。应用想让它自动重启，就放在自己的 Supervisor 下。（已定）这时每放弃一次，都算那个 Supervisor 重启了一次。启动时要问插件的 `init`，那个 Supervisor 也会等它答完，才启动排在后面的进程。

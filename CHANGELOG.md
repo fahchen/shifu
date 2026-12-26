@@ -1,0 +1,46 @@
+# Changelog
+
+All notable changes to Shifu are written down here. The format is that of
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0, a minor version
+may break what worked before.
+
+## Unreleased
+
+The first version. Nothing is released yet.
+
+### Added
+
+- **Sessions.** `Shifu.start_session/1` starts a Session or goes on with the one on the
+  Tape. Inputs, stops, calls and appended entries carry an ID, so that sending one again
+  is safe. A stop always works, also when a plugin hangs or the storage is down. A
+  Session under a supervisor of your own is started again when it keeps crashing.
+- **Tapes.** `Shifu.Tape.Jsonl` keeps a Tape in a file of JSON lines, and
+  `Shifu.Tape.Memory` in memory. A group of entries is written as a whole or not at
+  all. A Tape with an entry in a version that Shifu doesn't know is refused, and
+  nothing converts it.
+- **Calls.** Each call has one outcome on the Tape. Calls go on when the agent crashes,
+  and can be in the background, where they outlive a Run: every call of a tool, or a
+  single one. `Shifu.call/4` lets the application start a tool the way a model or a
+  plugin does. Nothing is run a second time without being asked for.
+- **Plugins.** `Shifu.Plugin` has six callbacks, all of them optional, to propose what
+  comes next, to change or refuse what gets written, and to keep state. They run
+  outside the agent with a time limit. A plugin can be configured more than once,
+  with an alias.
+- **Tools.** A `Shifu.Tool` is a function with a JSON Schema for its arguments and
+  results, which the kernel checks. It can show output while it runs, and set values
+  in `assigns`.
+- **The default loop.** `Shifu.DefaultLoop` asks the model whenever there is something it
+  hasn't seen. A request that failed is sent again if that can help, after 2, 4 and 8
+  seconds. A long conversation can be replaced with a summary.
+- **Models.** `Shifu.Model` asks services with the chat completions API of OpenAI, the
+  Responses API of OpenAI and the Messages API of Anthropic. Answers are streamed.
+- **Examples.** Plugins for approval, pausing, budgets, redaction, compaction, background
+  tests and more, in the repository.
+
+### Known limits
+
+- The three APIs were tried against DeepSeek, which has all of them, before the last
+  changes to how requests are sent and what they say of earlier reasoning. They weren't
+  tried against the services of OpenAI and Anthropic themselves.
+- Not tested on macOS, with a real power loss, or with several nodes.
