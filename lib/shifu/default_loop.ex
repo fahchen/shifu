@@ -481,10 +481,14 @@ defmodule Shifu.DefaultLoop do
   end
 
   # Without the schema, anything may come back.
-  defp answer?(%{text: _text, tools: tools}) when is_list(tools),
-    do: Enum.all?(tools, &match?(%{name: _name, args: _args}, &1))
+  defp answer?(%{text: text, tools: tools})
+       when (is_binary(text) or is_nil(text)) and is_list(tools),
+       do: Enum.all?(tools, &tool_call?/1)
 
   defp answer?(_other), do: false
+
+  defp tool_call?(%{name: name, args: _args}), do: is_binary(name)
+  defp tool_call?(_other), do: false
 
   defp answered(session, call, %{data: data} = entry) do
     session =

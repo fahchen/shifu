@@ -160,7 +160,9 @@ defmodule Shifu.DefaultLoopTest do
             %{"text" => "hello", "tools" => []},
             %{text: "hello", tools: nil},
             %{text: "hello", tools: ["read"]},
-            %{text: "hello", tools: [%{name: "read"}]}
+            %{text: "hello", tools: [%{name: "read"}]},
+            %{text: "hello", tools: [%{name: :read, args: %{}}]},
+            %{text: 5, tools: []}
           ] do
         failed = write(s, Entry.call_finished(2, :ok, wrong))
         assert {:ok, [%{data: %{tool: "model"}}]} = next(failed)
