@@ -13,7 +13,7 @@
               optional(:tools) => [Shifu.Tool.t()],
               optional(:private) => map(),
               optional(:children) => [Supervisor.child_spec()],
-              optional(:needs) => [tool_name :: String.t()]
+              optional(:required_tools) => [tool_name :: String.t()]
             }
 
 # 下一步做什么：只提议，不改状态。带 after 时，到时会再问
@@ -57,7 +57,7 @@
 - **先排好。** 内核给每个回调列出写了它的插件，之后只问这些。一轮里没有插件要问，就不启动进程。（已定）
 - **一个回调都没写的插件，启动失败。** 原因是 `{:no_callbacks, module}`。（已定）
 - **没有插件写 `propose`，在日志里警告一次。** 这样的 Session 只记录收到的内容，自己不做事。（已定）
-- **`needs`。** 插件离不开的工具，由别的插件带来。缺了就启动失败，原因是 `{:missing_tool, name, module}`。内核只查有没有，不管名字的含义。（提案）
+- **`required_tools`。** 插件离不开的工具，由别的插件带来。缺了就启动失败，原因是 `{:missing_tool, name, module}`。内核只查有没有，不管名字的含义。（已定）
 - **同一个插件能配多次。** 用 `as:` 各起一个名字，比如 `{Files, as: :docs, root: "docs"}`，不写就是模块名。名字相同，启动失败，因为两份 `private` 会互相覆盖。（已定）Tape 上的来源和 `:tools` 选项写的都是这个名字，工具名仍要各不相同。（提案）
 - **每个回调前都写 `@impl true`。** 名字拼错等于没写，把 `check_entry` 拼错就会悄悄放行。写了它，拼错时编译会警告，再在 CI 里把警告当错误。（已定）
 

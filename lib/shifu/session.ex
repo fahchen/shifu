@@ -114,6 +114,15 @@ defmodule Shifu.Session do
       when is_atom(plugin),
       do: %{session | assigns: assigns, private: Map.put(session.private, plugin, private)}
 
+  @doc "The fields of a view that a plugin changed though `merge/3` ignores them."
+  @spec ignored(t(), t()) :: [atom()]
+  def ignored(%__MODULE__{} = view, %__MODULE__{} = returned) do
+    for {field, value} <- Map.from_struct(view),
+        field not in [:assigns, :private],
+        Map.fetch!(returned, field) !== value,
+        do: field
+  end
+
   @doc """
   The position at which the application already sent this entry, if it did.
 

@@ -303,13 +303,19 @@ defmodule Shifu.Kernel.Runtime do
     runtime
   end
 
-  @doc "The same, unless they have been told already."
+  @doc "The same, unless they have been told already. Once for a plugin is enough."
   @spec notify_once(t(), term()) :: t()
   def notify_once(%__MODULE__{told: told} = runtime, notice) do
-    if notice in told,
+    key = key(notice)
+
+    if key in told,
       do: runtime,
-      else: notify(%{runtime | told: MapSet.put(told, notice)}, notice)
+      else: notify(%{runtime | told: MapSet.put(told, key)}, notice)
   end
+
+  # Whichever fields it changed first.
+  defp key({:ignored_change, plugin, _fields}), do: {:ignored_change, plugin}
+  defp key(notice), do: notice
 
   @doc "Adds a subscriber and sends it what is there already."
   @spec subscribe(t(), pid(), Entry.position()) :: t()

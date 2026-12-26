@@ -1,6 +1,8 @@
 defmodule Shifu.DefaultLoopTest do
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias Shifu.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Fold
@@ -38,8 +40,33 @@ defmodule Shifu.DefaultLoopTest do
              ]
     end
 
+    test "gets by with half an answer, or an empty one", %{session: s} do
+      s = s |> fold([Entry.input_received("m1", "hi")]) |> ask()
+      tool = %{name: "read", args: %{}}
+
+      for {given, answer} <- [
+            {%{text: "hello"}, %{text: "hello", tools: []}},
+            {%{tools: [tool], id: 1}, %{text: nil, tools: [tool], id: 1}},
+            {%{}, %{text: nil, tools: []}}
+          ] do
+        written = write(s, Entry.call_finished(2, :ok, given))
+        assert List.last(written.assigns.messages).content == answer
+
+        case next(written) do
+          {:ok, [%{data: %{tool: "read"}}]} -> assert answer.tools == [tool]
+          {:ok, [%{type: :run_finished}]} -> assert answer.tools == []
+        end
+      end
+    end
+
+    test "leaves what other calls return as it is", %{session: s} do
+      s = fold(s, [Entry.call_requested("model", %{}, source: Other)])
+      entry = Entry.call_finished(1, :ok, %{id: 1})
+      assert prepare(s, entry) == entry
+    end
+
     test "uses the arguments from the options" do
-      plugins = [{DefaultLoop, request: %{model: "large"}}]
+      plugins = [{DefaultLoop, model_params: %{model: "large"}}]
 
       s =
         plugins
@@ -122,6 +149,30 @@ defmodule Shifu.DefaultLoopTest do
 
       refused = Entry.call_finished(2, :result_denied, %{was: :ok, reason: :secret})
       assert {:ok, [_request]} = s |> fold([refused]) |> next()
+    end
+
+    test "is also one with an answer that the loop can't read", %{session: s} do
+      s = s |> fold([Entry.input_received("m1", "hi")]) |> ask()
+
+      for wrong <- [
+            "hello",
+            nil,
+            %{"text" => "hello", "tools" => []},
+            %{text: "hello", tools: nil},
+            %{text: "hello", tools: ["read"]},
+            %{text: "hello", tools: [%{name: "read"}]},
+            %{text: "hello", tools: [%{name: :read, args: %{}}]},
+            %{text: 5, tools: []}
+          ] do
+        failed = write(s, Entry.call_finished(2, :ok, wrong))
+        assert {:ok, [%{data: %{tool: "model"}}]} = next(failed)
+        assert failed.private[DefaultLoop].failures == 1
+        assert Enum.map(failed.assigns.messages, & &1.role) == [:user]
+      end
+
+      # Nor does a failure become an answer by what is in it.
+      failed = write(s, Entry.call_finished(2, :error, %{text: "too long", tools: []}))
+      assert failed.private[DefaultLoop].failures == 1
     end
 
     test "is counted from zero after an answer", %{session: s} do
@@ -364,8 +415,39 @@ defmodule Shifu.DefaultLoopTest do
     end
   end
 
-  test "the schema of an answer asks for what the loop needs" do
-    assert %{type: "object", required: ["text", "tools"]} = DefaultLoop.answer_schema()
+  describe "an entry for the loop" do
+    test "is rejected if the application got it wrong", %{session: s} do
+      right = [
+        DefaultLoop.retract_input("m1"),
+        DefaultLoop.retract_input(nil),
+        DefaultLoop.compacted(3, "They said hi."),
+        DefaultLoop.retry_model()
+      ]
+
+      by = fn entry, who -> put_in(entry.data.by, who) end
+
+      log =
+        capture_log(fn ->
+          for entry <- right, who <- [:app, Other], do: assert(check(s, by.(entry, who)) == :ok)
+        end)
+
+      refute log =~ "Other wrote"
+
+      wrong = [
+        {"retract_input", [nil, "m1", [], [input_id: "m1"], %{}, %{id: "m1"}]},
+        {"retract_input", [%{input_id: "m1", why: "typo"}, %{"input_id" => "m1"}]},
+        {"compacted", [nil, "all", %{upto: 3}, %{summary: "all"}, %{upto: 3, summary: nil}]},
+        {"compacted", [%{upto: "3", summary: "all"}, %{upto: 3, summary: "all", keep: 1}]}
+      ]
+
+      for {name, datas} <- wrong, data <- datas do
+        entry = Entry.custom(name, data)
+        assert check(s, by.(entry, :app)) == {:deny, {:invalid_data, name}}
+        # A plugin that gets it wrong must not hold up what it was added to.
+        log = capture_log(fn -> assert check(s, by.(entry, Other)) == :ok end)
+        assert log =~ "Other wrote a custom entry \"#{name}\""
+      end
+    end
   end
 
   describe "background calls" do
@@ -506,6 +588,7 @@ defmodule Shifu.DefaultLoopTest do
       id = s.position
       s = fold(s, [Entry.stop_requested(id, "s1"), Entry.call_finished(id, :cancelled, nil)])
 
+      assert s.private[DefaultLoop].failures == 2
       assert next(s) == {:ok, [Entry.run_finished(:done)]}
       assert {:ok, [_request]} = s |> fold([Entry.input_received("m2", "go on")]) |> next()
     end
@@ -730,6 +813,11 @@ defmodule Shifu.DefaultLoopTest do
 
   defp check(session, entry),
     do: session |> Session.view(DefaultLoop) |> DefaultLoop.check_entry(entry)
+
+  defp prepare(session, entry),
+    do: session |> Session.view(DefaultLoop) |> DefaultLoop.prepare_entry(entry)
+
+  defp write(session, entry), do: fold(session, [prepare(session, entry)])
 
   # Writes the model request the loop asks for.
   defp ask(session) do

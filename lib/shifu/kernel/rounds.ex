@@ -74,6 +74,10 @@ defmodule Shifu.Kernel.Rounds do
 
   defp await(runtime, job, known, task) do
     case PluginTask.await(task, [:calls]) do
+      # These entries are old. What a plugin does with them has been told before.
+      {{:done, {:caught_up, _draft} = result}, _task} ->
+        finish(runtime, result)
+
       {{:done, result}, task} ->
         task.notices
         |> Enum.reverse()

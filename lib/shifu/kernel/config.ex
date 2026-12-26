@@ -32,6 +32,7 @@ defmodule Shifu.Kernel.Config do
           | {:invalid_tool, module(), term()}
           | {:duplicate_tool, String.t(), [module()]}
           | {:no_such_tool, String.t(), module()}
+          | {:missing_tool, String.t(), module()}
           | PluginCrash.t()
 
   @doc "Checks how the plugins are configured. They have no tools yet."

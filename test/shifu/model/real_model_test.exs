@@ -63,23 +63,22 @@ defmodule Shifu.RealModelTest do
   test "reports the error response of the service", context do
     # Services differ in what they forgive, but not in a temperature that is no number.
     assert {:failed, {:http_status, status, _error}} =
-             ask(context, "hi", request: %{temperature: "hot"})
+             ask(context, "hi", model_params: %{temperature: "hot"})
 
     assert status in 400..599
   end
 
   # Sends one input and follows the Run until it is over or a request fails.
   defp ask(context, input, opts \\ []) do
-    {request, opts} = Keyword.pop(opts, :request, %{})
+    {model_params, opts} = Keyword.pop(opts, :model_params, %{})
     api_key = if key() not in [nil, ""], do: &__MODULE__.key/0
 
-    loop = [
-      request: Map.put(request, :model, @model),
-      model: [provider: {Shifu.Model.OpenAI, base_url: @base_url, api_key: api_key}],
-      max_retries: 0
+    plugins = [
+      {Shifu.Model, provider: {Shifu.Model.OpenAI, base_url: @base_url, api_key: api_key}},
+      {DefaultLoop, model_params: Map.put(model_params, :model, @model), max_retries: 0}
     ]
 
-    agent = start(context, [plugins: [{DefaultLoop, loop}]] ++ opts)
+    agent = start(context, [plugins: plugins] ++ opts)
     :ok = Shifu.subscribe(agent)
     :ok = Shifu.send_input(agent, "m1", input)
     follow(%{text: nil, pieces: [], tools: [], requests: []})

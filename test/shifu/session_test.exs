@@ -216,6 +216,9 @@ defmodule Shifu.SessionTest do
                assigns: %{lint: :ok},
                private: %{Approval => %{open: 1}, Lint => %{dirty: false}}
              }
+
+      assert Enum.sort(Session.ignored(view, changed)) == [:id, :position]
+      assert Session.ignored(view, %{changed | position: 0, id: "s_1"}) == []
     end
   end
 

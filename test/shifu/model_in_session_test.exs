@@ -8,6 +8,7 @@ defmodule Shifu.ModelInSessionTest do
 
   alias Shifu.DefaultLoop
   alias Shifu.FakeService
+  alias Shifu.Model
 
   @key "sk-very-secret-key"
   @schema %{type: "object", properties: %{q: %{type: "string"}}, required: ["q"]}
@@ -211,7 +212,7 @@ defmodule Shifu.ModelInSessionTest do
 
   test "a request that a plugin denies is not repeated", context do
     service = FakeService.start([[]])
-    agent = start_model(context, service, request: %{model: "forbidden"})
+    agent = start_model(context, service, model_params: %{model: "forbidden"})
     :ok = Shifu.send_input(agent, "m1", "hi")
     await(fn -> Shifu.status(agent)[:wait] == :model_failed end)
     assert types(context) == [:input_received, :call_requested, :call_finished]
@@ -221,7 +222,7 @@ defmodule Shifu.ModelInSessionTest do
 
   test "a request that takes too long is sent once more and then given up", context do
     url = FakeService.start([[stream(), {:repeat, ": ping\n"}]])
-    agent = start_model(context, url, model: [timeout: 100], max_retries: 1)
+    agent = start_model(context, url, model: [request_timeout: 100], max_retries: 1)
     :ok = Shifu.send_input(agent, "m1", "hi")
     assert_receive {:closed, 1}, 1_000
     assert_receive {:closed, 2}, 1_000
@@ -246,25 +247,25 @@ defmodule Shifu.ModelInSessionTest do
   end
 
   test "an answer that the loop can't use is a failed request", context do
-    answers = [%{text: "hi"}, %{text: nil, tools: [%{args: %{}}]}, %{text: "ok", tools: []}]
+    answers = [%{text: "hi", tools: "none"}, %{text: nil, tools: [%{args: %{}}]}, %{text: "ok"}]
     answers = start_supervised!({Agent, fn -> answers end})
 
-    agent =
-      start(context, plugins: [{DefaultLoop, model: [provider: {Sloppy, answers: answers}]}])
+    plugins = [{Model, provider: {Sloppy, answers: answers}}, DefaultLoop]
+    agent = start(context, plugins: plugins)
 
     :ok = Shifu.send_input(agent, "m1", "hi")
     await(fn -> :run_finished in types(context) end)
 
     assert [
-             %{outcome: :error, value: {:invalid_output, [no_tools], %{text: "hi"}}},
+             %{outcome: :error, value: {:invalid_output, [no_list], %{tools: "none"}}},
              %{
                outcome: :error,
                value: {:invalid_output, [_no_name | _more], %{text: nil, tools: [%{args: %{}}]}}
              },
-             %{outcome: :ok, value: %{text: "ok"}}
+             %{outcome: :ok, value: %{text: "ok", tools: []}}
            ] = all_finished(context)
 
-    assert no_tools =~ "tools"
+    assert no_list =~ "tools"
   end
 
   test "a model that insists on what fails is told to do something else", context do
@@ -286,7 +287,7 @@ defmodule Shifu.ModelInSessionTest do
                Shifu.start_session(
                  id: context.id,
                  tape: context.storage,
-                 plugins: [{DefaultLoop, model: model}]
+                 plugins: [{Model, model}, DefaultLoop]
                )
 
       assert inspect(reason) =~ "ArgumentError"
@@ -430,7 +431,7 @@ defmodule Shifu.ModelInSessionTest do
           {Shifu.Model.OpenAI,
            base_url: service.url, api_key: broken, req_options: service.options}
 
-        agent = start(context, plugins: [{DefaultLoop, model: [provider: provider]}])
+        agent = start(context, plugins: [{Model, provider: provider}, DefaultLoop])
         :ok = Shifu.send_input(agent, "m1", "hi")
         await(fn -> Shifu.status(agent)[:wait] == :model_failed end)
       end)
@@ -443,7 +444,7 @@ defmodule Shifu.ModelInSessionTest do
 
   defp start_model(context, url, opts \\ []) do
     {model, opts} = Keyword.pop(opts, :model, [])
-    {loop, opts} = Keyword.split(opts, [:request, :max_retries])
+    {loop, opts} = Keyword.split(opts, [:model_params, :max_retries])
 
     {base_url, req_options} =
       case url do
@@ -455,13 +456,13 @@ defmodule Shifu.ModelInSessionTest do
       {Shifu.Model.OpenAI,
        [base_url: base_url, api_key: &__MODULE__.key/0, req_options: req_options]}
 
-    loop =
-      Keyword.merge([request: %{model: "large"}, model: [provider: provider] ++ model], loop)
+    plugins = [
+      {Files, schema: @schema, test: self()},
+      {Model, [provider: provider] ++ model},
+      {DefaultLoop, Keyword.merge([model_params: %{model: "large"}], loop)}
+    ]
 
-    start(
-      context,
-      [plugins: [{Files, schema: @schema, test: self()}, {DefaultLoop, loop}]] ++ opts
-    )
+    start(context, [plugins: plugins] ++ opts)
   end
 
   defp asks_for(calls) do

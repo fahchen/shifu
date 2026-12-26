@@ -133,6 +133,8 @@ defmodule Shifu.Plugin do
       `assigns` it wrote stay as they are, so a plugin that waits for them to
       change may wait forever. Whether that is safe is up to the application.
 
+  `c:init/2` doesn't get these, so a plugin needs other names for options of its own.
+
   A module can be configured once per Session.
   """
 
@@ -151,11 +153,14 @@ defmodule Shifu.Plugin do
     * `:children` - processes, such as one that listens to a chat channel. They run
       under a supervisor of their own and outlive a restart of the agent. Use
       `name/2` to find them.
+    * `:required_tools` - names of tools that it calls and that another plugin
+      brings. If one is missing, the Session doesn't start.
   """
   @type parts :: %{
           optional(:tools) => [Tool.t()],
           optional(:private) => map(),
-          optional(:children) => [Supervisor.child_spec() | {module(), term()} | module()]
+          optional(:children) => [Supervisor.child_spec() | {module(), term()} | module()],
+          optional(:required_tools) => [String.t()]
         }
 
   @typedoc """
@@ -273,7 +278,8 @@ defmodule Shifu.Plugin do
               :ok | {:hold, reason :: term()} | {:deny, reason :: term()}
 
   @doc """
-  Updates `assigns` and `private` with an entry.
+  Updates `assigns` and `private` with an entry. A change to anything else in the
+  Session has no effect, and the application gets a notice of the first one.
 
   The kernel has already updated the rest of the Session, so a call can be
   looked up by its ID even if this entry finishes it. The values of an `:assigned`
