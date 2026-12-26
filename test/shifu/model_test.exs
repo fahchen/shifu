@@ -85,11 +85,11 @@ defmodule Shifu.ModelTest do
 
   describe "in the default loop" do
     test "is there if the loop has options for it, which stay out of the state" do
-      assert %{tools: [tool], private: private} =
+      assert %{tools: [tool], private: private, needs: ["model"]} =
                DefaultLoop.init(self(), request: %{}, model: [provider: {Provider, url: "x"}])
 
       assert %Tool{name: "model"} = tool
-      assert DefaultLoop.init(self(), request: %{}) == %{private: private}
+      assert DefaultLoop.init(self(), request: %{}) == %{private: private, needs: ["model"]}
     end
   end
 

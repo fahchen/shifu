@@ -246,7 +246,7 @@ defmodule Shifu.ModelInSessionTest do
   end
 
   test "an answer that the loop can't use is a failed request", context do
-    answers = [%{text: "hi"}, %{text: nil, tools: [%{args: %{}}]}, %{text: "ok", tools: []}]
+    answers = [%{text: "hi", tools: "none"}, %{text: nil, tools: [%{args: %{}}]}, %{text: "ok"}]
     answers = start_supervised!({Agent, fn -> answers end})
 
     agent =
@@ -256,15 +256,15 @@ defmodule Shifu.ModelInSessionTest do
     await(fn -> :run_finished in types(context) end)
 
     assert [
-             %{outcome: :error, value: {:invalid_output, [no_tools], %{text: "hi"}}},
+             %{outcome: :error, value: {:invalid_output, [no_list], %{tools: "none"}}},
              %{
                outcome: :error,
                value: {:invalid_output, [_no_name | _more], %{text: nil, tools: [%{args: %{}}]}}
              },
-             %{outcome: :ok, value: %{text: "ok"}}
+             %{outcome: :ok, value: %{text: "ok", tools: []}}
            ] = all_finished(context)
 
-    assert no_tools =~ "tools"
+    assert no_list =~ "tools"
   end
 
   test "a model that insists on what fails is told to do something else", context do
