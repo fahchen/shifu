@@ -335,9 +335,11 @@ defmodule Shifu.Invariants do
   end
 
   defp tools(tape) do
-    tools = for %{source: {_answer, _index}} = call <- tape.calls, do: call
+    {from_app, tools} =
+      for(%{source: {_asked_by, _number}} = call <- tape.calls, do: call)
+      |> Enum.split_with(&match?({:app, _id}, &1.source))
 
-    for {source, count} <- Enum.frequencies_by(tools, & &1.source) do
+    for {source, count} <- Enum.frequencies_by(from_app ++ tools, & &1.source) do
       {count == 1, inspect(source), "a tool starts twice"}
     end ++
       for %{source: {answer, _index}} = tool <- tools do

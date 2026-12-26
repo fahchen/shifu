@@ -41,6 +41,8 @@ defmodule Shifu.Entry do
   the same thing again without writing it twice. They are `nil` on entries that
   a plugin proposes, which are never sent again.
 
+  The ID of a call that the application starts is in its `source`, `{:app, id}`.
+
   `source`, `by` and `beside` say where an entry comes from. The kernel fills
   in `by`, `beside` and the `source` a plugin leaves out, so a plugin can't
   pass its own entry off as the application's. `by` is `:app`, a plugin, or the name of
