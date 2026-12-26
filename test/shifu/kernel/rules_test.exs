@@ -91,6 +91,11 @@ defmodule Shifu.Kernel.RulesTest do
       refute Rules.well_formed?(%{entry | data: Map.delete(entry.data, :meta)})
     end
 
+    call = Entry.call_requested("lint", 1)
+    for choice <- [nil, true, false], do: assert(Rules.well_formed?(background(call, choice)))
+    for choice <- ["true", :yes, 1], do: refute(Rules.well_formed?(background(call, choice)))
+    refute Rules.well_formed?(%{call | data: Map.delete(call.data, :background)})
+
     assert Rules.well_formed?(%{custom | version: 2})
     refute Rules.well_formed?(%{custom | version: nil})
     refute Rules.well_formed?(%{Entry.run_finished(:done) | version: 2})
@@ -99,11 +104,15 @@ defmodule Shifu.Kernel.RulesTest do
     refute Rules.well_formed?(:entry)
   end
 
+  defp background(call, choice), do: put_in(call.data.background, choice)
+
   test "content may change, what an entry is may not" do
     call = Entry.call_requested("deploy", %{to: "staging"}, source: {3, 1})
 
     assert Rules.same_identity?(call, put_in(call.data.args, %{to: "prod"}))
     assert Rules.same_identity?(call, put_in(call.data.meta, %{wake: false}))
+
+    assert Rules.same_identity?(call, background(call, true))
 
     refute Rules.same_identity?(call, put_in(call.data.tool, "lint"))
     refute Rules.same_identity?(call, put_in(call.data.source, {3, 2}))

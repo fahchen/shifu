@@ -93,10 +93,6 @@ defmodule Shifu.DefaultLoop do
   one. Do that between Runs. While a tool runs, the request for it is gone then, and
   models refuse a result without one.
 
-  Setting it with `Shifu.assign/3` replaces the conversation, and `[]` starts a new
-  one. Do that between Runs. While a tool runs, the request for it is gone then, and
-  models refuse a result without one.
-
   A call that moves to the background has two messages with the same source: a
   note that it is running, and later its result.
 
@@ -112,7 +108,8 @@ defmodule Shifu.DefaultLoop do
   These are added to the conversation, but the model is not asked because of
   them:
 
-    * calls with `wake: false` in their metadata, and those above
+    * calls with `wake: false` in their metadata, and those above. If the model didn't
+      ask for such a call, the note that it is in the background doesn't wake it either.
     * foreground calls that end while their Run is being stopped
     * background calls that were stopped
   """
@@ -191,22 +188,26 @@ defmodule Shifu.DefaultLoop do
 
   `position` is the entry it comes from. `source` says who asked for a call:
   `{position, index}` is a tool of the answer at that position, counted from 1,
-  and a `t:Shifu.Plugin.id/0` is a plugin. The model knows nothing of a call it did not ask
-  for, so the tool has to describe such a result in words. `note` explains what
-  `content` means to the model, if that needs to be said.
+  `{:app, id}` is the application, and a `t:Shifu.Plugin.id/0` is a plugin. The
+  model knows nothing of a call it did not ask for, so the tool has to describe
+  such a result in words. `note` explains what `content` means to the model, if
+  that needs to be said.
 
   `request` is the call that asked for the answer. Messages that arrived while
   it was running stand before the answer, but the model has not seen them: their
   position is higher than that of the request.
 
   A `summary` stands for all messages up to its position that aren't there any more.
+  `since` is the entry that put it there. The model gave the answers to requests before
+  that with the old messages in view.
   """
   @type message ::
           %{
             required(:role) => :user,
             required(:position) => Entry.position(),
             required(:content) => term(),
-            optional(:summary) => true
+            optional(:summary) => true,
+            optional(:since) => Entry.position()
           }
           | %{
               role: :assistant,
@@ -346,9 +347,12 @@ defmodule Shifu.DefaultLoop do
   def apply_entry(session, %{type: :call_deferred, data: data} = entry) do
     call = session.calls[data.call_id]
 
-    if hidden?(call),
-      do: session,
-      else: session |> reply(entry, call, {:running, data.meta[:note]}) |> add_news(entry)
+    if hidden?(call) do
+      session
+    else
+      session = reply(session, entry, call, {:running, data.meta[:note]})
+      if quiet_note?(call), do: session, else: add_news(session, entry)
+    end
   end
 
   def apply_entry(session, %{type: :call_finished, data: data} = entry) do
@@ -397,7 +401,8 @@ defmodule Shifu.DefaultLoop do
 
   def apply_entry(session, %{
         type: :custom,
-        data: %{name: @compacted, data: %{upto: upto, summary: summary}}
+        data: %{name: @compacted, data: %{upto: upto, summary: summary}},
+        position: since
       })
       when is_integer(upto) and is_binary(summary) do
     {old, rest} = split_messages(session, min(upto, session.private.seen))
@@ -406,7 +411,8 @@ defmodule Shifu.DefaultLoop do
       session
     else
       position = old |> Enum.map(& &1.position) |> Enum.max()
-      message = %{role: :user, position: position, content: summary, summary: true}
+      message = %{role: :user, position: position, content: summary}
+      message = Map.merge(message, %{summary: true, since: since})
       assign(session, :messages, [message | rest])
     end
   end
@@ -426,6 +432,10 @@ defmodule Shifu.DefaultLoop do
   # In the background a request would no longer keep the loop from sending the
   # next one.
   @impl Shifu.Plugin
+  def check_entry(%{plugin: me}, %{type: :call_requested, data: data})
+      when data.background and data.tool == @model and data.source == me,
+      do: {:deny, :model_in_background}
+
   def check_entry(session, %{type: :call_deferred, data: %{call_id: call_id}}) do
     if model_request?(session, session.calls[call_id]),
       do: {:deny, :model_in_background},
@@ -611,8 +621,13 @@ defmodule Shifu.DefaultLoop do
 
   # A tool the model asked for needs its result, whatever a plugin did to its
   # metadata.
-  defp hidden?(%Call{source: {position, _index}}) when is_integer(position), do: false
-  defp hidden?(%Call{meta: meta}), do: meta[:message] == false
+  defp hidden?(call), do: call.meta[:message] == false and not asked_by_model?(call)
+
+  # The model goes on as soon as it hears that its own call is in the background.
+  defp quiet_note?(call), do: call.meta[:wake] == false and not asked_by_model?(call)
+
+  defp asked_by_model?(%Call{source: {position, _index}}), do: is_integer(position)
+  defp asked_by_model?(_call), do: false
 
   # Results that don't wake the model.
   defp quiet?(_session, %Call{meta: %{wake: false}}), do: true

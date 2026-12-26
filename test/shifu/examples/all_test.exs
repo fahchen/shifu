@@ -46,6 +46,8 @@ defmodule Shifu.Examples.AllTest do
       {:assigns, 3},
       {:unknowns, 1} | @everything
     ],
+    "a bit of everything, and tools that the application starts" => [{:calls, 3} | @everything],
+    "tools that the application starts, before and after a stop" => [calls: 4, stops: 2],
     "a bit of everything, and tools that break" => [
       {:crashes, 2},
       {:unknowns, 1} | @everything

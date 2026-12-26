@@ -17,7 +17,7 @@ summary: call_id 就是 call_requested 在 Tape 上的位置，不用 make_ref�
 
 ## Decision
 
-选 1，2026-12-23 确定。内存里仍用 Task 自带的 ref 对应正在跑的进程，不写进 Tape。
+选 1，2026-12-23 确定。内存里用监视进程时得到的 ref 对应正在跑的进程，不写进 Tape。
 
 外部服务要的幂等键由 `Context.idempotency_key/1` 用 Session ID 和 `call_id` 合成，2026-12-24 确定。
 

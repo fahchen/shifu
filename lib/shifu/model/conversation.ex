@@ -17,7 +17,9 @@ defmodule Shifu.Model.Conversation do
   message follows, so its words are up to the loop.
 
   What the model has seen stays as it was in later requests, so services can
-  reuse what they computed for it.
+  reuse what they computed for it. Only a summary changes that. The answers from
+  before it that are still there say so with `before_summary: true`: what the model
+  thought for them was about messages that are gone.
   """
 
   alias Shifu.DefaultLoop
@@ -39,7 +41,8 @@ defmodule Shifu.Model.Conversation do
   @doc "The conversation as a list of turns."
   @spec turns([DefaultLoop.message()]) :: [turn()]
   def turns(messages) do
-    messages = Enum.reduce(messages, [], &put_after_answer/2)
+    since = messages |> Enum.map(&Map.get(&1, :since, 0)) |> Enum.max(fn -> 0 end)
+    messages = messages |> Enum.map(&mark(&1, since)) |> Enum.reduce([], &put_after_answer/2)
 
     messages
     |> Enum.reverse()
@@ -47,6 +50,11 @@ defmodule Shifu.Model.Conversation do
     |> close()
     |> Enum.reverse()
   end
+
+  defp mark(%{role: :assistant, request: request} = message, since) when request < since,
+    do: put_in(message.content[:before_summary], true)
+
+  defp mark(message, _since), do: message
 
   # Newest first. Plugins may have added messages without a position.
   defp put_after_answer(%{role: :assistant, request: request} = answer, messages) do

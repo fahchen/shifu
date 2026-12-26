@@ -8,6 +8,9 @@ defmodule Shifu.Model.OpenAI.Responses do
   still accepts `include: ["reasoning.encrypted_content"]`, but some models that don't
   reason refuse it. A service that wants it gets it from `:model_params`.
 
+  An answer goes back item by item as it came, see `Shifu.Model.Native`. If a plugin
+  changed it, only its text and tools do, without the reasoning.
+
   The text of a refusal counts as text.
 
   `:finish_reason` is `"completed"`, or why the answer is incomplete:
@@ -19,11 +22,15 @@ defmodule Shifu.Model.OpenAI.Responses do
 
   alias Shifu.Model.Conversation
   alias Shifu.Model.HTTP
+  alias Shifu.Model.Native
   alias Shifu.Model.Request
   alias Shifu.Model.SSE
 
   # The model was cut off. Text is still of use, but a tool call may be incomplete.
   @cut_off ["max_output_tokens", "content_filter"]
+
+  # OpenAI streams a summary. Others, such as DeepSeek, stream the reasoning itself.
+  @reasoning ["response.reasoning_summary_text.delta", "response.reasoning_text.delta"]
 
   @impl Shifu.Model.Provider
   def init(opts), do: Request.init(opts, __MODULE__)
@@ -86,7 +93,7 @@ defmodule Shifu.Model.OpenAI.Responses do
   defp turn({:note, text}), do: [%{"role" => "user", "content" => text}]
 
   defp turn({:assistant, answer, results}) do
-    output = replay_output(answer)
+    output = Native.items(answer, :responses) || output(answer)
 
     results =
       for {tool, result} <- Enum.zip(answer.tools, results),
@@ -95,76 +102,8 @@ defmodule Shifu.Model.OpenAI.Responses do
     Enum.concat([output, results])
   end
 
-  defp replay_output(%{responses_output: output} = answer) when is_list(output) do
-    if replay_matches?(output, answer) do
-      output
-    else
-      rebuild_output(output, answer)
-    end
-  end
-
-  defp replay_output(answer), do: fallback_output(answer)
-
-  defp replay_matches?(output, answer),
-    do: output_text(output) == (answer.text || "") and output_tools(output) == answer.tools
-
-  defp rebuild_output(output, answer) do
-    message =
-      if answer.text,
-        do: [
-          %{
-            "type" => "message",
-            "role" => "assistant",
-            "content" => [%{"type" => "output_text", "text" => answer.text}]
-          }
-        ],
-        else: []
-
-    calls = replacement_calls(output, answer.tools)
-    message_index = Enum.find_index(output, &(&1["type"] == "message"))
-    calls_index = Enum.find_index(output, &(&1["type"] == "function_call"))
-    items = replace_items(output, message_index, calls_index, message, calls)
-    items = if message_index == nil, do: Enum.concat([message, items]), else: items
-    if calls_index == nil, do: Enum.concat([items, calls]), else: items
-  end
-
-  defp replacement_calls(output, tools) do
-    for tool <- tools do
-      raw =
-        Enum.find(output, &(&1["type"] == "function_call" and &1["call_id"] == tool.id)) || %{}
-
-      maybe_put(
-        %{
-          "type" => "function_call",
-          "call_id" => tool.id,
-          "name" => tool.name,
-          "arguments" => Conversation.text(tool.args)
-        },
-        "id",
-        raw["id"]
-      )
-    end
-  end
-
-  defp replace_items(output, message_index, calls_index, message, calls) do
-    Enum.flat_map(Enum.with_index(output), fn
-      {%{"type" => "message"}, ^message_index} -> message
-      {%{"type" => "message"}, _index} -> []
-      {%{"type" => "function_call"}, ^calls_index} -> calls
-      {%{"type" => "function_call"}, _index} -> []
-      {item, _index} -> [item]
-    end)
-  end
-
-  defp output_tools(output) do
-    for %{"type" => "function_call", "call_id" => id, "name" => name, "arguments" => arguments} <-
-          output,
-        {:ok, %{} = args} <- [JSON.decode(arguments)],
-        do: %{id: id, name: name, args: args}
-  end
-
   # Nothing for an answer that says nothing.
-  defp fallback_output(answer) do
+  defp output(answer) do
     message = %{
       "type" => "message",
       "role" => "assistant",
@@ -197,8 +136,8 @@ defmodule Shifu.Model.OpenAI.Responses do
         emit.({:text, delta})
         {:cont, %{state | text: [delta | state.text], seen?: true}}
 
-      {:ok, %{"type" => "response.reasoning_summary_text.delta", "delta" => delta}}
-      when is_binary(delta) ->
+      {:ok, %{"type" => type, "delta" => delta}}
+      when type in @reasoning and is_binary(delta) ->
         emit.({:reasoning, delta})
         {:cont, %{state | reasoning: [delta | state.reasoning], seen?: true}}
 
@@ -283,18 +222,15 @@ defmodule Shifu.Model.OpenAI.Responses do
         usage: usage
       }
 
-      # Items that broke off are not sent back, only their text.
-      answer =
-        if output == [] or finish_reason in @cut_off,
-          do: answer,
-          else: Map.put(answer, :responses_output, output)
-
       answer =
         if reasoning == [],
           do: answer,
           else: Map.put(answer, :reasoning, IO.iodata_to_binary(Enum.reverse(reasoning)))
 
-      {:ok, answer}
+      # Items that broke off are not sent back, only their text.
+      if output == [] or finish_reason in @cut_off,
+        do: {:ok, answer},
+        else: {:ok, Native.put(answer, :responses, output)}
     end
   end
 

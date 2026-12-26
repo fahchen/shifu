@@ -23,7 +23,7 @@ defmodule Shifu.Entry do
   | type | data |
   | --- | --- |
   | `:input_received` | `input_id`, `content` |
-  | `:call_requested` | `tool`, `args`, `source` |
+  | `:call_requested` | `tool`, `args`, `background`, `source` |
   | `:call_deferred` | `call_id` |
   | `:call_finished` | `call_id`, `outcome`, `value` |
   | `:stop_requested` | `stop_id`, `target` |
@@ -41,11 +41,18 @@ defmodule Shifu.Entry do
   the same thing again without writing it twice. They are `nil` on entries that
   a plugin proposes, which are never sent again.
 
+  The ID of a call that the application starts is in its `source`, `{:app, id}`.
+
   `source`, `by` and `beside` say where an entry comes from. The kernel fills
   in `by`, `beside` and the `source` a plugin leaves out, so a plugin can't
   pass its own entry off as the application's. `by` is `:app`, a plugin, or the name of
   a tool, which is a string. A plugin is its module, or `{module, alias}` if it is
   configured with an alias, see `t:Shifu.Plugin.id/0`.
+
+  `background` says whether a call is in the background from the start. Before it is
+  written it may be `nil`, for whatever the tool says. The kernel fills that in, so on
+  the Tape it is `true` or `false`, and with `true` a `:call_deferred` entry comes right
+  after it. Calls that were written before there was this key don't have it.
 
   ## Values the kernel writes
 
@@ -137,17 +144,35 @@ defmodule Shifu.Entry do
   @doc """
   The intent to run a call.
 
-  `:source` says what asked for it. Every other option ends up in `meta`.
+  ## Options
+
+    * `:source` - what asked for it
+    * `:background` - `true` to have it in the background from the start, `false` to have
+      the Run wait for it. Without it, that is up to the tool.
+
+  Every other option ends up in `meta`.
 
       iex> entry = Shifu.Entry.call_requested("lint", %{path: "lib"}, source: {3, 1}, wake: false)
       iex> entry.data
-      %{tool: "lint", args: %{path: "lib"}, source: {3, 1}, meta: %{wake: false}}
+      %{
+        tool: "lint",
+        args: %{path: "lib"},
+        background: nil,
+        source: {3, 1},
+        meta: %{wake: false}
+      }
   """
   @spec call_requested(String.t(), term(), keyword()) :: t()
   def call_requested(tool, args, opts \\ []) when is_binary(tool) do
-    {source, meta} = Keyword.pop(opts, :source)
+    {own, meta} = Keyword.split(opts, [:source, :background])
 
-    new(:call_requested, %{tool: tool, args: args, source: source, meta: Map.new(meta)})
+    new(:call_requested, %{
+      tool: tool,
+      args: args,
+      background: own[:background],
+      source: own[:source],
+      meta: Map.new(meta)
+    })
   end
 
   @doc """

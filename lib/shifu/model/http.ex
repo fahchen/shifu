@@ -27,7 +27,8 @@ defmodule Shifu.Model.HTTP do
     * Another status is `{:http_status, status, body}`. If the service says when to come
       back, in the header `retry-after-ms` or `retry-after`, it is
       `{:retry_after, milliseconds, {:http_status, status, body}}`.
-    * `{:connection, reason}` - it couldn't connect, or the connection broke
+    * `{:connection, reason}` - it couldn't connect, or the connection broke. That is also
+      all there is to know if it breaks after the status, but before any of the body.
   """
 
   @defaults [
@@ -55,8 +56,11 @@ defmodule Shifu.Model.HTTP do
         when acc: term(), fun: (binary(), acc -> {:cont, acc} | {:halt, acc})
   def post(url, headers, body, options, acc, fun) do
     case Enum.find(headers, fn {_name, value} -> not header_value?(value) end) do
-      nil -> url |> request(headers, body, options) |> Req.post() |> answer(acc, fun)
-      {name, _value} -> {:error, {:no_retry, {:connection, {:invalid_header, name}}}, acc}
+      nil ->
+        url |> request(headers, body, options, acc, fun) |> Req.Request.run_request() |> answer()
+
+      {name, _value} ->
+        {:error, {:no_retry, {:connection, {:invalid_header, name}}}, acc}
     end
   end
 
@@ -82,27 +86,54 @@ defmodule Shifu.Model.HTTP do
       else: Req.new(Keyword.update(options, :finch, @wait, &Keyword.merge(@wait, &1)))
   end
 
-  defp request(url, headers, body, options) do
+  defp request(url, headers, body, options, acc, fun) do
     options
     |> new()
-    |> Req.merge(url: url, headers: headers, body: body, into: :self, raw: true)
+    |> Req.merge(method: :post, url: url, headers: headers, body: body, raw: true)
+    |> Req.merge(into: &read(&1, &2, fun))
     |> Req.Request.put_header("content-type", "application/json")
+    # Both only matter if the options turn on the retries of `Req`: each try starts from
+    # the beginning, and there is none once somebody has seen a piece.
+    |> Req.Request.append_request_steps(shifu_start: &keep(&1, acc, :nothing))
+    |> Req.Request.prepend_error_steps(shifu_broken: &give_up/1)
   end
 
-  defp answer({:ok, %{status: 200} = response}, acc, fun), do: read(response, acc, fun)
+  # What came in is kept in the request, because `Req` returns no response after an error:
+  # what `fun` made of the pieces, and `:answer` or the response with another status.
+  defp keep(request, acc, seen), do: Req.Request.put_private(request, :shifu_read, {acc, seen})
+  defp kept(request), do: Req.Request.get_private(request, :shifu_read)
 
-  defp answer({:ok, %{status: status} = response}, acc, _fun) do
-    body =
-      case read(response, [], &{:cont, [&2 | &1]}) do
-        {:ok, body} -> body
-        # The status says more than that the rest is missing.
-        {:error, _reason, body} -> body
-      end
-
-    {:error, failure(response, {:http_status, status, IO.iodata_to_binary(body)}), acc}
+  defp read({:data, piece}, {request, %{status: 200} = response}, fun) do
+    {acc, _seen} = kept(request)
+    {next, acc} = fun.(piece, acc)
+    {next, {keep(request, acc, :answer), response}}
   end
 
-  defp answer({:error, error}, acc, _fun), do: {:error, {:connection, reason(error)}, acc}
+  defp read({:data, piece}, {request, response}, _fun) do
+    {acc, _seen} = kept(request)
+    response = %{response | body: [response.body | piece]}
+    {:cont, {keep(request, acc, response), response}}
+  end
+
+  defp give_up({request, error}) do
+    case kept(request) do
+      {_acc, :answer} -> Req.Request.halt(request, error)
+      _no_piece -> {request, error}
+    end
+  end
+
+  defp answer({request, result}) do
+    case {result, kept(request)} do
+      {%Req.Response{status: 200}, {acc, _seen}} -> {:ok, acc}
+      {%Req.Response{} = response, {acc, _seen}} -> refused(response, acc)
+      # The status says more than that the rest is missing.
+      {_error, {acc, %Req.Response{} = response}} -> refused(response, acc)
+      {error, {acc, _seen}} -> {:error, {:connection, reason(error)}, acc}
+    end
+  end
+
+  defp refused(%{status: status, body: body} = response, acc),
+    do: {:error, failure(response, {:http_status, status, IO.iodata_to_binary(body)}), acc}
 
   defp failure(response, error) do
     wait = retry_after_ms(response) || retry_after(response) || 0
@@ -136,26 +167,6 @@ defmodule Shifu.Model.HTTP do
     Req.Response.get_retry_after(response)
   rescue
     _error -> nil
-  end
-
-  # Not with `Enum.reduce_while/3`, which would lose what there was before an error.
-  defp read(%{body: %{ref: ref}} = response, acc, fun) do
-    receive do
-      {^ref, _part} = message ->
-        case Req.parse_message(response, message) do
-          {:ok, [:done]} -> {:ok, acc}
-          {:ok, [data: piece]} -> next(response, fun.(piece, acc), fun)
-          {:ok, _trailers} -> read(response, acc, fun)
-          {:error, error} -> {:error, {:connection, reason(error)}, acc}
-        end
-    end
-  end
-
-  defp next(response, {:cont, acc}, fun), do: read(response, acc, fun)
-
-  defp next(response, {:halt, acc}, _fun) do
-    :ok = Req.cancel_async_response(response)
-    {:ok, acc}
   end
 
   defp reason(error), do: Map.get(error, :reason, error.__struct__)
