@@ -3,7 +3,7 @@ id: TDR-0024
 title: 压缩对话由单独的插件决定，由 Loop 替换消息
 status: accepted
 date: 2026-12-25
-summary: 一个插件决定什么时候压缩、留几条、用哪个模型写摘要，写好后写一条 compacted。默认 Loop 看到它，就把旧消息换成摘要。内核不参与。代码在 PR #16，还在 review。
+summary: 一个插件决定什么时候压缩、留几条、用哪个模型写摘要，写好后写一条 compacted。默认 Loop 看到它，就把可替换的旧消息换成摘要。内核不参与。保留规则和 message:false 也由默认 Loop 执行。
 ---
 
 ## Context
@@ -25,7 +25,13 @@ summary: 一个插件决定什么时候压缩、留几条、用哪个模型写�
 
 选 1，2026-12-25 确定。
 
-代码在 [#16](https://github.com/fahchen/shifu/pull/16)，还没有合并。留下哪些消息的细节还没有确认，见[压缩对话](../../architecture/default-loop.md#压缩对话)。
+实现见 [#16](https://github.com/fahchen/shifu/pull/16)。
+
+- **摘要后保留哪些消息。** 保留模型还没看过的消息，也不拆开回答与它的工具结果；因此 `upto` 之前的消息也可能留下。`DefaultLoop.split_messages/2` 计算可替换部分。没有可替换消息时不改对话。
+- **`message: false`。** 这类调用的等待和结果不加入对话，也不因此再次请求模型；模型要求的工具仍保留结果。
+- **模型请求的顺序。** 摘要在模型看到的对话中始终排第一，即使有较早回答因工具仍在运行而保留。
+
+见[压缩对话](../../architecture/default-loop.md#压缩对话)。
 
 ## Consequences
 
