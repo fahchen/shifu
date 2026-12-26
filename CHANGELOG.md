@@ -39,6 +39,6 @@ The first version. Nothing is released yet.
 
 ### Known limits
 
-- The Responses and Anthropic providers were only tested with scripted answers, not
-  against the real services.
+- The three APIs were tried against DeepSeek, which has all of them, but not against
+  the services of OpenAI and Anthropic themselves.
 - Not tested on macOS, with a real power loss, or with several nodes.
