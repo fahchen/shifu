@@ -1,6 +1,6 @@
 # 应用
 
-应用能从外部写入自定义 Entry，也能停止、转后台和查询。（已定）`Shifu.assign` 和 `Shifu.call` 的写法还没有确认：（提案）
+应用能从外部写入自定义 Entry、改 `assigns`，也能停止、转后台和查询。（已定）`Shifu.call` 的写法还没有确认。（提案）
 
 ```elixir
 Shifu.start_session(options)               # 启动，或接着 Tape 上的继续。只列插件，不登记工具
