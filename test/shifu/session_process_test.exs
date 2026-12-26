@@ -449,6 +449,25 @@ defmodule Shifu.SessionProcessTest do
       assert_receive {:shifu, _id, {:entry, %Entry{position: 1}}}
     end
 
+    test "with an entry of a newer Shifu isn't used, and nothing is written", context do
+      {_adapter, opts} = context.storage
+      input = Entry.input_received("m1", "hi")
+      newer = Entry.put_position(%{input | version: 2}, 1, DateTime.utc_now())
+      # Past the check in Shifu.Tape, as the newer one would.
+      assert Tape.Memory.append(context.id, 0, [newer], opts) == :ok
+
+      log =
+        capture_log(fn ->
+          agent = start(context)
+          assert Shifu.status(agent) == %{state: :rebuilding}
+          assert Shifu.send_input(agent, "m2", "hi") == {:error, :rebuilding}
+        end)
+
+      assert log =~ "can't read the Tape"
+      assert log =~ "{:unknown_version, 1, 2}"
+      assert entries(context) == [newer]
+    end
+
     test "that loses the answer still gets the entry to the subscribers", context do
       agent = start(context)
       assert Shifu.subscribe(agent) == :ok
@@ -562,6 +581,17 @@ defmodule Shifu.SessionProcessTest do
       assert pid(context) == pid
       assert Shifu.send_input(agent, "m1", "hi") == :ok
     end
+  end
+
+  test "values for assigns in another version don't get to the Session", context do
+    agent = start(context)
+    newer = %{Entry.assigned(mode: :plan) | version: 2}
+
+    assert_raise ArgumentError, ~r/:assigned can't have another version/, fn ->
+      Shifu.append(agent, "a1", newer)
+    end
+
+    assert Shifu.append(agent, "a1", %{newer | version: 1}) == :ok
   end
 
   test "a late answer to the agent is ignored", context do

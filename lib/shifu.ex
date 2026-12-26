@@ -128,10 +128,18 @@ defmodule Shifu do
 
   As with `send_input/3`, a second entry with the same ID is `:ok` and isn't written,
   whatever is in it.
+
+  A custom entry may have any `:version`. Values for `assigns` have the one that
+  `Shifu.Entry.assigned/2` gives them, and another one raises.
   """
   @spec append(agent(), entry_id :: term(), Entry.t()) :: reply()
-  def append(agent, entry_id, %Entry{type: type} = entry) when type in [:custom, :assigned],
-    do: call(agent, {:take, put_in(entry.data.entry_id, entry_id)})
+  def append(agent, entry_id, %Entry{type: type} = entry) when type in [:custom, :assigned] do
+    if not Entry.known_version?(entry) do
+      raise ArgumentError, "an entry of the type #{inspect(type)} can't have another version"
+    end
+
+    call(agent, {:take, put_in(entry.data.entry_id, entry_id)})
+  end
 
   @doc """
   Sets a value in `assigns`, which all plugins and tools can read.
