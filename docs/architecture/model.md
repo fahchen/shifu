@@ -14,7 +14,7 @@ plugins: [
 
 `:request_timeout` 是一个请求最多花多少毫秒，默认不限，因为 Provider 会发现服务不出声。不叫 `:timeout`，因为那是内核给每个插件的选项。选项写错，`init` 崩溃，Session 启动失败。
 
-HTTP 用 Req。自带三个 Provider：`Shifu.Model.OpenAI` 接 OpenAI Chat Completions 兼容接口，`Shifu.Model.OpenAI.Responses` 接 OpenAI Responses API，`Shifu.Model.Anthropic` 接 Anthropic Messages API。历史上的先接兼容接口决定见 [TDR-0025](../tdr/loop/TDR-0025-openai-compatible-first.md)。下面标（已定）的，写在 [#10](https://github.com/fahchen/shifu/pull/10) 的说明里，随它的 approve 一起定下。三种接口都有连真实服务的测试，默认不跑，见 [README](../../README.md#test-against-a-real-model)。
+HTTP 用 Req。自带三个 Provider：`Shifu.Model.OpenAI` 接 OpenAI Chat Completions 兼容接口，`Shifu.Model.OpenAI.Responses` 接 OpenAI Responses API，`Shifu.Model.Anthropic` 接 Anthropic Messages API。历史上的先接兼容接口决定见 [TDR-0025](../tdr/loop/TDR-0025-openai-compatible-first.md)。下面标（已定）的，最早的随 [#10](https://github.com/fahchen/shifu/pull/10) 定下，后来的随各自的 PR 定下。有一套连真实服务的测试，三种接口都能跑，默认不跑，见 [README](../../README.md#test-against-a-real-model)。OpenAI 和 Anthropic 自己的服务还没有试过，见 [TDR-0025](../tdr/loop/TDR-0025-openai-compatible-first.md#后续实现)。
 
 ## 分成三层
 

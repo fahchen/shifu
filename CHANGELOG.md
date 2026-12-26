@@ -12,8 +12,9 @@ The first version. Nothing is released yet.
 ### Added
 
 - **Sessions.** `Shifu.start_session/1` starts a Session or goes on with the one on the
-  Tape. Inputs, stops and other entries carry an ID, so that sending one again is safe.
-  A stop always works, also when a plugin hangs or the storage is down.
+  Tape. Inputs, stops, calls and appended entries carry an ID, so that sending one again
+  is safe. A stop always works, also when a plugin hangs or the storage is down. A
+  Session under a supervisor of your own is started again when it keeps crashing.
 - **Tapes.** `Shifu.Tape.Jsonl` keeps a Tape in a file of JSON lines, and
   `Shifu.Tape.Memory` in memory. A group of entries is written as a whole or not at
   all. A Tape with an entry in a version that Shifu doesn't know is refused, and
@@ -39,6 +40,7 @@ The first version. Nothing is released yet.
 
 ### Known limits
 
-- The three APIs were tried against DeepSeek, which has all of them, but not against
-  the services of OpenAI and Anthropic themselves.
+- The three APIs were tried against DeepSeek, which has all of them, before the last
+  changes to how requests are sent and what they say of earlier reasoning. They weren't
+  tried against the services of OpenAI and Anthropic themselves.
 - Not tested on macOS, with a real power loss, or with several nodes.
