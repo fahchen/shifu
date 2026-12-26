@@ -322,7 +322,10 @@ defmodule Shifu.World do
   defp may_do(:inputs, number, _status), do: [{:input, number}]
   defp may_do(:stops, number, status), do: stops(status, number)
   defp may_do(:moves, _number, status), do: moves(status)
-  defp may_do(:calls, number, _status), do: [{:call, number}]
+
+  defp may_do(:calls, number, _status),
+    do: for(background <- [nil, true, false], do: {:call, number, background})
+
   defp may_do(:assigns, number, _status), do: [{:assign, number}]
   defp may_do(:summaries, number, _status), do: [{:compact, number}]
 
@@ -415,8 +418,10 @@ defmodule Shifu.World do
   defp tell(agent, {:stop, number, target}), do: Shifu.stop(agent, "stop #{number}", target)
   defp tell(agent, {:move, id, meta}), do: Shifu.background(agent, id, meta)
 
-  defp tell(agent, {:call, number}),
-    do: Shifu.call(agent, "search", %{for: number}, id: "call #{number}")
+  defp tell(agent, {:call, number, background}) do
+    opts = [id: "call #{number}", background: background]
+    Shifu.call(agent, "search", %{for: number}, opts)
+  end
 
   defp tell(agent, {:decide, answer, decision}),
     do: Shifu.append(agent, {answer, decision}, Entry.custom(answer, decision))

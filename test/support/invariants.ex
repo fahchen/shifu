@@ -79,6 +79,7 @@ defmodule Shifu.Invariants do
           name: data.tool,
           source: without_alias(data.source),
           args: data.args,
+          background: data.background,
           wake: Enum.all?([data | Enum.map(moves, & &1.data)], &(&1.meta[:wake] != false)),
           # Not in the conversation.
           hidden: data.meta[:message] == false,
@@ -141,6 +142,9 @@ defmodule Shifu.Invariants do
     [{positions == Enum.to_list(1..length(positions)), 0, "a position is missing"}] ++
       for(call <- tape.calls, do: {call.ends <= 1, call.id, "a call has two outcomes"}) ++
       for(call <- tape.calls, do: {call.moves <= 1, call.id, "a call is moved twice"}) ++
+      for %{background: true, denied: false} = call <- tape.calls do
+        {call.moved == call.id + 1, call.id, "a call for the background is in the foreground"}
+      end ++
       for %{position: at, data: %{beside: beside}} when beside != nil <- tape.entries do
         {beside < at and together?(tape.entries, beside, at), at,
          "what a plugin added is in the wrong place"}

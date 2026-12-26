@@ -18,7 +18,8 @@ defmodule Shifu.DefaultLoopTest do
 
       s = fold(s, [Entry.input_received("m1", "hi")])
       assert {:ok, [request]} = next(s)
-      assert request.data == %{tool: "model", args: %{}, source: DefaultLoop, meta: %{}}
+      assert %{tool: "model", args: args, source: DefaultLoop, meta: meta} = request.data
+      assert {args, meta} == {%{}, %{}}
 
       s = fold(s, [request])
       assert next(s) == {:wait, :calls}
@@ -499,6 +500,12 @@ defmodule Shifu.DefaultLoopTest do
       s = s |> fold([Entry.call_finished(4, :ok, "passed")]) |> ask()
       deferred = Entry.call_deferred(s.position)
       assert check(s, deferred) == {:deny, :model_in_background}
+
+      # Nor from the start. What others ask is up to them.
+      request = &Entry.call_requested("model", %{}, source: &1, background: &2)
+      assert check(s, request.(DefaultLoop, true)) == {:deny, :model_in_background}
+      assert check(s, request.(DefaultLoop, false)) == :ok
+      assert check(s, request.(SomePlugin, true)) == :ok
     end
   end
 

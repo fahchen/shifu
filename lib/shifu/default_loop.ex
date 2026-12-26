@@ -427,6 +427,10 @@ defmodule Shifu.DefaultLoop do
   # In the background a request would no longer keep the loop from sending the
   # next one.
   @impl Shifu.Plugin
+  def check_entry(%{plugin: me}, %{type: :call_requested, data: data})
+      when data.background and data.tool == @model and data.source == me,
+      do: {:deny, :model_in_background}
+
   def check_entry(session, %{type: :call_deferred, data: %{call_id: call_id}}) do
     if model_request?(session, session.calls[call_id]),
       do: {:deny, :model_in_background},

@@ -18,7 +18,7 @@ Shifu.subscribe(agent, from_position)      # 接收新 Entry 和临时通知
 
 - **回答。** 写入 Tape 之后才回复 `:ok`。`{:rejected, reason}` 表示重发也没用。`{:error, reason}` 表示不确定写没写，用同一个 ID 重发，不会写两次。（已定）
 - **ID 要明写。** 发输入、停止和启动工具时都要，不写的话，超时重发会写两遍。（已定）转到后台不用带，重复调用没有副作用。
-- **自己启动工具。** 和别的调用走同一套：问插件、写进 Tape、能停止，默认 Loop 会让模型看到结果，不想叫模型就在 `meta` 里写 `wake: false`。没有 Run 时开始一个。（已定，[TDR-0029](../tdr/calls/TDR-0029-calls-of-the-application.md)）
+- **自己启动工具。** 和别的调用走同一套：问插件、写进 Tape、能停止，默认 Loop 会让模型看到结果，不想叫模型就在 `meta` 里写 `wake: false`。没有 Run 时开始一个。（已定，[TDR-0029](../tdr/calls/TDR-0029-calls-of-the-application.md)）写 `background: true` 就在后台跑，Run 不等它，见[前台和后台](calls.md#前台和后台)。（提案）
 
 | 发生什么 | 写不写 Tape | 应用收到 |
 | --- | --- | --- |
