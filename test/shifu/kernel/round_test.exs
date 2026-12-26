@@ -712,14 +712,14 @@ defmodule Shifu.Kernel.RoundTest do
 
     test "that is denied isn't written, only how the call ended" do
       deny = answer({:deny, :too_long})
-      result = Entry.call_finished(2, :ok, "x")
+      result = Entry.call_finished(2, :ok, "x", %{from: "x"})
 
       assert {:ok, draft} = Round.take(state([{First, deny}], @open), result, @at)
 
-      assert written(draft) == [
-               {3, :call_finished,
-                %{call_id: 2, outcome: :result_denied, value: %{was: :ok, reason: :too_long}}}
-             ]
+      # What a plugin noted about it isn't either.
+      value = %{was: :ok, reason: :too_long}
+      denied = %{call_id: 2, outcome: :result_denied, value: value, meta: %{}}
+      assert written(draft) == [{3, :call_finished, denied}]
     end
 
     test "that can't tell what was done stays unknown, without what it says" do
@@ -727,9 +727,8 @@ defmodule Shifu.Kernel.RoundTest do
       deny = answer({:deny, :secret})
       assert {:ok, draft} = Round.take(state([{First, deny}], @open), result, @at)
 
-      assert written(draft) == [
-               {3, :call_finished, %{call_id: 2, outcome: :unknown, value: {:denied, :secret}}}
-             ]
+      unknown = %{call_id: 2, outcome: :unknown, value: {:denied, :secret}, meta: %{}}
+      assert written(draft) == [{3, :call_finished, unknown}]
     end
 
     test "that is none can't be denied" do

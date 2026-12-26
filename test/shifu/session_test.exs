@@ -23,6 +23,22 @@ defmodule Shifu.SessionTest do
   defp call(name), do: Entry.call_requested(name, %{})
   defp finished(id, outcome \\ :ok), do: Entry.call_finished(id, outcome, nil)
 
+  test "replays entries written before every type had metadata" do
+    before_meta = fn entry -> %{entry | data: Map.delete(entry.data, :meta)} end
+
+    session =
+      fold([
+        before_meta.(input("m1")),
+        call("model"),
+        before_meta.(finished(2)),
+        before_meta.(Entry.run_finished(:done)),
+        before_meta.(Entry.stop_requested(:run, "x1")),
+        before_meta.(Entry.custom("note", "old entry"))
+      ])
+
+    assert %{position: 6, run: nil, calls: %{}} = session
+  end
+
   test "a new Session is empty" do
     assert Session.new("s_1") == %Session{
              id: "s_1",

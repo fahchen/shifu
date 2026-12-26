@@ -25,6 +25,24 @@ defmodule Shifu.EntryTest do
            )
   end
 
+  test "every type has metadata" do
+    meta = %{user: "U7"}
+
+    entries = [
+      Entry.input_received("m1", "hi", meta),
+      Entry.call_requested("model", %{}, user: "U7"),
+      Entry.call_deferred(2, meta),
+      Entry.call_finished(2, :ok, "done", meta),
+      Entry.stop_requested(:run, "s1", meta),
+      Entry.run_finished(:done, meta),
+      Entry.assigned(%{mode: :plan}, meta: meta),
+      Entry.custom("paused", nil, meta: meta)
+    ]
+
+    assert Enum.map(entries, & &1.type) == Entry.types()
+    assert Enum.all?(entries, &(&1.data.meta == meta))
+  end
+
   test "a call without a source or metadata" do
     assert Entry.call_requested("lint", %{}).data ==
              %{tool: "lint", args: %{}, source: nil, meta: %{}}
@@ -37,7 +55,7 @@ defmodule Shifu.EntryTest do
   end
 
   test "a stop without an ID, for a single call" do
-    assert Entry.stop_requested(4).data == %{stop_id: nil, target: 4}
+    assert Entry.stop_requested(4).data == %{stop_id: nil, target: 4, meta: %{}}
     assert_raise FunctionClauseError, fn -> Enum.map([:session], &Entry.stop_requested/1) end
   end
 
@@ -51,7 +69,8 @@ defmodule Shifu.EntryTest do
              by: nil,
              name: "approved",
              data: %{source: {3, 1}},
-             beside: nil
+             beside: nil,
+             meta: %{}
            }
   end
 

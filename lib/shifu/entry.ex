@@ -22,13 +22,17 @@ defmodule Shifu.Entry do
   | type | data |
   | --- | --- |
   | `:input_received` | `input_id`, `content` |
-  | `:call_requested` | `tool`, `args`, `source`, `meta` |
-  | `:call_deferred` | `call_id`, `meta` |
+  | `:call_requested` | `tool`, `args`, `source` |
+  | `:call_deferred` | `call_id` |
   | `:call_finished` | `call_id`, `outcome`, `value` |
   | `:stop_requested` | `stop_id`, `target` |
   | `:run_finished` | `reason` |
-  | `:assigned` | `entry_id`, `by`, `assigns`, `beside`, `meta` |
+  | `:assigned` | `entry_id`, `by`, `assigns`, `beside` |
   | `:custom` | `entry_id`, `by`, `name`, `data`, `beside` |
+
+  Each of them has `meta` as well, a map for what isn't part of the content, such as
+  the channel an input comes from. The kernel stores it and never interprets it, and
+  plugins may change it. What the kernel writes by itself has an empty one.
 
   A call is identified by the position of its `:call_requested` entry.
 
@@ -120,15 +124,14 @@ defmodule Shifu.Entry do
   def types, do: @types
 
   @doc "Something the user or another system sent to the Session."
-  @spec input_received(term(), term()) :: t()
-  def input_received(input_id, content),
-    do: new(:input_received, %{input_id: input_id, content: content})
+  @spec input_received(term(), term(), map()) :: t()
+  def input_received(input_id, content, meta \\ %{}) when is_map(meta),
+    do: new(:input_received, %{input_id: input_id, content: content, meta: meta})
 
   @doc """
   The intent to run a call.
 
-  `:source` says what asked for it. Every other option ends up in `meta`, which
-  the kernel stores and never interprets.
+  `:source` says what asked for it. Every other option ends up in `meta`.
 
       iex> entry = Shifu.Entry.call_requested("lint", %{path: "lib"}, source: {3, 1}, wake: false)
       iex> entry.data
@@ -150,19 +153,21 @@ defmodule Shifu.Entry do
     do: new(:call_deferred, %{call_id: call_id, meta: meta})
 
   @doc "The one outcome of a call."
-  @spec call_finished(call_id(), outcome(), term()) :: t()
-  def call_finished(call_id, outcome, value) when outcome in @outcomes,
-    do: new(:call_finished, %{call_id: call_id, outcome: outcome, value: value})
+  @spec call_finished(call_id(), outcome(), term(), map()) :: t()
+  def call_finished(call_id, outcome, value, meta \\ %{})
+      when outcome in @outcomes and is_map(meta),
+      do: new(:call_finished, %{call_id: call_id, outcome: outcome, value: value, meta: meta})
 
   @doc "A request to stop the open Run or one call."
-  @spec stop_requested(target(), term()) :: t()
-  def stop_requested(target, stop_id \\ nil)
-      when target == :run or (is_integer(target) and target > 0),
-      do: new(:stop_requested, %{stop_id: stop_id, target: target})
+  @spec stop_requested(target(), term(), map()) :: t()
+  def stop_requested(target, stop_id \\ nil, meta \\ %{})
+      when (target == :run or (is_integer(target) and target > 0)) and is_map(meta),
+      do: new(:stop_requested, %{stop_id: stop_id, target: target, meta: meta})
 
   @doc "The end of a Run."
-  @spec run_finished(term()) :: t()
-  def run_finished(reason), do: new(:run_finished, %{reason: reason})
+  @spec run_finished(term(), map()) :: t()
+  def run_finished(reason, meta \\ %{}) when is_map(meta),
+    do: new(:run_finished, %{reason: reason, meta: meta})
 
   @doc """
   New values for `assigns` of the Session, which the kernel puts in there.
@@ -172,7 +177,7 @@ defmodule Shifu.Entry do
   ## Options
 
     * `:entry_id` - the ID the application sends it under
-    * `:meta` - a map that the kernel stores and never interprets
+    * `:meta` - see above
 
       iex> Shifu.Entry.assigned(%{title: "Fix the build", mode: :plan}).data.assigns
       %{title: "Fix the build", mode: :plan}
@@ -195,6 +200,7 @@ defmodule Shifu.Entry do
 
     * `:entry_id` - the ID the application sends it under
     * `:version` - format of `data`, 1 by default
+    * `:meta` - see above
   """
   @spec custom(String.t(), term(), keyword()) :: t()
   def custom(name, data, opts \\ []) when is_binary(name) do
@@ -204,7 +210,8 @@ defmodule Shifu.Entry do
         by: nil,
         name: name,
         data: data,
-        beside: nil
+        beside: nil,
+        meta: Keyword.get(opts, :meta, %{})
       })
 
     %{entry | version: Keyword.get(opts, :version, 1)}

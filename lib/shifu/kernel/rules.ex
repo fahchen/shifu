@@ -28,14 +28,14 @@ defmodule Shifu.Kernel.Rules do
           | :busy
 
   @keys %{
-    input_received: [:content, :input_id],
+    input_received: [:content, :input_id, :meta],
     call_requested: [:args, :meta, :source, :tool],
     call_deferred: [:call_id, :meta],
-    call_finished: [:call_id, :outcome, :value],
-    stop_requested: [:stop_id, :target],
-    run_finished: [:reason],
+    call_finished: [:call_id, :meta, :outcome, :value],
+    stop_requested: [:meta, :stop_id, :target],
+    run_finished: [:meta, :reason],
     assigned: [:assigns, :beside, :by, :entry_id, :meta],
-    custom: [:beside, :by, :data, :entry_id, :name]
+    custom: [:beside, :by, :data, :entry_id, :meta, :name]
   }
 
   # What a plugin may rewrite. Everything else says what the entry is.
@@ -58,7 +58,7 @@ defmodule Shifu.Kernel.Rules do
   @spec well_formed?(term()) :: boolean()
   def well_formed?(%Entry{type: type, data: data, version: version})
       when is_map(data) and is_integer(version) do
-    Enum.sort(Map.keys(data)) == @keys[type] and is_map(Map.get(data, :meta, %{})) and
+    Enum.sort(Map.keys(data)) == @keys[type] and is_map(data.meta) and
       is_map(Map.get(data, :assigns, %{}))
   end
 

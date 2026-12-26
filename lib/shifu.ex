@@ -111,10 +111,15 @@ defmodule Shifu do
   The ID makes it safe to send an input again, when the answer was an error or got
   lost. Only the ID counts: a second input with the same one is `:ok` and isn't
   written, even if its content is another. So every new input needs a new ID.
+
+  `meta` is for what isn't part of the content, such as who sent it from which channel.
+  It is written with the input, for plugins and the application to read.
+
+      Shifu.send_input(agent, "m1", "deploy it", %{channel: "C1", user: "U7"})
   """
-  @spec send_input(agent(), input_id :: term(), content :: term()) :: reply()
-  def send_input(agent, input_id, content),
-    do: call(agent, {:take, Entry.input_received(input_id, content)})
+  @spec send_input(agent(), input_id :: term(), content :: term(), meta :: map()) :: reply()
+  def send_input(agent, input_id, content, meta \\ %{}),
+    do: call(agent, {:take, Entry.input_received(input_id, content, meta)})
 
   @doc """
   Writes a custom entry, for the plugins to act on, or values for `assigns`.
@@ -158,10 +163,12 @@ defmodule Shifu do
   once it knows them. If the agent crashes before the stop is written, it is
   forgotten, so send it again until the answer is `:ok`. With the same ID it is
   written once.
+
+  `meta` is written with the stop, for instance who pressed the button.
   """
-  @spec stop(agent(), stop_id :: term(), Entry.target()) :: reply()
-  def stop(agent, stop_id, target),
-    do: call(agent, {:stop, Entry.stop_requested(target, stop_id)})
+  @spec stop(agent(), stop_id :: term(), Entry.target(), meta :: map()) :: reply()
+  def stop(agent, stop_id, target, meta \\ %{}),
+    do: call(agent, {:stop, Entry.stop_requested(target, stop_id, meta)})
 
   @doc """
   Moves a foreground call to the background. The call itself just goes on, and the

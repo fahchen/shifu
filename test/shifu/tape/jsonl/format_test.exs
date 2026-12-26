@@ -101,7 +101,8 @@ defmodule Shifu.Tape.Jsonl.FormatTest do
       )
 
     assert ~s({"position":7,"type":"call_finished","written_at":"2026-12-25T13:30:00.12Z","version":1,) <>
-             ~s("data":{"call_id":1,"outcome":"ok","value":{"count":2}},"term":") <> _rest =
+             ~s("data":{"call_id":1,"meta":{},"outcome":"ok","value":{"count":2}},"term":") <>
+             _rest =
              Format.encode([entry], 36)
   end
 
@@ -220,6 +221,16 @@ defmodule Shifu.Tape.Jsonl.FormatTest do
     old = 1 |> entry("a") |> Map.delete(:version) |> Map.put(:gone, true)
 
     assert entries(add(Format.header(), [[old]])) == [entry(1, "a")]
+  end
+
+  test "metadata added to entry data stays absent in entries already on a Tape" do
+    old = Entry.call_finished(1, :ok, nil)
+    old = %{old | data: Map.delete(old.data, :meta)}
+    old = Entry.put_position(old, 1, ~U[2026-12-25 13:30:00Z])
+
+    assert [read] = entries(add(Format.header(), [[old]]))
+    assert read.data == old.data
+    refute Map.has_key?(read.data, :meta)
   end
 
   test "a file with another header isn't read" do

@@ -408,26 +408,29 @@ defmodule Shifu.Plugin do
   def call(tool, args \\ %{}, opts \\ []), do: Entry.call_requested(tool, args, opts)
 
   @doc "Proposes to stop one call. Other plugins can deny it."
-  @spec stop_call(Entry.call_id()) :: Entry.t()
-  def stop_call(call_id) when is_integer(call_id), do: Entry.stop_requested(call_id)
+  @spec stop_call(Entry.call_id(), map()) :: Entry.t()
+  def stop_call(call_id, meta \\ %{}) when is_integer(call_id),
+    do: Entry.stop_requested(call_id, nil, meta)
 
   @doc "Proposes to move a call to the background."
   @spec defer(Entry.call_id(), map()) :: Entry.t()
   def defer(call_id, meta \\ %{}), do: Entry.call_deferred(call_id, meta)
 
   @doc "Proposes an input, for instance one that was kept waiting."
-  @spec input(term()) :: Entry.t()
-  def input(content), do: Entry.input_received(nil, content)
+  @spec input(term(), map()) :: Entry.t()
+  def input(content, meta \\ %{}), do: Entry.input_received(nil, content, meta)
 
   @doc """
   Builds a custom entry, to propose it or to write it next to another one.
 
-  `:version` says which format the data has, 1 by default.
+  `:version` says which format the data has, 1 by default. `:meta` is a map for what
+  isn't part of the data.
   """
-  @spec custom(String.t(), term(), [{:version, pos_integer()}]) :: Entry.t()
-  def custom(name, data, opts \\ []), do: Entry.custom(name, data, Keyword.take(opts, [:version]))
+  @spec custom(String.t(), term(), [{:version, pos_integer()} | {:meta, map()}]) :: Entry.t()
+  def custom(name, data, opts \\ []),
+    do: Entry.custom(name, data, Keyword.take(opts, [:version, :meta]))
 
   @doc "Proposes to finish the Run."
-  @spec run_finished(term()) :: Entry.t()
-  def run_finished(reason \\ :done), do: Entry.run_finished(reason)
+  @spec run_finished(term(), map()) :: Entry.t()
+  def run_finished(reason \\ :done, meta \\ %{}), do: Entry.run_finished(reason, meta)
 end

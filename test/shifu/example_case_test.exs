@@ -8,6 +8,6 @@ defmodule Shifu.ExampleCaseTest do
     # The loop goes last, or it ends the Run before others get their turn.
     problems = break_everywhere([DefaultLoop, AutoLint], plan: [["edit_file"]])
     assert {:nothing, "a change is never linted (8)", tape} = List.keyfind(problems, :nothing, 0)
-    assert tape =~ "8 run_finished %{reason: :done}"
+    assert tape =~ "8 run_finished %{meta: %{}, reason: :done}"
   end
 end
