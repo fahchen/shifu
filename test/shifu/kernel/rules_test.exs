@@ -79,6 +79,9 @@ defmodule Shifu.Kernel.RulesTest do
     custom = Entry.custom("paused", nil)
     assert Rules.well_formed?(custom)
 
+    assert Rules.well_formed?(Entry.assigned(mode: :plan))
+    refute Rules.well_formed?(put_in(Entry.assigned(%{}).data.assigns, mode: :plan))
+
     refute Rules.well_formed?(%{custom | data: %{name: "paused"}})
     refute Rules.well_formed?(%{custom | data: nil})
     refute Rules.well_formed?(%{custom | type: :unknown})
@@ -96,5 +99,9 @@ defmodule Shifu.Kernel.RulesTest do
     refute Rules.same_identity?(call, put_in(call.data.source, {3, 2}))
     refute Rules.same_identity?(call, %{call | version: 2})
     refute Rules.same_identity?(call, Entry.run_finished(:done))
+
+    assigned = Entry.assigned(mode: :plan)
+    assert Rules.same_identity?(assigned, put_in(assigned.data.assigns, %{}))
+    refute Rules.same_identity?(assigned, put_in(assigned.data.by, :app))
   end
 end

@@ -35,7 +35,14 @@ defmodule Shifu.Invariants do
     tape = read(entries)
 
     rules =
-      [&kernel/1, &loop/1, &rest(&1, status), &runs_of_calls(&1, runs), &truth(&1, runs)] ++
+      [
+        &kernel/1,
+        &assigns(&1, status, runs),
+        &loop/1,
+        &rest(&1, status),
+        &runs_of_calls(&1, runs),
+        &truth(&1, runs)
+      ] ++
         for {plugin, rule} <- [
               {AutoLint, &lint/1},
               {Approval, &approval/1},
@@ -147,10 +154,37 @@ defmodule Shifu.Invariants do
     entries
     |> Enum.slice(beside, at - beside - 1)
     |> Enum.all?(fn
-      %{type: :custom, data: data} -> data.beside >= beside
+      %{type: type, data: data} when type in [:custom, :assigned] -> data.beside >= beside
       %{type: :call_deferred, position: position} -> position == beside + 1
       _other -> false
     end)
+  end
+
+  # What tools set stands beside their results, unless those are denied. The last
+  # value counts. No plugin here changes in `c:Shifu.Plugin.apply_entry/2` what is
+  # set that way.
+  defp assigns(tape, status, runs) do
+    ends = Map.new(tape.calls, &{&1.end, &1})
+    set = for %{type: :assigned} = entry <- tape.entries, do: entry
+    from_tools = for %{data: %{by: tool}} = entry when is_binary(tool) <- set, do: entry
+    returned = for {{:assigns, id}, _count} <- runs, do: id
+    last = Enum.reduce(set, %{}, &Map.merge(&2, &1.data.assigns))
+
+    for %{position: at, data: %{by: tool, beside: beside}} <- from_tools do
+      {match?(
+         %{name: ^tool, outcome: outcome} when outcome in [:ok, :error, :unknown],
+         ends[beside]
+       ), at, "a value is set by a tool without a result"}
+    end ++
+      for %{outcome: outcome} = call when outcome in [:ok, :error] <- tape.calls,
+          call.id in returned do
+        {Enum.count(from_tools, &(&1.data.beside == call.end)) == 1, call.id,
+         "what a tool sets is missing"}
+      end ++
+      for {key, value} <- last do
+        {Map.fetch(Map.get(status, :assigns, %{}), key) == {:ok, value}, inspect(key),
+         "a value isn't the last one that was set"}
+      end
   end
 
   defp open_at(tape, position),

@@ -5,11 +5,21 @@ defmodule Shifu.Plugin do
 
   Its state lives on the Session, the way state lives on a `Plug.Conn`:
 
-    * `assigns` is shared. Every plugin can write it and the last one wins.
+    * `assigns` is shared. Plugins, tools and the application can set any key, and the
+      last one wins.
     * `private` belongs to the plugin. Nobody else can read or write it.
 
-  Only `c:apply_entry/2` changes state, the other callbacks just read it. State
-  holds plain data only, and no secrets: all of it is stored with a snapshot now
+  Whatever changes it is on the Tape. The simplest way is `assign/2`: an entry with a
+  value for `assigns`, which the kernel puts in there once it is written.
+
+      def prepare_entry(_session, %{type: :input_received, data: %{content: "/plan"}} = entry),
+        do: {entry, [assign(:mode, :plan)]}
+
+  `private`, and values that depend on earlier ones, change in `c:apply_entry/2`.
+  The other callbacks just read the state. What must not be changed by others belongs
+  in `private`.
+
+  State holds plain data only, and no secrets: all of it is stored with a snapshot now
   and then. A plugin that needs a secret gets it in the callback that uses it.
 
       defmodule MyApp.Files do
@@ -65,7 +75,7 @@ defmodule Shifu.Plugin do
   `use Shifu.Plugin` imports the functions of this module. It also adds a last clause
   to each callback of the plugin that gets an entry: one that no other clause is for
   stays as it is, may be written and changes no state. So a plugin only names what it
-  is about, and isn't broken by the custom entries of others.
+  is about, and isn't broken by what others write.
 
   That goes for a case somebody forgot in `c:check_entry/2`, too: it passes, and
   nothing says so. A plugin that guards something had better name every case, or
@@ -81,7 +91,8 @@ defmodule Shifu.Plugin do
        its tool.
     5. Every `c:check_entry/2` sees what would be written. The strictest answer
        wins, so their order doesn't matter.
-    6. It is written, and `c:apply_entry/2` runs.
+    6. It is written, and `c:apply_entry/2` runs. Values for `assigns` are in there by
+       then.
 
   The order of the plugins is the one the application configures, and it is the
   same for every entry.
@@ -180,8 +191,8 @@ defmodule Shifu.Plugin do
   `%{entry | data: data}`. Arguments, content, values and metadata may change. The
   type, tool, source, IDs, outcome and name may not.
 
-  With `{entry, added}` it adds custom entries, which come right after the entry.
-  They are written together or not at all.
+  With `{entry, added}` it adds custom entries and values for `assigns`, which come
+  right after the entry. They are written together or not at all.
 
   Each added entry is prepared as well, by all plugins from the first to the
   last. So one that removes secrets gets to see it wherever it stands, and any
@@ -221,7 +232,7 @@ defmodule Shifu.Plugin do
   @doc """
   Says whether an entry may be written.
 
-  It sees exactly what would be, also the custom entries that come with it. An
+  It sees exactly what would be, also what was added to it. An
   answer counts for all of them, and the strictest one wins: deny, then hold.
   Every entry comes through here, also custom ones of plugins this one doesn't
   know. With `use Shifu.Plugin`, what no clause is for passes.
@@ -248,7 +259,9 @@ defmodule Shifu.Plugin do
   Updates `assigns` and `private` with an entry.
 
   The kernel has already updated the rest of the Session, so a call can be
-  looked up by its ID even if this entry finishes it.
+  looked up by its ID even if this entry finishes it. The values of an `:assigned`
+  entry are in `assigns` already, and a plugin that sets the same key here has the
+  last word.
   """
   @callback apply_entry(Session.t(), Entry.t()) :: Session.t()
 
@@ -308,10 +321,30 @@ defmodule Shifu.Plugin do
   def name({:via, Registry, {registry, {:agent, session_id}}}, key),
     do: {:via, Registry, {registry, {:child, session_id, key}}}
 
-  @doc "Stores a value all plugins can read."
+  @doc """
+  Changes `assigns` in `c:apply_entry/2`.
+
+  Anywhere else it has no effect, use `assign/2` there.
+  """
   @spec assign(Session.t(), term(), term()) :: Session.t()
   def assign(%Session{} = session, key, value),
     do: %{session | assigns: Map.put(session.assigns, key, value)}
+
+  @doc """
+  Proposes a value for `assigns`, or adds it to another entry.
+
+      def propose(%{assigns: %{mode: _mode}}), do: :pass
+      def propose(_session), do: {:ok, [assign(:mode, :plan)]}
+
+  It is an entry, and the kernel puts the value into `assigns` once that is written. In
+  `c:apply_entry/2` it is too late for one, use `assign/3` there.
+
+  It replaces the value. The whole new one is written each time, so a long list that
+  grows is better kept with a custom entry for each item and `c:apply_entry/2`. For
+  several keys in one entry there is `Shifu.Entry.assigned/1`.
+  """
+  @spec assign(term(), term()) :: Entry.t()
+  def assign(key, value) when not is_struct(key, Session), do: Entry.assigned(%{key => value})
 
   @doc "Stores a value only this plugin can read."
   @spec put_private(Session.t(), term(), term()) :: Session.t()

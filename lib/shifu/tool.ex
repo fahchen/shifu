@@ -54,6 +54,22 @@ defmodule Shifu.Tool do
   report to the log, and that may hold the arguments of its functions. The kernel
   can't prevent it.
 
+  ## Setting values
+
+  A tool can set values in `assigns` of the Session, for plugins, other tools and the
+  application:
+
+      run: fn %{"title" => title}, _context -> {:ok, "done", assigns: %{title: title}} end
+
+  They are written together with the result, or not at all: not if the call is stopped
+  first, and not if a plugin denies the result. A plugin that denies the values
+  denies the result with them. The model doesn't see them.
+
+  `context.session` is the Session as of the request, and other calls run at the same
+  time. If two of them read a number and each sets it to one more, one is lost. What
+  depends on the value before belongs into the result, for a plugin to count in
+  `c:Shifu.Plugin.apply_entry/2`.
+
   ## Side effects
 
   A call that failed, was cancelled or has an unknown outcome may have done part of
@@ -77,9 +93,14 @@ defmodule Shifu.Tool do
     * `{:ok, value}` - it is done
     * `{:error, reason}` - it failed
     * `{:unknown, reason}` - there is no telling whether it was done
+
+  Each may have `assigns: %{key => value}` as a third element.
   """
-  @type run ::
-          (args :: term(), Context.t() -> {:ok, term()} | {:error, term()} | {:unknown, term()})
+  @type run :: (args :: term(), Context.t() -> result())
+
+  @type result ::
+          {:ok | :error | :unknown, term()}
+          | {:ok | :error | :unknown, term(), [{:assigns, map()}]}
 
   typed_structor do
     field :name, String.t(), enforce: true

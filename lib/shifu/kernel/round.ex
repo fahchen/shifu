@@ -47,16 +47,17 @@ defmodule Shifu.Kernel.Round do
   @doc """
   Takes an entry that came from outside.
 
-  That is an input or a custom entry of the application, a move to the
-  background, or the result of a call. Plugins are asked about it. A stop goes
+  That is an input or another entry of the application, a move to the background, or
+  the result of a call, with the values that the tool has `added` for `assigns`.
+  Plugins are asked about it. A stop goes
   through `Shifu.Kernel.Runtime.force/2` instead.
   """
-  @spec take(State.t(), Entry.t(), DateTime.t()) :: {:ok | refusal(), Draft.t()}
-  def take(%State{} = state, %Entry{} = entry, at) do
+  @spec take(State.t(), Entry.t(), [Entry.t()], DateTime.t()) :: {:ok | refusal(), Draft.t()}
+  def take(%State{} = state, %Entry{} = entry, added \\ [], at) do
     draft = Draft.new(state, at)
 
     with :ok <- Rules.check(state.session, entry),
-         {:ok, draft} <- Gate.put(draft, from_app(entry)) do
+         {:ok, draft} <- Gate.put(draft, from_app(entry), added) do
       {:ok, draft}
     else
       {:error, violation} -> {{:error, violation}, draft}
@@ -174,7 +175,7 @@ defmodule Shifu.Kernel.Round do
   defp owned(%{data: %{source: nil} = data} = entry, :call_requested, module),
     do: {:ok, %{entry | data: %{data | source: module}}}
 
-  defp owned(%{data: data} = entry, :custom, module),
+  defp owned(%{data: data} = entry, type, module) when type in [:custom, :assigned],
     do: {:ok, %{entry | data: %{data | by: module, beside: nil, entry_id: nil}}}
 
   defp owned(%{data: data} = entry, :input_received, _module),
@@ -188,7 +189,7 @@ defmodule Shifu.Kernel.Round do
   defp owned(_entry, :call_finished, _module), do: {:error, :not_a_plugins_result}
   defp owned(entry, _type, _module), do: {:ok, entry}
 
-  defp from_app(%Entry{type: :custom, data: data} = entry),
+  defp from_app(%Entry{type: type, data: data} = entry) when type in [:custom, :assigned],
     do: %{entry | data: %{data | by: :app, beside: nil}}
 
   defp from_app(entry), do: entry

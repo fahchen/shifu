@@ -106,13 +106,29 @@ defmodule Shifu do
     do: call(agent, {:take, Entry.input_received(input_id, content)})
 
   @doc """
-  Writes a custom entry, for the plugins to act on.
+  Writes a custom entry, for the plugins to act on, or values for `assigns`.
 
       Shifu.append(agent, "a_1", Shifu.Entry.custom("approved", %{source: {3, 1}}))
   """
   @spec append(agent(), entry_id :: term(), Entry.t()) :: reply()
-  def append(agent, entry_id, %Entry{type: :custom} = entry),
+  def append(agent, entry_id, %Entry{type: type} = entry) when type in [:custom, :assigned],
     do: call(agent, {:take, put_in(entry.data.entry_id, entry_id)})
+
+  @doc """
+  Sets a value in `assigns`, which all plugins and tools can read.
+
+      Shifu.assign(agent, :mode, :plan)
+
+  It is written to the Tape, and a plugin may change or deny it. Plugins are asked
+  again what to do next, but it opens no Run.
+
+  Sent twice, it is written twice. To avoid that, or to set several values at once,
+  use `append/3`:
+
+      Shifu.append(agent, "a_2", Shifu.Entry.assigned(%{mode: :plan, title: "Fix it"}))
+  """
+  @spec assign(agent(), term(), term()) :: reply()
+  def assign(agent, key, value), do: call(agent, {:take, Entry.assigned(%{key => value})})
 
   @doc """
   Stops the open Run, or one call.
@@ -162,7 +178,7 @@ defmodule Shifu do
     * `wait` - what the plugins wait for
     * `broken` - the plugins that broke and hold something up, such as the result of a
       call, and the ones that are skipped, as `t:Shifu.PluginCrash.t/0`
-    * `assigns` - what the plugins share
+    * `assigns` - what the application, the plugins and the tools share
   """
   @spec status(agent()) :: map() | {:error, term()}
   def status(agent), do: call(agent, :status)
@@ -183,7 +199,8 @@ defmodule Shifu do
 
     * `{:plugin_crashed, crash}` - see `Shifu.PluginCrash`
     * `{:unchecked_result, call_id, result}` - a plugin crashed on it, and then the
-      call was stopped. The Tape says that there was a result, but not which.
+      call was stopped. The Tape says that there was a result, but not which. What the
+      tool wanted in `assigns` is dropped.
     * `{:output, call_id, chunk}` - what a tool streams while it runs. None comes
       after the entry with the outcome.
     * `{:plugin_processes_stopped, plugin}` - they crashed too often

@@ -127,6 +127,18 @@ defmodule Shifu.Examples.RedactorTest do
     assert clean == %{value | text: "***", tools: [%{name: "a", args: %{"key" => "my ***"}}]}
   end
 
+  test "what somebody assigns is cleaned as well, or denied by the other one", context do
+    agent = start(context, plugins: [@redactor])
+    :ok = Shifu.assign(agent, :title, "my secret")
+    assert Shifu.status(agent).assigns == %{title: "my ***"}
+
+    context = %{context | id: context.id <> " guard"}
+    agent = start(context, plugins: [Guard])
+    assert Shifu.assign(agent, :title, "my secret") == {:rejected, "it has a password in it"}
+    assert Shifu.assign(agent, :title, "mine") == :ok
+    :ok = Shifu.close_session(context.id)
+  end
+
   test "nor is a secret in a snapshot", context do
     read(context, [@redactor], snapshot_every: 1)
     {:ok, snapshot} = Shifu.Tape.load_snapshot(context.tape)

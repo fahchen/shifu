@@ -151,13 +151,14 @@ defmodule Shifu.UnwrittenStopTest do
     worker = running(2)
     other = running(3)
     break(context, agent)
-    send(worker, {:return, {:ok, 1}})
+    send(worker, {:return, {:ok, 1, assigns: %{a: 1}}})
     done = fn -> match?({_pid, {_deadline, :done}}, Names.lookup({:call, context.id, 2})) end
     await(done)
     assert Shifu.stop(agent, "s1", :run) == {:error, :rebuilding}
     refute Process.alive?(other)
     finished(context)
     assert outcomes(context) == %{2 => {:ok, 1}, 3 => {:cancelled, nil}}
+    assert Shifu.status(agent).assigns == %{a: 1}
   end
 
   test "it is kept until the Tape works, however often that breaks", context do

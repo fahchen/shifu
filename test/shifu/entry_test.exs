@@ -13,6 +13,7 @@ defmodule Shifu.EntryTest do
       Entry.call_finished(2, :ok, "done"),
       Entry.stop_requested(:run, "s1"),
       Entry.run_finished(:done),
+      Entry.assigned(%{mode: :plan}),
       Entry.custom("paused", nil)
     ]
 
