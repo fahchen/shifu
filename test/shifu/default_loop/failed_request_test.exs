@@ -57,8 +57,9 @@ defmodule Shifu.DefaultLoop.FailedRequestTest do
   test "a wrong key is tried once, whatever the service", context do
     for provider <- [Model.OpenAI, Model.OpenAI.Responses, Model.Anthropic] do
       context = %{context | id: "#{context.id} #{provider}"}
-      service = FakeService.start([[FakeService.respond(401, "wrong key")]])
-      options = [base_url: service.url, req_options: service.options]
+      # One more request would fail the test.
+      service = FakeService.start([[{:response, 401, []}, {:send, "wrong key"}]])
+      options = [base_url: "http://model.test/v1", req_options: service]
       plugins = [{Model, provider: {provider, options}}, {DefaultLoop, retry_delay: 1}]
       agent = start(context, plugins: plugins)
       :ok = Shifu.send_input(agent, "m1", "hi")
@@ -66,7 +67,6 @@ defmodule Shifu.DefaultLoop.FailedRequestTest do
 
       assert [%{value: {:no_retry, {:http_status, 401, "wrong key"}}}] = finished(context)
       assert_received {:request, 1, _request}
-      refute_received {:request, _number, _request}
       :ok = Shifu.close_session(context.id)
     end
   end
@@ -129,7 +129,8 @@ defmodule Shifu.DefaultLoop.FailedRequestTest do
 
     test "a new input waits as well", context do
       :ok = Shifu.send_input(context.agent, "m2", "are you there?")
-      assert Shifu.status(context.agent)[:wait] == :retry_delay
+      # The loop has been asked again once it says what it waits for.
+      await(fn -> Shifu.status(context.agent)[:wait] == :retry_delay end)
       assert length(finished(context)) == 1
     end
   end

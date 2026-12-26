@@ -56,10 +56,10 @@ defmodule Shifu.Kernel.Rules do
   Entries built by hand may not be.
   """
   @spec well_formed?(term()) :: boolean()
-  def well_formed?(%Entry{type: type, data: data, version: version})
+  def well_formed?(%Entry{type: type, data: data, version: version} = entry)
       when is_map(data) and is_integer(version) do
     Enum.sort(Map.keys(data)) == @keys[type] and is_map(data.meta) and
-      is_map(Map.get(data, :assigns, %{}))
+      is_map(Map.get(data, :assigns, %{})) and Entry.known_version?(entry)
   end
 
   def well_formed?(_other), do: false

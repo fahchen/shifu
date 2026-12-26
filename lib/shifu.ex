@@ -49,7 +49,7 @@ defmodule Shifu do
           {:id, String.t()}
           | {:tape, Shifu.Tape.spec()}
           | {:plugins, [Shifu.Plugin.spec()]}
-          | {:tools, %{optional(String.t()) => module()}}
+          | {:tools, %{optional(String.t()) => Shifu.Plugin.id()}}
           | {:snapshot_every, pos_integer()}
           | {:max_proposals, pos_integer() | :infinity}
 
@@ -63,7 +63,8 @@ defmodule Shifu do
     * `:plugins` - in the order they are asked, see `Shifu.Plugin` for the options
       each of them has. If none of them has a `propose/1`, a warning is logged.
     * `:tools` - which plugin a tool is from if several bring one of that name, as
-      `%{"search" => MyApp.Search}`. Without it such a Session doesn't start.
+      `%{"search" => MyApp.Search}`, or `{MyApp.Search, :docs}` for a plugin with an
+      alias. Without it such a Session doesn't start.
     * `:snapshot_every` - number of entries between two snapshots, 100 by default
     * `:max_proposals` - how many proposals in a row are written while nothing else
       happens, 100 by default. After that the plugins aren't asked any more until the
@@ -128,10 +129,18 @@ defmodule Shifu do
 
   As with `send_input/3`, a second entry with the same ID is `:ok` and isn't written,
   whatever is in it.
+
+  A custom entry may have any `:version`. Values for `assigns` have the one that
+  `Shifu.Entry.assigned/2` gives them, and another one raises.
   """
   @spec append(agent(), entry_id :: term(), Entry.t()) :: reply()
-  def append(agent, entry_id, %Entry{type: type} = entry) when type in [:custom, :assigned],
-    do: call(agent, {:take, put_in(entry.data.entry_id, entry_id)})
+  def append(agent, entry_id, %Entry{type: type} = entry) when type in [:custom, :assigned] do
+    if not Entry.known_version?(entry) do
+      raise ArgumentError, "an entry of the type #{inspect(type)} can't have another version"
+    end
+
+    call(agent, {:take, put_in(entry.data.entry_id, entry_id)})
+  end
 
   @doc """
   Sets a value in `assigns`, which all plugins and tools can read.
@@ -217,6 +226,8 @@ defmodule Shifu do
   got.
 
   ## Notices
+
+  A `plugin` in here is its module, or `{module, alias}`, see `t:Shifu.Plugin.id/0`.
 
     * `{:plugin_crashed, crash}` - see `Shifu.PluginCrash`
     * `{:invalid_proposal, plugin, reason, entry}` - the plugin proposed something that

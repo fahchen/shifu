@@ -1,15 +1,74 @@
 defmodule Shifu.Model.AnthropicTest do
   use ExUnit.Case, async: true
 
-  import Shifu.FakeService, only: [events: 1, respond: 2, stream: 0]
-
   alias Shifu.FakeService
   alias Shifu.Model.Anthropic
 
   @key "anthropic-secret-key"
+  @url "http://service.test/v1"
+  @events {:response, 200, [{"content-type", "text/event-stream; charset=utf-8"}]}
+
+  # After the examples in Anthropic's documentation of streaming: a ping, and an empty
+  # piece of input before the others.
+  @stream """
+  event: message_start
+  data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude","stop_sequence":null,"usage":{"input_tokens":472,"output_tokens":2},"content":[],"stop_reason":null}}
+
+  event: content_block_start
+  data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}
+
+  event: content_block_delta
+  data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"They want "}}
+
+  event: content_block_delta
+  data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"the weather."}}
+
+  event: content_block_delta
+  data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"EqQBCgIYAhIM"}}
+
+  event: content_block_stop
+  data: {"type":"content_block_stop","index":0}
+
+  event: content_block_start
+  data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}
+
+  event: ping
+  data: {"type": "ping"}
+
+  event: content_block_delta
+  data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Okay, let's check "}}
+
+  event: content_block_delta
+  data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Orléans"}}
+
+  event: content_block_stop
+  data: {"type":"content_block_stop","index":1}
+
+  event: content_block_start
+  data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_1","name":"get_weather","input":{}}}
+
+  event: content_block_delta
+  data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":""}}
+
+  event: content_block_delta
+  data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\\"location\\":"}}
+
+  event: content_block_delta
+  data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":" \\"Orléans\\"}"}}
+
+  event: content_block_stop
+  data: {"type":"content_block_stop","index":2}
+
+  event: message_delta
+  data: {"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":89}}
+
+  event: message_stop
+  data: {"type":"message_stop"}
+
+  """
 
   test "sends version, auth, system, max_tokens and native tools" do
-    url = FakeService.start([stream_events(complete_events())])
+    service = FakeService.start([[@events, {:send, sse(complete_events())}]])
 
     request = %{
       system: "Follow this.",
@@ -22,17 +81,17 @@ defmodule Shifu.Model.AnthropicTest do
     }
 
     assert {:ok, _answer} =
-             ask(request,
-               base_url: url.url <> "/v1/",
+             ask(request, service,
+               base_url: @url <> "/",
                api_key: fn -> @key end,
-               headers: fn -> [{"x-extra", "private-extra"}] end,
-               req_options: url.options
+               headers: fn -> [{"x-extra", "private-extra"}] end
              )
 
-    assert_receive {:request, 1, %{path: "/v1/messages", headers: headers, body: raw}}
-    assert headers["x-api-key"] == @key
-    assert headers["anthropic-version"] == "2023-06-01"
-    assert headers["x-extra"] == "private-extra"
+    assert_receive {:request, 1, request}
+    assert %{method: :post, url: @url <> "/messages", headers: headers, body: raw} = request
+    assert headers["x-api-key"] == [@key]
+    assert headers["anthropic-version"] == ["2023-06-01"]
+    assert headers["x-extra"] == ["private-extra"]
 
     assert JSON.decode!(raw) == %{
              "model" => "claude",
@@ -54,108 +113,56 @@ defmodule Shifu.Model.AnthropicTest do
 
   test "validates provider options and omits an explicitly nil max_tokens" do
     for opts <- [
-          [base_url: "http://example.test", anthropic_version: ""],
-          [base_url: "http://example.test", max_tokens: 0]
+          [base_url: @url, anthropic_version: ""],
+          [base_url: @url, max_tokens: 0]
         ] do
       assert_raise ArgumentError, fn -> Anthropic.init(opts) end
     end
 
-    url = FakeService.start([stream_events(complete_events())])
-
-    assert {:ok, _answer} =
-             ask(%{params: %{model: "claude", max_tokens: nil}},
-               base_url: url.url,
-               req_options: url.options
-             )
-
-    assert_receive {:request, 1, %{body: body}}
-    refute Map.has_key?(JSON.decode!(body), "max_tokens")
+    body = body(%{params: %{model: "claude", max_tokens: nil}})
+    refute Map.has_key?(body, "max_tokens")
   end
 
   test "streams text and thinking, parses tool input and replays native blocks and results" do
-    events = [
-      %{"type" => "message_start", "message" => %{"usage" => %{"input_tokens" => 3}}},
-      %{
-        "type" => "content_block_start",
-        "index" => 0,
-        "content_block" => %{"type" => "thinking", "thinking" => "hmm", "signature" => "sig"}
-      },
-      %{
-        "type" => "content_block_delta",
-        "index" => 0,
-        "delta" => %{"type" => "thinking_delta", "thinking" => "!"}
-      },
-      %{
-        "type" => "content_block_start",
-        "index" => 1,
-        "content_block" => %{"type" => "text", "text" => "ok"}
-      },
-      %{
-        "type" => "content_block_start",
-        "index" => 2,
-        "content_block" => %{
-          "type" => "tool_use",
-          "id" => "toolu_1",
-          "name" => "lookup",
-          "input" => %{}
-        }
-      },
-      %{
-        "type" => "content_block_delta",
-        "index" => 2,
-        "delta" => %{"type" => "input_json_delta", "partial_json" => "{\"q\":"}
-      },
-      %{
-        "type" => "content_block_delta",
-        "index" => 2,
-        "delta" => %{"type" => "input_json_delta", "partial_json" => " \"x\"}"}
-      },
-      %{"type" => "content_block_stop", "index" => 0},
-      %{"type" => "content_block_stop", "index" => 1},
-      %{"type" => "content_block_stop", "index" => 2},
-      %{
-        "type" => "message_delta",
-        "delta" => %{"stop_reason" => "tool_use"},
-        "usage" => %{"output_tokens" => 5}
-      },
-      message_stop()
-    ]
+    service = FakeService.start([[@events, {:send, @stream}]])
+    assert {:ok, answer} = ask(%{turns: [{:user, "find"}]}, service)
 
-    url = FakeService.start([stream_events(events)])
+    assert emitted() == [
+             reasoning: "They want ",
+             reasoning: "the weather.",
+             text: "Okay, let's check ",
+             text: "Orléans"
+           ]
 
-    assert {:ok, answer} =
-             ask(%{turns: [{:user, "find"}]}, base_url: url.url, req_options: url.options)
-
-    assert answer.text == "ok"
-    assert answer.reasoning == "hmm!"
+    assert answer.text == "Okay, let's check Orléans"
+    assert answer.reasoning == "They want the weather."
     assert answer.finish_reason == "tool_use"
-    assert answer.usage == %{"input_tokens" => 3, "output_tokens" => 5}
-    assert answer.tools == [%{id: "toolu_1", name: "lookup", args: %{"q" => "x"}}]
+    assert answer.usage == %{"input_tokens" => 472, "output_tokens" => 89}
+
+    assert answer.tools == [
+             %{id: "toolu_1", name: "get_weather", args: %{"location" => "Orléans"}}
+           ]
+
+    thinking = %{
+      "type" => "thinking",
+      "thinking" => "They want the weather.",
+      "signature" => "EqQBCgIYAhIM"
+    }
 
     assert answer.anthropic_content == [
-             %{"type" => "thinking", "thinking" => "hmm!", "signature" => "sig"},
-             %{"type" => "text", "text" => "ok"},
+             thinking,
+             %{"type" => "text", "text" => "Okay, let's check Orléans"},
              %{
                "type" => "tool_use",
                "id" => "toolu_1",
-               "name" => "lookup",
-               "input" => %{"q" => "x"}
+               "name" => "get_weather",
+               "input" => %{"location" => "Orléans"}
              }
            ]
 
     assert_receive {:request, 1, _request}
 
-    replay_url = FakeService.start([stream_events(complete_events())])
-
-    assert {:ok, _answer} =
-             ask(%{turns: [{:assistant, answer, ["found"]}]},
-               base_url: replay_url.url,
-               req_options: replay_url.options
-             )
-
-    assert_receive {:request, 1, %{body: raw}}
-
-    assert JSON.decode!(raw)["messages"] == [
+    assert body(%{turns: [{:assistant, answer, ["found"]}]})["messages"] == [
              %{"role" => "assistant", "content" => answer.anthropic_content},
              %{
                "role" => "user",
@@ -171,21 +178,11 @@ defmodule Shifu.Model.AnthropicTest do
         tools: [%{id: "toolu_1", name: "renamed", args: %{"q" => "new"}}]
     }
 
-    edited_url = FakeService.start([stream_events(complete_events())])
-
-    assert {:ok, _answer} =
-             ask(%{turns: [{:assistant, edited, ["found"]}]},
-               base_url: edited_url.url,
-               req_options: edited_url.options
-             )
-
-    assert_receive {:request, 1, %{body: edited_raw}}
-
-    assert JSON.decode!(edited_raw)["messages"] == [
+    assert body(%{turns: [{:assistant, edited, ["found"]}]})["messages"] == [
              %{
                "role" => "assistant",
                "content" => [
-                 %{"type" => "thinking", "thinking" => "hmm!", "signature" => "sig"},
+                 thinking,
                  %{"type" => "text", "text" => "rewritten"},
                  %{
                    "type" => "tool_use",
@@ -202,6 +199,45 @@ defmodule Shifu.Model.AnthropicTest do
                ]
              }
            ]
+  end
+
+  test "an answer is the same wherever the network cuts it into pieces" do
+    {:ok, answer} = ask(%{}, FakeService.start([[@events, {:send, @stream}]]))
+    emitted = emitted()
+
+    for size <- [1, 7, 100] do
+      pieces = @stream |> :binary.bin_to_list() |> Enum.chunk_every(size)
+      service = FakeService.start([[@events | for(piece <- pieces, do: {:send, piece})]])
+      assert ask(%{}, service) == {:ok, answer}
+      assert emitted() == emitted
+    end
+  end
+
+  test "an answer whose connection breaks midway is an error, and nothing after it counts" do
+    [start, _rest] = String.split(@stream, "event: content_block_stop", parts: 2)
+    service = FakeService.start([[@events, {:send, start}, {:error, :closed}]])
+    assert ask(%{}, service) == {:error, {:connection, :closed}}
+    assert emitted() == [reasoning: "They want ", reasoning: "the weather."]
+  end
+
+  test "a block may start with some of its content" do
+    thinking = %{"type" => "thinking", "thinking" => "hmm", "signature" => "sig"}
+    more = %{"type" => "thinking_delta", "thinking" => "!"}
+    text = %{"type" => "text", "text" => "ok"}
+
+    assert {:ok, %{reasoning: "hmm!", text: "ok"}} =
+             answer_to([
+               message_start(),
+               %{"type" => "content_block_start", "index" => 0, "content_block" => thinking},
+               %{"type" => "content_block_delta", "index" => 0, "delta" => more},
+               %{"type" => "content_block_stop", "index" => 0},
+               %{"type" => "content_block_start", "index" => 1, "content_block" => text},
+               %{"type" => "content_block_stop", "index" => 1},
+               message_delta("end_turn"),
+               message_stop()
+             ])
+
+    assert emitted() == [reasoning: "hmm", reasoning: "!", text: "ok"]
   end
 
   test "handles note and edited assistant turns and every delta kind" do
@@ -281,8 +317,8 @@ defmodule Shifu.Model.AnthropicTest do
       message_stop()
     ]
 
-    url = FakeService.start([stream_events(events)])
-    assert {:ok, %{text: "hello"}} = ask(%{}, base_url: url.url, req_options: url.options)
+    assert {:ok, %{text: "hello"}} = answer_to(events)
+    assert emitted() == [text: "hello"]
   end
 
   test "rejects tool blocks with malformed inputs and token limited answers" do
@@ -290,31 +326,22 @@ defmodule Shifu.Model.AnthropicTest do
           %{"type" => "tool_use", "id" => "toolu_1", "name" => "lookup", "input" => "bad"},
           %{"type" => "tool_use", "id" => "toolu_1", "name" => "", "input" => %{}}
         ] do
-      url =
-        FakeService.start([
-          stream_events([
-            message_start(),
-            %{"type" => "content_block_start", "index" => 0, "content_block" => block},
-            %{"type" => "content_block_stop", "index" => 0},
-            message_delta("tool_use"),
-            message_stop()
-          ])
-        ])
-
       assert {:error, {:invalid_tool_call, _name, _detail}} =
-               ask(%{}, base_url: url.url, req_options: url.options)
+               answer_to([
+                 message_start(),
+                 %{"type" => "content_block_start", "index" => 0, "content_block" => block},
+                 %{"type" => "content_block_stop", "index" => 0},
+                 message_delta("tool_use"),
+                 message_stop()
+               ])
     end
 
-    url =
-      FakeService.start([
-        stream_events([
-          message_start(),
-          message_delta("model_context_window_exceeded"),
-          message_stop()
-        ])
-      ])
-
-    assert {:ok, %{tools: []}} = ask(%{}, base_url: url.url, req_options: url.options)
+    assert {:ok, %{tools: []}} =
+             answer_to([
+               message_start(),
+               message_delta("model_context_window_exceeded"),
+               message_stop()
+             ])
   end
 
   test "a tool without arguments has only an empty piece of input" do
@@ -334,15 +361,13 @@ defmodule Shifu.Model.AnthropicTest do
       message_stop()
     ]
 
-    url = FakeService.start([stream_events(events)])
-    assert {:ok, answer} = ask(%{}, base_url: url.url, req_options: url.options)
+    assert {:ok, answer} = answer_to(events)
     assert answer.tools == [%{id: "toolu_1", name: "lookup", args: %{}}]
     assert answer.anthropic_content == [tool_block(0, "toolu_1")]
   end
 
   test "an answer that says nothing leaves no empty message in the conversation" do
-    url = FakeService.start([stream_events(complete_events())])
-    assert {:ok, nothing} = ask(%{}, base_url: url.url, req_options: url.options)
+    assert {:ok, nothing} = answer_to(complete_events())
     assert %{text: nil, tools: [], anthropic_content: []} = nothing
     assert_receive {:request, 1, _request}
 
@@ -385,8 +410,7 @@ defmodule Shifu.Model.AnthropicTest do
         message_stop()
       ]
 
-      url = FakeService.start([stream_events(events)])
-      result = ask(%{}, base_url: url.url, req_options: url.options)
+      result = answer_to(events)
 
       case expected do
         :ok -> assert {:ok, %{text: "I can't", finish_reason: ^reason}} = result
@@ -396,32 +420,26 @@ defmodule Shifu.Model.AnthropicTest do
   end
 
   test "reports service and HTTP errors without returning secrets" do
-    url =
-      FakeService.start([
-        stream_events([%{"type" => "error", "error" => %{"message" => "bad #{@key}"}}])
-      ])
-
     assert {:error, {:service, %{"message" => "bad [secret]"}}} =
-             ask(%{}, base_url: url.url, api_key: fn -> @key end, req_options: url.options)
+             answer_to([%{"type" => "error", "error" => %{"message" => "bad #{@key}"}}],
+               api_key: fn -> @key end
+             )
 
-    url = FakeService.start([[respond(401, ~s({"error":{"message":"bad #{@key}"}}))]])
+    body = ~s({"type":"error","error":{"type":"authentication_error","message":"bad #{@key}"}})
+    refused = {:response, 401, [{"content-type", "application/json"}]}
+    service = FakeService.start([[refused, {:send, body}]])
 
     assert {:error, {:no_retry, {:http_status, 401, %{"message" => "bad [secret]"}}}} =
-             ask(%{}, base_url: url.url, api_key: fn -> @key end, req_options: url.options)
+             ask(%{}, service, api_key: fn -> @key end)
   end
 
   test "a stream without message_stop is incomplete" do
-    url =
-      FakeService.start([
-        stream_events([%{"type" => "message_start", "message" => %{"usage" => %{}}}])
-      ])
-
-    assert {:error, :cut_off} = ask(%{}, base_url: url.url, req_options: url.options)
+    assert {:error, :cut_off} =
+             answer_to([%{"type" => "message_start", "message" => %{"usage" => %{}}}])
   end
 
   test "requires message_start and complete content blocks before message_stop" do
-    url = FakeService.start([stream_events([message_delta("end_turn"), message_stop()])])
-    assert {:error, :not_a_stream} = ask(%{}, base_url: url.url, req_options: url.options)
+    assert {:error, :not_a_stream} = answer_to([message_delta("end_turn"), message_stop()])
 
     events = [
       %{"type" => "message_start", "message" => %{"usage" => %{}}},
@@ -439,8 +457,7 @@ defmodule Shifu.Model.AnthropicTest do
       message_stop()
     ]
 
-    url = FakeService.start([stream_events(events)])
-    assert {:error, :cut_off} = ask(%{}, base_url: url.url, req_options: url.options)
+    assert {:error, :cut_off} = answer_to(events)
   end
 
   test "rejects a token-limited tool call even when its input JSON is complete" do
@@ -456,10 +473,8 @@ defmodule Shifu.Model.AnthropicTest do
       message_stop()
     ]
 
-    url = FakeService.start([stream_events(events)])
-
     assert {:error, {:unfinished_answer, "max_tokens"}} =
-             ask(%{}, base_url: url.url, req_options: url.options)
+             answer_to(events)
   end
 
   test "rejects a tool call that exceeds the model context window" do
@@ -475,10 +490,8 @@ defmodule Shifu.Model.AnthropicTest do
       message_stop()
     ]
 
-    url = FakeService.start([stream_events(events)])
-
     assert {:error, {:unfinished_answer, "model_context_window_exceeded"}} =
-             ask(%{}, base_url: url.url, req_options: url.options)
+             answer_to(events)
   end
 
   test "rejects incomplete tool JSON and redacts a key copied into it" do
@@ -504,10 +517,8 @@ defmodule Shifu.Model.AnthropicTest do
       message_stop()
     ]
 
-    url = FakeService.start([stream_events(events)])
-
     assert {:error, {:invalid_tool_call, "lookup", detail}} =
-             ask(%{}, base_url: url.url, api_key: fn -> @key end, req_options: url.options)
+             answer_to(events, api_key: fn -> @key end)
 
     refute detail =~ @key
     assert detail =~ "[secret]"
@@ -528,18 +539,14 @@ defmodule Shifu.Model.AnthropicTest do
 
       events = [message_start() | block_events] ++ [message_delta("tool_use"), message_stop()]
 
-      url = FakeService.start([stream_events(events)])
-
       assert {:error, {:invalid_tool_call, _name, _arguments}} =
-               ask(%{}, base_url: url.url, req_options: url.options)
+               answer_to(events)
     end
   end
 
   test "rejects malformed event data" do
-    url = FakeService.start([stream_events(["not-json"])])
-
-    assert {:error, {:service, "not-json"}} =
-             ask(%{}, base_url: url.url, req_options: url.options)
+    service = FakeService.start([[@events, {:send, "event: ping\ndata: not-json\n\n"}]])
+    assert ask(%{}, service) == {:error, {:service, "not-json"}}
   end
 
   defp message_start, do: %{"type" => "message_start", "message" => %{"usage" => %{}}}
@@ -553,18 +560,42 @@ defmodule Shifu.Model.AnthropicTest do
   defp tool_block(_index, id),
     do: %{"type" => "tool_use", "id" => id, "name" => "lookup", "input" => %{}}
 
-  defp stream_events(events), do: [stream(), events(events)]
+  # Anthropic names each event twice
+  defp sse(events) do
+    for event <- events,
+        do: ["event: ", event["type"], "\ndata: ", JSON.encode!(event), "\n\n"]
+  end
 
-  defp body(request_map) do
-    url = FakeService.start([stream_events(complete_events())])
-    {:ok, _answer} = ask(request_map, base_url: url.url, req_options: url.options)
+  defp answer_to(events, opts \\ []),
+    do: ask(%{}, FakeService.start([[@events, {:send, sse(events)}]]), opts)
+
+  defp body(request) do
+    {:ok, _answer} = ask(request, FakeService.start([[@events, {:send, sse(complete_events())}]]))
     assert_receive {:request, 1, %{body: body}}
     JSON.decode!(body)
   end
 
-  defp ask(request, opts) do
+  defp ask(request, service, opts \\ []) do
     request = Map.merge(%{params: %{}, system: nil, tools: [], turns: []}, request)
-    config = Anthropic.init(opts)
-    Anthropic.request(request, fn _output -> :ok end, config)
+    opts = Anthropic.init(Keyword.merge([base_url: @url, req_options: service], opts))
+    test = self()
+
+    Anthropic.request(
+      request,
+      fn output ->
+        send(test, {:emitted, output})
+        :ok
+      end,
+      opts
+    )
+  end
+
+  # What was streamed until now
+  defp emitted do
+    receive do
+      {:emitted, output} -> [output | emitted()]
+    after
+      0 -> []
+    end
   end
 end

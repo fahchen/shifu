@@ -71,4 +71,28 @@ defmodule Shifu.TapeTest do
     assert Tape.read(tape({:ok, [entry(1), entry(3)]})) == {:error, {:corrupt, 2}}
     assert Tape.read(tape({:ok, [entry(1)]}), 2) == {:error, {:corrupt, 2}}
   end
+
+  test "an entry in a format nobody knows is neither read nor written" do
+    for version <- [0, 2, nil] do
+      newer = %{entry(2) | version: version}
+      assert Tape.read(tape({:ok, [entry(1), newer]})) == {:error, {:unknown_version, 2, version}}
+
+      assert_raise ArgumentError, ~r/position 2 has the unknown version/, fn ->
+        Tape.append(tape(:ok), 0, [entry(1), newer])
+      end
+    end
+
+    refute_received {:append, _id, _expected, _entries}
+  end
+
+  test "a gap is told first, because what is there may be out of place" do
+    newer = %{entry(3) | version: 2}
+    assert Tape.read(tape({:ok, [entry(1), newer]})) == {:error, {:corrupt, 2}}
+  end
+
+  test "the version of a custom entry is up to whoever writes it" do
+    custom = "note" |> Entry.custom(1, version: 7) |> Entry.put_position(1, @at)
+    assert Tape.append(tape(:ok), 0, [custom]) == :ok
+    assert Tape.read(tape({:ok, [custom]})) == {:ok, [custom]}
+  end
 end

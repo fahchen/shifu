@@ -191,7 +191,7 @@ defmodule Shifu.DefaultLoop do
 
   `position` is the entry it comes from. `source` says who asked for a call:
   `{position, index}` is a tool of the answer at that position, counted from 1,
-  and a module is a plugin. The model knows nothing of a call it did not ask
+  and a `t:Shifu.Plugin.id/0` is a plugin. The model knows nothing of a call it did not ask
   for, so the tool has to describe such a result in words. `note` explains what
   `content` means to the model, if that needs to be said.
 
@@ -323,7 +323,7 @@ defmodule Shifu.DefaultLoop do
   # The answer of the model has both keys, for everybody who reads it.
   @impl Shifu.Plugin
   def prepare_entry(session, %{type: :call_finished, data: %{outcome: :ok} = data} = entry) do
-    if model_request?(session.calls[data.call_id]) and is_map(data.value) and
+    if model_request?(session, session.calls[data.call_id]) and is_map(data.value) and
          not Enum.any?(["text", "tools"], &is_map_key(data.value, &1)),
        do: put_in(entry.data.value, Map.merge(%{text: nil, tools: []}, data.value)),
        else: entry
@@ -355,7 +355,7 @@ defmodule Shifu.DefaultLoop do
     call = session.calls[data.call_id]
 
     cond do
-      model_request?(call) ->
+      model_request?(session, call) ->
         session |> finish_request(call, entry) |> remove_retracted()
 
       hidden?(call) ->
@@ -370,7 +370,7 @@ defmodule Shifu.DefaultLoop do
   # Whatever came before a stop is no longer a reason to ask the model. That also
   # goes for a stop of the request alone.
   def apply_entry(session, %{type: :stop_requested, data: %{target: target}} = entry) do
-    if target == :run or model_request?(session.calls[target]) do
+    if target == :run or model_request?(session, session.calls[target]) do
       session
       |> cancel_todo(entry)
       |> put_private(:news, [])
@@ -417,7 +417,7 @@ defmodule Shifu.DefaultLoop do
     cond do
       private.todo != [] -> {:ok, private.todo}
       busy?(session) -> {:wait, :calls}
-      private.news != [] -> ask_model(private)
+      private.news != [] -> ask_model(session)
       session.run != nil -> {:ok, [run_finished()]}
       true -> :pass
     end
@@ -427,7 +427,9 @@ defmodule Shifu.DefaultLoop do
   # next one.
   @impl Shifu.Plugin
   def check_entry(session, %{type: :call_deferred, data: %{call_id: call_id}}) do
-    if model_request?(session.calls[call_id]), do: {:deny, :model_in_background}, else: :ok
+    if model_request?(session, session.calls[call_id]),
+      do: {:deny, :model_in_background},
+      else: :ok
   end
 
   # A call the model asked for is in :todo until it is written, and nobody else's is.
@@ -472,13 +474,13 @@ defmodule Shifu.DefaultLoop do
     end
   end
 
-  defp ask_model(%{failures: failures, opts: opts} = private) do
+  defp ask_model(%{plugin: me, private: %{failures: failures, opts: opts} = private}) do
     if failures > opts.max_retries do
       {:wait, :model_failed}
     else
       case remaining_delay(private) do
         delay when delay > 0 -> {:wait, :retry_delay, after: delay}
-        _over -> {:ok, [call(@model, opts.model_params, source: __MODULE__)]}
+        _over -> {:ok, [call(@model, opts.model_params, source: me)]}
       end
     end
   end
@@ -494,11 +496,11 @@ defmodule Shifu.DefaultLoop do
 
   # The model may ask for a tool that is called "model", and other plugins may use
   # it too. Only the source tells whose request it is.
-  defp model_request?(%Call{tool: tool, source: source}),
-    do: tool == @model and source == __MODULE__
+  defp model_request?(%{plugin: me}, %Call{tool: tool, source: source}),
+    do: tool == @model and source == me
 
-  defp request_running?(%Session{calls: calls}) do
-    Enum.any?(calls, fn {_id, call} -> model_request?(call) and call.outcome == nil end)
+  defp request_running?(%Session{calls: calls} = session) do
+    Enum.any?(calls, fn {_id, call} -> model_request?(session, call) and call.outcome == nil end)
   end
 
   defp finish_request(session, call, %{data: data} = entry) do

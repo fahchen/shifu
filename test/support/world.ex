@@ -152,7 +152,12 @@ defmodule Shifu.World do
           do: {position, index}
 
     asked = for %{role: :assistant, position: position} <- messages, do: position
-    lost = for {position, _index} = source <- answered, position not in asked, do: source
+
+    # A pair with a module is a plugin that has an alias.
+    lost =
+      for {position, _index} = source <- answered,
+          is_integer(position) and position not in asked,
+          do: source
 
     if open != [], do: count(runs, {:unanswered, open})
     if lost != [], do: count(runs, {:not_asked_for, lost})

@@ -17,7 +17,9 @@ defmodule Shifu.Kernel.Draft do
   use TypedStructor
 
   alias Shifu.Entry
+  alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.State
+  alias Shifu.Plugin
   alias Shifu.PluginCrash
   alias Shifu.Session
 
@@ -31,7 +33,7 @@ defmodule Shifu.Kernel.Draft do
 
   @type notice ::
           {:plugin_crashed, PluginCrash.t()}
-          | {:invalid_proposal, module(), reason :: term(), entry :: term()}
+          | {:invalid_proposal, Plugin.id(), reason :: term(), entry :: term()}
 
   @doc "An empty group on top of `state`."
   @spec new(State.t(), DateTime.t()) :: t()
@@ -97,8 +99,8 @@ defmodule Shifu.Kernel.Draft do
 
   @doc "Whether the Session can go on without the plugin that crashed."
   @spec skippable?(t(), PluginCrash.t()) :: boolean()
-  def skippable?(%__MODULE__{state: state}, %PluginCrash{plugin: module}),
-    do: Enum.any?(state.config.plugins, &(&1.module == module and &1.on_crash == :skip))
+  def skippable?(%__MODULE__{state: state}, %PluginCrash{plugin: id}),
+    do: Enum.any?(state.config.plugins, &(PluginConfig.id(&1) == id and &1.on_crash == :skip))
 
   defp apply_plugins(draft, entry, []), do: {:ok, finish(draft, entry)}
 

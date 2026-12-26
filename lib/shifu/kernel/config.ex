@@ -27,12 +27,12 @@ defmodule Shifu.Kernel.Config do
   @type error ::
           {:not_a_plugin, term()}
           | {:no_callbacks, module()}
-          | {:duplicate_plugin, module()}
-          | {:invalid_option, module(), {atom(), term()}}
-          | {:invalid_tool, module(), term()}
-          | {:duplicate_tool, String.t(), [module()]}
-          | {:no_such_tool, String.t(), module()}
-          | {:missing_tool, String.t(), module()}
+          | {:duplicate_plugin, Plugin.id()}
+          | {:invalid_option, Plugin.id(), {atom(), term()}}
+          | {:invalid_tool, Plugin.id(), term()}
+          | {:duplicate_tool, String.t(), [Plugin.id()]}
+          | {:no_such_tool, String.t(), Plugin.id()}
+          | {:missing_tool, String.t(), Plugin.id()}
           | PluginCrash.t()
 
   @doc "Checks how the plugins are configured. They have no tools yet."
@@ -55,13 +55,13 @@ defmodule Shifu.Kernel.Config do
 
   If several have the same name, `choice` says whose it is.
   """
-  @spec with_tools(t(), [{module(), [term()]}], %{optional(String.t()) => module()}) ::
+  @spec with_tools(t(), [{Plugin.id(), [term()]}], %{optional(String.t()) => Plugin.id()}) ::
           {:ok, t()} | {:error, error()}
   def with_tools(%__MODULE__{} = config, brought, choice) do
-    all = for {module, tools} <- brought, tool <- tools, do: {module, tool}
+    all = for {plugin, tools} <- brought, tool <- tools, do: {plugin, tool}
 
     with {:ok, tools} <- map_ok(all, &tool/1),
-         by_name = Enum.group_by(tools, fn {name, _module, _tool} -> name end),
+         by_name = Enum.group_by(tools, fn {name, _plugin, _tool} -> name end),
          :ok <- chosen(by_name, choice),
          {:ok, tools} <- map_ok(by_name, &only_one(&1, choice)) do
       {:ok, %{config | tools: Map.new(tools)}}
@@ -69,12 +69,13 @@ defmodule Shifu.Kernel.Config do
   end
 
   defp plugin({module, opts}) when is_atom(module) and is_list(opts) do
-    {own, opts} = Keyword.split(opts, [:on_crash, :timeout, :init_timeout])
+    {own, opts} = Keyword.split(opts, [:as, :on_crash, :timeout, :init_timeout])
     plugin = struct!(%PluginConfig{module: module, opts: opts}, own)
 
     cond do
       not Code.ensure_loaded?(module) -> {:error, {:not_a_plugin, module}}
       not Enum.any?(Plugin.callbacks(), &has?(plugin, &1)) -> {:error, {:no_callbacks, module}}
+      not is_atom(plugin.as) -> {:error, {:invalid_option, module, {:as, plugin.as}}}
       plugin.on_crash not in [:stop, :skip] -> invalid(plugin, :on_crash)
       not timeout?(plugin.timeout) -> invalid(plugin, :timeout)
       not timeout?(plugin.init_timeout) -> invalid(plugin, :init_timeout)
@@ -86,7 +87,7 @@ defmodule Shifu.Kernel.Config do
   defp plugin(other), do: {:error, {:not_a_plugin, other}}
 
   defp invalid(plugin, option),
-    do: {:error, {:invalid_option, plugin.module, {option, Map.fetch!(plugin, option)}}}
+    do: {:error, {:invalid_option, PluginConfig.id(plugin), {option, Map.fetch!(plugin, option)}}}
 
   # Only once the module is loaded.
   defp has?(%PluginConfig{module: module}, {callback, arity}),
@@ -95,15 +96,15 @@ defmodule Shifu.Kernel.Config do
   defp timeout?(timeout), do: timeout == :infinity or (is_integer(timeout) and timeout > 0)
 
   defp unique(plugins) do
-    modules = Enum.map(plugins, & &1.module)
+    ids = Enum.map(plugins, &PluginConfig.id/1)
 
-    case modules -- Enum.uniq(modules) do
+    case ids -- Enum.uniq(ids) do
       [] -> :ok
-      [module | _more] -> {:error, {:duplicate_plugin, module}}
+      [id | _more] -> {:error, {:duplicate_plugin, id}}
     end
   end
 
-  defp tool({module, %Tool{} = tool}) do
+  defp tool({plugin, %Tool{} = tool}) do
     checks = [
       name: is_binary(tool.name),
       run: is_function(tool.run, 2),
@@ -116,14 +117,14 @@ defmodule Shifu.Kernel.Config do
     with nil <- Enum.find(checks, fn {_field, fine?} -> not fine? end),
          {:ok, input} <- schema(tool, :input_schema),
          {:ok, output} <- schema(tool, :output_schema) do
-      {:ok, {tool.name, module, {tool, input, output}}}
+      {:ok, {tool.name, plugin, {tool, input, output}}}
     else
-      {:error, what} -> {:error, {:invalid_tool, module, what}}
-      {field, false} -> {:error, {:invalid_tool, module, {tool.name, field}}}
+      {:error, what} -> {:error, {:invalid_tool, plugin, what}}
+      {field, false} -> {:error, {:invalid_tool, plugin, {tool.name, field}}}
     end
   end
 
-  defp tool({module, other}), do: {:error, {:invalid_tool, module, other}}
+  defp tool({plugin, other}), do: {:error, {:invalid_tool, plugin, other}}
 
   # A model has to know what the arguments are. `%{}` says that anything is fine.
   defp schema(%{internal: false, input_schema: nil} = tool, :input_schema),
@@ -137,20 +138,20 @@ defmodule Shifu.Kernel.Config do
   end
 
   defp chosen(by_name, choice) do
-    Enum.find_value(choice, :ok, fn {name, module} ->
+    Enum.find_value(choice, :ok, fn {name, plugin} ->
       brought = Map.get(by_name, name, [])
 
-      if List.keymember?(brought, module, 1),
+      if List.keymember?(brought, plugin, 1),
         do: nil,
-        else: {:error, {:no_such_tool, name, module}}
+        else: {:error, {:no_such_tool, name, plugin}}
     end)
   end
 
-  defp only_one({name, [{name, _module, tool}]}, _choice), do: {:ok, {name, tool}}
+  defp only_one({name, [{name, _plugin, tool}]}, _choice), do: {:ok, {name, tool}}
 
   defp only_one({name, several}, choice) do
     case List.keyfind(several, choice[name], 1) do
-      {_name, _module, tool} -> {:ok, {name, tool}}
+      {_name, _plugin, tool} -> {:ok, {name, tool}}
       nil -> {:error, {:duplicate_tool, name, Enum.map(several, &elem(&1, 1))}}
     end
   end

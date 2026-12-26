@@ -14,6 +14,7 @@ defmodule Shifu.Kernel.State do
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.PluginTask
+  alias Shifu.Plugin
   alias Shifu.PluginCrash
   alias Shifu.Session
   alias Shifu.Tool
@@ -21,11 +22,11 @@ defmodule Shifu.Kernel.State do
   typed_structor do
     field :config, Config.t(), enforce: true
     field :session, Session.t(), enforce: true
-    field :skipped, %{optional(module()) => PluginCrash.t()}, default: %{}
+    field :skipped, %{optional(Plugin.id()) => PluginCrash.t()}, default: %{}
   end
 
   @doc "The state for an empty Tape, with what each plugin starts from."
-  @spec new(Config.t(), String.t(), %{optional(module()) => map()}) :: t()
+  @spec new(Config.t(), String.t(), %{optional(Plugin.id()) => map()}) :: t()
   def new(%Config{} = config, session_id, private) do
     tools =
       for {name, {%Tool{internal: false} = tool, _input, _output}} <- config.tools,
@@ -39,23 +40,27 @@ defmodule Shifu.Kernel.State do
   @doc "The plugins that have a callback, in order and without the skipped ones."
   @spec plugins(t(), atom()) :: [PluginConfig.t()]
   def plugins(%__MODULE__{skipped: skipped, config: config}, callback),
-    do: config.pipeline |> Map.fetch!(callback) |> Enum.reject(&is_map_key(skipped, &1.module))
+    do:
+      config.pipeline
+      |> Map.fetch!(callback)
+      |> Enum.reject(&is_map_key(skipped, PluginConfig.id(&1)))
 
   @doc "Leaves out the plugin of a crash from here on."
   @spec skip(t(), PluginCrash.t()) :: t()
-  def skip(%__MODULE__{} = state, %PluginCrash{plugin: module} = crash),
-    do: %{state | skipped: Map.put(state.skipped, module, crash)}
+  def skip(%__MODULE__{} = state, %PluginCrash{plugin: id} = crash),
+    do: %{state | skipped: Map.put(state.skipped, id, crash)}
 
   @doc "Lets a plugin update its part of the Session with an entry."
   @spec apply_entry(t(), PluginConfig.t(), Entry.t()) :: {:ok, t()} | {:crash, PluginCrash.t()}
   def apply_entry(%__MODULE__{session: session} = state, plugin, entry) do
-    view = Session.view(session, plugin.module)
+    id = PluginConfig.id(plugin)
+    view = Session.view(session, id)
 
     case PluginConfig.call(plugin, :apply_entry, [view, entry]) do
       {:ok, %Session{} = returned} ->
         changed = Session.ignored(view, returned)
-        if changed != [], do: PluginTask.tell({:ignored_change, plugin.module, changed})
-        {:ok, %{state | session: Session.merge(session, plugin.module, returned)}}
+        if changed != [], do: PluginTask.tell({:ignored_change, id, changed})
+        {:ok, %{state | session: Session.merge(session, id, returned)}}
 
       {:ok, other} ->
         PluginConfig.wrong_answer(plugin, :apply_entry, {:not_a_session, other})

@@ -142,8 +142,10 @@ defmodule Shifu.Examples.Compaction do
   # Written together with the result, so that no crash gets in between.
   @impl Shifu.Plugin
   def prepare_entry(session, %{type: :call_finished, data: %{outcome: :ok} = data} = entry) do
+    me = session.plugin
+
     case session.calls[data.call_id] do
-      %{source: __MODULE__, args: args} ->
+      %{source: ^me, args: args} ->
         {entry, [DefaultLoop.compacted(args.upto, data.value)]}
 
       _other ->
@@ -169,12 +171,23 @@ defmodule Shifu.Examples.Compaction do
   end
 
   def apply_entry(session, %{type: :call_finished, data: %{call_id: id, outcome: outcome}}) do
-    case session.calls[id].source do
-      __MODULE__ -> put_private(session, :failed, failed(outcome, session.private.failed))
-      DefaultLoop when outcome == :ok -> put_private(session, :seen, id)
-      _other -> session
+    source = session.calls[id].source
+
+    cond do
+      source == session.plugin ->
+        put_private(session, :failed, failed(outcome, session.private.failed))
+
+      outcome == :ok and loop?(source) ->
+        put_private(session, :seen, id)
+
+      true ->
+        session
     end
   end
+
+  # Whatever alias it has.
+  defp loop?({DefaultLoop, _alias}), do: true
+  defp loop?(source), do: source == DefaultLoop
 
   defp failed(:ok, failed), do: failed
   # Whoever stopped or denied it doesn't want the next one right away.

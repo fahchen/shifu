@@ -112,10 +112,16 @@ defmodule Shifu.Model.OpenAI do
   end
 
   defp tool(tool) do
+    # Some services refuse a schema that isn't an object.
+    parameters =
+      if tool.input_schema == %{},
+        do: %{"type" => "object", "properties" => %{}},
+        else: tool.input_schema
+
     function = %{
       "name" => tool.name,
       "description" => tool.description,
-      "parameters" => tool.input_schema
+      "parameters" => parameters
     }
 
     %{
