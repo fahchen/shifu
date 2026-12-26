@@ -39,8 +39,8 @@ defmodule Shifu.Model.OpenAI.Answer do
   # incomplete without looking like it.
   @cut_off ["length", "content_filter"]
 
-  # vLLM reports these when it gave up.
-  @given_up ["abort", "error"]
+  # The service gave up. The first two are from vLLM, the others from DeepSeek.
+  @given_up ["abort", "error", "insufficient_system_resource", "aborted"]
 
   @doc "Adds a chunk. Returns what is new for whoever follows the answer."
   @spec add(t(), map()) :: {[Provider.output()], t()}
