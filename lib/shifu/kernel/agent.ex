@@ -201,10 +201,8 @@ defmodule Shifu.Kernel.Agent do
   defp handle(agent, {:info, :wake}), do: message(agent, &Runtime.advance/1)
   defp handle(agent, {:info, :ask_later}), do: message(agent, &Runtime.ask_again/1)
 
-  defp handle(%{ready?: false} = agent, {:info, :advance}),
-    do: update(agent, &end_stopped(%{&1 | advancing?: false}))
-
-  defp handle(agent, {:info, :advance}), do: update(agent, &step(%{&1 | advancing?: false}))
+  defp handle(agent, {:info, :advance}),
+    do: update(agent, &step(%{&1 | advancing?: false}, agent.ready?))
 
   defp handle(agent, {:info, {:run_timeout, pid}}),
     do: message(agent, &CallFlow.run_timeout(&1, pid))
@@ -251,13 +249,11 @@ defmodule Shifu.Kernel.Agent do
   # What to do next. Calls come first: one that ends may be what a plugin waits
   # for.
 
-  defp step(%{kernel: nil} = runtime), do: runtime
-  defp step(runtime), do: runtime |> stop_waiting() |> CallFlow.work(&decide/1)
+  defp step(%{kernel: nil} = runtime, _ready?), do: runtime
+  defp step(runtime, true), do: runtime |> stop_waiting() |> CallFlow.work(&decide/1)
 
-  # The part of it that needs no plugin.
-  defp end_stopped(%{kernel: nil} = runtime), do: runtime
-
-  defp end_stopped(runtime) do
+  # What is stopped ends without the plugins, so also before all their processes are there.
+  defp step(runtime, false) do
     runtime = runtime |> stop_waiting() |> CallFlow.end_stopped()
 
     if not runtime.advancing? and runtime.kernel != nil and
