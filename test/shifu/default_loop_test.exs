@@ -493,6 +493,29 @@ defmodule Shifu.DefaultLoopTest do
       assert List.last(s.assigns.messages).content == {:ok, "2 failures"}
     end
 
+    test "of others that don't want to wake the model, don't when they get there", context do
+      call = &Entry.call_requested("tests", %{}, [source: &1] ++ &2)
+      # Its own answer is what the model has seen last.
+      s = ask(fold(context.session, [Entry.call_finished(4, :ok, "passed")]))
+      s = fold(s, [answer(6, "done")])
+      id = s.position + 1
+
+      for {source, opts, moved, news?} <- [
+            {{:app, "a"}, [wake: false], %{}, false},
+            {SomePlugin, [wake: false], %{}, false},
+            {SomePlugin, [], %{wake: false}, false},
+            {SomePlugin, [], %{}, true},
+            # The model waits for that one.
+            {{3, 2}, [wake: false], %{}, true},
+            {{3, 2}, [], %{wake: false}, true}
+          ] do
+        after_it = fold(s, [call.(source, opts), Entry.call_deferred(id, moved)])
+        assert %{content: {:running, nil}} = List.last(after_it.assigns.messages)
+        assert {:ok, [%{type: type}]} = next(after_it)
+        assert type == if(news?, do: :call_requested, else: :run_finished)
+      end
+    end
+
     test "can't be model requests", %{session: s} do
       assert check(s, Entry.call_deferred(4)) == :ok
       assert check(s, Entry.input_received("m2", "hi")) == :ok

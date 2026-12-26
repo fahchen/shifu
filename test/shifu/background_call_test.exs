@@ -133,6 +133,21 @@ defmodule Shifu.BackgroundCallTest do
     assert %{data: %{call_id: 1, outcome: :ok, value: "up"}} = entry(5)
   end
 
+  test "the model isn't asked about one that says so", context do
+    toolbox = %{"server" => [run: fn _args, _context -> {:ok, "up"} end]}
+    toolbox = Map.put(toolbox, "model", run: fn _args, _context -> {:ok, %{text: "hm"}} end)
+    agent = start(context, plugins: [DefaultLoop], toolbox: toolbox)
+
+    opts = [id: "c1", background: true, meta: %{wake: false}]
+    assert Shifu.call(agent, "server", %{}, opts) == :ok
+    await(fn -> length(entries(context)) == 4 end)
+    assert %{run: nil, calls: calls} = rest(context) && Shifu.status(agent)
+    assert calls == %{}
+
+    assert Enum.sort(types(context)) ==
+             [:call_deferred, :call_finished, :call_requested, :run_finished]
+  end
+
   test "the model chooses with an argument that the plugin of the tool goes by", context do
     test = self()
 

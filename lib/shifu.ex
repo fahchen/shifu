@@ -175,8 +175,8 @@ defmodule Shifu do
     * `:id` - makes it safe to send the call again. Required. One that is on the Tape
       isn't written and doesn't run again, and the answer is `:ok`, whatever the tool and
       the arguments are this time.
-    * `:meta` - a map that is written with the call. With `%{wake: false}` its result is
-      no reason for the default loop to ask the model.
+    * `:meta` - a map that is written with the call. With `%{wake: false}` it is no
+      reason for the default loop to ask the model.
     * `:background` - `true` to have it in the background from the start, so that no Run
       waits for it and only a stop of the call itself ends it. `false` to have the Run
       wait, even for a tool that says otherwise. Without it, that is up to the tool.

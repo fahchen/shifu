@@ -303,12 +303,15 @@ defmodule Shifu.Invariants do
 
   defp news?(_tape, %{type: :input_received}, _call), do: true
   defp news?(_tape, _entry, %{hidden: true}), do: false
-  defp news?(_tape, %{type: :call_deferred}, _call), do: true
+  defp news?(_tape, %{type: :call_deferred}, call), do: call.wake or asked_by_model?(call)
 
   defp news?(tape, %{type: :call_finished}, call),
     do: call.source != DefaultLoop and call.wake and not quiet?(tape, call)
 
   defp news?(_tape, _entry, _call), do: false
+
+  defp asked_by_model?(%{source: {answer, _index}}), do: is_integer(answer)
+  defp asked_by_model?(_call), do: false
 
   # A foreground call that was stopped by itself is news, the Run goes on.
   defp quiet?(tape, call) do

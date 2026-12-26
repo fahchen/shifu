@@ -112,7 +112,8 @@ defmodule Shifu.DefaultLoop do
   These are added to the conversation, but the model is not asked because of
   them:
 
-    * calls with `wake: false` in their metadata, and those above
+    * calls with `wake: false` in their metadata, and those above. If the model didn't
+      ask for such a call, the note that it is in the background doesn't wake it either.
     * foreground calls that end while their Run is being stopped
     * background calls that were stopped
   """
@@ -347,9 +348,12 @@ defmodule Shifu.DefaultLoop do
   def apply_entry(session, %{type: :call_deferred, data: data} = entry) do
     call = session.calls[data.call_id]
 
-    if hidden?(call),
-      do: session,
-      else: session |> reply(entry, call, {:running, data.meta[:note]}) |> add_news(entry)
+    if hidden?(call) do
+      session
+    else
+      session = reply(session, entry, call, {:running, data.meta[:note]})
+      if quiet_note?(call), do: session, else: add_news(session, entry)
+    end
   end
 
   def apply_entry(session, %{type: :call_finished, data: data} = entry) do
@@ -616,8 +620,13 @@ defmodule Shifu.DefaultLoop do
 
   # A tool the model asked for needs its result, whatever a plugin did to its
   # metadata.
-  defp hidden?(%Call{source: {position, _index}}) when is_integer(position), do: false
-  defp hidden?(%Call{meta: meta}), do: meta[:message] == false
+  defp hidden?(call), do: call.meta[:message] == false and not asked_by_model?(call)
+
+  # The model goes on as soon as it hears that its own call is in the background.
+  defp quiet_note?(call), do: call.meta[:wake] == false and not asked_by_model?(call)
+
+  defp asked_by_model?(%Call{source: {position, _index}}), do: is_integer(position)
+  defp asked_by_model?(_call), do: false
 
   # Results that don't wake the model.
   defp quiet?(_session, %Call{meta: %{wake: false}}), do: true
