@@ -96,9 +96,9 @@ defmodule Shifu.Model.HTTPTest do
   describe "an error" do
     test "has the status and body" do
       for {status, body, headers} <- [
-            {401, "no", []},
-            {404, "missing", []},
-            {503, "later", [{"retry-after", "1"}]}
+            {429, "slower", []},
+            {500, "", []},
+            {503, "later", []}
           ] do
         service = FakeService.start([[respond(status, body, headers)]])
         assert post(service) == {:error, {:http_status, status, body}, ""}
@@ -116,7 +116,7 @@ defmodule Shifu.Model.HTTPTest do
 
     test "does not follow a redirect" do
       service = FakeService.start([[respond(307, "", [{"location", "https://elsewhere.test"}])]])
-      assert post(service) == {:error, {:http_status, 307, ""}, ""}
+      assert post(service) == {:error, {:no_retry, {:http_status, 307, ""}}, ""}
     end
 
     test "includes pieces received before the service fails" do
@@ -132,7 +132,7 @@ defmodule Shifu.Model.HTTPTest do
     test "rejects invalid header values without revealing them" do
       for value <- ["“secret”", "se\r\ncret", <<255>>, nil] do
         assert post("http://example.test", [{"x-token", value}]) ==
-                 {:error, {:connection, {:invalid_header, "x-token"}}, ""}
+                 {:error, {:no_retry, {:connection, {:invalid_header, "x-token"}}}, ""}
       end
     end
 

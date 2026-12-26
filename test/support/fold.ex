@@ -31,11 +31,11 @@ defmodule Shifu.Fold do
     Code.ensure_loaded?(plugin) and function_exported?(plugin, callback, arity)
   end
 
-  @doc "Applies entries, which get the positions that come next."
-  @spec apply_entries(Session.t(), [Plugin.spec()], [Entry.t()]) :: Session.t()
-  def apply_entries(session, plugins, entries) do
+  @doc "Applies entries, which get the positions that come next, all written at the same time."
+  @spec apply_entries(Session.t(), [Plugin.spec()], [Entry.t()], DateTime.t()) :: Session.t()
+  def apply_entries(session, plugins, entries, at \\ @at) do
     Enum.reduce(entries, session, fn entry, session ->
-      entry = Entry.put_position(entry, session.position + 1, @at)
+      entry = Entry.put_position(entry, session.position + 1, at)
 
       plugins
       |> Enum.filter(&(&1 |> with_opts() |> elem(0) |> has?(:apply_entry)))

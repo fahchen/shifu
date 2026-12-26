@@ -406,7 +406,7 @@ defmodule Shifu.Model.AnthropicTest do
 
     url = FakeService.start([[respond(401, ~s({"error":{"message":"bad #{@key}"}}))]])
 
-    assert {:error, {:http_status, 401, %{"message" => "bad [secret]"}}} =
+    assert {:error, {:no_retry, {:http_status, 401, %{"message" => "bad [secret]"}}}} =
              ask(%{}, base_url: url.url, api_key: fn -> @key end, req_options: url.options)
   end
 

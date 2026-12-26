@@ -33,6 +33,8 @@ defmodule Shifu.World do
     * `:late` - whether the model answers just when a stop comes in
   """
 
+  import Shifu.SessionCase, only: [without_delay: 1]
+
   alias Shifu.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Examples.Compaction
@@ -100,7 +102,7 @@ defmodule Shifu.World do
     names = tools |> Map.delete("model") |> Map.keys()
 
     session
-    |> Keyword.update!(:plugins, &Enum.concat(&1, [{Toolbox, tools: tools}]))
+    |> Keyword.update!(:plugins, &Enum.concat(without_delay(&1), [{Toolbox, tools: tools}]))
     |> Keyword.put(:tools, Map.new(names, &{&1, Toolbox}))
   end
 

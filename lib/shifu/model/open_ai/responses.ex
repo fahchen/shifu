@@ -219,17 +219,14 @@ defmodule Shifu.Model.OpenAI.Responses do
         {:halt,
          %{
            state
-           | error:
-               {:service,
-                Request.hide(response["incomplete_details"] || response["error"], secrets)}
+           | error: Request.service(response["incomplete_details"] || response["error"], secrets)
          }}
 
       {:ok, %{"type" => "response.failed", "response" => response}} ->
-        {:halt,
-         %{state | error: {:service, Request.hide(response["error"] || response, secrets)}}}
+        {:halt, %{state | error: Request.service(response["error"] || response, secrets)}}
 
       {:ok, %{"type" => "error"} = error} ->
-        {:halt, %{state | error: {:service, Request.hide(error, secrets)}}}
+        {:halt, %{state | error: Request.service(error, secrets)}}
 
       {:ok, %{} = _event} ->
         {:cont, %{state | seen?: true}}

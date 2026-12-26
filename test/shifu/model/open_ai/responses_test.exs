@@ -364,7 +364,7 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
         ]
       ])
 
-    assert {:error, {:http_status, 401, error}} =
+    assert {:error, {:no_retry, {:http_status, 401, error}}} =
              request(%{}, base_url: url.url, api_key: fn -> @key end, req_options: url.options)
 
     refute inspect(error) =~ @key
@@ -374,7 +374,7 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
     url =
       FakeService.start([[stream(401), events([%{"error" => %{"message" => "bad #{@key}"}}])]])
 
-    assert {:error, {:http_status, 401, error}} =
+    assert {:error, {:no_retry, {:http_status, 401, error}}} =
              request(%{},
                base_url: url.url,
                headers: fn -> [{"x-token", @key}] end,

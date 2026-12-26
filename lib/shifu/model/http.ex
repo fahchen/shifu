@@ -15,6 +15,19 @@ defmodule Shifu.Model.HTTP do
 
   The connection is closed as soon as the calling process is gone, even if it was
   killed, so that the service doesn't go on with an answer that nobody reads.
+
+  ## Errors
+
+  An error says what it means for the same request, as a
+  `t:Shifu.DefaultLoop.failure/0`:
+
+    * A status from 300 to 499 is `{:no_retry, {:http_status, status, body}}`. Not so
+      408, 409, 425 and 429, which may be over soon. The header `x-should-retry`, which
+      OpenAI and Anthropic send, counts for more than the status.
+    * Another status is `{:http_status, status, body}`. If the service says when to come
+      back, in the header `retry-after-ms` or `retry-after`, it is
+      `{:retry_after, milliseconds, {:http_status, status, body}}`.
+    * `{:connection, reason}` - it couldn't connect, or the connection broke
   """
 
   @defaults [
@@ -25,7 +38,11 @@ defmodule Shifu.Model.HTTP do
 
   @wait [pool_timeout: :infinity]
 
-  @type reason :: {:http_status, pos_integer(), body :: binary()} | {:connection, term()}
+  @soon_over [408, 409, 425, 429]
+
+  @type error :: {:http_status, pos_integer(), body :: binary()} | {:connection, term()}
+  @type reason ::
+          error() | {:no_retry, error()} | {:retry_after, pos_integer(), error()}
 
   @doc """
   Posts JSON and reduces the pieces of the answer.
@@ -39,7 +56,7 @@ defmodule Shifu.Model.HTTP do
   def post(url, headers, body, options, acc, fun) do
     case Enum.find(headers, fn {_name, value} -> not header_value?(value) end) do
       nil -> url |> request(headers, body, options) |> Req.post() |> answer(acc, fun)
-      {name, _value} -> {:error, {:connection, {:invalid_header, name}}, acc}
+      {name, _value} -> {:error, {:no_retry, {:connection, {:invalid_header, name}}}, acc}
     end
   end
 
@@ -50,6 +67,10 @@ defmodule Shifu.Model.HTTP do
   """
   @spec header_value?(term()) :: boolean()
   def header_value?(value), do: is_binary(value) and value =~ ~r/\A[\t -~]*\z/
+
+  @doc "Whether a request that got this status would get it again."
+  @spec refused?(integer()) :: boolean()
+  def refused?(status), do: status in 300..499 and status not in @soon_over
 
   @doc "Checks options. It raises if there is one that `Req` doesn't know."
   @spec new([option]) :: Req.Request.t() when option: {atom(), term()}
@@ -78,10 +99,44 @@ defmodule Shifu.Model.HTTP do
         {:error, _reason, body} -> body
       end
 
-    {:error, {:http_status, status, IO.iodata_to_binary(body)}, acc}
+    {:error, failure(response, {:http_status, status, IO.iodata_to_binary(body)}), acc}
   end
 
   defp answer({:error, error}, acc, _fun), do: {:error, {:connection, reason(error)}, acc}
+
+  defp failure(response, error) do
+    wait = retry_after_ms(response) || retry_after(response) || 0
+
+    cond do
+      no_use?(response) -> {:no_retry, error}
+      wait > 0 -> {:retry_after, wait, error}
+      true -> error
+    end
+  end
+
+  defp no_use?(response) do
+    case Req.Response.get_header(response, "x-should-retry") do
+      ["true"] -> false
+      ["false"] -> true
+      _not_said -> refused?(response.status)
+    end
+  end
+
+  defp retry_after_ms(response) do
+    with [value] <- Req.Response.get_header(response, "retry-after-ms"),
+         {ms, _fraction} <- Integer.parse(value) do
+      ms
+    else
+      _not_said -> nil
+    end
+  end
+
+  # `Req` raises for a header that is wrong or there twice.
+  defp retry_after(response) do
+    Req.Response.get_retry_after(response)
+  rescue
+    _error -> nil
+  end
 
   # Not with `Enum.reduce_while/3`, which would lose what there was before an error.
   defp read(%{body: %{ref: ref}} = response, acc, fun) do
