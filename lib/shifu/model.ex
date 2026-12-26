@@ -6,7 +6,7 @@ defmodule Shifu.Model do
       plugins: [
         MyApp.Tools,
         {Shifu.Model, provider: {Shifu.Model.OpenAI, base_url: url}, system: "..."},
-        {Shifu.DefaultLoop, request: %{model: "qwen3"}}
+        {Shifu.DefaultLoop, model_params: %{model: "qwen3"}}
       ]
 
   The arguments of the call are the name of the model and its settings. The

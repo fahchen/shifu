@@ -8,7 +8,7 @@ plugins: [
   {Shifu.Model,
    provider: {Shifu.Model.OpenAI, base_url: "http://localhost:11434/v1"},
    system: "You review Elixir code."},
-  {Shifu.DefaultLoop, request: %{model: "qwen3"}}
+  {Shifu.DefaultLoop, model_params: %{model: "qwen3"}}
 ]
 ```
 
@@ -28,7 +28,7 @@ plugins: [
 
 ## 请求
 
-- **参数原样发出。** `:request` 里写什么，就发什么，比如 `model` 和 `temperature`。它会写进 Tape，所以密钥放在 `Shifu.Model` 的选项里，那些选项不写进 Tape 和 Snapshot。
+- **参数原样发出。** `Shifu.DefaultLoop` 的 `:model_params` 里写什么，每个请求就发什么，比如 `model` 和 `temperature`。Loop 不检查它。它在 Loop 启动时定下，整个 Session 都不变。它作为调用的参数写进 Tape，所以里面不能放密钥。密钥放在带来 `model` 工具的插件的选项里，比如 `Shifu.Model` 的，那些选项不写进 Tape 和 Snapshot。
 - **对话的顺序。** 模型要求每个工具调用后面紧跟一个结果，所以中间来的输入排到结果后面。请求期间来的内容排在回答后面，因为模型回答时还没看到。（已定）
 - **迟到的后台结果写成一条用户消息。** 那个调用已经有了“在后台运行”的结果，不能再有第二个。插件自己发起的调用也这样写。（已定）
 - **密钥只能是函数。** 直接写密钥，启动失败，因为进程崩溃时选项会出现在日志里。服务返回的错误里带着密钥的话，会先去掉。（已定）

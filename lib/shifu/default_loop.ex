@@ -6,7 +6,7 @@ defmodule Shifu.DefaultLoop do
   application can replace it with its own. Configure it last, so that other
   plugins get to propose something first.
 
-      plugins: [MyApp.Approval, {Shifu.DefaultLoop, request: %{model: "large"}}]
+      plugins: [MyApp.Approval, {Shifu.DefaultLoop, model_params: %{model: "large"}}]
 
   Whenever it is asked for the next step, it does the first of these that
   applies:
@@ -20,9 +20,12 @@ defmodule Shifu.DefaultLoop do
 
   ## Options
 
-    * `:request` - the arguments of every model request, such as the name of the
-      model. They are written to the Tape, so keep secrets in the options of the
-      plugin that brings the tool `"model"`. `%{}` by default.
+    * `:model_params` - a map sent as is with every model request, such as the
+      name of the model and its settings. The loop doesn't check it. It is set
+      when the loop starts and stays the same for the Session. It is written to
+      the Tape as the arguments of the call, so keep secrets out of it: they go
+      in the options of the plugin that brings the tool `"model"`, such as
+      `Shifu.Model`. `%{}` by default.
     * `:max_retries` - how often a request that failed is sent again before the
       loop waits for `retry_model/0`. 3 by default. One that is denied is not sent
       again.
@@ -47,7 +50,7 @@ defmodule Shifu.DefaultLoop do
       plugins: [
         MyApp.Files,
         {Shifu.Model, provider: {Shifu.Model.OpenAI, base_url: url}, system: "..."},
-        {Shifu.DefaultLoop, request: %{model: "qwen3"}}
+        {Shifu.DefaultLoop, model_params: %{model: "qwen3"}}
       ]
 
   Without one the Session doesn't start, with
@@ -118,7 +121,7 @@ defmodule Shifu.DefaultLoop do
   @retry_model "retry_model"
   @compacted "compacted"
 
-  @defaults [request: %{}, max_retries: 3, retry_delay: 0, max_repeats: 3]
+  @defaults [model_params: %{}, max_retries: 3, retry_delay: 0, max_repeats: 3]
 
   @answer_schema %{
     type: "object",
@@ -440,7 +443,7 @@ defmodule Shifu.DefaultLoop do
     cond do
       failures > opts.max_retries -> {:wait, :model_failed}
       delay > 0 -> {:wait, :retry_delay, after: delay}
-      true -> {:ok, [call(@model, opts.request, source: __MODULE__)]}
+      true -> {:ok, [call(@model, opts.model_params, source: __MODULE__)]}
     end
   end
 

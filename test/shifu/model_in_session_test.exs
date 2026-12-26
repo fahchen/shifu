@@ -212,7 +212,7 @@ defmodule Shifu.ModelInSessionTest do
 
   test "a request that a plugin denies is not repeated", context do
     service = FakeService.start([[]])
-    agent = start_model(context, service, request: %{model: "forbidden"})
+    agent = start_model(context, service, model_params: %{model: "forbidden"})
     :ok = Shifu.send_input(agent, "m1", "hi")
     await(fn -> Shifu.status(agent)[:wait] == :model_failed end)
     assert types(context) == [:input_received, :call_requested, :call_finished]
@@ -444,7 +444,7 @@ defmodule Shifu.ModelInSessionTest do
 
   defp start_model(context, url, opts \\ []) do
     {model, opts} = Keyword.pop(opts, :model, [])
-    {loop, opts} = Keyword.split(opts, [:request, :max_retries])
+    {loop, opts} = Keyword.split(opts, [:model_params, :max_retries])
 
     {base_url, req_options} =
       case url do
@@ -459,7 +459,7 @@ defmodule Shifu.ModelInSessionTest do
     plugins = [
       {Files, schema: @schema, test: self()},
       {Model, [provider: provider] ++ model},
-      {DefaultLoop, Keyword.merge([request: %{model: "large"}], loop)}
+      {DefaultLoop, Keyword.merge([model_params: %{model: "large"}], loop)}
     ]
 
     start(context, [plugins: plugins] ++ opts)

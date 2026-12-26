@@ -93,7 +93,7 @@ defmodule Shifu.ModelTest do
 
     test "is what the default loop requires, which brings no tool itself" do
       assert %{private: _private, required_tools: ["model"]} =
-               parts = DefaultLoop.init(self(), request: %{})
+               parts = DefaultLoop.init(self(), model_params: %{})
 
       refute is_map_key(parts, :tools)
     end

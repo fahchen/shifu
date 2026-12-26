@@ -66,7 +66,7 @@ defmodule Shifu.DefaultLoopTest do
     end
 
     test "uses the arguments from the options" do
-      plugins = [{DefaultLoop, request: %{model: "large"}}]
+      plugins = [{DefaultLoop, model_params: %{model: "large"}}]
 
       s =
         plugins
