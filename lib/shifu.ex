@@ -73,7 +73,7 @@ defmodule Shifu do
 
   The Session runs under a supervisor of Shifu and isn't linked to the caller.
   If it keeps crashing it is given up, and has to be started again. To have it
-  under a supervisor of your own, add `{Shifu, options}` there instead.
+  started again by itself, add `{Shifu, options}` to a supervisor of your own instead.
   """
   @spec start_session([option()]) :: {:ok, agent()} | {:error, term()}
   def start_session(opts) do
@@ -83,10 +83,19 @@ defmodule Shifu do
          do: {:ok, agent(opts[:id])}
   end
 
-  @doc "The child specification of a Session, for a supervisor of your own."
+  @doc """
+  The child specification of a Session, for a supervisor of your own.
+
+  That one starts it again when it is given up, as `:permanent` says. Whatever
+  makes it crash over and over then counts as restarts of your supervisor. For
+  another restart, use `Supervisor.child_spec({Shifu, options}, restart: :temporary)`.
+  """
   @spec child_spec([option()]) :: Supervisor.child_spec()
-  def child_spec(opts),
-    do: Supervisor.child_spec({SessionSupervisor, opts}, id: {__MODULE__, opts[:id]})
+  def child_spec(opts) do
+    # Shifu's own supervisor gives a Session up. This is for one that doesn't.
+    changes = [id: {__MODULE__, opts[:id]}, restart: :permanent]
+    Supervisor.child_spec({SessionSupervisor, opts}, changes)
+  end
 
   @doc """
   Ends the processes of a Session that `start_session/1` started.

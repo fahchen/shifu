@@ -77,6 +77,22 @@ defmodule Shifu.SessionProcessTest do
       assert Shifu.close_session(context.id) == {:error, :not_found}
     end
 
+    test "again by the supervisor of the application, once it is given up", context do
+      start_supervised!({Shifu, id: context.id, tape: context.storage})
+      agent = Shifu.agent(context.id)
+      assert Shifu.send_input(agent, "m1", "hi") == :ok
+      session = Names.whereis({:session, context.id})
+      monitor = Process.monitor(session)
+
+      # What happens when its processes crash too often.
+      Supervisor.stop(session, :shutdown)
+      assert_receive {:DOWN, ^monitor, :process, ^session, :shutdown}
+
+      await(fn -> match?(%{state: :ready, position: 1}, Shifu.status(agent)) end)
+      assert Names.whereis({:session, context.id}) not in [nil, session]
+      assert Shifu.send_input(agent, "m2", "hi") == :ok
+    end
+
     test "again goes on where the Tape ends", context do
       agent = start(context)
       assert Shifu.send_input(agent, "m1", "hi") == :ok
