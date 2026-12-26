@@ -8,8 +8,9 @@ defmodule Shifu.Kernel.Agent do
   itself: it lines up behind everything that has already arrived, so a stop that
   is waiting takes effect before the next call starts.
 
-  Plugins run in another process, see `Shifu.Kernel.Rounds`. This one waits for
-  them, but not when a stop arrives.
+  Plugins run in another process, see `Shifu.Kernel.Rounds`. While they are being
+  asked, this one puts off whatever arrives and takes it up in the same order once
+  they have answered. It doesn't put off a stop, or a question for the status.
 
   When the Tape can't be written, this process computes the Session again from
   the Tape without exiting. A storage that is down for a while would otherwise
@@ -33,9 +34,16 @@ defmodule Shifu.Kernel.Agent do
   alias Shifu.Kernel.Subscribers
   alias Shifu.Plugin
 
+  @typep message :: {:call, term(), GenServer.from()} | {:cast, term()} | {:info, term()}
+
   typed_structor do
+    @typedoc """
+      * `put_off` - what arrived while plugins were being asked
+      * `plugins` - the monitors of their own processes
+    """
+
     field :runtime, Runtime.t(), enforce: true
-    field :timer, reference()
+    field :put_off, :queue.queue(message()), default: :queue.new()
     field :plugins, %{optional(reference()) => Plugin.id()}, default: %{}
   end
 
@@ -78,60 +86,99 @@ defmodule Shifu.Kernel.Agent do
   def handle_continue(:rebuild, agent), do: {:noreply, rebuild(agent)}
 
   @impl GenServer
-  def handle_call({:subscribe, pid, from}, _from, agent),
-    do: {:reply, :ok, update(agent, &Runtime.subscribe(&1, pid, from))}
-
   def handle_call(:status, _from, agent), do: {:reply, Status.of(agent.runtime), agent}
 
-  def handle_call({:stop, entry}, _from, agent) do
+  def handle_call({:stop, entry}, _from, %{runtime: %{round: nil}} = agent) do
     {reply, runtime} = Runtime.stop(%{agent.runtime | steps: 0}, entry)
     {:reply, reply, %{agent | runtime: runtime}}
   end
 
-  def handle_call(_request, _from, %{runtime: %{kernel: nil}} = agent),
-    do: {:reply, {:error, :rebuilding}, agent}
+  def handle_call({:stop, entry}, from, agent),
+    do: {:noreply, agent |> update(&Rounds.stop(&1, entry, from)) |> catch_up()}
 
-  def handle_call(request, _from, agent) do
-    {reply, runtime} = request(request, %{agent.runtime | steps: 0})
-    {:reply, reply, %{agent | runtime: runtime}}
-  end
+  def handle_call(request, from, agent), do: {:noreply, arrived(agent, {:call, request, from})}
 
   @impl GenServer
-  def handle_cast({:plugin_started, plugin}, agent), do: {:noreply, watch_plugin(agent, plugin)}
-
-  def handle_cast({:output, call_id, chunk}, agent),
-    do: {:noreply, update(agent, &CallFlow.output(&1, call_id, chunk))}
-
-  # The Session is being computed again. Workers report once more after that.
-  def handle_cast(_report, %{runtime: %{kernel: nil}} = agent), do: {:noreply, agent}
-
-  def handle_cast({:result, pid, result}, agent),
-    do: {:noreply, message(agent, &CallFlow.reported(&1, pid, result))}
+  def handle_cast(message, agent), do: {:noreply, arrived(agent, {:cast, message})}
 
   @impl GenServer
-  def handle_info(:rebuild, agent), do: {:noreply, rebuild(agent)}
-  def handle_info(:wake, agent), do: {:noreply, message(agent, &Runtime.advance/1)}
-  def handle_info(:ask_later, agent), do: {:noreply, message(agent, &Runtime.ask_again/1)}
+  def handle_info(message, agent), do: {:noreply, arrived(agent, {:info, message})}
 
-  def handle_info(:advance, agent),
-    do: {:noreply, agent |> update(&%{&1 | advancing?: false}) |> step()}
+  defp arrived(%{runtime: %{round: nil}} = agent, message),
+    do: agent |> handle(message) |> catch_up()
 
-  def handle_info({:run_timeout, pid}, agent),
-    do: {:noreply, message(agent, &CallFlow.run_timeout(&1, pid))}
+  defp arrived(agent, {:call, _request, _from} = message), do: put_off(agent, message)
 
-  def handle_info({:DOWN, monitor, :process, pid, reason}, agent) do
-    case Map.pop(agent.plugins, monitor) do
-      {nil, _plugins} ->
-        {:noreply, message(agent, &gone(&1, pid, reason))}
-
-      {plugin, plugins} ->
-        agent = %{agent | plugins: plugins}
-        {:noreply, update(agent, &Runtime.notify(&1, {:plugin_processes_stopped, plugin}))}
+  defp arrived(agent, {_kind, content} = message) do
+    case Rounds.news(agent.runtime, content) do
+      {:ok, runtime} -> catch_up(%{agent | runtime: runtime})
+      :none -> put_off(agent, message)
     end
   end
 
-  # An adapter that ran into a timeout may still get its answer.
-  def handle_info(_late, agent), do: {:noreply, agent}
+  defp put_off(agent, message), do: %{agent | put_off: :queue.in(message, agent.put_off)}
+
+  # Until one of them has plugins asked again.
+  defp catch_up(%{runtime: %{round: nil}} = agent) do
+    case :queue.out(agent.put_off) do
+      {{:value, message}, left} -> %{agent | put_off: left} |> handle(message) |> catch_up()
+      {:empty, _nothing} -> agent
+    end
+  end
+
+  defp catch_up(agent), do: agent
+
+  defp handle(agent, {:call, {:subscribe, pid, position}, from}) do
+    agent = update(agent, &Runtime.subscribe(&1, pid, position))
+    GenServer.reply(from, :ok)
+    agent
+  end
+
+  defp handle(%{runtime: %{kernel: nil}} = agent, {:call, _request, from}) do
+    GenServer.reply(from, {:error, :rebuilding})
+    agent
+  end
+
+  defp handle(agent, {:call, request, from}) do
+    message(agent, fn runtime ->
+      request(request, runtime, fn {reply, runtime} ->
+        GenServer.reply(from, reply)
+        runtime
+      end)
+    end)
+  end
+
+  defp handle(agent, {:cast, {:plugin_started, plugin}}), do: watch_plugin(agent, plugin)
+
+  defp handle(agent, {:cast, {:output, call_id, chunk}}),
+    do: update(agent, &CallFlow.output(&1, call_id, chunk))
+
+  # If the Session is being computed again, workers report once more after that.
+  defp handle(%{runtime: %{kernel: %{}}} = agent, {:cast, {:result, pid, result}}),
+    do: message(agent, &CallFlow.reported(&1, pid, result))
+
+  defp handle(agent, {:info, :rebuild}), do: rebuild(agent)
+  defp handle(agent, {:info, :wake}), do: message(agent, &Runtime.advance/1)
+  defp handle(agent, {:info, :ask_later}), do: message(agent, &Runtime.ask_again/1)
+  defp handle(agent, {:info, :advance}), do: update(agent, &step(%{&1 | advancing?: false}))
+
+  defp handle(agent, {:info, {:run_timeout, pid}}),
+    do: message(agent, &CallFlow.run_timeout(&1, pid))
+
+  defp handle(agent, {:info, {:DOWN, monitor, :process, pid, reason}}) do
+    case Map.pop(agent.plugins, monitor) do
+      {nil, _plugins} ->
+        message(agent, &gone(&1, pid, reason))
+
+      {plugin, plugins} ->
+        agent = %{agent | plugins: plugins}
+        update(agent, &Runtime.notify(&1, {:plugin_processes_stopped, plugin}))
+    end
+  end
+
+  # From a round that was ended, or an adapter that ran into a timeout and got its
+  # answer after that.
+  defp handle(agent, _late), do: agent
 
   defp gone(runtime, pid, reason) do
     if Subscribers.member?(runtime.subscribers, pid),
@@ -139,12 +186,12 @@ defmodule Shifu.Kernel.Agent do
       else: CallFlow.down(runtime, pid, reason)
   end
 
-  defp request({:take, entry}, runtime), do: Runtime.take(runtime, entry)
+  defp request({:take, entry}, runtime, then), do: Runtime.take(runtime, entry, then)
 
-  defp request({:background, call_id, meta}, runtime),
-    do: CallFlow.background(runtime, call_id, meta)
+  defp request({:background, call_id, meta}, runtime, then),
+    do: CallFlow.background(runtime, call_id, meta, then)
 
-  defp request(:ask_again, runtime), do: {:ok, Runtime.ask_again(runtime)}
+  defp request(:ask_again, runtime, then), do: then.({:ok, Runtime.ask_again(runtime)})
 
   defp rebuild(agent) do
     case Runtime.rebuild(agent.runtime) do
@@ -156,47 +203,47 @@ defmodule Shifu.Kernel.Agent do
   # What to do next. Calls come first: one that ends may be what a plugin waits
   # for.
 
-  defp step(%{runtime: %{kernel: nil}} = agent), do: agent
+  defp step(%{kernel: nil} = runtime), do: runtime
+  defp step(runtime), do: runtime |> stop_waiting() |> CallFlow.work(&decide/1)
 
-  defp step(agent) do
-    agent = cancel_timer(agent)
-    runtime = CallFlow.work(agent.runtime)
-
-    # If something was written, an :advance is on its way.
+  # If something was written, an :advance is on its way.
+  defp decide(runtime) do
     cond do
-      runtime.advancing? or runtime.kernel == nil -> %{agent | runtime: runtime}
-      Plugin.stopping?(runtime.kernel.session) -> finish_stopped(%{agent | runtime: runtime})
-      true -> ask_plugins(%{agent | runtime: runtime})
+      runtime.advancing? or runtime.kernel == nil -> runtime
+      Plugin.stopping?(runtime.kernel.session) -> finish_stopped(runtime)
+      true -> ask_plugins(runtime)
     end
   end
 
-  # Nothing starts in a Run that is being stopped, and by now its calls have ended.
-  # It ends here, whatever plugins do.
-  defp finish_stopped(%{runtime: runtime} = agent) do
+  # Nothing starts in a Run that is being stopped. It ends here, whatever plugins do,
+  # once its calls have ended. By now they have, unless the worker of one is gone and
+  # the message that says so is on its way.
+  defp finish_stopped(runtime) do
     entry = Entry.run_finished(:stopped)
 
-    :ok = Rules.check(runtime.kernel.session, entry)
-    {_reply, runtime} = Runtime.force(runtime, [entry])
-    %{agent | runtime: runtime}
+    case Rules.check(runtime.kernel.session, entry) do
+      :ok -> runtime |> Runtime.force([entry]) |> elem(1)
+      {:error, :busy} -> runtime
+    end
   end
 
-  defp ask_plugins(%{runtime: %{steps: max, max_proposals: max}} = agent) do
+  defp ask_plugins(%{steps: max, max_proposals: max} = runtime) do
     notice = {:too_many_steps, max}
-    update(agent, &Runtime.notify(%{&1 | idle: %{Runtime.idle() | wait: notice}}, notice))
+    Runtime.notify(%{runtime | idle: %{Runtime.idle() | wait: notice}}, notice)
   end
 
-  defp ask_plugins(%{runtime: runtime} = agent) do
-    case Rounds.run(%{runtime | idle: Runtime.idle()}, [:propose], &next/2) do
+  defp ask_plugins(runtime) do
+    Rounds.run(%{runtime | idle: Runtime.idle()}, [:propose], &next/2, fn
       {:stuck, _reason, runtime} ->
-        %{agent | runtime: runtime}
+        runtime
 
       {:write, draft, runtime} ->
         {_reply, runtime} = Runtime.write(%{runtime | steps: runtime.steps + 1}, draft)
-        %{agent | runtime: runtime}
+        runtime
 
       {{:idle, idle}, _draft, runtime} ->
-        start_timer(%{agent | runtime: %{runtime | idle: idle}}, idle.after)
-    end
+        wait(%{runtime | idle: idle}, idle.after)
+    end)
   end
 
   defp next(state, at) do
@@ -206,16 +253,14 @@ defmodule Shifu.Kernel.Agent do
     end
   end
 
-  defp start_timer(agent, nil), do: agent
+  defp wait(runtime, nil), do: runtime
+  defp wait(runtime, ms), do: %{runtime | wake: Process.send_after(self(), :wake, ms)}
 
-  defp start_timer(agent, after_ms),
-    do: %{agent | timer: Process.send_after(self(), :wake, after_ms)}
+  defp stop_waiting(%{wake: nil} = runtime), do: runtime
 
-  defp cancel_timer(%{timer: nil} = agent), do: agent
-
-  defp cancel_timer(agent) do
-    Process.cancel_timer(agent.timer)
-    %{agent | timer: nil}
+  defp stop_waiting(runtime) do
+    Process.cancel_timer(runtime.wake)
+    %{runtime | wake: nil}
   end
 
   # The supervisor of a plugin's own processes gives up after too many crashes.

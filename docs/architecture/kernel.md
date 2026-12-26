@@ -24,12 +24,18 @@ Mailbox 里的一条消息（输入、应用的 Entry、调用结果、:advance�
   → 有提议，就同样问一遍，再整组写入
   → 没有可写的，就等下一条消息
 
+问插件时 Agent 不停下来等：
+  → 记住这一轮和之后要做的事，回到 Mailbox
+  → 状态和停止马上回应，其他消息先放着
+  → 插件答完，接着做完这一轮，再按到达顺序处理放着的消息
+
 停止不走这条路：
   → 正在问插件的那一轮马上结束，什么都不写
   → 停止写入 Tape，回复发送方，不问插件
   → 插件在新的 Task 里应用这条停止，再从头处理被打断的那条消息
 ```
 
+- **Agent 是普通的 GenServer，没有手写的 `receive`。** 插件的 Task 答完、崩溃、超时，都是它收到的一条消息。放着的消息和留在 Mailbox 里的顺序一样。（已定，[TDR-0017](../tdr/plugins/TDR-0017-plugins-run-in-tasks.md)）
 - **一条消息，一组写入。** 一轮从一条消息开始，到一次追加结束，中间没有任何外部动作。（已定，[TDR-0003](../tdr/tape/TDR-0003-log-of-facts-without-cursor.md)）
 - **轮到时才启动。** `:advance` 排在 Mailbox 末尾，所以已经到达的停止和消息会先处理，轮到调用意图时再启动。（已定，[TDR-0010](../tdr/calls/TDR-0010-ask-before-writing-the-intent.md)）
 - **先在草稿上算。** `apply_entry` 用的是将要得到的位置。整组写成了，草稿才生效。没写成就整个丢掉，外面看不到。所以调用 ID 在追加之前就算得出来，写成后不会变。没写成的话，这个位置以后会给别的 Entry。不会弄混，因为调用在写入之后才启动，外面没人见过这个 ID。（已定）
@@ -64,7 +70,8 @@ Mailbox 里的一条消息（输入、应用的 Entry、调用结果、:advance�
 ```text
 SessionSupervisor            one_for_one
 ├─ CoreSupervisor            rest_for_one
-│   ├─ DynamicSupervisor     本地调用，以及问插件的 Task
+│   ├─ DynamicSupervisor     本地调用
+│   ├─ Task.Supervisor       问插件的 Task
 │   └─ Agent
 ├─ PluginSupervisor A        temporary
 │   └─ 插件 A 的进程

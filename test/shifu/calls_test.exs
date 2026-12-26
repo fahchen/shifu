@@ -117,7 +117,7 @@ defmodule Shifu.CallsTest do
       :ok = emit.("two")
       :ok = GenServer.cast(agent, {:output, 99, "of no call"})
       # Not the status: that is answered before what came earlier.
-      _state = :sys.get_state(agent)
+      _state = rest(context)
       refute_received {:shifu, _id, {:notice, {:output, _call_id, _piece}}}
     end
 
@@ -133,13 +133,11 @@ defmodule Shifu.CallsTest do
         {:ok, 1}
       end
 
-      agent =
-        run(context, [{"a", []}], %{"a" => [run: run]}, plugins: [{Gate, check_entry: break}])
-
+      run(context, [{"a", []}], %{"a" => [run: run]}, plugins: [{Gate, check_entry: break}])
       assert_receive {:emit, emit}
       notice(:plugin_crashed)
       :ok = emit.("late")
-      _state = :sys.get_state(agent)
+      _state = rest(context)
       refute_received {:shifu, _id, {:notice, {:output, _call_id, _piece}}}
     end
 
@@ -269,8 +267,7 @@ defmodule Shifu.CallsTest do
     test "says so to the next agent as well", context do
       agent = run(context, [{"lint", []}], %{"lint" => [run: waits()]})
       worker = running(2)
-      old = pid(context)
-      :sys.suspend(old)
+      old = suspend(context)
       send(worker, {:raise, "oops"})
       await(fn -> Process.info(old, :message_queue_len) == {:message_queue_len, 1} end)
       crash(context)
@@ -293,7 +290,7 @@ defmodule Shifu.CallsTest do
     test "keeps a result that was there just before", context do
       agent = run(context, [{"deploy", []}], %{"deploy" => [run: waits(), timeout: 60_000]})
       worker = running(2)
-      :sys.suspend(pid(context))
+      suspend(context)
       send(pid(context), {:run_timeout, worker})
       send(worker, {:return, {:ok, "it is up"}})
 
@@ -447,7 +444,7 @@ defmodule Shifu.CallsTest do
       # Rounds that work in between: the loop is asked, and somebody writes a note.
       for number <- 1..5 do
         :ok = Shifu.append(agent, "a#{number}", Entry.custom("note", nil))
-        _state = :sys.get_state(agent)
+        _state = rest(context)
         assert %{broken: [crash], wait: :calls} = Shifu.status(agent)
         assert %{plugin: Gate, callback: :check_entry} = crash
       end
@@ -472,7 +469,7 @@ defmodule Shifu.CallsTest do
       notice(:plugin_crashed)
       worker = Names.whereis({:call, context.id, 2})
 
-      :ok = :sys.suspend(agent)
+      suspend(context)
       FaultyTape.break(context.faults, :append, :error)
       note = Task.async(fn -> Shifu.append(agent, "a1", Entry.custom("note", nil)) end)
       await(fn -> Process.info(pid(context), :message_queue_len) == {:message_queue_len, 1} end)
@@ -622,8 +619,7 @@ defmodule Shifu.CallsTest do
     test "that comes twice counts once", context do
       agent = run(context, [{"ticket", []}], %{"ticket" => [run: waits()]})
       running(2)
-      old = pid(context)
-      :sys.suspend(old)
+      old = suspend(context)
       stops = for id <- 1..2, do: Task.async(fn -> Shifu.stop(agent, id, 2) end)
       await(fn -> Process.info(old, :message_queue_len) == {:message_queue_len, 2} end)
       :sys.resume(old)
@@ -634,8 +630,7 @@ defmodule Shifu.CallsTest do
 
     # The result is there first, but its turn comes after the stop.
     defp stop_then_result(context, agent, target, worker, result) do
-      old = pid(context)
-      :sys.suspend(old)
+      old = suspend(context)
       stop = Task.async(fn -> Shifu.stop(agent, "s1", target) end)
       queued = &(Process.info(old, :message_queue_len) == {:message_queue_len, &1})
       await(fn -> queued.(1) end)
@@ -653,6 +648,68 @@ defmodule Shifu.CallsTest do
       assert outcome(4) == {2, :ok, "T-7"}
       assert %{type: :run_finished, data: %{reason: :stopped}} = entry(5)
       await(fn -> not Process.alive?(worker) end)
+    end
+
+    test "takes such a result even if its worker is gone since then", context do
+      agent = run(context, [{"ticket", []}], %{"ticket" => [run: waits()]})
+      worker = running(2)
+      old = suspend(context)
+      stop = Task.async(fn -> Shifu.stop(agent, "s1", :run) end)
+      queued = &(Process.info(old, :message_queue_len) == {:message_queue_len, &1})
+      await(fn -> queued.(1) end)
+      send(worker, {:return, {:ok, "T-7"}})
+      await(fn -> queued.(2) end)
+      Process.exit(worker, :kill)
+      await(fn -> queued.(3) end)
+      :sys.resume(old)
+      assert Task.await(stop) == :ok
+      assert %{type: :stop_requested} = entry(3)
+      assert outcome(4) == {2, :ok, "T-7"}
+      assert %{type: :run_finished, data: %{reason: :stopped}} = entry(5)
+    end
+
+    # The agent looks for the worker of a call before it hears that it is gone.
+    test "waits for the last word of a worker that is gone", context do
+      tools = %{"ticket" => [run: waits(), timeout: 60_000]}
+      agent = run(context, [{"ticket", []}], tools)
+      worker = running(2)
+      _state = rest(context)
+      test = self()
+
+      :sys.replace_state(agent, fn %{runtime: %{calls: %{open: %{2 => open}}}} = state ->
+        Process.demonitor(elem(open.worker, 1))
+        send(test, {:monitor, elem(open.worker, 1)})
+        state
+      end)
+
+      assert_receive {:monitor, monitor}
+      Process.exit(worker, :kill)
+      await(fn -> not Process.alive?(worker) end)
+      send(pid(context), {:run_timeout, worker})
+      assert Shifu.stop(agent, "s1", :run) == :ok
+      _state = rest(context)
+      assert List.last(types(context)) == :stop_requested
+
+      send(pid(context), {:DOWN, monitor, :process, worker, :killed})
+      assert %{type: :stop_requested} = entry(3)
+      assert outcome(4) == {2, :error, {:exit, "killed"}}
+      assert %{type: :run_finished, data: %{reason: :stopped}} = entry(5)
+    end
+
+    test "tells how a worker ended that broke before the stop, and ends the Run", context do
+      agent = run(context, [{"ticket", []}], %{"ticket" => [run: waits()]})
+      worker = running(2)
+      old = suspend(context)
+      stop = Task.async(fn -> Shifu.stop(agent, "s1", :run) end)
+      queued = &(Process.info(old, :message_queue_len) == {:message_queue_len, &1})
+      await(fn -> queued.(1) end)
+      Process.exit(worker, :kill)
+      await(fn -> queued.(2) end)
+      :sys.resume(old)
+      assert Task.await(stop) == :ok
+      assert %{type: :stop_requested} = entry(3)
+      assert outcome(4) == {2, :error, {:exit, "killed"}}
+      assert %{type: :run_finished, data: %{reason: :stopped}} = entry(5)
     end
 
     test "still has plugins check such a result", context do
@@ -702,8 +759,7 @@ defmodule Shifu.CallsTest do
     test "a result that was reported to the one before is not lost", context do
       agent = run(context, [{"tests", []}], %{"tests" => [run: waits()]})
       worker = running(2)
-      old = pid(context)
-      :sys.suspend(old)
+      old = suspend(context)
       send(worker, {:return, {:ok, "green"}})
 
       await(fn ->

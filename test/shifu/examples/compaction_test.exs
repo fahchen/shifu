@@ -228,7 +228,7 @@ defmodule Shifu.Examples.CompactionTest do
 
     # There is nothing more to sum up until the conversation goes on.
     :ok = Shifu.append(agent, "c2", Compaction.compact())
-    await(fn -> not :sys.get_state(agent).runtime.advancing? end)
+    _state = rest(context)
     assert Shifu.status(agent).run == nil
     assert summaries(context) == [:ok]
   end
@@ -244,7 +244,7 @@ defmodule Shifu.Examples.CompactionTest do
 
     # A summary of it alone would be none.
     :ok = Shifu.append(agent, "c1", Compaction.compact())
-    await(fn -> not :sys.get_state(agent).runtime.advancing? end)
+    _state = rest(context)
     assert summaries(context) == []
 
     # One that goes further than there is doesn't keep the next one away.

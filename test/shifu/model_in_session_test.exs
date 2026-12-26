@@ -130,7 +130,7 @@ defmodule Shifu.ModelInSessionTest do
     assert Enum.uniq(streamed) in [[], ["a"]]
     assert_receive {:closed, 1}
     # The agent has gone through all that was sent before
-    _state = :sys.get_state(pid(context))
+    _state = rest(context)
     refute_received {:shifu, _id, {:notice, {:output, _call, _piece}}}
   end
 
@@ -327,8 +327,7 @@ defmodule Shifu.ModelInSessionTest do
     assert_receive {:repeating, 1, service}
 
     # The stop is first in line, the answer comes before the agent gets to it
-    pid = pid(context)
-    :ok = :sys.suspend(pid)
+    pid = suspend(context)
     stop = Task.async(fn -> Shifu.stop(agent, "s1", :run) end)
     await(fn -> Process.info(pid, :message_queue_len) != {:message_queue_len, 0} end)
     FakeService.stop(service)

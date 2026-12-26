@@ -135,7 +135,7 @@ defmodule Shifu.Kernel.Calls do
   Ends what an agent before this one left behind: a round, and workers of calls
   that have their outcome by now.
 
-  It also waits for whatever that agent may have asked the supervisor to start.
+  It also waits for whatever that agent may have asked the supervisors to start.
   """
   @spec sweep(t(), [Entry.call_id()]) :: :ok
   def sweep(%__MODULE__{} = calls, open_ids) do
@@ -145,6 +145,8 @@ defmodule Shifu.Kernel.Calls do
         not Enum.any?(Registry.keys(Shifu.Registry, pid), &(&1 in names)),
         do: Process.exit(pid, :kill)
 
+    rounds = Names.via({:rounds, calls.session_id})
+    for pid <- Task.Supervisor.children(rounds), do: Process.exit(pid, :kill)
     :ok
   end
 
@@ -170,11 +172,23 @@ defmodule Shifu.Kernel.Calls do
     end
   end
 
-  @doc "Ends a call that runs. Returns its result if that was there first."
-  @spec halt(t(), OpenCall.t()) :: {Worker.result() | nil, t()}
-  def halt(%__MODULE__{} = calls, %OpenCall{worker: worker} = open) do
-    stop_timer(open)
-    {Worker.halt(worker, stage(calls, open.id)), put(calls, %{open | worker: nil, timer: nil})}
+  @doc """
+  Ends a call that runs, unless its result was there first.
+
+  With `:gone` its worker is, and nobody knows yet what became of the call: the
+  last messages of that worker are still on their way to this process.
+  """
+  @spec halt(t(), OpenCall.t()) :: {{:ok, Worker.result()} | :ended | :gone, t()}
+  def halt(%__MODULE__{} = calls, %OpenCall{worker: {_pid, monitor}} = open) do
+    case Worker.halt(supervisor(calls), name(calls, open.id)) do
+      :ended ->
+        Process.demonitor(monitor, [:flush])
+        stop_timer(open)
+        {:ended, put(calls, %{open | worker: nil, timer: nil})}
+
+      result_or_gone ->
+        {result_or_gone, calls}
+    end
   end
 
   @doc """
@@ -183,17 +197,15 @@ defmodule Shifu.Kernel.Calls do
   """
   @spec kill(t(), Entry.call_id()) :: t()
   def kill(%__MODULE__{} = calls, id) do
-    with {pid, {_deadline, stage}} <- Worker.find(name(calls, id)),
-         {outcome, value, added} <- Worker.halt({pid, Process.monitor(pid)}, stage) do
-      result = {Entry.call_finished(id, outcome, value), added}
-      %{calls | kept: Map.put_new(calls.kept, id, result)}
-    else
-      nil -> calls
+    case Worker.halt(supervisor(calls), name(calls, id)) do
+      {:ok, {outcome, value, added}} ->
+        result = {Entry.call_finished(id, outcome, value), added}
+        %{calls | kept: Map.put_new(calls.kept, id, result)}
+
+      _nothing ->
+        calls
     end
   end
-
-  defp stage(calls, id),
-    do: with({_pid, {_deadline, stage}} <- Worker.find(name(calls, id)), do: stage)
 
   @doc "Keeps the result of a call until it is written."
   @spec finished(t(), OpenCall.t(), OpenCall.result()) :: t()

@@ -459,7 +459,8 @@ defmodule Shifu.World do
   defp quiet?(%{agent: agent}) do
     %{runtime: runtime} = :sys.get_state(agent)
 
-    not runtime.advancing? and runtime.kernel != nil and runtime.later == nil and
+    not runtime.advancing? and runtime.round == nil and runtime.kernel != nil and
+      runtime.later == nil and
       Enum.all?(runtime.calls.open, fn {_id, open} -> open.status == :running end)
   catch
     :exit, _gone -> false

@@ -2,8 +2,8 @@ defmodule Shifu.Kernel.Setup do
   @moduledoc """
   What has to work out before a Session starts.
 
-  Plugins say here what they bring along. It runs in the process that starts the
-  Session, so a plugin that takes its time holds up nobody else.
+  Plugins say here what they bring along. The process that starts the Session asks
+  them, so a plugin that takes its time holds up nobody else.
   """
 
   use TypedStructor
@@ -74,32 +74,30 @@ defmodule Shifu.Kernel.Setup do
   defp init([], _agent), do: {:ok, []}
 
   defp init(plugins, agent) do
-    task = PluginTask.start(fn -> Enum.reduce_while(plugins, {:ok, []}, &init(&1, &2, agent)) end)
-
-    case PluginTask.await(task) do
-      {{:done, {:ok, parts}}, task} -> {:ok, warn(task.notices, Enum.reverse(parts))}
-      {{:done, {:crash, crash}}, _task} -> {:error, crash}
-      {{:crash, crash}, _task} -> {:error, crash}
+    case Enum.reduce_while(plugins, {:ok, []}, &init(&1, &2, agent)) do
+      {:ok, parts} -> {:ok, Enum.reverse(parts)}
+      {:crash, crash} -> {:error, crash}
     end
   end
 
   # Nobody follows the Session yet.
-  defp warn(notices, parts) do
+  defp warn(notices) do
     for {:left_processes, plugin, _init} <- notices do
       Logger.warning(
         "#{inspect(plugin)}.init left linked processes, which were ended. " <>
           "Those that have to stay belong in :children"
       )
     end
-
-    parts
   end
 
   defp init(plugin, {:ok, parts}, agent) do
     # It may fetch what it needs. Only whoever starts the Session waits for it.
     patient = %{plugin | timeout: plugin.init_timeout}
 
-    with {:ok, brought} <- PluginConfig.call(patient, :init, [agent, plugin.opts]),
+    {answer, notices} = PluginTask.call(Shifu.Setups, patient, :init, [agent, plugin.opts])
+    warn(notices)
+
+    with {:ok, brought} <- answer,
          {:ok, brought} <- check(plugin, brought) do
       {:cont, {:ok, [{PluginConfig.id(plugin), brought} | parts]}}
     else
