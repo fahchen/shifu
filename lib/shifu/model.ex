@@ -1,17 +1,12 @@
 defmodule Shifu.Model do
   @moduledoc """
-  The tool that asks a model.
-
-  `Shifu.DefaultLoop` brings it along if its `:model` option is set:
+  A plugin that brings the tool that asks a model, named `"model"`, which
+  `Shifu.DefaultLoop` calls:
 
       plugins: [
-        MyApp.Files,
-        {Shifu.DefaultLoop,
-         request: %{model: "qwen3"},
-         model: [
-           provider: {Shifu.Model.OpenAI, base_url: "http://localhost:11434/v1"},
-           system: "You review Elixir code."
-         ]}
+        MyApp.Tools,
+        {Shifu.Model, provider: {Shifu.Model.OpenAI, base_url: url}, system: "..."},
+        {Shifu.DefaultLoop, model_params: %{model: "qwen3"}}
       ]
 
   The arguments of the call are the name of the model and its settings. The
@@ -26,8 +21,13 @@ defmodule Shifu.Model do
       behaviour or as `{module, opts}`. Required.
     * `:system` - instructions that come before the conversation. It can also be a
       function of the Session as of the request.
-    * `:timeout` - how many milliseconds a request may take in all. `:infinity` by
-      default, because the provider notices when a service says nothing.
+    * `:request_timeout` - how many milliseconds a request may take in all.
+      `:infinity` by default, because the provider notices when a service says
+      nothing. `:timeout` is the kernel's option for the callbacks of the plugin,
+      see `Shifu.Plugin`.
+
+  An option that is wrong makes `c:Shifu.Plugin.init/2` crash, so the Session
+  doesn't start: `Shifu.start_session/1` returns `{:error, %Shifu.PluginCrash{}}`.
 
   None of these options is written to the Tape or to a snapshot.
 
@@ -47,21 +47,27 @@ defmodule Shifu.Model do
   asks for don't start.
   """
 
+  use Shifu.Plugin
+
   alias Shifu.DefaultLoop
   alias Shifu.Model.Conversation
   alias Shifu.Tool
 
-  @defaults [provider: nil, system: nil, timeout: :infinity]
+  @defaults [provider: nil, system: nil, request_timeout: :infinity]
 
   @type option ::
           {:provider, module() | {module(), keyword()}}
           | {:system, String.t() | (Shifu.Session.t() -> String.t() | nil) | nil}
-          | {:timeout, timeout()}
+          | {:request_timeout, timeout()}
+
+  @impl Shifu.Plugin
+  def init(_agent, opts), do: %{tools: [tool(opts)]}
 
   @doc """
-  Builds the tool, named `"model"`.
+  Builds the tool, named `"model"`, that the plugin brings. An application that
+  wraps it brings it with a plugin of its own.
 
-  It raises if an option is wrong, so that the Session doesn't start.
+  It raises an `ArgumentError` if an option is wrong.
   """
   @spec tool([option()]) :: Tool.t()
   def tool(opts) do
@@ -81,7 +87,7 @@ defmodule Shifu.Model do
       run: fn params, context ->
         provider.request(request(params, context.session, opts.system), context.emit, config)
       end,
-      timeout: opts.timeout,
+      timeout: opts.request_timeout,
       internal: true
     }
   end

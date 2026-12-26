@@ -6,7 +6,7 @@ defmodule Shifu.DefaultLoop do
   application can replace it with its own. Configure it last, so that other
   plugins get to propose something first.
 
-      plugins: [MyApp.Approval, {Shifu.DefaultLoop, request: %{model: "large"}}]
+      plugins: [MyApp.Approval, {Shifu.DefaultLoop, model_params: %{model: "large"}}]
 
   Whenever it is asked for the next step, it does the first of these that
   applies:
@@ -20,12 +20,12 @@ defmodule Shifu.DefaultLoop do
 
   ## Options
 
-    * `:model` - the options of `Shifu.Model`, such as the service and the
-      instructions. The loop then brings the tool `"model"` along. Without it
-      another plugin has to.
-    * `:request` - the arguments of every model request, such as the name of the
-      model. They are written to the Tape, so keep secrets in `:model`. `%{}` by
-      default.
+    * `:model_params` - a map sent as is with every model request, such as the
+      name of the model and its settings. The loop doesn't check it. It is set
+      when the loop starts and stays the same for the Session. It is written to
+      the Tape as the arguments of the call, so keep secrets out of it: they go
+      in the options of the plugin that brings the tool `"model"`, such as
+      `Shifu.Model`. `%{}` by default.
     * `:max_retries` - how often a request that failed is sent again before the
       loop waits for `retry_model/0`. 3 by default. One that is denied is not sent
       again.
@@ -45,9 +45,19 @@ defmodule Shifu.DefaultLoop do
   request that succeeded. There is one request at a time: it can't be moved to
   the background.
 
-  With the `:model` option it is `Shifu.Model`. A tool of your own has to be
+  The loop doesn't bring the tool. A plugin does, usually `Shifu.Model`:
+
+      plugins: [
+        MyApp.Files,
+        {Shifu.Model, provider: {Shifu.Model.OpenAI, base_url: url}, system: "..."},
+        {Shifu.DefaultLoop, model_params: %{model: "qwen3"}}
+      ]
+
+  Without one the Session doesn't start, with
+  `{:missing_tool, "model", Shifu.DefaultLoop}`. A tool of your own has to be
   `internal: true`, or the model is offered itself, and should use
-  `answer_schema/0`: an answer that doesn't fit then counts as a failed request.
+  `answer_schema/0`. An answer that doesn't fit counts as a failed request. So does one
+  with strings as keys, which the schema allows and the loop can't read.
 
   A request that is stopped is cancelled. If the answer was there first, it stays in
   the conversation, but the tools it asks for don't start.
@@ -100,8 +110,9 @@ defmodule Shifu.DefaultLoop do
 
   use Shifu.Plugin
 
+  require Logger
+
   alias Shifu.Entry
-  alias Shifu.Model
   alias Shifu.Session
   alias Shifu.Session.Call
 
@@ -110,7 +121,7 @@ defmodule Shifu.DefaultLoop do
   @retry_model "retry_model"
   @compacted "compacted"
 
-  @defaults [request: %{}, max_retries: 3, retry_delay: 0, max_repeats: 3]
+  @defaults [model_params: %{}, max_retries: 3, retry_delay: 0, max_repeats: 3]
 
   @answer_schema %{
     type: "object",
@@ -124,8 +135,7 @@ defmodule Shifu.DefaultLoop do
           required: ["name", "args"]
         }
       }
-    },
-    required: ["text", "tools"]
+    }
   }
 
   @look_first "Look before you do it again."
@@ -133,12 +143,13 @@ defmodule Shifu.DefaultLoop do
   @typedoc """
   What the `"model"` tool returns for a request that succeeded.
 
-  It may have more keys, such as the provider's own IDs of the tool calls. They
-  are kept in the conversation.
+  It may leave out `text` or `tools`. The loop fills them in before the answer is
+  written, so whoever reads one finds both. It may have more keys, such as the
+  provider's own IDs of the tool calls. They are kept in the conversation.
   """
   @type answer :: %{
-          required(:text) => String.t() | nil,
-          required(:tools) => [%{required(:name) => String.t(), required(:args) => term()}],
+          optional(:text) => String.t() | nil,
+          optional(:tools) => [%{required(:name) => String.t(), required(:args) => term()}],
           optional(term()) => term()
         }
 
@@ -191,7 +202,8 @@ defmodule Shifu.DefaultLoop do
   running, that request decides: the input stays if it succeeds. An input the
   model has seen, or an ID that is not on the Tape, changes nothing.
 
-  The application appends the entry. An input proposed by a plugin has no ID and
+  The application appends the entry. One that it built in another form is rejected with
+  `{:invalid_data, "retract_input"}`. An input proposed by a plugin has no ID and
   can't be taken back.
   """
   @spec retract_input(term()) :: Entry.t()
@@ -215,6 +227,9 @@ defmodule Shifu.DefaultLoop do
 
   If there is nothing to replace, it changes nothing. The same goes for a summary
   that ends before the one that is there already. Every entry stays on the Tape.
+
+  One that the application built in another form is rejected with
+  `{:invalid_data, "compacted"}`.
   """
   @spec compacted(Entry.position(), String.t()) :: Entry.t()
   def compacted(upto, summary) when is_integer(upto) and is_binary(summary),
@@ -256,9 +271,6 @@ defmodule Shifu.DefaultLoop do
   #               one succeeded
   @impl Shifu.Plugin
   def init(_agent, opts) do
-    # State ends up in snapshots, and the options of the model may be secret.
-    {model, opts} = Keyword.pop(opts, :model)
-
     private = %{
       opts: opts |> Keyword.validate!(@defaults) |> Map.new(),
       todo: [],
@@ -270,7 +282,16 @@ defmodule Shifu.DefaultLoop do
       repeats: %{}
     }
 
-    if model, do: %{private: private, tools: [Model.tool(model)]}, else: %{private: private}
+    %{private: private, required_tools: [@model]}
+  end
+
+  # The answer of the model has both keys, for everybody who reads it.
+  @impl Shifu.Plugin
+  def prepare_entry(session, %{type: :call_finished, data: %{outcome: :ok} = data} = entry) do
+    if model_request?(session.calls[data.call_id]) and is_map(data.value) and
+         not Enum.any?(["text", "tools"], &is_map_key(data.value, &1)),
+       do: put_in(entry.data.value, Map.merge(%{text: nil, tools: []}, data.value)),
+       else: entry
   end
 
   @impl Shifu.Plugin
@@ -381,6 +402,31 @@ defmodule Shifu.DefaultLoop do
       else: :ok
   end
 
+  # One that is wrong does nothing, and somebody has to say so.
+  def check_entry(_session, %{type: :custom, data: %{by: by, name: name, data: data}})
+      when name in [@retract_input, @compacted] do
+    cond do
+      valid?(name, data) -> :ok
+      by == :app -> {:deny, {:invalid_data, name}}
+      true -> warn(by, name)
+    end
+  end
+
+  # To deny it is to deny the entry it was added to, which may be an input.
+  defp warn(plugin, name) do
+    Logger.warning(
+      "#{inspect(plugin)} wrote a custom entry #{inspect(name)} that " <>
+        "Shifu.DefaultLoop can't read, so it changes nothing"
+    )
+  end
+
+  defp valid?(@retract_input, %{input_id: _id} = data), do: map_size(data) == 1
+
+  defp valid?(@compacted, %{upto: upto, summary: summary} = data),
+    do: map_size(data) == 2 and is_integer(upto) and is_binary(summary)
+
+  defp valid?(_name, _data), do: false
+
   defp check_tool(%{private: private} = session, %{tool: tool, args: args}) do
     failed = Map.get(private.repeats, {tool, args}, 0)
 
@@ -397,7 +443,7 @@ defmodule Shifu.DefaultLoop do
     cond do
       failures > opts.max_retries -> {:wait, :model_failed}
       delay > 0 -> {:wait, :retry_delay, after: delay}
-      true -> {:ok, [call(@model, opts.request, source: __MODULE__)]}
+      true -> {:ok, [call(@model, opts.model_params, source: __MODULE__)]}
     end
   end
 
@@ -419,7 +465,35 @@ defmodule Shifu.DefaultLoop do
     Enum.any?(calls, fn {_id, call} -> model_request?(call) and call.outcome == nil end)
   end
 
-  defp finish_request(session, call, %{data: %{outcome: :ok} = data} = entry) do
+  defp finish_request(session, call, %{data: data} = entry) do
+    cond do
+      data.outcome == :ok and answer?(data.value) ->
+        answered(session, call, entry)
+
+      # Stopping a request is not a failure of the model.
+      call.stopping ->
+        session
+
+      # The same request would be denied again.
+      data.outcome == :denied ->
+        count_failures(session, session.private.opts.max_retries + 1, entry)
+
+      true ->
+        count_failures(session, session.private.failures + 1, entry)
+    end
+  end
+
+  # Without the schema, anything may come back.
+  defp answer?(%{text: text, tools: tools})
+       when (is_binary(text) or is_nil(text)) and is_list(tools),
+       do: Enum.all?(tools, &tool_call?/1)
+
+  defp answer?(_other), do: false
+
+  defp tool_call?(%{name: name, args: _args}), do: is_binary(name)
+  defp tool_call?(_other), do: false
+
+  defp answered(session, call, %{data: data} = entry) do
     session =
       session
       |> say(entry, %{role: :assistant, request: data.call_id, content: data.value})
@@ -430,16 +504,6 @@ defmodule Shifu.DefaultLoop do
 
     if call.stopping, do: cancel_todo(session, entry), else: session
   end
-
-  # Stopping a request is not a failure of the model.
-  defp finish_request(session, %Call{stopping: true}, _entry), do: session
-
-  # The same request would be denied again.
-  defp finish_request(session, _call, %{data: %{outcome: :denied}} = entry),
-    do: count_failures(session, session.private.opts.max_retries + 1, entry)
-
-  defp finish_request(session, _call, entry),
-    do: count_failures(session, session.private.failures + 1, entry)
 
   defp count_failures(session, failures, entry) do
     session

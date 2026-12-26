@@ -13,6 +13,7 @@ defmodule Shifu.Kernel.State do
   alias Shifu.Entry
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.PluginConfig
+  alias Shifu.Kernel.PluginTask
   alias Shifu.PluginCrash
   alias Shifu.Session
   alias Shifu.Tool
@@ -52,6 +53,8 @@ defmodule Shifu.Kernel.State do
 
     case PluginConfig.call(plugin, :apply_entry, [view, entry]) do
       {:ok, %Session{} = returned} ->
+        changed = Session.ignored(view, returned)
+        if changed != [], do: PluginTask.tell({:ignored_change, plugin.module, changed})
         {:ok, %{state | session: Session.merge(session, plugin.module, returned)}}
 
       {:ok, other} ->
