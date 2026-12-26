@@ -211,7 +211,7 @@ defmodule Shifu.Model.Anthropic do
         {:halt, %{state | stopped?: true}}
 
       {:ok, %{"type" => "error", "error" => error}} ->
-        {:halt, %{state | error: {:service, Request.hide(error, secrets)}}}
+        {:halt, %{state | error: Request.service(error, secrets)}}
 
       {:ok, _event} ->
         {:cont, state}

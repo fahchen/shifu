@@ -61,6 +61,11 @@ defmodule Shifu.Model.OpenAI do
       arguments}` - the model didn't finish, or wrote something that isn't JSON
     * `:invalid_api_key` - the function returned nothing that can be a key
 
+  An error that the same request would get again comes as `{:no_retry, error}`: a wrong
+  request or key, no money left, and `:invalid_api_key`. If the service says how long to
+  wait, it is `{:retry_after, milliseconds, error}`. `Shifu.Model.HTTP` says which status
+  means what. This goes for the other providers of Shifu, too.
+
   If a function for a secret breaks, the error names the exception, but not its
   message.
 
@@ -107,10 +112,16 @@ defmodule Shifu.Model.OpenAI do
   end
 
   defp tool(tool) do
+    # Some services refuse a schema that isn't an object.
+    parameters =
+      if tool.input_schema == %{},
+        do: %{"type" => "object", "properties" => %{}},
+        else: tool.input_schema
+
     function = %{
       "name" => tool.name,
       "description" => tool.description,
-      "parameters" => tool.input_schema
+      "parameters" => parameters
     }
 
     %{
@@ -166,7 +177,7 @@ defmodule Shifu.Model.OpenAI do
   defp read_event(event, state, emit, secrets) do
     case JSON.decode(event) do
       {:ok, %{"error" => error}} when error != nil ->
-        {:halt, %{state | error: {:service, Request.hide(error, secrets)}}}
+        {:halt, %{state | error: Request.service(error, secrets)}}
 
       {:ok, %{} = chunk} ->
         {outputs, answer} = Answer.add(state.answer, chunk)

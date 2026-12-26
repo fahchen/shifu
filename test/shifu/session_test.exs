@@ -220,6 +220,19 @@ defmodule Shifu.SessionTest do
 
       assert Session.view(session, Lint).private == %{dirty: true}
       assert Session.view(session, Unknown).private == %{}
+      assert Session.view(session, {Lint, :docs}).private == %{}
+    end
+
+    test "sees who it is" do
+      session = Session.new("s_1")
+      assert session.plugin == nil
+
+      for id <- [Lint, {Lint, :docs}] do
+        view = Session.view(session, id)
+        assert view.plugin == id
+        assert Session.merge(session, id, view).plugin == nil
+        assert Session.ignored(view, %{view | plugin: Approval}) == [:plugin]
+      end
     end
 
     test "changes assigns and its own private state, nothing else" do

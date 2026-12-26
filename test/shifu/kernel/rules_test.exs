@@ -91,6 +91,11 @@ defmodule Shifu.Kernel.RulesTest do
       refute Rules.well_formed?(%{entry | data: Map.delete(entry.data, :meta)})
     end
 
+    assert Rules.well_formed?(%{custom | version: 2})
+    refute Rules.well_formed?(%{custom | version: nil})
+    refute Rules.well_formed?(%{Entry.run_finished(:done) | version: 2})
+    refute Rules.well_formed?(%{Entry.assigned(mode: :plan) | version: 2})
+
     refute Rules.well_formed?(:entry)
   end
 

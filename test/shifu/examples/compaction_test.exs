@@ -59,6 +59,27 @@ defmodule Shifu.Examples.CompactionTest do
     end
   end
 
+  test "it knows its own summaries and the loop if both have an alias", context do
+    summarize = fn _messages -> {:ok, "short"} end
+    model = fn _args, _context -> {:ok, %{text: String.duplicate("long ", 200), tools: []}} end
+    compaction = {Compaction, as: :mine, summarize: summarize, max_tokens: 150, keep: 1}
+
+    agent =
+      start(context,
+        plugins: [compaction, {DefaultLoop, as: :main}],
+        toolbox: %{"model" => [run: model]}
+      )
+
+    for id <- 1..3 do
+      assert Shifu.send_input(agent, id, "hi") == :ok
+      await(fn -> match?(%{run: nil, wait: nil}, Shifu.status(agent)) end)
+    end
+
+    made = for %{type: :custom, data: %{name: "compacted", by: by}} <- entries(context), do: by
+    assert made == [{Compaction, :mine}]
+    assert [%{summary: true, content: "short"} | _rest] = Shifu.status(agent).assigns.messages
+  end
+
   # A model that searches three times, then answers. Both models say what they got.
   defp start_with(context, opts \\ [], plugins \\ [], more \\ %{}) do
     test = self()
@@ -207,7 +228,7 @@ defmodule Shifu.Examples.CompactionTest do
 
     # There is nothing more to sum up until the conversation goes on.
     :ok = Shifu.append(agent, "c2", Compaction.compact())
-    await(fn -> not :sys.get_state(agent).runtime.advancing? end)
+    _state = rest(context)
     assert Shifu.status(agent).run == nil
     assert summaries(context) == [:ok]
   end
@@ -223,7 +244,7 @@ defmodule Shifu.Examples.CompactionTest do
 
     # A summary of it alone would be none.
     :ok = Shifu.append(agent, "c1", Compaction.compact())
-    await(fn -> not :sys.get_state(agent).runtime.advancing? end)
+    _state = rest(context)
     assert summaries(context) == []
 
     # One that goes further than there is doesn't keep the next one away.

@@ -16,23 +16,39 @@ defmodule Shifu.Kernel.PluginTaskTest do
   defp enter(timeout, callback \\ :map),
     do: PluginTask.enter(%PluginConfig{module: Enum, timeout: timeout}, callback)
 
-  # What GenServer.call/3 sends.
-  defp ask(request) do
-    from = {self(), make_ref()}
-    send(self(), {:"$gen_call", from, request})
-    from
+  defp start(fun, known \\ %{}) do
+    supervisor = start_supervised!(Task.Supervisor, id: make_ref())
+    PluginTask.start(supervisor, fun, known)
   end
 
-  test "returns what the function does" do
+  # What a GenServer does with its messages.
+  defp await(task) do
+    message =
+      receive do
+        {:"$gen_cast", message} -> message
+        message -> message
+      end
+
+    case PluginTask.news(task, message) do
+      {:goes_on, task} -> await(task)
+      news -> news
+    end
+  end
+
+  test "returns what the function does, and what it tells" do
     task =
-      PluginTask.start(fn ->
+      start(fn ->
         :ok = enter(20)
+        :ok = PluginTask.tell(:first)
         :ok = enter(:infinity)
         Process.sleep(30)
+        :ok = PluginTask.tell(:second)
         :done
       end)
 
-    assert {{:done, :done}, _task} = PluginTask.await(task)
+    assert await(task) == {:done, :done, [:first, :second]}
+    # The time of the first one is over, and nobody hears of it.
+    refute_receive _anything, 20
   end
 
   test "names the plugin that takes too long, or takes the task down" do
@@ -41,22 +57,22 @@ defmodule Shifu.Kernel.PluginTaskTest do
           {fn -> Process.exit(self(), :kill) end, 5_000, {:exit, :killed}}
         ] do
       task =
-        PluginTask.start(fn ->
+        start(fn ->
+          :ok = enter(:infinity, :each)
           :ok = enter(timeout)
           code.()
         end)
 
-      assert {{:crash, crash}, _task} = PluginTask.await(task)
-      assert crash == %PluginCrash{plugin: Enum, callback: :map, reason: reason}
-      monitor = Process.monitor(task.pid)
-      assert_receive {:DOWN, ^monitor, :process, _pid, _reason}
+      assert await(task) == {:crash, %PluginCrash{plugin: Enum, callback: :map, reason: reason}}
+      refute Process.alive?(task.task.pid)
+      refute_received _anything
     end
   end
 
   test "doesn't enter a callback again that broke before" do
     crash = %PluginCrash{plugin: Enum, callback: :map, reason: :timeout}
-    task = PluginTask.start(fn -> {enter(20), enter(20, :each)} end, %{{Enum, :map} => crash})
-    assert {{:done, {{:crash, ^crash}, :ok}}, _task} = PluginTask.await(task)
+    task = start(fn -> {enter(20), enter(20, :each)} end, %{{Enum, :map} => crash})
+    assert await(task) == {:done, {{:crash, crash}, :ok}, []}
   end
 
   test "a callback may not leave a linked process behind" do
@@ -66,63 +82,55 @@ defmodule Shifu.Kernel.PluginTaskTest do
       answer = PluginConfig.call(%PluginConfig{module: Helper}, :link, [test])
       # Long enough for the end of that process to get here, if it still could.
       Process.sleep(20)
-      answer
+      send(test, :there)
+      {:returned, answer}
     end
 
-    assert {{:done, {:ok, _answer}}, task} = link |> PluginTask.start() |> PluginTask.await()
-    assert task.notices == [{:left_processes, Helper, :link}]
+    task = start(link)
     assert_receive {:linked, pid}
+    assert_receive :there
+    assert {:done, {:returned, {:ok, _answer}}, notices} = await(task)
+    assert notices == [{:left_processes, Helper, :link}]
     monitor = Process.monitor(pid)
     assert_receive {:DOWN, ^monitor, :process, ^pid, _reason}
   end
 
   test "a crash without a plugin to blame is one of the kernel" do
-    task = PluginTask.start(fn -> Process.exit(self(), :kill) end)
-    assert {:shifu_kernel, {:exit, :killed}} = catch_exit(PluginTask.await(task))
+    task = start(fn -> Process.exit(self(), :kill) end)
+    assert {:shifu_kernel, {:exit, :killed}} = catch_exit(await(task))
   end
 
-  test "a stop and a question for the status don't have to wait for it" do
-    task = PluginTask.start(fn -> receive do: (:go -> :done) end)
+  test "has nothing to say about other messages" do
+    task = start(fn -> receive do: (:go -> :done) end)
+    late = {PluginTask, make_ref(), {%PluginConfig{module: Enum}, :map}}
 
-    status = ask(:status)
-    assert {{:asked, ^status, :status}, task} = PluginTask.await(task, [:calls])
-    stop = ask({:stop, :entry})
-    assert {{:asked, ^stop, {:stop, :entry}}, task} = PluginTask.await(task, [:calls])
+    for message <- [:wake, late, {make_ref(), {:done, []}}, {:timeout, make_ref(), PluginTask}],
+        do: assert(PluginTask.news(task, message) == :none)
 
-    input = ask({:take, :entry})
-    ask(:status)
-    send(task.pid, :go)
-    assert {{:done, :done}, _task} = PluginTask.await(task)
-    assert_received {:"$gen_call", ^input, {:take, :entry}}
-    assert_received {:"$gen_call", _from, :status}
-  end
-
-  test "can run under a supervisor" do
-    supervisor = start_supervised!(DynamicSupervisor)
-    task = PluginTask.start(fn -> receive do: (:go -> :done) end, %{}, supervisor)
-
-    pid = task.pid
-    assert [{_id, ^pid, :worker, _modules}] = DynamicSupervisor.which_children(supervisor)
-    send(pid, :go)
-    assert {{:done, :done}, _task} = PluginTask.await(task)
+    send(task.task.pid, :go)
+    assert await(task) == {:done, :done, []}
   end
 
   test "leaves nothing behind when it is killed" do
     test = self()
 
     task =
-      PluginTask.start(fn ->
-        :ok = enter(1_000)
+      start(fn ->
+        :ok = enter(20)
         send(test, :there)
         Process.sleep(:infinity)
       end)
 
+    assert_receive {:"$gen_cast", entered}
     assert_receive :there
+    assert {:goes_on, task} = PluginTask.news(task, entered)
     assert PluginTask.kill(task) == :ok
+    refute Process.alive?(task.task.pid)
+    refute_receive _anything, 40
 
     # This one is done by then.
-    task = PluginTask.start(fn -> :done end)
-    monitor = Process.monitor(task.pid)
+    task = start(fn -> :done end)
+    monitor = Process.monitor(task.task.pid)
     assert_receive {:DOWN, ^monitor, :process, _pid, _reason}
     assert PluginTask.kill(task) == :ok
     assert Process.info(self(), :messages) == {:messages, []}
@@ -132,7 +140,35 @@ defmodule Shifu.Kernel.PluginTaskTest do
     refute PluginTask.inside?()
     # Outside of one there is nobody to tell.
     assert enter(20) == :ok
-    task = PluginTask.start(&PluginTask.inside?/0)
-    assert {{:done, true}, _task} = PluginTask.await(task)
+    assert PluginTask.tell(:nothing) == :ok
+    assert await(start(&PluginTask.inside?/0)) == {:done, true, []}
+  end
+
+  describe "a single callback" do
+    defmodule Single do
+      def run(fun), do: fun.()
+    end
+
+    defp call(fun, timeout \\ 5_000) do
+      supervisor = start_supervised!(Task.Supervisor, id: make_ref())
+      PluginTask.call(supervisor, %PluginConfig{module: Single, timeout: timeout}, :run, [fun])
+    end
+
+    defp crash(reason), do: %PluginCrash{plugin: Single, callback: :run, reason: reason}
+
+    test "is waited for, and is inside a task" do
+      assert call(&PluginTask.inside?/0) == {{:ok, true}, []}
+      assert call(fn -> PluginTask.tell(:notice) end) == {{:ok, :ok}, [:notice]}
+    end
+
+    test "that breaks or takes too long is a crash, and leaves nothing behind" do
+      assert {{:crash, %PluginCrash{reason: %RuntimeError{}}}, []} = call(fn -> raise "oops" end)
+
+      assert call(fn -> Process.exit(self(), :kill) end) ==
+               {{:crash, crash({:exit, :killed})}, []}
+
+      assert call(fn -> Process.sleep(:infinity) end, 20) == {{:crash, crash(:timeout)}, []}
+      refute_received _anything
+    end
   end
 end

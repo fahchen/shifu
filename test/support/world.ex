@@ -33,6 +33,8 @@ defmodule Shifu.World do
     * `:late` - whether the model answers just when a stop comes in
   """
 
+  import Shifu.SessionCase, only: [without_delay: 1]
+
   alias Shifu.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Examples.Compaction
@@ -100,7 +102,7 @@ defmodule Shifu.World do
     names = tools |> Map.delete("model") |> Map.keys()
 
     session
-    |> Keyword.update!(:plugins, &Enum.concat(&1, [{Toolbox, tools: tools}]))
+    |> Keyword.update!(:plugins, &Enum.concat(without_delay(&1), [{Toolbox, tools: tools}]))
     |> Keyword.put(:tools, Map.new(names, &{&1, Toolbox}))
   end
 
@@ -150,7 +152,12 @@ defmodule Shifu.World do
           do: {position, index}
 
     asked = for %{role: :assistant, position: position} <- messages, do: position
-    lost = for {position, _index} = source <- answered, position not in asked, do: source
+
+    # A pair with a module is a plugin that has an alias.
+    lost =
+      for {position, _index} = source <- answered,
+          is_integer(position) and position not in asked,
+          do: source
 
     if open != [], do: count(runs, {:unanswered, open})
     if lost != [], do: count(runs, {:not_asked_for, lost})
@@ -454,7 +461,8 @@ defmodule Shifu.World do
   defp quiet?(%{agent: agent}) do
     %{runtime: runtime} = :sys.get_state(agent)
 
-    not runtime.advancing? and runtime.kernel != nil and runtime.later == nil and
+    not runtime.advancing? and runtime.round == nil and runtime.kernel != nil and
+      runtime.later == nil and
       Enum.all?(runtime.calls.open, fn {_id, open} -> open.status == :running end)
   catch
     :exit, _gone -> false

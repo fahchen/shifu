@@ -7,8 +7,8 @@ defmodule Shifu.Tape do
   owns the Session writes to it.
 
   An adapter implements the callbacks. The functions of this module call it and
-  check the positions on both sides, so that an entry without a position never
-  gets on a Tape or comes off one.
+  check the positions and versions on both sides, so that an entry without a
+  position, or in a format nobody can read, never gets on a Tape or comes off one.
 
   ## Rules for an adapter
 
@@ -77,31 +77,51 @@ defmodule Shifu.Tape do
   @doc """
   Appends a group after the position `expected`.
 
-  Raises if the entries don't carry the positions that follow it.
+  Raises if the entries don't carry the positions that follow it, or if one has a
+  version that couldn't be read back.
   """
   @spec append(t(), non_neg_integer(), [Entry.t(), ...]) :: :ok | {:error, :conflict | term()}
   def append(%__MODULE__{} = tape, expected, [_first | _rest] = entries) do
-    case misplaced(entries, expected + 1) do
-      nil ->
-        tape.adapter.append(tape.session_id, expected, entries, tape.opts)
+    position = misplaced(entries, expected + 1)
 
-      position ->
-        raise ArgumentError,
-              "entries to append after position #{expected} have none at position #{position}"
+    if position do
+      raise ArgumentError,
+            "entries to append after position #{expected} have none at position #{position}"
     end
+
+    unknown = unknown_version(entries)
+
+    if unknown do
+      raise ArgumentError,
+            "the entry to append at position #{unknown.position} has the unknown version " <>
+              inspect(unknown.version)
+    end
+
+    tape.adapter.append(tape.session_id, expected, entries, tape.opts)
   end
 
   @doc """
   Reads every entry from position `from` on.
 
-  A missing or repeated position is an error, not something to skip.
+  A missing or repeated position is an error, not something to skip. So is an entry
+  with a version this Shifu doesn't know: a newer one may have written it, and nothing
+  converts it. See `Shifu.Entry.known_version?/1`.
   """
-  @spec read(t(), Entry.position()) :: {:ok, [Entry.t()]} | {:error, {:corrupt, term()} | term()}
+  @spec read(t(), Entry.position()) ::
+          {:ok, [Entry.t()]}
+          | {:error,
+             {:corrupt, term()}
+             | {:unknown_version, Entry.position(), version :: term()}
+             | term()}
   def read(%__MODULE__{} = tape, from \\ 1) when is_integer(from) and from > 0 do
     with {:ok, entries} <- tape.adapter.read(tape.session_id, from, tape.opts) do
-      case misplaced(entries, from) do
-        nil -> {:ok, entries}
+      position = misplaced(entries, from)
+      unknown = unknown_version(entries)
+
+      cond do
         position -> {:error, {:corrupt, position}}
+        unknown -> {:error, {:unknown_version, unknown.position, unknown.version}}
+        true -> {:ok, entries}
       end
     end
   end
@@ -124,4 +144,6 @@ defmodule Shifu.Tape do
       if entry.position != position or entry.written_at == nil, do: position
     end)
   end
+
+  defp unknown_version(entries), do: Enum.find(entries, &(not Entry.known_version?(&1)))
 end

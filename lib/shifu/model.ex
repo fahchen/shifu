@@ -40,7 +40,9 @@ defmodule Shifu.Model do
   ## Failures and stops
 
   A request is sent once. If it fails, breaks or gets lost with its node, the
-  loop sends a new one, see the options of `Shifu.DefaultLoop`. It may cost twice.
+  loop sends a new one after a while, see the options of `Shifu.DefaultLoop`. It may
+  cost twice. The provider says when that is no use, such as with a wrong key, and
+  how long to wait if the service asks for that.
 
   A stop ends a request at once and closes the connection. An answer that was
   complete before that is written and stays in the conversation, but the tools it

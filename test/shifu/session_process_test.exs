@@ -138,7 +138,7 @@ defmodule Shifu.SessionProcessTest do
 
     test "comes after what has already arrived", context do
       agent = start(context, plugins: [Finisher])
-      :sys.suspend(agent)
+      suspend(context)
       tasks = for id <- 1..3, do: Task.async(fn -> Shifu.send_input(agent, id, "hi") end)
 
       await(fn ->
@@ -271,6 +271,8 @@ defmodule Shifu.SessionProcessTest do
              run_finished: %{}
            ]
 
+    # Plugins see what the kernel wrote in the round after that.
+    _state = rest(context)
     assert Shifu.status(agent).assigns == Map.new(metas)
   end
 
@@ -380,6 +382,31 @@ defmodule Shifu.SessionProcessTest do
       refute log =~ "{:ignored_change, Shifu.SessionProcessTest.First"
     end
 
+    test "is told which of several with the same module broke", context do
+      # The first input breaks the one, and leaves the other alone.
+      break = fn _session, _entry -> raise "oops" end
+      count = fn session, _entry -> update_in(session.private[:count], &((&1 || 0) + 1)) end
+
+      plugins = [
+        {First, apply_entry: count},
+        {First, as: :docs, on_crash: :skip, apply_entry: break}
+      ]
+
+      log =
+        capture_log(fn ->
+          agent = start(context, plugins: plugins)
+          assert Shifu.subscribe(agent) == :ok
+          assert Shifu.send_input(agent, "m1", "hi") == :ok
+          assert_receive {:shifu, _id, {:notice, {:plugin_crashed, %PluginCrash{} = crash}}}
+          assert crash.plugin == {First, :docs}
+          assert [%PluginCrash{plugin: {First, :docs}}] = Shifu.status(agent).broken
+          assert Shifu.send_input(agent, "m2", "hi") == :ok
+          refute_received {:shifu, _id, {:notice, _notice}}
+        end)
+
+      assert log =~ "{Shifu.SessionProcessTest.First, :docs}.apply_entry broke"
+    end
+
     test "is told of a proposal that isn't allowed, and the log says less", context do
       wrong = Entry.call_deferred(7, %{note: "hunter2"})
 
@@ -447,6 +474,25 @@ defmodule Shifu.SessionProcessTest do
       await(fn -> Shifu.send_input(agent, "m1", "hi") == :ok end)
       assert pid(context) == pid
       assert_receive {:shifu, _id, {:entry, %Entry{position: 1}}}
+    end
+
+    test "with an entry of a newer Shifu isn't used, and nothing is written", context do
+      {_adapter, opts} = context.storage
+      input = Entry.input_received("m1", "hi")
+      newer = Entry.put_position(%{input | version: 2}, 1, DateTime.utc_now())
+      # Past the check in Shifu.Tape, as the newer one would.
+      assert Tape.Memory.append(context.id, 0, [newer], opts) == :ok
+
+      log =
+        capture_log(fn ->
+          agent = start(context)
+          assert Shifu.status(agent) == %{state: :rebuilding}
+          assert Shifu.send_input(agent, "m2", "hi") == {:error, :rebuilding}
+        end)
+
+      assert log =~ "can't read the Tape"
+      assert log =~ "{:unknown_version, 1, 2}"
+      assert entries(context) == [newer]
     end
 
     test "that loses the answer still gets the entry to the subscribers", context do
@@ -541,6 +587,22 @@ defmodule Shifu.SessionProcessTest do
       assert child(context) == child
     end
 
+    test "are there for each of several with the same module", context do
+      agent = start(context, plugins: [Echo, {Echo, as: :docs, channel: "#docs"}])
+      assert %{state: :ready} = Shifu.status(agent)
+
+      for {plugin, opts} <- [{Echo, []}, {{Echo, :docs}, channel: "#docs"}] do
+        supervisor = Names.whereis({:plugin, context.id, plugin})
+        assert [{_id, child, _type, _modules}] = Supervisor.which_children(supervisor)
+        assert Agent.get(child, & &1) == {agent, opts}
+      end
+
+      assert Shifu.subscribe(agent) == :ok
+      Process.exit(Names.whereis({:plugin, context.id, {Echo, :docs}}), :kill)
+      assert_receive {:shifu, _id, {:notice, {:plugin_processes_stopped, {Echo, :docs}}}}
+      assert Names.whereis({:plugin, context.id, Echo})
+    end
+
     test "are given up after too many crashes, and the Session goes on", context do
       agent = start(context, plugins: [Echo])
       assert %{state: :ready} = Shifu.status(agent)
@@ -562,6 +624,17 @@ defmodule Shifu.SessionProcessTest do
       assert pid(context) == pid
       assert Shifu.send_input(agent, "m1", "hi") == :ok
     end
+  end
+
+  test "values for assigns in another version don't get to the Session", context do
+    agent = start(context)
+    newer = %{Entry.assigned(mode: :plan) | version: 2}
+
+    assert_raise ArgumentError, ~r/:assigned can't have another version/, fn ->
+      Shifu.append(agent, "a1", newer)
+    end
+
+    assert Shifu.append(agent, "a1", %{newer | version: 1}) == :ok
   end
 
   test "a late answer to the agent is ignored", context do

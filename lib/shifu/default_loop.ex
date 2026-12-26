@@ -27,10 +27,14 @@ defmodule Shifu.DefaultLoop do
       in the options of the plugin that brings the tool `"model"`, such as
       `Shifu.Model`. `%{}` by default.
     * `:max_retries` - how often a request that failed is sent again before the
-      loop waits for `retry_model/0`. 3 by default. One that is denied is not sent
-      again.
+      loop waits for `retry_model/0`. 3 by default. One that is denied, or that the
+      tool says is no use, is not sent again, see `t:failure/0`.
     * `:retry_delay` - how many milliseconds to wait after a failed request
-      before the next one. 0 by default.
+      before the next one. It doubles with every further failure in a row. 2,000 by
+      default, so 2, 4 and 8 seconds. With 0 it waits only if the tool says so.
+    * `:max_retry_delay` - the longest wait in milliseconds. 60,000 by default. It
+      doesn't shorten a `:retry_delay` that is longer. If the tool says to wait
+      longer than this, the request is not sent again.
     * `:max_repeats` - how often a tool may fail with the same arguments before the
       model is told to do something else. 3 by default.
 
@@ -58,6 +62,11 @@ defmodule Shifu.DefaultLoop do
   `internal: true`, or the model is offered itself, and should use
   `answer_schema/0`. An answer that doesn't fit counts as a failed request. So does one
   with strings as keys, which the schema allows and the loop can't read.
+
+  A request that fails is sent again after a while. A tool that knows better says so
+  with a `t:failure/0`. During the wait a stop ends the Run, a new input waits as
+  well, and `retry_model/0` sends the request at once. The wait is counted from the
+  failure, also if the Session is closed and started again.
 
   A request that is stopped is cancelled. If the answer was there first, it stays in
   the conversation, but the tools it asks for don't start.
@@ -121,7 +130,13 @@ defmodule Shifu.DefaultLoop do
   @retry_model "retry_model"
   @compacted "compacted"
 
-  @defaults [model_params: %{}, max_retries: 3, retry_delay: 0, max_repeats: 3]
+  @defaults [
+    model_params: %{},
+    max_retries: 3,
+    retry_delay: 2_000,
+    max_retry_delay: 60_000,
+    max_repeats: 3
+  ]
 
   @answer_schema %{
     type: "object",
@@ -154,11 +169,29 @@ defmodule Shifu.DefaultLoop do
         }
 
   @typedoc """
+  The reason of an error of the `"model"` tool, as in `{:error, reason}`.
+
+  Only the tool knows what went wrong, and only the loop when to ask again. So the
+  tool may say in the reason what that means for the same request:
+
+    * `{:no_retry, reason}` - it would fail again, for example because the key is
+      wrong. The loop waits for `retry_model/0` at once.
+    * `{:retry_after, milliseconds, reason}` - it is no use before that time, for
+      example because of a rate limit
+
+  After any other reason the request is sent again, see `:retry_delay`.
+  """
+  @type failure ::
+          {:no_retry, reason :: term()}
+          | {:retry_after, non_neg_integer(), reason :: term()}
+          | term()
+
+  @typedoc """
   One message of the conversation.
 
   `position` is the entry it comes from. `source` says who asked for a call:
   `{position, index}` is a tool of the answer at that position, counted from 1,
-  and a module is a plugin. The model knows nothing of a call it did not ask
+  and a `t:Shifu.Plugin.id/0` is a plugin. The model knows nothing of a call it did not ask
   for, so the tool has to describe such a result in words. `note` explains what
   `content` means to the model, if that needs to be said.
 
@@ -267,6 +300,7 @@ defmodule Shifu.DefaultLoop do
   #   :retracted  positions of inputs to remove once no request is running
   #   :failures   how many requests failed in a row
   #   :failed_at  when the last one did
+  #   :delay      how many milliseconds to wait from then on
   #   :repeats    how often the model's calls failed, by tool and arguments, since
   #               one succeeded
   @impl Shifu.Plugin
@@ -279,6 +313,7 @@ defmodule Shifu.DefaultLoop do
       retracted: [],
       failures: 0,
       failed_at: nil,
+      delay: 0,
       repeats: %{}
     }
 
@@ -288,7 +323,7 @@ defmodule Shifu.DefaultLoop do
   # The answer of the model has both keys, for everybody who reads it.
   @impl Shifu.Plugin
   def prepare_entry(session, %{type: :call_finished, data: %{outcome: :ok} = data} = entry) do
-    if model_request?(session.calls[data.call_id]) and is_map(data.value) and
+    if model_request?(session, session.calls[data.call_id]) and is_map(data.value) and
          not Enum.any?(["text", "tools"], &is_map_key(data.value, &1)),
        do: put_in(entry.data.value, Map.merge(%{text: nil, tools: []}, data.value)),
        else: entry
@@ -320,7 +355,7 @@ defmodule Shifu.DefaultLoop do
     call = session.calls[data.call_id]
 
     cond do
-      model_request?(call) ->
+      model_request?(session, call) ->
         session |> finish_request(call, entry) |> remove_retracted()
 
       hidden?(call) ->
@@ -335,7 +370,7 @@ defmodule Shifu.DefaultLoop do
   # Whatever came before a stop is no longer a reason to ask the model. That also
   # goes for a stop of the request alone.
   def apply_entry(session, %{type: :stop_requested, data: %{target: target}} = entry) do
-    if target == :run or model_request?(session.calls[target]) do
+    if target == :run or model_request?(session, session.calls[target]) do
       session
       |> cancel_todo(entry)
       |> put_private(:news, [])
@@ -382,7 +417,7 @@ defmodule Shifu.DefaultLoop do
     cond do
       private.todo != [] -> {:ok, private.todo}
       busy?(session) -> {:wait, :calls}
-      private.news != [] -> ask_model(private)
+      private.news != [] -> ask_model(session)
       session.run != nil -> {:ok, [run_finished()]}
       true -> :pass
     end
@@ -392,7 +427,9 @@ defmodule Shifu.DefaultLoop do
   # next one.
   @impl Shifu.Plugin
   def check_entry(session, %{type: :call_deferred, data: %{call_id: call_id}}) do
-    if model_request?(session.calls[call_id]), do: {:deny, :model_in_background}, else: :ok
+    if model_request?(session, session.calls[call_id]),
+      do: {:deny, :model_in_background},
+      else: :ok
   end
 
   # A call the model asked for is in :todo until it is written, and nobody else's is.
@@ -437,13 +474,14 @@ defmodule Shifu.DefaultLoop do
     end
   end
 
-  defp ask_model(%{failures: failures, opts: opts} = private) do
-    delay = remaining_delay(private)
-
-    cond do
-      failures > opts.max_retries -> {:wait, :model_failed}
-      delay > 0 -> {:wait, :retry_delay, after: delay}
-      true -> {:ok, [call(@model, opts.model_params, source: __MODULE__)]}
+  defp ask_model(%{plugin: me, private: %{failures: failures, opts: opts} = private}) do
+    if failures > opts.max_retries do
+      {:wait, :model_failed}
+    else
+      case remaining_delay(private) do
+        delay when delay > 0 -> {:wait, :retry_delay, after: delay}
+        _over -> {:ok, [call(@model, opts.model_params, source: me)]}
+      end
     end
   end
 
@@ -451,18 +489,18 @@ defmodule Shifu.DefaultLoop do
 
   # Counted from the entry, so a restart doesn't start the wait again. If the
   # clock was set back, there is no telling how long it has been: don't wait.
-  defp remaining_delay(%{failed_at: failed_at, opts: opts}) do
+  defp remaining_delay(%{failed_at: failed_at, delay: delay}) do
     waited = DateTime.diff(DateTime.utc_now(), failed_at, :millisecond)
-    if waited < 0, do: 0, else: opts.retry_delay - waited
+    if waited < 0, do: 0, else: delay - waited
   end
 
   # The model may ask for a tool that is called "model", and other plugins may use
   # it too. Only the source tells whose request it is.
-  defp model_request?(%Call{tool: tool, source: source}),
-    do: tool == @model and source == __MODULE__
+  defp model_request?(%{plugin: me}, %Call{tool: tool, source: source}),
+    do: tool == @model and source == me
 
-  defp request_running?(%Session{calls: calls}) do
-    Enum.any?(calls, fn {_id, call} -> model_request?(call) and call.outcome == nil end)
+  defp request_running?(%Session{calls: calls} = session) do
+    Enum.any?(calls, fn {_id, call} -> model_request?(session, call) and call.outcome == nil end)
   end
 
   defp finish_request(session, call, %{data: data} = entry) do
@@ -474,14 +512,20 @@ defmodule Shifu.DefaultLoop do
       call.stopping ->
         session
 
-      # The same request would be denied again.
-      data.outcome == :denied ->
-        count_failures(session, session.private.opts.max_retries + 1, entry)
-
       true ->
-        count_failures(session, session.private.failures + 1, entry)
+        count_failure(session, wait(data, session.private.opts), entry)
     end
   end
+
+  # How long the tool or the loop itself says to wait at least, or that it is no use.
+  # The same request would be denied again.
+  defp wait(%{outcome: :denied}, _opts), do: :no_retry
+  defp wait(%{outcome: :error, value: {:no_retry, _reason}}, _opts), do: :no_retry
+
+  defp wait(%{outcome: :error, value: {:retry_after, ms, _reason}}, opts) when is_integer(ms),
+    do: if(ms > opts.max_retry_delay, do: :no_retry, else: ms)
+
+  defp wait(_data, _opts), do: 0
 
   # Without the schema, anything may come back.
   defp answer?(%{text: text, tools: tools})
@@ -505,10 +549,18 @@ defmodule Shifu.DefaultLoop do
     if call.stopping, do: cancel_todo(session, entry), else: session
   end
 
-  defp count_failures(session, failures, entry) do
+  defp count_failure(session, :no_retry, _entry),
+    do: put_private(session, :failures, session.private.opts.max_retries + 1)
+
+  defp count_failure(%{private: %{opts: opts}} = session, wait, entry) do
+    failures = session.private.failures + 1
+    longest = max(opts.retry_delay, opts.max_retry_delay)
+    delay = min(opts.retry_delay * Integer.pow(2, failures - 1), longest)
+
     session
     |> put_private(:failures, failures)
     |> put_private(:failed_at, entry.written_at)
+    |> put_private(:delay, max(delay, wait))
   end
 
   # The position of an answer: the model asked for it. Plugins may use pairs, too.

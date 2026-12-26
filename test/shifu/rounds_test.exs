@@ -154,8 +154,8 @@ defmodule Shifu.RoundsTest do
         assert seen(context) == ["m1"]
         await(fn -> Shifu.status(agent).broken == [] end)
         assert pid(context) == pid
-        workers = Names.via({:workers, context.id})
-        await(fn -> DynamicSupervisor.which_children(workers) == [] end)
+        rounds = Names.via({:rounds, context.id})
+        await(fn -> Task.Supervisor.children(rounds) == [] end)
       end
     end
 
@@ -296,18 +296,19 @@ defmodule Shifu.RoundsTest do
     defp processes(context, plugins) do
       id = "#{context.id} #{inspect(plugins)}"
       on_exit(fn -> Shifu.close_session(id) end)
-      agent = start(%{context | id: id}, plugins: plugins)
+      context = %{context | id: id}
+      agent = start(context, plugins: plugins)
       :ok = Shifu.subscribe(agent)
-      _state = :sys.get_state(agent)
+      _state = rest(context)
 
-      workers = Names.whereis({:workers, id})
-      1 = :erlang.trace(workers, true, [:procs])
+      rounds = Names.whereis({:rounds, id})
+      1 = :erlang.trace(rounds, true, [:procs])
       :ok = Shifu.send_input(agent, "m1", "hi")
       assert_receive {:shifu, ^id, {:entry, %Entry{position: 1}}}, 2_000
-      await(fn -> not :sys.get_state(agent).runtime.advancing? end)
-      1 = :erlang.trace(workers, false, [:procs])
-      _delivered = :erlang.trace_delivered(workers)
-      assert_receive {:trace_delivered, ^workers, _ref}
+      _state = rest(context)
+      1 = :erlang.trace(rounds, false, [:procs])
+      _delivered = :erlang.trace_delivered(rounds)
+      assert_receive {:trace_delivered, ^rounds, _ref}
       spawned(0)
     end
 
@@ -337,11 +338,11 @@ defmodule Shifu.RoundsTest do
       check = fn _session, _entry -> raise "oops" end
       agent = start(context, plugins: [{Checker, on_crash: :skip, check_entry: check}])
       :ok = Shifu.send_input(agent, "m1", "hi")
-      workers = Names.whereis({:workers, context.id})
-      1 = :erlang.trace(workers, true, [:procs])
+      rounds = Names.whereis({:rounds, context.id})
+      1 = :erlang.trace(rounds, true, [:procs])
       :ok = Shifu.send_input(agent, "m2", "hi")
-      _delivered = :erlang.trace_delivered(workers)
-      assert_receive {:trace_delivered, ^workers, _ref}
+      _delivered = :erlang.trace_delivered(rounds)
+      assert_receive {:trace_delivered, ^rounds, _ref}
       assert spawned(0) == 0
       assert seen(context) == ["m1", "m2"]
     end
@@ -420,6 +421,7 @@ defmodule Shifu.RoundsTest do
       end
 
       agent = start(context, plugins: [{Bad, check_entry: check}])
+      _state = rest(context)
 
       inputs =
         for id <- 1..5 do
@@ -427,7 +429,7 @@ defmodule Shifu.RoundsTest do
           if id == 1, do: send(test_pid(), {:first, hanging()})
           waiting = id - 1
 
-          await(fn -> waiting_calls(context) == waiting end)
+          await(fn -> put_off(context) == waiting end)
 
           task
         end
@@ -440,6 +442,9 @@ defmodule Shifu.RoundsTest do
 
     defp test_pid, do: self()
 
+    defp put_off(context), do: :queue.len(:sys.get_state(pid(context)).put_off)
+
+    # Those that the agent didn't take from its mailbox yet.
     defp waiting_calls(context) do
       {:messages, messages} = Process.info(pid(context), :messages)
       Enum.count(messages, &match?({:"$gen_call", _from, _request}, &1))
@@ -505,13 +510,49 @@ defmodule Shifu.RoundsTest do
       assert_receive {:tool, a}
       spawn(fn -> Shifu.send_input(agent, "m2", "hi") end)
       round = hanging()
-      waiting = fn -> Process.info(pid(context), :message_queue_len) end
-      before = waiting.()
+      before = put_off(context)
       send(a, {:ok, "a"})
-      await(fn -> waiting.() != before end)
+      await(fn -> put_off(context) != before end)
 
       assert Shifu.stop(agent, "s1", :run) == :ok
       refute Process.alive?(round)
+      send(hanging(), :go_on)
+      await(fn -> :run_finished in types(context) end)
+      finished = for %{type: :call_finished, data: data} <- entries(context), do: data
+      assert [%{call_id: 2, outcome: :ok, value: "a"}] = finished
+    end
+
+    test "a result is not lost either if its worker is gone when the stop comes", context do
+      test = self()
+      hang = hangs(test, &(&1.data[:input_id] == "m2"))
+
+      check = fn _session, entry ->
+        hang.(entry)
+        :ok
+      end
+
+      wait = fn _args, _context ->
+        send(test, {:tool, self()})
+        receive(do: (result -> result))
+      end
+
+      agent =
+        start(context,
+          plugins: [{Bad, check_entry: check}, {Caller, calls: [{"a", %{}, []}]}],
+          toolbox: %{"a" => [run: wait]}
+        )
+
+      :ok = Shifu.send_input(agent, "m1", "hi")
+      assert_receive {:tool, a}
+      spawn(fn -> Shifu.send_input(agent, "m2", "hi") end)
+      hanging()
+      before = put_off(context)
+      send(a, {:ok, "a"})
+      await(fn -> put_off(context) == before + 1 end)
+      Process.exit(a, :kill)
+      await(fn -> put_off(context) == before + 2 end)
+
+      assert Shifu.stop(agent, "s1", :run) == :ok
       send(hanging(), :go_on)
       await(fn -> :run_finished in types(context) end)
       finished = for %{type: :call_finished, data: data} <- entries(context), do: data

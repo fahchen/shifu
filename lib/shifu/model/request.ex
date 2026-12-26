@@ -1,6 +1,7 @@
 defmodule Shifu.Model.Request do
   @moduledoc false
 
+  alias Shifu.DefaultLoop
   alias Shifu.Model.Conversation
   alias Shifu.Model.HTTP
   alias Shifu.Model.SSE
@@ -8,6 +9,29 @@ defmodule Shifu.Model.Request do
   @defaults [base_url: nil, api_key: nil, headers: [], req_options: []]
   @max_error 2_000
   @min_secret 8
+
+  # What a service calls an error that the same request would get again. There is no
+  # status for it once the answer has begun.
+  @out_of_money [
+    "insufficient_quota",
+    "credit_balance_exhausted",
+    "organization_spend_limit_exceeded",
+    "organization_usage_limit_exceeded",
+    "project_spend_limit_exceeded",
+    "api_key_spend_limit_exceeded",
+    "billing_error",
+    # The monthly cap of a tier at Anthropic. Its type is that of a rate limit.
+    "enforced_spend_limit_reached"
+  ]
+  @refused [
+    "invalid_request_error",
+    "authentication_error",
+    "permission_error",
+    "not_found_error",
+    "request_too_large",
+    "invalid_prompt",
+    "context_length_exceeded"
+  ]
 
   @spec init(keyword(), module(), keyword()) :: map()
   def init(opts, module, extra_defaults \\ []) do
@@ -32,7 +56,8 @@ defmodule Shifu.Model.Request do
   end
 
   @spec headers(map(), (String.t() -> {String.t(), String.t()})) ::
-          {:ok, [{String.t(), String.t()}], [String.t()]} | {:error, :invalid_api_key}
+          {:ok, [{String.t(), String.t()}], [String.t()]}
+          | {:error, {:no_retry, :invalid_api_key}}
   def headers(%{api_key: api_key, headers: headers}, auth_fn) do
     {more, secrets} =
       if is_function(headers, 0) do
@@ -63,11 +88,50 @@ defmodule Shifu.Model.Request do
     end)
   end
 
-  @spec reason(term(), [String.t()]) :: term()
+  @doc "The error of `Shifu.Model.HTTP` without secrets, with what the service says in it."
+  @spec reason(HTTP.reason(), [String.t()]) :: DefaultLoop.failure()
+  def reason({:no_retry, reason}, secrets), do: no_retry(reason(reason, secrets))
+
+  def reason({:retry_after, ms, reason}, secrets) do
+    with {:http_status, _status, _error} = reason <- reason(reason, secrets),
+         do: {:retry_after, ms, reason}
+  end
+
+  # It looks like a rate limit, but no wait brings the money back.
+  def reason({:http_status, 429 = status, body}, secrets) do
+    error = error(body, secrets)
+    reason = {:http_status, status, error}
+    if says?(error, @out_of_money), do: no_retry(reason), else: reason
+  end
+
   def reason({:http_status, status, body}, secrets),
     do: {:http_status, status, error(body, secrets)}
 
-  def reason(reason, _secrets), do: reason
+  def reason({:connection, _reason} = reason, _secrets), do: reason
+
+  @doc "An error that the service sent in the middle of an answer, without secrets."
+  @spec service(term(), [String.t()]) :: DefaultLoop.failure()
+  def service(error, secrets) do
+    reason = {:service, hide(error, secrets)}
+
+    if says?(error, @out_of_money) or says?(error, @refused) or refused_status?(error),
+      do: no_retry(reason),
+      else: reason
+  end
+
+  defp no_retry(reason), do: {:no_retry, reason}
+
+  defp says?(%{} = error, names),
+    do: Enum.any?([error["type"], error["code"], detail(error["details"])], &(&1 in names))
+
+  defp says?(_text, _names), do: false
+
+  defp detail(%{"error_code" => code}), do: code
+  defp detail(_none), do: nil
+
+  # Some services, such as vLLM, repeat the status.
+  defp refused_status?(%{"code" => status}) when is_integer(status), do: HTTP.refused?(status)
+  defp refused_status?(_error), do: false
 
   @spec error(binary(), [String.t()]) :: term()
   def error(body, secrets) do
@@ -94,10 +158,11 @@ defmodule Shifu.Model.Request do
 
   defp key(key) when is_binary(key) do
     key = String.trim(key)
-    if key != "" and HTTP.header_value?(key), do: {:ok, key}, else: {:error, :invalid_api_key}
+    if key != "" and HTTP.header_value?(key), do: {:ok, key}, else: invalid_key()
   end
 
-  defp key(_no_text), do: {:error, :invalid_api_key}
+  defp key(_no_text), do: invalid_key()
+  defp invalid_key, do: {:error, no_retry(:invalid_api_key)}
 
   defp secret(option, function) do
     function.()

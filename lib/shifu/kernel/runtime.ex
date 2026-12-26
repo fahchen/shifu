@@ -54,6 +54,8 @@ defmodule Shifu.Kernel.Runtime do
       * `crash` - how a plugin broke in the last round, `nil` if none did
       * `later` - a timer, until plugins are asked again after a crash
       * `crashes` - how often that was, since the last group that was written
+      * `round` - what plugins are being asked right now, `nil` if nothing is
+      * `wake` - a timer, until plugins are asked again because one wanted that
       * `idle` - why nothing was written the last time plugins were asked
       * `steps` - proposals since the last message
       * `failures` - of the storage, since the last group that was written
@@ -73,6 +75,8 @@ defmodule Shifu.Kernel.Runtime do
     field :behind, {State.t(), [Entry.t()]}
     field :crash, PluginCrash.t()
     field :later, reference()
+    field :round, Rounds.t()
+    field :wake, reference()
     field :crashes, non_neg_integer(), default: 0
     field :snapshot_position, non_neg_integer(), default: 0
     field :idle, Round.idle(), default: @idle
@@ -123,18 +127,25 @@ defmodule Shifu.Kernel.Runtime do
     end
   end
 
-  @doc "Takes an entry from outside, see `Shifu.Kernel.Round.take/4`."
-  @spec take(t(), Entry.t(), [Entry.t()]) :: {Shifu.reply() | {:refused, term()}, t()}
-  def take(%__MODULE__{} = runtime, entry, added \\ []) do
-    case Rounds.run(runtime, @from_outside, &Round.take(&1, entry, added, &2)) do
-      {:ok, draft, runtime} -> write(runtime, draft)
-      {{:error, {:duplicate, _position}}, _draft, runtime} -> {:ok, runtime}
-      {{:error, violation}, _draft, runtime} -> {{:refused, violation}, runtime}
-      {{:rejected, reason}, _draft, runtime} -> {{:rejected, reason}, runtime}
-      {{:crash, crash}, _draft, runtime} -> {{:error, crash}, runtime}
-      {:stuck, reason, runtime} -> {{:error, reason}, runtime}
-    end
+  @doc """
+  Takes an entry from outside, see `Shifu.Kernel.Round.take/4`.
+
+  Plugins are asked about it, so what became of it is known later. That goes to
+  `then`.
+  """
+  @spec take(t(), Entry.t(), [Entry.t()], ({Shifu.reply() | {:refused, term()}, t()} -> t())) ::
+          t()
+  def take(%__MODULE__{} = runtime, entry, added \\ [], then) do
+    job = &Round.take(&1, entry, added, &2)
+    Rounds.run(runtime, @from_outside, job, &then.(taken(&1)))
   end
+
+  defp taken({:ok, draft, runtime}), do: write(runtime, draft)
+  defp taken({{:error, {:duplicate, _position}}, _draft, runtime}), do: {:ok, runtime}
+  defp taken({{:error, violation}, _draft, runtime}), do: {{:refused, violation}, runtime}
+  defp taken({{:rejected, reason}, _draft, runtime}), do: {{:rejected, reason}, runtime}
+  defp taken({{:crash, crash}, _draft, runtime}), do: {{:error, crash}, runtime}
+  defp taken({:stuck, reason, runtime}), do: {{:error, reason}, runtime}
 
   @doc """
   Requests a stop. Nobody can prevent it, and asking twice does no harm.

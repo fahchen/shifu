@@ -6,13 +6,15 @@ defmodule Shifu.Kernel.Names do
   """
 
   alias Shifu.Entry
+  alias Shifu.Plugin
 
   @type key ::
           {:session, String.t()}
           | {:agent, String.t()}
-          | {:plugin, String.t(), module()}
+          | {:plugin, String.t(), Plugin.id()}
           | {:child, String.t(), term()}
           | {:workers, String.t()}
+          | {:rounds, String.t()}
           | {:call, String.t(), Entry.call_id()}
 
   @doc "The name to register a process under, and to call it by."

@@ -58,9 +58,12 @@ defmodule Shifu.Model.Provider do
   read, because the loop starts every call of an answer. The reason of an error
   is written to the Tape, so it must not contain a key.
 
+  The loop sends the request again after an error. The reason can say that this is no
+  use, or how long to wait, see `t:Shifu.DefaultLoop.failure/0`.
+
   The process may be killed at any time, when the call is stopped. The request
   should end with it.
   """
   @callback request(request(), emit :: (output() -> :ok), config()) ::
-              {:ok, DefaultLoop.answer()} | {:error, reason :: term()}
+              {:ok, DefaultLoop.answer()} | {:error, DefaultLoop.failure()}
 end

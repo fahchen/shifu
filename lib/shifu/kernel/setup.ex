@@ -2,8 +2,8 @@ defmodule Shifu.Kernel.Setup do
   @moduledoc """
   What has to work out before a Session starts.
 
-  Plugins say here what they bring along. It runs in the process that starts the
-  Session, so a plugin that takes its time holds up nobody else.
+  Plugins say here what they bring along. The process that starts the Session asks
+  them, so a plugin that takes its time holds up nobody else.
   """
 
   use TypedStructor
@@ -15,6 +15,7 @@ defmodule Shifu.Kernel.Setup do
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.PluginTask
   alias Shifu.Kernel.State
+  alias Shifu.Plugin
 
   typed_structor do
     @typedoc """
@@ -25,7 +26,7 @@ defmodule Shifu.Kernel.Setup do
     field :id, String.t(), enforce: true
     field :state, State.t(), enforce: true
 
-    field :children, [{module(), [Supervisor.child_spec() | {module(), term()} | module()]}],
+    field :children, [{Plugin.id(), [Supervisor.child_spec() | {module(), term()} | module()]}],
       enforce: true
   end
 
@@ -48,9 +49,9 @@ defmodule Shifu.Kernel.Setup do
          {:ok, config} <- Config.with_tools(config, pick(parts, :tools, []), opts[:tools]),
          :ok <- required(config, pick(parts, :required_tools, [])) do
       children =
-        for {_module, [_first | _rest]} = children <- pick(parts, :children, []), do: children
+        for {_plugin, [_first | _rest]} = children <- pick(parts, :children, []), do: children
 
-      nothing = Map.new(config.plugins, &{&1.module, %{}})
+      nothing = Map.new(config.plugins, &{PluginConfig.id(&1), %{}})
       private = Map.merge(nothing, Map.new(pick(parts, :private, %{})))
       state = State.new(config, id, private)
       {:ok, %__MODULE__{id: id, state: state, children: children}}
@@ -59,48 +60,46 @@ defmodule Shifu.Kernel.Setup do
 
   defp required(config, required_tools) do
     missing =
-      for {module, names} <- required_tools,
+      for {plugin, names} <- required_tools,
           name <- names,
           not is_map_key(config.tools, name),
-          do: {name, module}
+          do: {name, plugin}
 
     case missing do
       [] -> :ok
-      [{name, module} | _more] -> {:error, {:missing_tool, name, module}}
+      [{name, plugin} | _more] -> {:error, {:missing_tool, name, plugin}}
     end
   end
 
   defp init([], _agent), do: {:ok, []}
 
   defp init(plugins, agent) do
-    task = PluginTask.start(fn -> Enum.reduce_while(plugins, {:ok, []}, &init(&1, &2, agent)) end)
-
-    case PluginTask.await(task) do
-      {{:done, {:ok, parts}}, task} -> {:ok, warn(task.notices, Enum.reverse(parts))}
-      {{:done, {:crash, crash}}, _task} -> {:error, crash}
-      {{:crash, crash}, _task} -> {:error, crash}
+    case Enum.reduce_while(plugins, {:ok, []}, &init(&1, &2, agent)) do
+      {:ok, parts} -> {:ok, Enum.reverse(parts)}
+      {:crash, crash} -> {:error, crash}
     end
   end
 
   # Nobody follows the Session yet.
-  defp warn(notices, parts) do
-    for {:left_processes, module, _init} <- notices do
+  defp warn(notices) do
+    for {:left_processes, plugin, _init} <- notices do
       Logger.warning(
-        "#{inspect(module)}.init left linked processes, which were ended. " <>
+        "#{inspect(plugin)}.init left linked processes, which were ended. " <>
           "Those that have to stay belong in :children"
       )
     end
-
-    parts
   end
 
   defp init(plugin, {:ok, parts}, agent) do
     # It may fetch what it needs. Only whoever starts the Session waits for it.
     patient = %{plugin | timeout: plugin.init_timeout}
 
-    with {:ok, brought} <- PluginConfig.call(patient, :init, [agent, plugin.opts]),
+    {answer, notices} = PluginTask.call(Shifu.Setups, patient, :init, [agent, plugin.opts])
+    warn(notices)
+
+    with {:ok, brought} <- answer,
          {:ok, brought} <- check(plugin, brought) do
-      {:cont, {:ok, [{plugin.module, brought} | parts]}}
+      {:cont, {:ok, [{PluginConfig.id(plugin), brought} | parts]}}
     else
       crash -> {:halt, crash}
     end
@@ -119,5 +118,5 @@ defmodule Shifu.Kernel.Setup do
     do: PluginConfig.wrong_answer(plugin, :init, {:invalid_answer, other})
 
   defp pick(parts, key, default),
-    do: for({module, brought} <- parts, do: {module, Map.get(brought, key, default)})
+    do: for({plugin, brought} <- parts, do: {plugin, Map.get(brought, key, default)})
 end
