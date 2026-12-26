@@ -5,7 +5,7 @@
 ## 一轮处理
 
 ```text
-Mailbox 里的一条消息（输入、应用的 Entry、调用结果、:advance）
+Mailbox 里的一条消息（输入、应用的 Entry 和调用、调用结果、:advance）
   → 检查，变成一组 Entries
   → 在一个 Task 里，每条依次：
        prepare_entry    所有插件按顺序改写，或附加 custom 和 assigned。
@@ -44,7 +44,7 @@ Mailbox 里的一条消息（输入、应用的 Entry、调用结果、:advance�
 
 | 丢掉的消息 | 怎么补 |
 | --- | --- |
-| 输入、应用的 Entry、停止 | 没收到回复，发送方用同一个 ID 重发 |
+| 输入、应用的 Entry 和调用、停止 | 没收到回复，发送方用同一个 ID 重发 |
 | 调用结果 | 跑它的进程先留着结果，Agent 重启后再拿。节点重启的话，记 `unknown` |
 | `:advance`、定时再问 | 重启后重新发 `:advance`，插件重新决定等多久 |
 
