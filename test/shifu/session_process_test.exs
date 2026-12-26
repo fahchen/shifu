@@ -252,6 +252,28 @@ defmodule Shifu.SessionProcessTest do
     end
   end
 
+  test "what the application says about an input and a stop is written with them", context do
+    trim = fn _session, entry -> update_in(entry.data.meta, &Map.delete(&1, :token)) end
+    remember = fn session, entry -> put_in(session.assigns[entry.type], entry.data.meta) end
+    agent = start(context, plugins: [{First, prepare_entry: trim, apply_entry: remember}])
+
+    :ok = Shifu.send_input(agent, "m1", "hi", %{channel: "C1", token: "sk-1"})
+    # The ID alone says that it is the same.
+    :ok = Shifu.send_input(agent, "m1", "hi", %{channel: "C2"})
+    :ok = Shifu.stop(agent, "s1", :run, %{user: "U7"})
+    await(fn -> length(types(context)) == 3 end)
+
+    metas = for entry <- entries(context), do: {entry.type, entry.data.meta}
+
+    assert metas == [
+             input_received: %{channel: "C1"},
+             stop_requested: %{user: "U7"},
+             run_finished: %{}
+           ]
+
+    assert Shifu.status(agent).assigns == Map.new(metas)
+  end
+
   test "a stop ends the Run, and does no harm twice", context do
     agent = start(context)
     :ok = Shifu.send_input(agent, "m1", "hi")

@@ -65,14 +65,18 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 
 Run 和 Turn 的说法沿用 [Pi](../research/pi-state-hooks-lifecycle.md)。
 
-## 设计走在代码前面的地方
+## 还没完成的实现和文档
 
-下面这些写进了设计，main 上的代码还没有：
+下面列出当前仍需完成的设计实现或文档：
 
-| 设计 | main 上现在 | 在哪里做 |
+| 设计或文档 | 当前状态 | 在哪里做 |
 | --- | --- | --- |
-| [TDR-0002](../tdr/architecture/TDR-0002-strict-only-where-data-would-be-wrong.md) 里放松和收严的各条 | 第一批放松已合并（[#21](https://github.com/fahchen/shifu/pull/21)），收严和“回答可以缺 `text` 或 `tools`”在 [#22](https://github.com/fahchen/shifu/pull/22)；每种 Entry 的 `meta` 随后。应用启动工具、单个调用指定后台、同一个插件配多次仍待安排 | 见左 |
-| 读取旧格式的 Entry 时先转换 | 没有这一步。现在只有版本 1 | 还没有安排 |
+| 同一个插件配多个实例 | 仍会报 `duplicate_plugin` | 还没有安排 |
+| 应用启动工具（A13） | 尚未实现；方案仍待确认 | 待定 |
+| 单次调用指定后台运行（A17） | 尚未实现；方案仍待确认 | 待定 |
+| 读取旧格式的 Entry 时转换数据 | 通用转换尚未实现；旧 Entry 缺少新增 `meta` 时仍可重放 | `version` 的含义见 [Tape](tape.md#结构) |
+
+每种 Entry 的 metadata 和 F2/F3 的其余已实现项都在当前代码里。逐条状态见 [TDR-0002](../tdr/architecture/TDR-0002-strict-only-where-data-would-be-wrong.md)。
 
 ## 还没确认的写法
 

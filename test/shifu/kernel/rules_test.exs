@@ -85,7 +85,12 @@ defmodule Shifu.Kernel.RulesTest do
     refute Rules.well_formed?(%{custom | data: %{name: "paused"}})
     refute Rules.well_formed?(%{custom | data: nil})
     refute Rules.well_formed?(%{custom | type: :unknown})
-    refute Rules.well_formed?(put_in(Entry.call_requested("lint", 1).data.meta, nil))
+
+    for entry <- [Entry.call_requested("lint", 1), Entry.input_received("m1", "hi"), custom] do
+      refute Rules.well_formed?(put_in(entry.data.meta, nil))
+      refute Rules.well_formed?(%{entry | data: Map.delete(entry.data, :meta)})
+    end
+
     refute Rules.well_formed?(:entry)
   end
 

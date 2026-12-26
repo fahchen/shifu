@@ -44,7 +44,7 @@ defmodule Shifu.PluginTest do
 
     @impl Shifu.Plugin
     def revise_entry(_session, %{type: :run_finished} = entry),
-      do: %{entry | data: %{reason: :revised}}
+      do: put_in(entry.data.reason, :revised)
   end
 
   setup do
@@ -180,6 +180,7 @@ defmodule Shifu.PluginTest do
                Entry.call_requested("post", %{text: "hi"}, source: {3, 1}, wake: false)
 
       assert Plugin.stop_call(4) == Entry.stop_requested(4)
+      assert Plugin.stop_call(4, %{why: "slow"}) == Entry.stop_requested(4, nil, %{why: "slow"})
       assert Plugin.defer(4) == Entry.call_deferred(4)
       assert Plugin.defer(4, %{note: "n"}) == Entry.call_deferred(4, %{note: "n"})
     end
@@ -190,6 +191,9 @@ defmodule Shifu.PluginTest do
 
     test "for everything else" do
       assert Plugin.input("hi") == Entry.input_received(nil, "hi")
+      assert Plugin.input("hi", %{from: 3}) == Entry.input_received(nil, "hi", %{from: 3})
+      assert Plugin.run_finished(:done, %{cost: 2}) == Entry.run_finished(:done, %{cost: 2})
+      assert Plugin.custom("a", 1, meta: %{b: 2}) == Entry.custom("a", 1, meta: %{b: 2})
       assert Plugin.run_finished() == Entry.run_finished(:done)
       assert Plugin.run_finished(:gave_up) == Entry.run_finished(:gave_up)
       assert Plugin.custom("paused", nil) == Entry.custom("paused", nil)
