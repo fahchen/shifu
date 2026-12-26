@@ -126,7 +126,7 @@ Tape 上有意图就代表已经放行，没有意图就肯定没启动过。等
 - **`cancelled` 和 `:lost` 由内核直接写，不问插件。**（已定）
 - **漏掉的情况会放行。** 插件写了 `prepare_entry`、`revise_entry`、`check_entry` 或 `apply_entry`，`use Shifu.Plugin` 就给它自动补上最后一条兜底的子句，分别是原样返回、放行和不改状态。所以插件只写自己关心的，别人附加的也不会让它崩溃。（已定）做安全检查的插件要自己写全，包括 `assigned`。
 - **只管写进 Tape 的内容。** 工具用 `emit` 发的流式输出直接发给应用，日志里的异常说明也不经过它。拒绝一个调用，它的参数仍在 Tape 上，要求它的那条模型回答也在。所以要去掉参数里的密钥，得在两遍修改里改掉模型的回答和参数，不能只靠拒绝。
-- **去密钥的插件两遍都写。** `prepare_entry` 先清一遍，后面的插件就看不到密钥。`revise_entry` 最后再清一遍，包括别的插件改进去的。`assigned` 里也可能有密钥，一样要清。第二遍不能附加，所以那时才清掉的不会留下记录。
+- **去密钥的插件两遍都写。** `prepare_entry` 先清一遍，后面的插件就看不到密钥。`revise_entry` 最后再清一遍，包括别的插件改进去的。`assigned` 里也可能有密钥，每种 Entry 的 `meta` 里也是，一样要清。用户或应用的停止不问插件，所以它的 `meta` 清不到，不要把密钥放进去。第二遍不能附加，所以那时才清掉的不会留下记录。
 
 ## 在 Task 里跑
 
@@ -186,7 +186,7 @@ Tape 上有意图就代表已经放行，没有意图就肯定没启动过。等
 | 插件 | 做什么 | 用到什么 |
 | --- | --- | --- |
 | [`Files`](../../examples/plugins/files.ex) | 新建和修改文件，不许动 `.env` | 自带两个工具，用 `check_entry` 把关 |
-| [`Redactor`](../../examples/plugins/redactor.ex) | 把密钥换成 `[secret]` | 两遍修改，附加一条 `custom` 记数 |
+| [`Redactor`](../../examples/plugins/redactor.ex) | 把密钥换成 `***`，每种 Entry 的 `meta` 也清 | 两遍修改，附加一条 `custom` 记数 |
 | [`Memory`](../../examples/plugins/memory.ex) | 把知道的关于用户的事加到输入后面 | `prepare_entry` 改输入。带进来的密钥由排在前面的 `Redactor` 清掉 |
 | [`Guard`](../../examples/plugins/guard.ex) | 结果里有密钥就拒绝整个结果 | `result_denied` |
 | [`AutoLint`](../../examples/plugins/auto_lint.ex) | 改完代码自动跑 lint | 排在 Loop 前面抢先提议，状态放 `assigns` |
