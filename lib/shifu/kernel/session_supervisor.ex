@@ -34,6 +34,10 @@ defmodule Shifu.Kernel.SessionSupervisor do
   ]
   @required [:id, :tape]
 
+  # In milliseconds. What a Session has handled stays in the memory of a process until
+  # that collects its garbage, which one without messages never does.
+  @hibernate_after 15_000
+
   @typep prepared :: {:prepared, Setup.t(), keyword()}
 
   @doc """
@@ -77,11 +81,13 @@ defmodule Shifu.Kernel.SessionSupervisor do
       state: setup.state,
       tape: Tape.new(id, opts[:tape]),
       snapshot_every: opts[:snapshot_every],
-      max_proposals: opts[:max_proposals]
+      max_proposals: opts[:max_proposals],
+      hibernate_after: @hibernate_after
     ]
 
     children = [
-      {DynamicSupervisor, name: Names.via({:workers, id})},
+      # The function of each call goes through it, with the Session as of the request.
+      {DynamicSupervisor, name: Names.via({:workers, id}), hibernate_after: @hibernate_after},
       {Task.Supervisor, name: Names.via({:rounds, id})},
       {Agent, agent}
     ]

@@ -8,6 +8,7 @@ defmodule Shifu.SessionProcessTest do
   alias Shifu.FaultyTape
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.Runtime
+  alias Shifu.Kernel.Setup
   alias Shifu.Kernel.Subscribers
   alias Shifu.PluginCrash
   alias Shifu.Tape
@@ -622,6 +623,30 @@ defmodule Shifu.SessionProcessTest do
       await(fn -> types(context) == [:input_received, :run_finished] end)
       assert Shifu.send_input(agent, "m1", "hi") == :ok
       assert length(types(context)) == 2
+    end
+  end
+
+  describe "a Session without messages" do
+    test "doesn't keep in memory what earlier ones left there", context do
+      setup = [id: context.id, plugins: [{First, propose: fn _session -> :pass end}], tools: %{}]
+      {:ok, %{state: state}} = Setup.new(setup)
+      options = [state: state, tape: context.tape, snapshot_every: 100, max_proposals: 100]
+      start_supervised!({Task.Supervisor, name: Names.via({:rounds, context.id})})
+      start_supervised!({DynamicSupervisor, name: Names.via({:workers, context.id})})
+      pid = start_supervised!({Shifu.Kernel.Agent, [hibernate_after: 50] ++ options})
+      agent = Shifu.agent(context.id)
+
+      memory = fn -> pid |> Process.info(:memory) |> elem(1) end
+
+      busy =
+        for n <- 1..200 do
+          :ok = Shifu.send_input(agent, n, Enum.to_list(1..1_000))
+          memory.()
+        end
+
+      # It gets no message, so nothing else would have it collect its garbage.
+      await(fn -> memory.() < Enum.max(busy) / 2 end)
+      assert %{position: 200} = Shifu.status(agent)
     end
   end
 

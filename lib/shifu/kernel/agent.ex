@@ -17,6 +17,10 @@ defmodule Shifu.Kernel.Agent do
   the Tape without exiting. A storage that is down for a while would otherwise
   use up the restarts of the supervisor and take the running calls with it.
   After a crash of this process the same code runs.
+
+  A Session may be idle for days between two inputs. So after a while without a
+  message this process hibernates, which frees what earlier messages have left in its
+  memory.
   """
 
   use GenServer
@@ -56,11 +60,13 @@ defmodule Shifu.Kernel.Agent do
     * `:tape` - where the entries are
     * `:snapshot_every` - number of entries between two snapshots
     * `:max_proposals` - how many in a row, without a message in between
+    * `:hibernate_after` - milliseconds without a message
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) do
     session_id = Keyword.fetch!(opts, :state).session.id
-    GenServer.start_link(__MODULE__, opts, name: Names.via({:agent, session_id}))
+    idle = Keyword.take(opts, [:hibernate_after])
+    GenServer.start_link(__MODULE__, opts, [name: Names.via({:agent, session_id})] ++ idle)
   end
 
   @impl GenServer
