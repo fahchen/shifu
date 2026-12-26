@@ -15,6 +15,7 @@ defmodule Shifu.Kernel.Worker do
 
   require Logger
 
+  alias Shifu.Entry
   alias Shifu.Kernel.Crash
   alias Shifu.Kernel.Names
 
@@ -31,8 +32,8 @@ defmodule Shifu.Kernel.Worker do
           deadline: integer() | :infinity
         }
 
-  @typedoc "How a call ended, and what the tool wants in `assigns`."
-  @type result :: {:ok | :error | :unknown, term(), assigns :: map()}
+  @typedoc "How a call ended, and what to write along with that."
+  @type result :: {:ok | :error | :unknown, term(), added :: [Entry.t()]}
   @type stage :: :waiting | :running | :done
 
   @doc false
@@ -81,10 +82,20 @@ defmodule Shifu.Kernel.Worker do
   @doc """
   Ends a worker, and returns its result if that was there first.
 
-  Nothing comes from it afterwards.
+  Nothing comes from it afterwards. One that is done is asked once more: its report
+  may have come when the agent couldn't take it.
   """
-  @spec halt({pid(), reference()}) :: result() | nil
-  def halt({pid, monitor}) do
+  @spec halt({pid(), reference()}, stage() | nil) :: result() | nil
+  def halt({pid, monitor} = worker, :done) do
+    send(pid, {__MODULE__, :report})
+
+    receive do
+      {:"$gen_cast", {:result, ^pid, result}} -> halt(worker, nil) || result
+      {:DOWN, ^monitor, :process, ^pid, _reason} -> last_result(pid, nil)
+    end
+  end
+
+  def halt({pid, monitor}, _not_done) do
     Process.exit(pid, :kill)
 
     receive do
@@ -105,7 +116,7 @@ defmodule Shifu.Kernel.Worker do
 
   @doc "What to write for a process that ended with `reason`."
   @spec crashed(term()) :: result()
-  def crashed(reason), do: {:error, {:exit, Crash.text(:exit, reason)}, %{}}
+  def crashed(reason), do: {:error, {:exit, Crash.text(:exit, reason)}, []}
 
   @doc false
   @spec init(job()) :: :ok
@@ -142,7 +153,7 @@ defmodule Shifu.Kernel.Worker do
       text = Crash.text(kind, reason, __STACKTRACE__)
       trace = Exception.format_stacktrace(Crash.without_args(__STACKTRACE__))
       Logger.error("the call #{inspect(job.name)} broke: #{text}\n#{trace}")
-      {:error, {:exit, text}, %{}}
+      {:error, {:exit, text}, []}
   end
 
   defp keep(job, result) do

@@ -1,0 +1,257 @@
+defmodule Shifu.Model.ConversationTest do
+  use ExUnit.Case, async: true
+
+  alias Shifu.DefaultLoop
+  alias Shifu.Entry
+  alias Shifu.Fold
+  alias Shifu.Model.Conversation
+
+  @plugins [DefaultLoop]
+
+  describe "turns/1" do
+    test "are the inputs and answers" do
+      turns = turns([input("hi"), request(), answer("hello"), input("bye")])
+
+      assert turns == [
+               {:user, "hi"},
+               {:assistant, %{text: "hello", tools: []}, []},
+               {:user, "bye"}
+             ]
+    end
+
+    test "have the results right after the answer, in the order of the tools" do
+      # 3 is the answer, the calls are 4 and 5
+      turns =
+        turns([
+          input("hi"),
+          request(),
+          answer("wait", [tool("a"), tool("b", %{"x" => 1})]),
+          tool_call("a", {3, 1}),
+          tool_call("b", {3, 2}),
+          Entry.call_finished(5, :ok, "second"),
+          input("faster"),
+          Entry.call_finished(4, :ok, "first")
+        ])
+
+      assert [{:user, "hi"}, {:assistant, answer, ["first", "second"]}, {:user, "faster"}] = turns
+
+      assert answer.tools == [
+               %{name: "a", args: %{}, id: "call_3_1"},
+               %{name: "b", args: %{"x" => 1}, id: "call_3_2"}
+             ]
+    end
+
+    test "keep the IDs the service gave" do
+      turns = turns([input("hi"), request(), answer(nil, [Map.put(tool("a"), :id, "x9")])])
+      assert [_input, {:assistant, %{tools: [%{id: "x9"}]}, [_no_result]}] = turns
+    end
+
+    test "say so if a tool has no result" do
+      turns = turns([input("hi"), request(), answer(nil, [tool("a")]), tool_call("a", {3, 1})])
+      assert [_input, {:assistant, _answer, ["There is no result yet."]}] = turns
+    end
+
+    test "put what arrived during a request after its answer" do
+      turns = turns([input("one"), request(), input("two"), input("three"), answer("1")])
+
+      assert [{:user, "one"}, {:assistant, %{text: "1"}, []}, {:user, "two"}, {:user, "three"}] =
+               turns
+    end
+
+    test "have only the result if a call was in the background but the model was not asked" do
+      turns =
+        turns([
+          input("hi"),
+          request(),
+          answer(nil, [tool("a")]),
+          tool_call("a", {3, 1}),
+          Entry.call_deferred(4, %{note: "job 7"}),
+          Entry.call_finished(4, :ok, "done")
+        ])
+
+      assert [{:user, "hi"}, {:assistant, _answer, ["done"]}] = turns
+    end
+
+    test "tell a result as a note once the model knows that the call is running" do
+      entries = [
+        input("hi"),
+        request(),
+        answer(nil, [tool("a", %{"x" => 1})]),
+        tool_call("a", {3, 1}),
+        Entry.call_deferred(4, %{note: "job 7"}),
+        request()
+      ]
+
+      running = "Running: job 7\nIt goes on in the background. Its result comes later."
+      result = {:note, ~s(Result of a {"x":1}:\ndone)}
+
+      # The result comes after the model answered
+      assert [{:user, "hi"}, {:assistant, _answer, [^running]}, {:assistant, _ok, []}, ^result] =
+               turns(entries ++ [answer("ok", [], 6), Entry.call_finished(4, :ok, "done")])
+
+      # and while it is still answering
+      assert [{:user, "hi"}, {:assistant, _answer, [^running]}, {:assistant, _ok, []}, ^result] =
+               turns(entries ++ [Entry.call_finished(4, :ok, "done"), answer("ok", [], 6)])
+    end
+
+    test "tell the results of a plugin's calls as notes" do
+      turns =
+        turns([
+          input("hi"),
+          Entry.call_requested("lint", %{}, source: SomePlugin),
+          Entry.call_finished(2, :ok, %{warnings: 2})
+        ])
+
+      assert turns == [{:user, "hi"}, {:note, ~s(Result of lint:\n{"warnings":2})}]
+    end
+
+    test "cope with a conversation that a plugin has shortened" do
+      messages = [
+        %{role: :user, content: "so far: nothing"},
+        %{role: :tool, position: 8, source: {5, 1}, name: "a", content: {:ok, "done"}},
+        %{role: :assistant, content: %{text: "ok", tools: []}},
+        %{role: :assistant, position: 10, request: 9, content: %{text: "fine", tools: []}}
+      ]
+
+      assert Conversation.turns(messages) == [
+               {:user, "so far: nothing"},
+               {:note, "Result of a:\ndone"},
+               {:assistant, %{text: "ok", tools: []}, []},
+               {:assistant, %{text: "fine", tools: []}, []}
+             ]
+    end
+
+    test "start with the summary, also if the answer after it was asked for earlier" do
+      # The answer came after 3, but the model had not seen that yet
+      turns =
+        turns([
+          input("one"),
+          request(),
+          input("two"),
+          answer("1"),
+          request(),
+          answer("2", [], 5),
+          DefaultLoop.compacted(3, "one and two")
+        ])
+
+      assert [
+               {:user, "one and two"},
+               {:assistant, %{text: "1"}, []},
+               {:assistant, %{text: "2"}, []}
+             ] = turns
+    end
+
+    test "start with the summary, also if an answer before its end had to stay" do
+      # The tool of 3 still runs in the background
+      turns =
+        turns([
+          input("one"),
+          request(),
+          answer(nil, [tool("a")]),
+          tool_call("a", {3, 1}),
+          Entry.call_deferred(4, %{note: "job 7"}),
+          request(),
+          answer("wait", [], 6),
+          input("two"),
+          request(),
+          answer("2", [], 9),
+          DefaultLoop.compacted(8, "one, then two")
+        ])
+
+      assert [{:user, "one, then two"}, {:assistant, _asks, ["Running" <> _note]} | _later] =
+               turns
+    end
+
+    test "tell how a call ended, and what the loop says about that" do
+      again = "Look before you do it again."
+
+      for {outcome, value, expected} <- [
+            {:error, "no such file", "Error: no such file"},
+            {:error, {:code, 2}, "Error: {:code, 2}"},
+            {:error, {:exit, "** (RuntimeError) oops"},
+             "Error: ** (RuntimeError) oops\nIt broke, and part of it may have been done. #{again}"},
+            {:error, {:invalid_output, ["#/q: is missing", "#: is wrong"]},
+             "Error: the output is wrong:\n#/q: is missing\n#: is wrong\n" <>
+               "It ran, but what it returned can't be used. It may have been done. #{again}"},
+            {:cancelled, nil, "Cancelled.\nIt was stopped. Part of it may have been done."},
+            {:unknown, "no answer",
+             "The outcome is unknown: no answer\nNobody knows whether it was done. #{again}"}
+          ],
+          do: assert(result(outcome, value) == expected)
+    end
+
+    test "tell why a call was not done, or its result is missing" do
+      assert result(:denied, :unknown_tool) == "Not done, there is no such tool."
+      assert result(:denied, :not_registered) == "Not done, there is no such tool."
+      assert result(:denied, "off limits") == "Not done, it was denied: off limits"
+
+      assert result(:denied, {:invalid_args, ["#/q: is missing", "#: is wrong"]}) ==
+               "Not done, the arguments are wrong:\n#/q: is missing\n#: is wrong"
+
+      assert "Not done.\nThe last 3 calls with these arguments failed" <> _more =
+               result(:denied, {:keeps_failing, 3})
+
+      assert result(:result_denied, %{was: :ok, reason: "a secret"}) ==
+               "The result was denied: a secret\nIt was done, but its result can't be shown."
+    end
+
+    test "say so if a stop kept a tool from starting" do
+      entries = [
+        input("hi"),
+        request(),
+        answer(nil, [tool("a")]),
+        Entry.stop_requested(:run, "s1")
+      ]
+
+      assert [_input, {:assistant, _answer, ["Cancelled.\nIt never started."]}] = turns(entries)
+    end
+
+    test "keep content that has parts, and turn other data into text" do
+      parts = [%{type: "text", text: "hi"}]
+
+      for {content, expected} <- [
+            {parts, parts},
+            {["a", "b"], ~s(["a","b"])},
+            {[], "[]"},
+            {%{event: "push"}, ~s({"event":"push"})}
+          ],
+          do: assert(turns([input(content)]) == [{:user, expected}])
+    end
+  end
+
+  test "text/1 can show anything" do
+    assert Conversation.text("hi") == "hi"
+    assert Conversation.text(nil) == "null"
+    assert Conversation.text(%{"a" => [1, true]}) == ~s({"a":[1,true]})
+    assert Conversation.text({:a, "b"}) == ~s({:a, "b"})
+    assert Conversation.text(<<255>>) == "<<255>>"
+    assert Conversation.text(%{"a" => <<255>>}) == ~s(%{"a" => <<255>>})
+  end
+
+  defp turns(entries) do
+    session = Fold.apply_entries(Fold.new(@plugins), @plugins, entries)
+    Conversation.turns(session.assigns.messages)
+  end
+
+  defp result(outcome, value) do
+    entries = [
+      input("hi"),
+      request(),
+      answer(nil, [tool("a")]),
+      tool_call("a", {3, 1}),
+      Entry.call_finished(4, outcome, value)
+    ]
+
+    assert [_input, {:assistant, _answer, [result]}] = turns(entries)
+    result
+  end
+
+  defp input(content), do: Entry.input_received(make_ref(), content)
+  defp request, do: Entry.call_requested("model", %{}, source: DefaultLoop)
+
+  defp answer(text, tools \\ [], request \\ 2),
+    do: Entry.call_finished(request, :ok, %{text: text, tools: tools})
+
+  defp tool(name, args \\ %{}), do: %{name: name, args: args}
+  defp tool_call(name, source), do: Entry.call_requested(name, %{}, source: source)
+end

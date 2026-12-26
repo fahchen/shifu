@@ -72,7 +72,7 @@ defmodule Shifu.Kernel.Calls do
     job = %{
       agent: context.agent,
       name: name(calls, open.id),
-      run: fn -> args |> run.(context) |> with_assigns() |> result(output) end,
+      run: fn -> args |> run.(context) |> added(call.tool) |> result(output) end,
       deadline: deadline(timeout)
     }
 
@@ -82,22 +82,23 @@ defmodule Shifu.Kernel.Calls do
     calls
   end
 
-  defp with_assigns({kind, value}), do: {kind, value, %{}}
+  defp added({kind, value}, _tool), do: {kind, value, []}
+  defp added({kind, value, assigns: assigns}, _tool) when assigns == %{}, do: {kind, value, []}
 
-  defp with_assigns({kind, value, assigns: assigns}) when is_map(assigns),
-    do: {kind, value, assigns}
+  defp added({kind, value, assigns: assigns}, tool) when is_map(assigns),
+    do: {kind, value, [put_in(Entry.assigned(assigns).data.by, tool)]}
 
-  defp with_assigns(other), do: {:invalid, other}
+  defp added(other, _tool), do: {:invalid, other}
 
   # In the worker, because it may take a while.
-  defp result({:ok, value, _assigns} = result, output) do
+  defp result({:ok, value, _added} = result, output) do
     case Schema.check_output(output, value) do
       :ok -> result
-      {:error, errors} -> {:error, {:invalid_output, errors}, %{}}
+      {:error, errors} -> {:error, {:invalid_output, errors}, []}
     end
   end
 
-  defp result({kind, _reason, _assigns} = result, _output) when kind in [:error, :unknown],
+  defp result({kind, _reason, _added} = result, _output) when kind in [:error, :unknown],
     do: result
 
   defp result(_none_of_these, _output) do
@@ -105,7 +106,7 @@ defmodule Shifu.Kernel.Calls do
       "run has to return {:ok, value}, {:error, reason} or {:unknown, reason}, " <>
         "maybe with assigns: %{...} as a third element"
 
-    {:error, {:invalid_output, [message]}, %{}}
+    {:error, {:invalid_output, [message]}, []}
   end
 
   defp running(calls, open, pid, deadline) do
@@ -166,8 +167,26 @@ defmodule Shifu.Kernel.Calls do
   @spec halt(t(), OpenCall.t()) :: {Worker.result() | nil, t()}
   def halt(%__MODULE__{} = calls, %OpenCall{worker: worker} = open) do
     stop_timer(open)
-    {Worker.halt(worker), put(calls, %{open | worker: nil, timer: nil})}
+    {Worker.halt(worker, stage(calls, open.id)), put(calls, %{open | worker: nil, timer: nil})}
   end
+
+  @doc """
+  Ends the worker of a call while the Session can't be computed. A result that was
+  there first is kept.
+  """
+  @spec kill(t(), Entry.call_id()) :: t()
+  def kill(%__MODULE__{} = calls, id) do
+    with {pid, {_deadline, stage}} <- Worker.find(name(calls, id)),
+         {outcome, value, added} <- Worker.halt({pid, Process.monitor(pid)}, stage) do
+      result = {Entry.call_finished(id, outcome, value), added}
+      %{calls | kept: Map.put_new(calls.kept, id, result)}
+    else
+      nil -> calls
+    end
+  end
+
+  defp stage(calls, id),
+    do: with({_pid, {_deadline, stage}} <- Worker.find(name(calls, id)), do: stage)
 
   @doc "Keeps the result of a call until it is written."
   @spec finished(t(), OpenCall.t(), OpenCall.result()) :: t()
