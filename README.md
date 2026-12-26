@@ -1,16 +1,129 @@
 # Shifu
 
-Shifu is an event-sourced agent runtime design. Every fact about a Session is an entry on a durable Tape. After a crash the agent rebuilds the Session from it and goes on with an unfinished Run. Model and tool calls run outside the agent, and what they return becomes an entry.
+Shifu is an event-sourced agent runtime for Elixir. Every fact about a Session is an entry on a durable Tape. After a crash the agent rebuilds the Session from it and goes on with an unfinished Run. Model and tool calls run outside the agent, and what they return becomes an entry.
 
-- [Design](docs/architecture/README.md), one file per topic
-- [Decisions and their reasons](docs/tdr/README.md) (TDRs)
-- [Details not confirmed yet](docs/architecture/README.md#还没确认的写法)
-- [Pi research on state, hooks, and lifecycle](docs/research/pi-state-hooks-lifecycle.md)
+- **The kernel** writes the Tape, runs calls from beginning to end, and stops them.
+- **Plugins** decide what to do next, change or refuse what gets written, and bring tools. The default loop, which asks the model, is one of them.
+- **Your application** adds pausing, approval and the like. The [examples](#examples) show how.
+
+## Installation
+
+Shifu needs Elixir 1.20. It is tested with Erlang/OTP 29.
+
+It isn't on Hex yet. Until then, take it from GitHub:
+
+```elixir
+def deps do
+  [
+    {:shifu, github: "fahchen/shifu"}
+  ]
+end
+```
+
+## Getting started
+
+This needs a model that can call tools. With [Ollama](https://ollama.com) one runs
+on your computer, without a key:
+
+```sh
+ollama pull qwen2.5:1.5b
+```
+
+A plugin brings the tools. This one has one tool, and that is a plain function:
+
+```elixir
+defmodule MyApp.Dice do
+  use Shifu.Plugin
+
+  @impl true
+  def init(_agent, _opts) do
+    roll = %Shifu.Tool{
+      name: "roll_dice",
+      description: "Rolls dice and returns what each of them shows.",
+      input_schema: %{
+        type: "object",
+        properties: %{count: %{type: "integer", minimum: 1, maximum: 10}},
+        required: ["count"]
+      },
+      run: fn %{"count" => count}, _context ->
+        {:ok, for(_die <- 1..count, do: Enum.random(1..6))}
+      end
+    }
+
+    %{tools: [roll]}
+  end
+end
+```
+
+Put it into your project, and the rest into `iex -S mix`. A Session has an ID, a Tape
+and plugins:
+
+```elixir
+File.mkdir_p!("tapes")
+
+{:ok, agent} =
+  Shifu.start_session(
+    id: "s_1",
+    tape: {Shifu.Tape.Jsonl, dir: "tapes"},
+    plugins: [
+      MyApp.Dice,
+      {Shifu.Model, provider: {Shifu.Model.OpenAI, base_url: "http://localhost:11434/v1"}},
+      {Shifu.DefaultLoop, model_params: %{model: "qwen2.5:1.5b"}}
+    ]
+  )
+```
+
+Send it an input, and wait until the Run is over:
+
+```elixir
+:ok = Shifu.subscribe(agent)
+:ok = Shifu.send_input(agent, "m_1", "Roll two dice, and tell me what they show.")
+
+receive do
+  {:shifu, "s_1", {:entry, %{type: :run_finished}}} -> :ok
+after
+  120_000 -> Shifu.status(agent).wait
+end
+
+List.last(Shifu.status(agent).assigns.messages).content.text
+```
+
+The last line is the answer. If `receive` returns something else than `:ok`, there is
+none, and that is what the Session waits for. After `:model_failed`, which means that
+Shifu gave up on the model, `flush()` shows why.
+
+Everything that happened is in `tapes/s_1.jsonl`. So the Session can be closed, or its
+node can go down, and the same `Shifu.start_session/1` goes on where it was.
+
+For a service with a key, give the provider a function that returns it. The key itself
+is refused, because options show up in the log when a process crashes:
+
+```elixir
+{Shifu.Model.OpenAI,
+ base_url: "https://api.openai.com/v1", api_key: fn -> System.fetch_env!("OPENAI_API_KEY") end}
+```
+
+`Shifu.Model.OpenAI` is for every service with the chat completions API. There are
+`Shifu.Model.OpenAI.Responses` and `Shifu.Model.Anthropic` as well.
+
+`Shifu.Plugin` and `Shifu.Tool` say how to write plugins and tools, and `Shifu` what an
+application can do with a Session.
+
+## Design
+
+These are in Chinese:
+
+- [Design](https://github.com/fahchen/shifu/blob/main/docs/architecture/README.md), one file per topic
+- [Decisions and their reasons](https://github.com/fahchen/shifu/blob/main/docs/tdr/README.md) (TDRs)
+- [Pi research on state, hooks, and lifecycle](https://github.com/fahchen/shifu/blob/main/docs/research/pi-state-hooks-lifecycle.md)
 
 ## Examples
 
-Runnable examples live in [`examples/`](examples/), with reusable plugin modules
-in [`examples/plugins/`](examples/plugins/). Run the demos with a deterministic model:
+Runnable examples live in [`examples/`](https://github.com/fahchen/shifu/tree/main/examples),
+with plugin modules to copy from in
+[`examples/plugins/`](https://github.com/fahchen/shifu/tree/main/examples/plugins). They
+aren't part of the package. In a clone of the repository, run the demos with a
+deterministic model:
 
 ```sh
 mix deps.get
@@ -63,3 +176,7 @@ input after a tool call, and an error response. A run sends eight short requests
 which a paid service charges for. A small model may now and then not do what it is
 asked, such as to call the tool. Without the base URL and the model the tests are
 skipped.
+
+## License
+
+Shifu is licensed under the Apache License 2.0, see [LICENSE](LICENSE).
