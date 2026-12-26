@@ -65,7 +65,7 @@ Tape 只记录发生过的事实，没有消费进度，也没有 Ack。（已�
 
 应用发来的输入、停止、`custom` 和 `assigned` 都带 ID。没收到 `:ok`，就用同一个 ID 再发，不会写两次。收过的 ID 全部留在 Session 的 `ids` 里，不丢旧的，所以多久以后重发都认得出。（已定，[TDR-0006](../tdr/tape/TDR-0006-application-ids-for-deduplication.md)）
 
-输入、停止和 `custom` 各算各的，模型和工具的结果不算在内。同一个 ID 发了不同的内容，第二份不写，应用收到的仍是 `:ok`。
+输入、停止、应用追加的 `custom` 和 `assigned` 都有各自的 ID；`custom` 和 `assigned` 共用一组 ID。模型和工具的结果不算在内。同一个 ID 发了不同的内容，第二份不写，应用收到的仍是 `:ok`。
 
 ## 存储
 

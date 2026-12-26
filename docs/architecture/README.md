@@ -71,7 +71,6 @@ Run 和 Turn 的说法沿用 [Pi](../research/pi-state-hooks-lifecycle.md)。
 
 | 设计 | main 上现在 | 在哪里做 |
 | --- | --- | --- |
-| [改 `assigns`](state.md#改-assigns) 的 `assigned` 和 `Shifu.assign` | 只有 `apply_entry` 能写 `assigns`，Entry 有 7 种 | [#14](https://github.com/fahchen/shifu/pull/14)，还在 review |
 | [TDR-0002](../tdr/architecture/TDR-0002-strict-only-where-data-would-be-wrong.md) 里放松和收严的各条 | 仍是旧的限制，只有“存储坏了时停止也有效”已经改好 | 还没有开 PR |
 | 读取旧格式的 Entry 时先转换 | 没有这一步。现在只有版本 1 | 还没有安排 |
 
@@ -79,7 +78,6 @@ Run 和 Turn 的说法沿用 [Pi](../research/pi-state-hooks-lifecycle.md)。
 
 决定都已经定了，下面是写代码时才出现的细节，跟着各自的 PR 确认：
 
-- **`assigns` 怎么改。** `assigned` 的内容，以及工具、插件和应用的写法，见[改 `assigns`](state.md#改-assigns)。用它清空对话也算。代码在 [#14](https://github.com/fahchen/shifu/pull/14)。
 - **`needs`。** 插件说明离不开哪些工具，见[启动时](plugins.md#启动时)。
 - **写错的撤回只拦应用写的。** 见[对话](default-loop.md#对话)。
 - **应用启动的工具被要求等。** 不写，由应用再发，见[应用](application.md)。
