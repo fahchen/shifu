@@ -34,7 +34,7 @@ context.emit          # 先给人看一段输出，不写 Tape
 - **启动时读一次。** 之后工具不变。Tape 上只存名字，所以换实现不影响旧记录。（已定）
 - **没有这个工具。** 记 `denied`，原因是 `:not_registered`，不启动，也不再问插件，因为插件不能改工具的名字。（已定）
 - **时限。** `run` 默认不限，超过 `timeout` 就结束它，记 `error`，原因是 `:timeout`。Agent 重启不会重新计时，转到后台也一样。（已定）
-- **让模型选在不在后台。** 给工具加一个参数，比如 `background`，带来工具的插件照它改这个调用：（提案，[TDR-0030](../tdr/calls/TDR-0030-background-of-a-single-call.md)）
+- **让模型选在不在后台。** 给工具加一个参数，比如 `background`，带来工具的插件照它改这个调用：（已定，[TDR-0030](../tdr/calls/TDR-0030-background-of-a-single-call.md)）
 
   ```elixir
   def prepare_entry(_session, %{data: %{tool: "bash", args: %{"background" => choice}}} = entry)
