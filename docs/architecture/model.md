@@ -51,3 +51,4 @@ HTTP 用 Req。自带三个 Provider：`Shifu.Model.OpenAI` 接 OpenAI Chat Comp
   - **怎么算改过。** `:text`、`:tools`、`:reasoning` 或 `:native` 本身和 Provider 给出时不一样，用一个 hash 比较。
   - **谁来去掉。** `Shifu.Model` 的 `revise_entry`。排在它前面的插件如果只在 `revise_entry` 里改回答，就改得太晚，这条回答会被拒绝，原因是 `{:changed_after, Shifu.Model}`。这时把 `Shifu.Model` 排到第一个。`prepare_entry` 里也改的，比如 [`Redactor`](../../examples/plugins/redactor.ex)，排在哪都行。
   - **插件要自己看的。** `:reasoning` 是另一个字段，会留在 Tape 上。Chat Completions 没有 `:native`，它的推理内容在 `:extra` 里，会写进 Tape，也会发回。
+- **压缩之后。** 摘要换掉了旧消息，在那之前要来的回答如果还留着，它们的推理就对不上前文了。[Anthropic 的新模型](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks#outcomes)会因此返回 400，所以 `Shifu.Model.Anthropic` 发回这些回答时不带推理，别的都照原样。Tape 上的不变。OpenAI 的服务会自己丢掉这样的推理，不报错，所以 Responses 照旧发。（提案）
