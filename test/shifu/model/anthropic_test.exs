@@ -235,8 +235,7 @@ defmodule Shifu.Model.AnthropicTest do
                  %{"type" => "text", "text" => "changed"},
                  %{"type" => "image", "source" => %{"type" => "base64", "data" => "opaque"}}
                ]
-             },
-             %{"role" => "assistant", "content" => []}
+             }
            ]
 
     assert body(%{
@@ -316,6 +315,84 @@ defmodule Shifu.Model.AnthropicTest do
       ])
 
     assert {:ok, %{tools: []}} = ask(%{}, base_url: url.url, req_options: url.options)
+  end
+
+  test "a tool without arguments has only an empty piece of input" do
+    # As in the example of a stream in Anthropic's documentation, where more pieces follow.
+    piece = %{"type" => "input_json_delta", "partial_json" => ""}
+
+    events = [
+      message_start(),
+      %{
+        "type" => "content_block_start",
+        "index" => 0,
+        "content_block" => tool_block(0, "toolu_1")
+      },
+      %{"type" => "content_block_delta", "index" => 0, "delta" => piece},
+      %{"type" => "content_block_stop", "index" => 0},
+      message_delta("tool_use"),
+      message_stop()
+    ]
+
+    url = FakeService.start([stream_events(events)])
+    assert {:ok, answer} = ask(%{}, base_url: url.url, req_options: url.options)
+    assert answer.tools == [%{id: "toolu_1", name: "lookup", args: %{}}]
+    assert answer.anthropic_content == [tool_block(0, "toolu_1")]
+  end
+
+  test "an answer that says nothing leaves no empty message in the conversation" do
+    url = FakeService.start([stream_events(complete_events())])
+    assert {:ok, nothing} = ask(%{}, base_url: url.url, req_options: url.options)
+    assert %{text: nil, tools: [], anthropic_content: []} = nothing
+    assert_receive {:request, 1, _request}
+
+    turns = [{:user, "hi"}, {:assistant, nothing, []}, {:user, "go on"}]
+
+    assert body(%{turns: turns})["messages"] == [
+             %{"role" => "user", "content" => "hi"},
+             %{"role" => "user", "content" => "go on"}
+           ]
+  end
+
+  test "blank text is not sent back" do
+    tool = %{id: "toolu_1", name: "lookup", args: %{}}
+    call = tool_block(0, "toolu_1")
+
+    blank = %{
+      text: "\n",
+      tools: [tool],
+      anthropic_content: [%{"type" => "text", "text" => "\n"}, call]
+    }
+
+    assert [%{"role" => "assistant", "content" => [^call]}, %{"role" => "user"}] =
+             body(%{turns: [{:assistant, blank, ["found"]}]})["messages"]
+  end
+
+  test "tools of an answer that was refused or is to be thrown away don't run" do
+    text = %{"type" => "text", "text" => "I can't"}
+
+    for {reason, block, expected} <- [
+          {"refusal", text, :ok},
+          {"refusal", tool_block(0, "toolu_1"), :error},
+          {"schema_enforcement_failed", text, :error},
+          {"schema_enforcement_failed", tool_block(0, "toolu_1"), :error}
+        ] do
+      events = [
+        message_start(),
+        %{"type" => "content_block_start", "index" => 0, "content_block" => block},
+        %{"type" => "content_block_stop", "index" => 0},
+        message_delta(reason),
+        message_stop()
+      ]
+
+      url = FakeService.start([stream_events(events)])
+      result = ask(%{}, base_url: url.url, req_options: url.options)
+
+      case expected do
+        :ok -> assert {:ok, %{text: "I can't", finish_reason: ^reason}} = result
+        :error -> assert result == {:error, {:unfinished_answer, reason}}
+      end
+    end
   end
 
   test "reports service and HTTP errors without returning secrets" do

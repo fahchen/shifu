@@ -7,6 +7,13 @@ defmodule Shifu.Model.Anthropic do
 
   The `:api_key` and function-valued `:headers` options are thunks so secrets do
   not appear in session configuration. `:max_tokens` defaults to 4096.
+
+  ## Answers that end early
+
+  `:finish_reason` is the `stop_reason` of the service. With `"max_tokens"`,
+  `"model_context_window_exceeded"` and `"refusal"` the text counts, but an answer that
+  also asks for tools is an error, `{:unfinished_answer, reason}`. After
+  `"schema_enforcement_failed"` there is nothing to use, so it is always one.
   """
 
   @behaviour Shifu.Model.Provider
@@ -17,6 +24,12 @@ defmodule Shifu.Model.Anthropic do
   alias Shifu.Model.SSE
 
   @defaults [headers: [], anthropic_version: "2023-06-01", max_tokens: 4096]
+
+  # The model was cut off or refused. Text is still of use, but its tools must not run.
+  @cut_off ["max_tokens", "model_context_window_exceeded", "refusal"]
+
+  # The service says to throw the answer away.
+  @given_up ["schema_enforcement_failed"]
 
   @impl Shifu.Model.Provider
   def init(opts) do
@@ -86,17 +99,21 @@ defmodule Shifu.Model.Anthropic do
   defp message({:note, text}), do: [%{"role" => "user", "content" => text}]
 
   defp message({:assistant, answer, results}) do
-    native = answer[:anthropic_content]
-
-    content = assistant_content(answer, native)
+    content = answer |> assistant_content(answer[:anthropic_content]) |> Enum.reject(&blank?/1)
 
     tool_results =
       for {tool, result} <- Enum.zip(answer.tools, results),
           do: %{"type" => "tool_result", "tool_use_id" => tool.id, "content" => result}
 
-    [%{"role" => "assistant", "content" => content}] ++
-      if(tool_results == [], do: [], else: [%{"role" => "user", "content" => tool_results}])
+    # The model may say nothing, most often after a tool. The service refuses a
+    # conversation with an empty message in it, so there is none for such an answer.
+    for {role, [_block | _more] = content} <- [{"assistant", content}, {"user", tool_results}],
+        do: %{"role" => role, "content" => content}
   end
+
+  # The service sends such blocks, but doesn't take them back.
+  defp blank?(%{"type" => "text", "text" => text}), do: String.trim(text) == ""
+  defp blank?(_block), do: false
 
   defp assistant_content(answer, native) when is_list(native) do
     native_tools =
@@ -217,6 +234,11 @@ defmodule Shifu.Model.Anthropic do
   defp add_delta(state, i, %{"type" => "signature_delta", "signature" => signature}),
     do: {update_block(state, i, &Map.put(&1, "signature", signature)), nil}
 
+  # The first piece is always empty. A tool without arguments gets no other, and keeps
+  # the empty input its block started with.
+  defp add_delta(state, _i, %{"type" => "input_json_delta", "partial_json" => ""}),
+    do: {state, nil}
+
   defp add_delta(state, i, %{"type" => "input_json_delta", "partial_json" => json}) do
     block = Map.get(state.blocks, i, %{"type" => "tool_use", "input" => %{}})
     updated = Map.update(block, "partial_json", json, &(&1 <> json))
@@ -257,7 +279,7 @@ defmodule Shifu.Model.Anthropic do
 
     with {:ok, blocks} <- complete_blocks(raw_blocks, [], secrets),
          {:ok, tools} <- tools(blocks, [], %{}, secrets),
-         :ok <- complete_tools(state.stop_reason, tools, secrets) do
+         :ok <- usable(state.stop_reason, tools) do
       {:ok,
        %{
          text: present(block_text(blocks, "text")),
@@ -336,9 +358,9 @@ defmodule Shifu.Model.Anthropic do
   defp present(""), do: nil
   defp present(text), do: text
 
-  defp complete_tools(reason, [_tool | _rest], secrets)
-       when reason in ["max_tokens", "model_context_window_exceeded"],
-       do: {:error, {:unfinished_answer, Request.hide(reason, secrets)}}
+  defp usable(reason, tools)
+       when reason in @given_up or (reason in @cut_off and tools != []),
+       do: {:error, {:unfinished_answer, reason}}
 
-  defp complete_tools(_reason, _tools, _secrets), do: :ok
+  defp usable(_reason, _tools), do: :ok
 end
