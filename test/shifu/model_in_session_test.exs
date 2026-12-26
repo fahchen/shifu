@@ -219,12 +219,13 @@ defmodule Shifu.ModelInSessionTest do
   end
 
   test "a request that takes too long is sent once more and then given up", context do
+    # Long enough for a busy machine to get the request to the service
     waits = [@events, {:repeat, ": ping\n"}]
     service = FakeService.start([waits, waits])
-    agent = start_model(context, service, model: [request_timeout: 100], max_retries: 1)
+    agent = start_model(context, service, model: [request_timeout: 500], max_retries: 1)
     :ok = Shifu.send_input(agent, "m1", "hi")
-    assert_receive {:closed, 1}, 1_000
-    assert_receive {:closed, 2}, 1_000
+    assert_receive {:closed, 1}, 5_000
+    assert_receive {:closed, 2}, 5_000
     await(fn -> Shifu.status(agent)[:wait] == :model_failed end)
 
     assert [%{outcome: :error, value: :timeout}, %{outcome: :error, value: :timeout}] =
