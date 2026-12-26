@@ -16,6 +16,9 @@ defmodule Shifu.Kernel.Agent do
   the Tape without exiting. A storage that is down for a while would otherwise
   use up the restarts of the supervisor and take the running calls with it.
   After a crash of this process the same code runs.
+
+  The processes of plugins start after this one. Until all of them have, it writes what
+  it is sent, but doesn't look for what to do next.
   """
 
   use GenServer
@@ -40,11 +43,13 @@ defmodule Shifu.Kernel.Agent do
     @typedoc """
       * `put_off` - what arrived while plugins were being asked
       * `plugins` - the monitors of their own processes
+      * `ready?` - all of those have started
     """
 
     field :runtime, Runtime.t(), enforce: true
     field :put_off, :queue.queue(message()), default: :queue.new()
     field :plugins, %{optional(reference()) => Plugin.id()}, default: %{}
+    field :ready?, boolean(), default: true
   end
 
   @doc """
@@ -78,9 +83,12 @@ defmodule Shifu.Kernel.Agent do
     }
 
     plugins = Enum.map(state.config.plugins, &PluginConfig.id/1)
-    agent = Enum.reduce(plugins, %__MODULE__{runtime: runtime}, &watch_plugin(&2, &1))
+    agent = %__MODULE__{runtime: runtime, ready?: ready?(session_id)}
+    agent = Enum.reduce(plugins, agent, &watch_plugin(&2, &1))
     {:ok, agent, {:continue, :rebuild}}
   end
+
+  defp ready?(session_id), do: not match?({_pid, :starting}, Names.lookup({:session, session_id}))
 
   @impl GenServer
   def handle_continue(:rebuild, agent), do: {:noreply, rebuild(agent)}
@@ -150,6 +158,9 @@ defmodule Shifu.Kernel.Agent do
 
   defp handle(agent, {:cast, {:plugin_started, plugin}}), do: watch_plugin(agent, plugin)
 
+  defp handle(agent, {:cast, :plugins_started}),
+    do: update(%{agent | ready?: true}, &Runtime.advance/1)
+
   defp handle(agent, {:cast, {:output, call_id, chunk}}),
     do: update(agent, &CallFlow.output(&1, call_id, chunk))
 
@@ -160,6 +171,10 @@ defmodule Shifu.Kernel.Agent do
   defp handle(agent, {:info, :rebuild}), do: rebuild(agent)
   defp handle(agent, {:info, :wake}), do: message(agent, &Runtime.advance/1)
   defp handle(agent, {:info, :ask_later}), do: message(agent, &Runtime.ask_again/1)
+
+  defp handle(%{ready?: false} = agent, {:info, :advance}),
+    do: update(agent, &%{&1 | advancing?: false})
+
   defp handle(agent, {:info, :advance}), do: update(agent, &step(%{&1 | advancing?: false}))
 
   defp handle(agent, {:info, {:run_timeout, pid}}),

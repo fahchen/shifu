@@ -94,12 +94,7 @@ defmodule Shifu do
   Session is started again.
   """
   @spec close_session(String.t()) :: :ok | {:error, :not_found}
-  def close_session(id) do
-    case Names.whereis({:session, id}) do
-      nil -> {:error, :not_found}
-      pid -> SessionSupervisor.close(pid)
-    end
-  end
+  def close_session(id), do: SessionSupervisor.close(id)
 
   @doc "The name to reach a Session by, whether it is running or not."
   @spec agent(String.t()) :: agent()

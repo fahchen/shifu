@@ -15,6 +15,11 @@ defmodule Shifu.Kernel.SessionSupervisor do
   keep crashing can't take the Session down, and they live on when the agent
   restarts.
 
+  The agent is there before them, because they may call it while they start. Until all
+  of them have started it only takes what it is sent: no plugin is asked what to do
+  next, and no tool runs that may need one of them. How far that is stands beside the
+  name of this supervisor, where the next agent finds it as well.
+
   All Sessions of `Shifu.start_session/1` are under one supervisor, which does one
   thing at a time. So nothing that a plugin or a tool may draw out is left to it, see
   `start/1` and `close/1`.
@@ -28,6 +33,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginSupervisor
   alias Shifu.Kernel.Setup
+  alias Shifu.Kernel.Turns
   alias Shifu.Tape
 
   @defaults [
@@ -70,65 +76,75 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
   @doc "Starts a Session. See `Shifu.start_session/1` for the options."
   @spec start_link(prepared() | keyword()) :: Supervisor.on_start() | {:error, term()}
-  def start_link({:prepared, setup, _opts} = prepared),
-    do: Supervisor.start_link(__MODULE__, prepared, name: Names.via({:session, setup.id}))
-
+  def start_link({:prepared, setup, _opts} = prepared), do: start_link(prepared, plugins(setup))
   def start_link(opts), do: with({:ok, prepared} <- prepare(opts), do: start_link(prepared))
+
+  @doc "Starts a Session with only some of what `start_link/1` starts beside the core."
+  @spec start_link(prepared(), [Supervisor.child_spec()]) :: Supervisor.on_start()
+  def start_link({:prepared, setup, _opts} = prepared, beside) do
+    name = Names.via({:session, setup.id}, :starting)
+    Supervisor.start_link(__MODULE__, {prepared, beside}, name: name)
+  end
 
   @doc """
   Starts a Session that has no supervisor of its own.
 
   The processes of plugins start last, under the supervisor of the Session. One that
-  takes its time to start holds up nobody but the caller.
+  takes its time to start holds up only who starts or closes the same Session.
   """
   @spec start(prepared()) :: DynamicSupervisor.on_start_child()
-  def start({:prepared, setup, opts}) do
-    core = {:prepared, %{setup | children: []}, opts}
+  def start({:prepared, setup, _opts} = prepared) do
+    core = Supervisor.child_spec(__MODULE__, start: {__MODULE__, :start_link, [prepared, []]})
 
     # Not in the calling process, which may be killed when only some of them are there.
-    task =
-      Task.Supervisor.async_nolink(Shifu.Setups, fn ->
-        with {:ok, session} <- DynamicSupervisor.start_child(Shifu.Sessions, {__MODULE__, core}),
-             do: start_plugins(session, plugins(setup))
-      end)
-
-    Task.await(task, :infinity)
+    Turns.run(setup.id, fn ->
+      with {:ok, session} <- DynamicSupervisor.start_child(Shifu.Sessions, core),
+           do: start_beside(session, plugins(setup))
+    end)
   end
 
-  defp start_plugins(session, []), do: {:ok, session}
+  defp start_beside(session, []), do: {:ok, session}
 
-  defp start_plugins(session, [spec | specs]) do
+  defp start_beside(session, [spec | specs]) do
     case Supervisor.start_child(session, spec) do
       {:ok, _pid} ->
-        start_plugins(session, specs)
+        start_beside(session, specs)
 
       {:error, {reason, _child}} ->
-        close(session)
+        _ended = stop(session)
         # As from a supervisor that starts it with the others.
         {:error, {:shutdown, {:failed_to_start_child, spec.id, reason}}}
     end
   catch
-    # Somebody has closed it meanwhile.
+    # The Session broke meanwhile.
     :exit, {reason, _call} -> {:error, reason}
   end
 
   @doc """
-  Ends a Session that `start/1` started, and waits until it is gone.
+  Ends the Session of that ID if `start/1` started it, and waits until it is gone.
 
   A tool that traps exits may take a while to end.
   """
-  @spec close(pid()) :: :ok | {:error, :not_found}
-  def close(session) do
-    if Process.info(session, :parent) == {:parent, Process.whereis(Shifu.Sessions)},
-      do: Supervisor.stop(session, :shutdown),
-      else: {:error, :not_found}
+  @spec close(String.t()) :: :ok | {:error, :not_found}
+  def close(id) do
+    Turns.run(id, fn ->
+      session = Names.whereis({:session, id})
+      if session && ours?(session), do: stop(session), else: {:error, :not_found}
+    end)
+  end
+
+  defp ours?(session),
+    do: Process.info(session, :parent) == {:parent, Process.whereis(Shifu.Sessions)}
+
+  defp stop(session) do
+    Supervisor.stop(session, :shutdown)
   catch
-    # It ended by itself, or somebody else was faster.
+    # It broke before that.
     :exit, _reason -> {:error, :not_found}
   end
 
   @impl Supervisor
-  def init({:prepared, %Setup{id: id} = setup, opts}) do
+  def init({{:prepared, %Setup{id: id} = setup, opts}, beside}) do
     agent = [
       state: setup.state,
       tape: Tape.new(id, opts[:tape]),
@@ -148,13 +164,28 @@ defmodule Shifu.Kernel.SessionSupervisor do
       start: {Supervisor, :start_link, [children, [strategy: :rest_for_one]]}
     }
 
-    Supervisor.init([core | plugins(setup)], strategy: :one_for_one)
+    Supervisor.init([core | beside], strategy: :one_for_one)
   end
 
+  # The last one is no process. It is there to say that all the others have started.
   defp plugins(%Setup{id: id, children: all}) do
-    for {plugin, children} <- all do
-      spec = {PluginSupervisor, session_id: id, plugin: plugin, children: children}
-      Supervisor.child_spec(spec, id: plugin)
-    end
+    supervisors =
+      for {plugin, children} <- all do
+        spec = {PluginSupervisor, session_id: id, plugin: plugin, children: children}
+        Supervisor.child_spec(spec, id: plugin)
+      end
+
+    started = %{id: :started, start: {__MODULE__, :started, [id]}, restart: :temporary}
+    Enum.concat(supervisors, [started])
+  end
+
+  @doc false
+  @spec started(String.t()) :: :ignore
+  def started(id) do
+    # In the supervisor, which has the name. First this, then the message: an agent that
+    # starts in between finds it.
+    _values = Registry.update_value(Shifu.Registry, {:session, id}, fn :starting -> :started end)
+    GenServer.cast(Names.via({:agent, id}), :plugins_started)
+    :ignore
   end
 end
