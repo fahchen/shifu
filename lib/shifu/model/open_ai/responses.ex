@@ -3,6 +3,11 @@ defmodule Shifu.Model.OpenAI.Responses do
   A provider for OpenAI's Responses API, using stateless input replay from the
   conversation stored by Shifu.
 
+  Requests set `store` to `false`, so a model that reasons returns its encrypted
+  reasoning without being asked, and it is sent back with the conversation. OpenAI
+  still accepts `include: ["reasoning.encrypted_content"]`, but some models that don't
+  reason refuse it. A service that wants it gets it from `:model_params`.
+
   The text of a refusal counts as text.
 
   `:finish_reason` is `"completed"`, or why the answer is incomplete:
@@ -49,7 +54,6 @@ defmodule Shifu.Model.OpenAI.Responses do
   defp body(%{params: params, system: system, turns: turns, tools: tools}) do
     params
     |> Map.new(fn {key, value} -> {to_string(key), value} end)
-    |> Map.put_new("include", ["reasoning.encrypted_content"])
     |> maybe_put("instructions", system)
     |> maybe_put("tools", if(tools == [], do: nil, else: Enum.map(tools, &tool/1)))
     |> Map.put("stream", true)
