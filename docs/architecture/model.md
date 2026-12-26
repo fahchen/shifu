@@ -46,4 +46,8 @@ HTTP 用 Req。自带三个 Provider：`Shifu.Model.OpenAI` 接 OpenAI Chat Comp
   - **服务自己说的优先：** 响应头 `x-should-retry` 盖过状态码，`retry-after-ms` 和 `retry-after` 说明等多久。
 - **停止就断开连接。** 服务不会接着生成没人看的回答。（已定）
 - **并发。** 同一个服务默认最多同时 50 个请求，超过就排队。代理、证书和超时都通过 `:req_options` 传给 Req。（已定）
-- **跨服务重放。** Responses 和 Anthropic 各自保存服务原生的回答片段，用来重放未被 Shifu 工具执行修改的原回答。工具参数和回答文本以 Tape 中的规范值为准；修改过的工具调用会按规范值重建。不同服务的原生推理数据不能保证被另一服务接受。
+- **原样发回。** Responses 和 Anthropic 的回答里，除了文字和工具调用，还有加密或签名的推理内容，下次请求要带上。Provider 把服务发来的每一项原样存在回答的 `:native` 里，回答没被改过就原样发回。别家的服务读不了，换了服务就只发文字和工具调用。
+- **回答被插件改过，`:native` 就整份去掉。** 不写进 Tape，也不发回。因为里面有同样的文字，而加密的推理内容可能也提到了插件去掉的东西，读不了也改不了。[Anthropic 的文档](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/change-tools-or-instructions#remove-sensitive-content)也要求把它删掉。代价是模型丢了这条回答的推理，只改工具名字也一样。（提案）
+  - **怎么算改过。** `:text`、`:tools`、`:reasoning` 或 `:native` 本身和 Provider 给出时不一样，用一个 hash 比较。
+  - **谁来去掉。** `Shifu.Model` 的 `revise_entry`。排在它前面的插件如果只在 `revise_entry` 里改回答，就改得太晚，这条回答会被拒绝，原因是 `{:changed_after, Shifu.Model}`。这时把 `Shifu.Model` 排到第一个。`prepare_entry` 里也改的，比如 [`Redactor`](../../examples/plugins/redactor.ex)，排在哪都行。
+  - **插件要自己看的。** `:reasoning` 是另一个字段，会留在 Tape 上。Chat Completions 没有 `:native`，它的推理内容在 `:extra` 里，会写进 Tape，也会发回。

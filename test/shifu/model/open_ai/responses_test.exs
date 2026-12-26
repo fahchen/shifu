@@ -139,28 +139,6 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
            ]
   end
 
-  test "replaces repeated native messages and calls once when canonical data changed" do
-    native_message = %{"type" => "message", "role" => "assistant", "content" => []}
-
-    native_call = %{
-      "type" => "function_call",
-      "call_id" => "old",
-      "name" => "old",
-      "arguments" => "{}"
-    }
-
-    answer = %{
-      text: "updated",
-      tools: [%{id: "new", name: "new_tool", args: %{}}],
-      responses_output: [native_message, native_message, native_call, native_call]
-    }
-
-    input = body(%{turns: [{:assistant, answer, []}]})["input"]
-    assert Enum.count(input, &(&1["type"] == "message")) == 1
-    assert Enum.count(input, &(&1["type"] == "function_call")) == 1
-    assert hd(input)["content"] == [%{"type" => "output_text", "text" => "updated"}]
-  end
-
   test "streams text and tool arguments and preserves raw output for replay" do
     output = [
       %{
@@ -191,13 +169,12 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
     assert {:ok, answer} = request(%{}, FakeService.start([[@events, {:send, @stream}]]))
     assert emitted() == [reasoning: "Checking", text: "Searching ", text: "thé"]
 
-    assert answer == %{
+    assert Map.delete(answer, :native) == %{
              text: "Searching thé",
              reasoning: "Checking",
              tools: [%{id: "call_1", name: "search", args: %{"q" => "thé"}}],
              finish_reason: "completed",
-             usage: %{"input_tokens" => 36, "output_tokens" => 87, "total_tokens" => 123},
-             responses_output: output
+             usage: %{"input_tokens" => 36, "output_tokens" => 87, "total_tokens" => 123}
            }
 
     assert_receive {:request, 1, _request}
@@ -210,19 +187,17 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
                [%{"type" => "function_call_output", "call_id" => "call_1", "output" => "found"}]
              ])
 
+    # Neither the reasoning nor the IDs of the items that go with it.
     edited_tool = %{hd(answer.tools) | name: "edit_file", args: %{"path" => "a.txt"}}
     edited = %{answer | text: "Updated text", tools: [edited_tool]}
-    edited_input = body(%{turns: [{:assistant, edited, ["edited result"]}]})["input"]
 
-    assert edited_input == [
-             hd(output),
+    assert body(%{turns: [{:assistant, edited, ["edited result"]}]})["input"] == [
              %{
                "type" => "message",
                "role" => "assistant",
                "content" => [%{"type" => "output_text", "text" => "Updated text"}]
              },
              %{
-               "id" => "fc_1",
                "type" => "function_call",
                "call_id" => "call_1",
                "name" => "edit_file",
@@ -289,7 +264,7 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
     for reason <- ["max_output_tokens", "content_filter"] do
       assert {:ok, answer} = answer_to([text, incomplete(reason, [message])])
       assert %{text: "half a story", tools: [], finish_reason: ^reason} = answer
-      refute Map.has_key?(answer, :responses_output)
+      refute Map.has_key?(answer, :native)
 
       assert body(%{turns: [{:assistant, answer, []}]})["input"] == [message]
 
