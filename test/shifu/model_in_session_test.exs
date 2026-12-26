@@ -396,6 +396,25 @@ defmodule Shifu.ModelInSessionTest do
     assert %{outcome: :ok, value: %{text: "ok"}} = finished(context)
   end
 
+  test "an answer that the service interrupts is asked for again, and its calls are not done",
+       context do
+    # DeepSeek
+    text = interrupted(%{"content" => "hel"}, "insufficient_system_resource")
+    call = %{"index" => 0, "id" => "c0", "function" => %{"name" => "run_tests"}}
+    calls = interrupted(%{"tool_calls" => [call]}, "aborted")
+    url = FakeService.start([text, calls, says("hello")])
+    :ok = Shifu.send_input(start_model(context, url), "m1", "hi")
+    await(fn -> :run_finished in types(context) end)
+
+    assert [
+             {:unfinished_answer, "insufficient_system_resource"},
+             {:unfinished_answer, "aborted"},
+             %{text: "hello"}
+           ] = for(%{value: value} <- all_finished(context), do: value)
+
+    refute_received {:job, _job}
+  end
+
   test "the key is neither on the Tape nor in a snapshot or the log", context do
     log =
       capture_log(fn ->
@@ -486,6 +505,11 @@ defmodule Shifu.ModelInSessionTest do
 
   defp says(text), do: [stream(), events([answer(text), "[DONE]"])]
   defp slowly(text), do: [stream(), {:repeat, ": ping\n"}, events([answer(text), "[DONE]"])]
+
+  defp interrupted(delta, reason) do
+    chunk = %{"choices" => [%{"delta" => delta, "finish_reason" => reason}]}
+    [stream(), events([chunk, "[DONE]"])]
+  end
 
   defp answer(text),
     do: %{"choices" => [%{"delta" => %{"content" => text}, "finish_reason" => "stop"}]}

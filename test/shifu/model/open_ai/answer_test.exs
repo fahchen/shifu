@@ -148,9 +148,14 @@ defmodule Shifu.Model.OpenAI.AnswerTest do
     end
 
     test "is one the service gave up on" do
-      for reason <- ["abort", "error"] do
+      # vLLM, DeepSeek
+      for reason <- ["abort", "error", "insufficient_system_resource", "aborted"] do
         assert {_text, {:error, {:unfinished_answer, ^reason}}} =
                  finish([delta(%{"content" => "Hel"}, reason)])
+
+        # Without its arguments, it looks like a call of a tool without parameters.
+        assert {[], {:error, {:unfinished_answer, ^reason}}} =
+                 finish([tool(0, %{"id" => "c1"}, %{"name" => "f"}), delta(%{}, reason)])
       end
     end
 
