@@ -206,6 +206,15 @@ defmodule Shifu.SessionTest do
       assert Session.find_duplicate(session, input("b")) == nil
     end
 
+    test "of a call are found in its source" do
+      call = Entry.call_requested("lint", %{}, source: {:app, "a"})
+      session = fold([call, Entry.call_requested("lint", %{}, source: {3, 1})])
+
+      assert session.ids == %{{:call_requested, "a"} => 1}
+      assert Session.find_duplicate(session, call) == 1
+      assert Session.find_duplicate(session, input("a")) == nil
+    end
+
     test "don't matter for entries without one" do
       session = fold([input()])
 

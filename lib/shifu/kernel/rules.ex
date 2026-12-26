@@ -29,7 +29,7 @@ defmodule Shifu.Kernel.Rules do
 
   @keys %{
     input_received: [:content, :input_id, :meta],
-    call_requested: [:args, :meta, :source, :tool],
+    call_requested: [:args, :background, :meta, :source, :tool],
     call_deferred: [:call_id, :meta],
     call_finished: [:call_id, :meta, :outcome, :value],
     stop_requested: [:meta, :stop_id, :target],
@@ -39,7 +39,7 @@ defmodule Shifu.Kernel.Rules do
   }
 
   # What a plugin may rewrite. Everything else says what the entry is.
-  @content [:args, :content, :value, :data, :meta, :assigns]
+  @content [:args, :background, :content, :value, :data, :meta, :assigns]
 
   @doc "Whether the entry may be written next."
   @spec check(Session.t(), Entry.t()) :: :ok | {:error, violation()}
@@ -59,7 +59,8 @@ defmodule Shifu.Kernel.Rules do
   def well_formed?(%Entry{type: type, data: data, version: version} = entry)
       when is_map(data) and is_integer(version) do
     Enum.sort(Map.keys(data)) == @keys[type] and is_map(data.meta) and
-      is_map(Map.get(data, :assigns, %{})) and Entry.known_version?(entry)
+      is_map(Map.get(data, :assigns, %{})) and data[:background] in [nil, true, false] and
+      Entry.known_version?(entry)
   end
 
   def well_formed?(_other), do: false

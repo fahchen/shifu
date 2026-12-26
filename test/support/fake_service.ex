@@ -64,8 +64,8 @@ defmodule Shifu.FakeService do
 
     case answer_to(answers, number, seen) do
       [{:response, status, headers} | steps] ->
-        body = body(steps, %{owner: owner, number: number, asked: asked})
-        {request, Req.Response.new(status: status, headers: headers, body: body)}
+        service = serve(steps, %{owner: owner, number: number, asked: asked})
+        hear(service, {request, Req.Response.new(status: status, headers: headers)})
 
       [{:error, reason}] ->
         send(owner, asked)
@@ -94,7 +94,7 @@ defmodule Shifu.FakeService do
     if number > length(answers), do: raise("no answer in the test for request #{number}")
   end
 
-  defp body(steps, to) do
+  defp serve(steps, to) do
     to = Map.merge(to, %{reader: self(), ref: make_ref()})
 
     service =
@@ -105,12 +105,31 @@ defmodule Shifu.FakeService do
         play(steps, to)
       end)
 
-    %Req.Response.Async{
-      pid: to.reader,
-      ref: to.ref,
-      stream_fun: &parse/2,
-      cancel_fun: &cancel(&1, service)
-    }
+    {to.ref, service}
+  end
+
+  # Like `Req.Finch` with a function for `:into`, in the process that asks.
+  defp hear({ref, pid} = service, {request, response}) do
+    receive do
+      {^ref, {:data, data}} ->
+        case request.into.({:data, data}, {request, response}) do
+          {:cont, heard} ->
+            hear(service, heard)
+
+          {:halt, heard} ->
+            cancel(ref, pid)
+            heard
+        end
+
+      {^ref, {:trailers, headers}} ->
+        hear(service, {request, %{response | trailers: Map.new(headers)}})
+
+      {^ref, :done} ->
+        {request, response}
+
+      {^ref, {:error, reason}} ->
+        {request, %Req.TransportError{reason: reason}}
+    end
   end
 
   defp play([], to), do: tell(to, :done)
@@ -148,13 +167,6 @@ defmodule Shifu.FakeService do
 
   defp tell(to, message), do: send(to.reader, {to.ref, message})
   defp closed(to), do: send(to.owner, {:closed, to.number})
-
-  # Like `Req.Finch`
-
-  defp parse(ref, {ref, {:data, data}}), do: {:ok, [data: data]}
-  defp parse(ref, {ref, {:trailers, headers}}), do: {:ok, [trailers: headers]}
-  defp parse(ref, {ref, :done}), do: {:ok, [:done]}
-  defp parse(ref, {ref, {:error, reason}}), do: {:error, %Req.TransportError{reason: reason}}
 
   defp cancel(ref, service) do
     monitor = Process.monitor(service)

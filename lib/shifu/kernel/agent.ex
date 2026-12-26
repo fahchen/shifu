@@ -189,6 +189,8 @@ defmodule Shifu.Kernel.Agent do
 
   defp request({:take, entry}, runtime, then), do: Runtime.take(runtime, entry, then)
 
+  defp request({:start, entry}, runtime, then), do: CallFlow.request(runtime, entry, then)
+
   defp request({:background, call_id, meta}, runtime, then),
     do: CallFlow.background(runtime, call_id, meta, then)
 
