@@ -38,7 +38,7 @@ HTTP 用 Req。自带三个 Provider：`Shifu.Model.OpenAI` 接 OpenAI Chat Comp
 ## 回答和失败
 
 - **边生成边显示。** 回答的片段用 `emit` 发出，见[流式输出](tools.md#流式输出)。
-- **不完整的回答算失败。** 断掉的、工具调用读不出来的，整条回答作废，由 Loop 重发。（已定）只是文字到了长度上限的，照样留下。
+- **不完整的回答算失败。** 断掉的、工具调用读不出来的，整条回答作废，由 Loop 重发。（已定）服务自己说中断了的也一样：`finish_reason` 是 vLLM 的 `abort` 和 `error`，或 DeepSeek 的 `insufficient_system_resource` 和 `aborted`。只是文字到了长度上限的，照样留下。
 - **自己不重试。** Req 的重试关掉了，不然片段会重复。重试由 Loop 负责，见[失败之后](default-loop.md#失败之后)。（已定）
 - **停止就断开连接。** 服务不会接着生成没人看的回答。（已定）
 - **并发。** 同一个服务默认最多同时 50 个请求，超过就排队。代理、证书和超时都通过 `:req_options` 传给 Req。（已定）

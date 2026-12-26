@@ -22,11 +22,18 @@ defmodule Shifu.Examples.TogetherTest do
       {:ok, %{text: "done", tools: tools}}
     end
 
+    # They end after the model was asked again. If they were faster than the lint, it
+    # would be told their result then, and not be woken for it.
+    tests = fn ->
+      await(fn -> Enum.count(entries(context), &(&1.data[:tool] == "model")) == 2 end)
+      {:ok, :passed}
+    end
+
     plugins = [
       {Files, root: dir},
       Backup,
       AutoLint,
-      BackgroundTests,
+      {BackgroundTests, test: tests},
       {SlackBridge, channel: channel, slack: Chat},
       DefaultLoop
     ]
@@ -34,7 +41,7 @@ defmodule Shifu.Examples.TogetherTest do
     agent = start(context, plugins: plugins, toolbox: %{"model" => [run: model]})
     :ok = Chat.say(channel, "m1", "please")
     done = fn -> Shifu.status(agent).run == nil and Shifu.status(agent).calls == %{} end
-    await(fn -> :run_finished in types(context) and done.() end)
+    await(fn -> length(Chat.posts(channel)) == 2 and done.() end)
 
     assert File.read!(Path.join(dir, "a.ex")) == "two"
     # The result of the tests wakes the model once more.
