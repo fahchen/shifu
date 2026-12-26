@@ -1,28 +1,55 @@
 defmodule Shifu.Model.OpenAITest do
   use ExUnit.Case, async: true
 
-  import Shifu.FakeService, only: [events: 1, respond: 2, stream: 0]
-
   alias Shifu.FakeService
   alias Shifu.Model.OpenAI
 
   @key "sk-very-secret"
-  @hello %{"choices" => [%{"delta" => %{"content" => "hello"}, "finish_reason" => "stop"}]}
-  @answer [stream(), events([@hello, "[DONE]"])]
+  @url "http://service.test/v1"
+  @events {:response, 200, [{"content-type", "text/event-stream"}]}
+  @json [{"content-type", "application/json"}]
+
+  @hello ~s(data: {"choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":"stop"}]}\n\n)
+  @done "data: [DONE]\n\n"
+  @answer [@events, {:send, @hello}, {:send, @done}]
+
+  # Like an answer of OpenAI: the role first, and the usage in a chunk without choices.
+  @stream """
+  data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1694268190,"model":"large","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}],"usage":null}
+
+  data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1694268190,"model":"large","choices":[{"index":0,"delta":{"content":"Let's look: "},"finish_reason":null}],"usage":null}
+
+  data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1694268190,"model":"large","choices":[{"index":0,"delta":{"content":"café"},"finish_reason":null}],"usage":null}
+
+  data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1694268190,"model":"large","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"search","arguments":""}}]},"finish_reason":null}],"usage":null}
+
+  data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1694268190,"model":"large","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\\"q\\":"}}]},"finish_reason":null}],"usage":null}
+
+  data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1694268190,"model":"large","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\\"café\\"}"}}]},"finish_reason":null}],"usage":null}
+
+  data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1694268190,"model":"large","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":null}
+
+  data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1694268190,"model":"large","choices":[],"usage":{"prompt_tokens":9,"completion_tokens":12,"total_tokens":21}}
+
+  data: [DONE]
+
+  """
 
   describe "the request" do
     test "has the parameters, the conversation and the key" do
-      url = FakeService.start([@answer])
+      service = FakeService.start([@answer])
 
       assert {:ok, %{text: "hello"}} =
-               request(%{params: %{model: "large", temperature: 0.2}, turns: [{:user, "hi"}]},
-                 base_url: %{url | url: url.url <> "/v1/"},
+               request(
+                 %{params: %{model: "large", temperature: 0.2}, turns: [{:user, "hi"}]},
+                 service,
+                 base_url: @url <> "/",
                  api_key: fn -> @key <> "\n" end
                )
 
       assert_receive {:request, 1, request}
-      assert %{method: "POST", path: "/v1/chat/completions", headers: headers} = request
-      assert headers["authorization"] == "Bearer #{@key}"
+      assert %{method: :post, url: @url <> "/chat/completions", headers: headers} = request
+      assert headers["authorization"] == ["Bearer #{@key}"]
 
       assert JSON.decode!(request.body) == %{
                "model" => "large",
@@ -69,6 +96,13 @@ defmodule Shifu.Model.OpenAITest do
              ]
     end
 
+    test "has an object for a tool with an empty schema" do
+      tool = %{name: "read", description: nil, input_schema: %{}, output_schema: %{}}
+
+      assert [%{"function" => %{"parameters" => parameters}}] = body(%{tools: [tool]})["tools"]
+      assert parameters == %{"type" => "object", "properties" => %{}}
+    end
+
     test "has the answers with their results, and what the service wants back" do
       tool = %{id: "c1", name: "search", args: %{"q" => "a"}, extra: %{"extra_content" => "s"}}
 
@@ -110,9 +144,8 @@ defmodule Shifu.Model.OpenAITest do
 
     test "can have more headers" do
       for headers <- [[{"x-title", "shifu"}], fn -> [{"x-title", "shifu"}] end] do
-        url = FakeService.start([@answer])
-        {:ok, _answer} = request(%{}, base_url: url, headers: headers)
-        assert_receive {:request, 1, %{headers: %{"x-title" => "shifu"} = sent}}
+        {:ok, _answer} = request(%{}, FakeService.start([@answer]), headers: headers)
+        assert_receive {:request, 1, %{headers: %{"x-title" => ["shifu"]} = sent}}
         refute is_map_key(sent, "authorization")
       end
     end
@@ -120,115 +153,137 @@ defmodule Shifu.Model.OpenAITest do
 
   describe "the answer" do
     test "is streamed" do
-      piece = %{"choices" => [%{"delta" => %{"reasoning" => "Hm", "content" => "a"}}]}
-      url = FakeService.start([[stream(), events([piece, @hello, "[DONE]"])]])
-      assert {:ok, %{text: "ahello"}} = request(%{}, base_url: url)
+      service = FakeService.start([[@events, {:send, @stream}]])
 
-      assert_received {:emitted, {:reasoning, "Hm"}}
-      assert_received {:emitted, {:text, "a"}}
-      assert_received {:emitted, {:text, "hello"}}
+      assert request(%{}, service) ==
+               {:ok,
+                %{
+                  text: "Let's look: café",
+                  tools: [%{id: "call_1", name: "search", args: %{"q" => "café"}}],
+                  finish_reason: "tool_calls",
+                  usage: %{"prompt_tokens" => 9, "completion_tokens" => 12, "total_tokens" => 21}
+                }}
+
+      assert emitted() == [text: "Let's look: ", text: "café"]
+    end
+
+    test "is the same wherever the network cuts it into pieces" do
+      {:ok, answer} = request(%{}, FakeService.start([[@events, {:send, @stream}]]))
+      emitted = emitted()
+
+      for size <- [1, 7, 100] do
+        pieces = @stream |> :binary.bin_to_list() |> Enum.chunk_every(size)
+        service = FakeService.start([[@events | for(piece <- pieces, do: {:send, piece})]])
+        assert request(%{}, service) == {:ok, answer}
+        assert emitted() == emitted
+      end
+    end
+
+    test "has what the model thinks, which counts as no text" do
+      thinks = ~s(data: {"choices":[{"delta":{"reasoning":"Hm","content":"a"}}]}\n\n)
+      service = FakeService.start([[@events, {:send, thinks}, {:send, @hello}, {:send, @done}]])
+      assert {:ok, %{text: "ahello"}} = request(%{}, service)
+      assert emitted() == [reasoning: "Hm", text: "a", text: "hello"]
     end
 
     test "is complete without [DONE], even if the connection breaks" do
-      service = FakeService.start([[stream(), events([@hello]), {:error, :closed}]])
-      assert {:ok, %{text: "hello"}} = request(%{}, base_url: service)
+      service = FakeService.start([[@events, {:send, @hello}, {:error, :closed}]])
+      assert {:ok, %{text: "hello"}} = request(%{}, service)
     end
   end
 
   describe "an error" do
     test "says what the service says" do
       # OpenAI, llama.cpp, something in between
-      for {status, body, expected} <- [
-            {429, ~s({"error":{"message":"Slow down","code":null}}),
+      for {status, headers, body, expected} <- [
+            {429, @json, ~s({"error":{"message":"Slow down","code":null}}),
              %{"message" => "Slow down", "code" => nil}},
-            {500, "<html>", "<html>"},
-            {502, "", ""}
+            {500, [{"content-type", "text/html"}], "<html>", "<html>"},
+            {502, [], "", ""}
           ] do
-        url = FakeService.start([[respond(status, body)]])
-        assert request(%{}, base_url: url) == {:error, {:http_status, status, expected}}
+        service = FakeService.start([[{:response, status, headers}, {:send, body}]])
+        assert request(%{}, service) == {:error, {:http_status, status, expected}}
       end
     end
 
     test "can come in the middle of an answer" do
       # Ollama and llama.cpp
-      error = %{"error" => %{"message" => "out of memory", "tips" => ["buy more"]}}
-      url = FakeService.start([[stream(), events([error, @hello, "[DONE]"])]])
+      error = ~s(data: {"error":{"message":"out of memory","tips":["buy more"]}}\n\n)
+      service = FakeService.start([[@events, {:send, error}, {:send, @hello}, {:send, @done}]])
 
-      assert request(%{}, base_url: url) ==
+      assert request(%{}, service) ==
                {:error, {:service, %{"message" => "out of memory", "tips" => ["buy more"]}}}
 
-      url = FakeService.start([[stream(), events(["oops"])]])
-      assert request(%{}, base_url: url) == {:error, {:service, "oops"}}
+      service = FakeService.start([[@events, {:send, "data: oops\n\n"}]])
+      assert request(%{}, service) == {:error, {:service, "oops"}}
     end
 
     test "never holds a secret, and isn't endless" do
-      body = JSON.encode!(%{error: %{message: "Wrong key: #{@key}, token-12345678"}})
-      url = FakeService.start([[respond(401, body)]])
+      body = ~s({"error":{"message":"Wrong key: #{@key}, token-12345678"}})
+      service = FakeService.start([[{:response, 401, @json}, {:send, body}]])
 
-      assert request(%{},
-               base_url: url,
+      assert request(%{}, service,
                api_key: fn -> @key end,
                headers: fn -> [{"x-token", "token-12345678"}] end
              ) ==
                {:error, {:http_status, 401, %{"message" => "Wrong key: [secret], [secret]"}}}
 
-      url = FakeService.start([[respond(500, String.duplicate("a", 5_000))]])
-      assert {:error, {:http_status, 500, text}} = request(%{}, base_url: url)
+      service =
+        FakeService.start([[{:response, 500, []}, {:send, String.duplicate("a", 5_000)}]])
+
+      assert {:error, {:http_status, 500, text}} = request(%{}, service)
       assert String.length(text) == 2_000
     end
 
     test "leaves a placeholder for a key alone" do
-      url = FakeService.start([[respond(404, "try ollama pull")]])
+      service = FakeService.start([[{:response, 404, []}, {:send, "try ollama pull"}]])
 
-      assert request(%{}, base_url: url, api_key: fn -> "ollama" end) ==
+      assert request(%{}, service, api_key: fn -> "ollama" end) ==
                {:error, {:http_status, 404, "try ollama pull"}}
     end
 
     test "is an answer that ends early" do
-      start = %{"choices" => [%{"delta" => %{"content" => "hel"}}]}
-      url = FakeService.start([[stream(), events([start])]])
-      assert request(%{}, base_url: url) == {:error, :cut_off}
+      start = ~s(data: {"choices":[{"delta":{"content":"hel"}}]}\n\n)
+      service = FakeService.start([[@events, {:send, start}]])
+      assert request(%{}, service) == {:error, :cut_off}
 
-      url = FakeService.start([[stream(), events([start, "[DONE]"])]])
-      assert request(%{}, base_url: url) == {:error, :cut_off}
+      service = FakeService.start([[@events, {:send, start}, {:send, @done}]])
+      assert request(%{}, service) == {:error, :cut_off}
+
+      service = FakeService.start([[@events, {:send, start}, {:error, :closed}]])
+      assert request(%{}, service) == {:error, {:connection, :closed}}
     end
 
     test "is no stream" do
-      url = FakeService.start([[respond(200, "<html>")]])
-      assert request(%{}, base_url: url) == {:error, :not_a_stream}
+      html = {:response, 200, [{"content-type", "text/html"}]}
+      service = FakeService.start([[html, {:send, "<html>"}]])
+      assert request(%{}, service) == {:error, :not_a_stream}
     end
 
     test "is no connection" do
       service = FakeService.start([[{:error, :econnrefused}]])
-      assert {:error, {:connection, :econnrefused}} = request(%{}, base_url: service)
+      assert {:error, {:connection, :econnrefused}} = request(%{}, service)
     end
 
     test "is a function that returns no key" do
       for key <- [nil, {:ok, @key}, " \n", "sk-“secret”", "sk-\nsecret", <<255>>] do
-        service = FakeService.start([[]])
-
-        assert request(%{}, base_url: service, api_key: fn -> key end) ==
+        assert request(%{}, FakeService.start([]), api_key: fn -> key end) ==
                  {:error, :invalid_api_key}
-
-        refute_received {:request, _, _}
       end
     end
 
     test "doesn't show a secret if the function for it breaks" do
       # The message of a match that fails shows the value.
       broken = fn -> {:ok, _key} = Process.get(:vault, {:error, @key}) end
-      service = FakeService.start([[]])
 
       for option <- [:api_key, :headers] do
         error =
           assert_raise RuntimeError, fn ->
-            request(%{}, [{option, broken}, base_url: service])
+            request(%{}, FakeService.start([]), [{option, broken}])
           end
 
         assert error.message == "the function for #{inspect(option)} broke with MatchError"
       end
-
-      refute_received {:request, _, _}
     end
   end
 
@@ -243,19 +298,10 @@ defmodule Shifu.Model.OpenAITest do
         do: assert_raise(ArgumentError, message, fn -> OpenAI.init(opts) end)
   end
 
-  defp request(request, opts, test \\ self()) do
+  defp request(request, service, opts \\ []) do
     request = Map.merge(%{params: %{}, system: nil, tools: [], turns: []}, request)
-
-    opts =
-      case Keyword.get(opts, :base_url) do
-        %{url: url, options: service_options} ->
-          opts
-          |> Keyword.put(:base_url, url)
-          |> Keyword.update(:req_options, service_options, &Keyword.merge(service_options, &1))
-
-        _url ->
-          opts
-      end
+    opts = OpenAI.init(Keyword.merge([base_url: @url, req_options: service], opts))
+    test = self()
 
     OpenAI.request(
       request,
@@ -263,13 +309,22 @@ defmodule Shifu.Model.OpenAITest do
         send(test, {:emitted, output})
         :ok
       end,
-      OpenAI.init(opts)
+      opts
     )
+  end
+
+  # What was streamed until now
+  defp emitted do
+    receive do
+      {:emitted, output} -> [output | emitted()]
+    after
+      0 -> []
+    end
   end
 
   # What the service gets
   defp body(request) do
-    {:ok, _answer} = request(request, base_url: FakeService.start([@answer]))
+    {:ok, _answer} = request(request, FakeService.start([@answer]))
     assert_receive {:request, 1, %{body: body}}
     JSON.decode!(body)
   end
