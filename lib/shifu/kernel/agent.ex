@@ -10,7 +10,8 @@ defmodule Shifu.Kernel.Agent do
 
   Plugins run in another process, see `Shifu.Kernel.Rounds`. While they are being
   asked, this one puts off whatever arrives and takes it up in the same order once
-  they have answered. It doesn't put off a stop, or a question for the status.
+  they have answered. It doesn't put off a stop, a question for the status, or what a
+  tool shows while it works: nothing of that has to do with plugins.
 
   When the Tape can't be written, this process computes the Session again from
   the Tape without exiting. A storage that is down for a while would otherwise
@@ -88,6 +89,9 @@ defmodule Shifu.Kernel.Agent do
   @impl GenServer
   def handle_call(:status, _from, agent), do: {:reply, Status.of(agent.runtime), agent}
 
+  def handle_call({:output, call_id, chunk}, _from, agent),
+    do: {:reply, :ok, update(agent, &CallFlow.output(&1, call_id, chunk))}
+
   def handle_call({:stop, entry}, _from, %{runtime: %{round: nil}} = agent) do
     {reply, runtime} = Runtime.stop(%{agent.runtime | steps: 0}, entry)
     {:reply, reply, %{agent | runtime: runtime}}
@@ -149,9 +153,6 @@ defmodule Shifu.Kernel.Agent do
   end
 
   defp handle(agent, {:cast, {:plugin_started, plugin}}), do: watch_plugin(agent, plugin)
-
-  defp handle(agent, {:cast, {:output, call_id, chunk}}),
-    do: update(agent, &CallFlow.output(&1, call_id, chunk))
 
   # If the Session is being computed again, workers report once more after that.
   defp handle(%{runtime: %{kernel: %{}}} = agent, {:cast, {:result, pid, result}}),
