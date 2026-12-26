@@ -230,8 +230,9 @@ defmodule Shifu.Plugin do
   Changes an entry before it is checked and written.
 
   It returns the entry, possibly with other content. Change it with
-  `%{entry | data: data}`. Arguments, content, values and metadata may change. The
-  type, tool, source, IDs, outcome and name may not.
+  `%{entry | data: data}`. Arguments, content, values and metadata may change, and
+  whether a call starts in the background, see `Shifu.Tool`. The type, tool, source, IDs,
+  outcome and name may not.
 
   A model that gets the name of a tool wrong is corrected in its answer, before
   anything comes of it. Then the calls, the results and the conversation all have the

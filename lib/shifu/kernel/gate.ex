@@ -45,11 +45,11 @@ defmodule Shifu.Kernel.Gate do
   """
   @spec put(Draft.t(), Entry.t(), [Entry.t()]) :: result()
   def put(%Draft{state: state} = draft, %Entry{} = entry, added \\ []) do
-    entry = %{entry | position: nil, written_at: nil}
+    entry = complete(state, %{entry | position: nil, written_at: nil})
 
     with :ok <- registered(state, entry),
          {:ok, [prepared | rest] = group} <-
-           prepare(state, string_keys(state, entry), added, Draft.next_position(draft)),
+           prepare(state, entry, added, Draft.next_position(draft)),
          :ok <- valid_args(state, prepared),
          :ok <- check(state, group) do
       put_all(draft, [prepared | background(draft, prepared) ++ rest])
@@ -84,7 +84,7 @@ defmodule Shifu.Kernel.Gate do
     with {:ok, entry, added, count} <- prepare_one(state, entry, added, count),
          {:ok, entry} <- revise(state, entry) do
       added = Enum.map(added, &{put_in(&1.data.beside, position), []})
-      position = position + if(background?(state, entry), do: 2, else: 1)
+      position = position + if(background?(entry), do: 2, else: 1)
       prepare_all(state, added ++ left, position, count, [entry | done])
     end
   end
@@ -96,7 +96,7 @@ defmodule Shifu.Kernel.Gate do
       with {:ok, answer} <- call(state, plugin, :prepare_entry, entry),
            {:ok, entry, more} <- split(plugin, entry, answer),
            {:ok, count} <- count(plugin, count + length(more)) do
-        {:cont, {:ok, string_keys(state, entry), added ++ more, count}}
+        {:cont, {:ok, complete(state, entry), added ++ more, count}}
       else
         crash -> {:halt, crash}
       end
@@ -111,7 +111,7 @@ defmodule Shifu.Kernel.Gate do
     |> Enum.reduce_while({:ok, entry}, fn plugin, {:ok, entry} ->
       with {:ok, answer} <- call(state, plugin, :revise_entry, entry),
            {:ok, entry} <- revised(plugin, entry, answer) do
-        {:cont, {:ok, string_keys(state, entry)}}
+        {:cont, {:ok, complete(state, entry)}}
       else
         crash -> {:halt, crash}
       end
@@ -151,13 +151,21 @@ defmodule Shifu.Kernel.Gate do
   defp may_be_added?(entry),
     do: Rules.well_formed?(entry) and entry.type in [:custom, :assigned]
 
-  # Before the next plugin looks for a key, and may not find it.
-  defp string_keys(state, %Entry{type: :call_requested} = entry) do
-    {_tool, input, _output} = Map.fetch!(state.config.tools, entry.data.tool)
-    update_in(entry.data.args, &Schema.string_keys(input, &1))
+  # Before the next plugin looks for a key, and may not find it. Whether a call is in the
+  # background is up to the call, and only if it says nothing up to the tool.
+  defp complete(state, %Entry{type: :call_requested, data: data} = entry) do
+    {args, default} =
+      case Map.fetch(state.config.tools, data.tool) do
+        {:ok, {tool, input, _output}} -> {Schema.string_keys(input, data.args), tool.background}
+        # It never starts.
+        :error -> {data.args, false}
+      end
+
+    background = if data.background == nil, do: default, else: data.background
+    %{entry | data: %{data | args: args, background: background}}
   end
 
-  defp string_keys(_state, entry), do: entry
+  defp complete(_state, entry), do: entry
 
   defp valid_args(state, %Entry{type: :call_requested, data: data} = entry) do
     {_tool, input, _output} = Map.fetch!(state.config.tools, data.tool)
@@ -212,18 +220,13 @@ defmodule Shifu.Kernel.Gate do
   end
 
   defp background(draft, entry) do
-    if background?(draft.state, entry),
+    if background?(entry),
       do: [Entry.call_deferred(Draft.next_position(draft))],
       else: []
   end
 
-  # The Session doesn't wait for some tools.
-  defp background?(state, %Entry{type: :call_requested, data: data}) do
-    {tool, _input, _output} = Map.fetch!(state.config.tools, data.tool)
-    tool.background
-  end
-
-  defp background?(_state, _entry), do: false
+  defp background?(%Entry{type: type, data: data}),
+    do: type == :call_requested and data.background
 
   # Whoever sent it gets the reason, so nobody has to find it on the Tape.
   defp deny(_draft, %Entry{type: :call_requested, data: %{source: {:app, _id}}}, reason),

@@ -73,6 +73,7 @@ defmodule Shifu.AppCallTest do
       assert data == %{
                tool: "deploy",
                args: %{"env" => "prod"},
+               background: false,
                source: {:app, "d_1"},
                meta: %{user: "U7"}
              }
@@ -110,6 +111,10 @@ defmodule Shifu.AppCallTest do
 
       assert_raise ArgumentError, ~r/unknown keys \[:wake\]/, fn ->
         Shifu.call(agent, "deploy", %{env: "prod"}, id: 1, wake: false)
+      end
+
+      assert_raise ArgumentError, ~r/:background has to be true or false, got: "yes"/, fn ->
+        Shifu.call(agent, "deploy", %{env: "prod"}, id: 1, background: "yes")
       end
 
       assert entries(context) == []

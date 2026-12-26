@@ -175,8 +175,11 @@ defmodule Shifu do
     * `:id` - makes it safe to send the call again. Required. One that is on the Tape
       isn't written and doesn't run again, and the answer is `:ok`, whatever the tool and
       the arguments are this time.
-    * `:meta` - a map that is written with the call. With `%{wake: false}` its result is
-      no reason for the default loop to ask the model.
+    * `:meta` - a map that is written with the call. With `%{wake: false}` it is no
+      reason for the default loop to ask the model.
+    * `:background` - `true` to have it in the background from the start, so that no Run
+      waits for it and only a stop of the call itself ends it. `false` to have the Run
+      wait, even for a tool that says otherwise. Without it, that is up to the tool.
 
   ## Answers
 
@@ -200,13 +203,19 @@ defmodule Shifu do
       :ok = Shifu.append(agent, "a_1", Shifu.Entry.custom("approved", decision))
       :ok = Shifu.call(agent, "deploy", %{env: "prod"}, id: "d_1")
   """
-  @spec call(agent(), tool :: String.t(), args :: term(), [{:id, term()} | {:meta, map()}]) ::
-          reply()
+  @spec call(agent(), tool :: String.t(), args :: term(), [
+          {:id, term()} | {:meta, map()} | {:background, boolean() | nil}
+        ]) :: reply()
   def call(agent, tool, args, opts) when is_binary(tool) do
-    %{id: id, meta: %{} = meta} = opts |> Keyword.validate!(id: nil, meta: %{}) |> Map.new()
+    opts = Keyword.validate!(opts, id: nil, meta: %{}, background: nil)
+    %{id: id, meta: %{} = meta, background: background} = Map.new(opts)
     if id == nil, do: raise(ArgumentError, "a call needs an :id, to be sent again safely")
 
-    entry = Entry.call_requested(tool, args, source: {:app, id})
+    if background not in [nil, true, false] do
+      raise ArgumentError, ":background has to be true or false, got: #{inspect(background)}"
+    end
+
+    entry = Entry.call_requested(tool, args, source: {:app, id}, background: background)
     call(agent, {:start, put_in(entry.data.meta, meta)})
   end
 
@@ -235,8 +244,8 @@ defmodule Shifu do
   Moves a foreground call to the background. The call itself just goes on, and the
   Run no longer waits for it.
 
-  The metadata is merged with that of the call. A tool that always belongs there
-  has `background: true`.
+  The metadata is merged with that of the call. One that belongs there from the start
+  has `background: true`, see `call/4` and `Shifu.Tool`.
   """
   @spec background(agent(), Entry.call_id(), map()) :: reply()
   def background(agent, call_id, meta \\ %{}) when is_map(meta),
