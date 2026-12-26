@@ -35,6 +35,7 @@
 | [TDR-0011](calls/TDR-0011-foreground-and-background.md) | 调用分前台和后台，后台的单独停 | 2026-12-23 |
 | [TDR-0012](calls/TDR-0012-stop.md) | 停止不问插件，盖住它之前的一切，按真实结果记录 | 2026-12-25 |
 | [TDR-0013](calls/TDR-0013-local-tasks-survive-the-agent.md) | Agent 崩溃时，本地任务接着跑 | 2026-12-23 |
+| [TDR-0029](calls/TDR-0029-calls-of-the-application.md) | 应用启动工具也走 shifu，被要求等就不写，由应用再发 | 2026-12-26 |
 
 ## 插件
 

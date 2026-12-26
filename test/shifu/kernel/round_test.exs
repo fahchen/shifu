@@ -828,6 +828,13 @@ defmodule Shifu.Kernel.RoundTest do
       assert [{3, :call_requested, %{source: Second}}] = written(draft)
     end
 
+    test "can't be a call of the application" do
+      stolen = call("lint", %{}, source: {:app, "c1"})
+
+      assert {:idle, _idle, draft} = Round.next(state([{First, propose([stolen])}], @open), @at)
+      assert draft.notices == [{:invalid_proposal, First, :not_the_application, stolen}]
+    end
+
     test "can be a stop, a move, an input or a note, without IDs of their own" do
       forged = %{custom("note", nil) | version: 3}
       forged = %{forged | data: %{forged.data | by: :app, entry_id: "a1", beside: 1}}

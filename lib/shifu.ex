@@ -159,6 +159,58 @@ defmodule Shifu do
   def assign(agent, key, value), do: call(agent, {:take, Entry.assigned(%{key => value})})
 
   @doc """
+  Starts a tool. It goes the way of any other call: plugins are asked, and it is on
+  the Tape, so the model learns of it and a stop ends it.
+
+      case Shifu.call(agent, "deploy", %{env: "prod"}, id: "d_1") do
+        :ok -> :started
+        {:error, {:held, reason}} -> {:wait_for_approval, reason}
+      end
+
+  It opens a Run if there is none. `:ok` doesn't wait for the tool. What comes of it is
+  a `:call_finished` entry, for whoever has subscribed.
+
+  ## Options
+
+    * `:id` - makes it safe to send the call again. Required. One that is on the Tape
+      isn't written and doesn't run again, and the answer is `:ok`, whatever the tool and
+      the arguments are this time.
+    * `:meta` - a map that is written with the call. With `%{wake: false}` its result is
+      no reason for the default loop to ask the model.
+
+  ## Answers
+
+  Besides those of every `t:reply/0`:
+
+    * `{:error, {:held, reason}}` - a plugin has it wait. Nothing is written, and nobody
+      keeps it: send it again with the same ID when `reason` is dealt with.
+    * `{:error, :stopping}` - the Run is being stopped. Send it again.
+    * `{:rejected, reason}` - a plugin denied it, or it is a mistake: `:not_registered` if
+      no tool has that name, `{:invalid_args, errors}` if the arguments don't match its
+      schema. Nothing is written, unlike a denied call of the model, which has to
+      learn of that.
+
+  ## Approval
+
+  Plugins see `{:app, id}` as the source of the call. If the tool has a schema, the
+  arguments have strings as keys by then, and other plugins may have changed them. So
+  to approve the call above for `Shifu.Examples.Approval`:
+
+      decision = %{source: {:app, "d_1"}, args: %{"env" => "prod"}}
+      :ok = Shifu.append(agent, "a_1", Shifu.Entry.custom("approved", decision))
+      :ok = Shifu.call(agent, "deploy", %{env: "prod"}, id: "d_1")
+  """
+  @spec call(agent(), tool :: String.t(), args :: term(), [{:id, term()} | {:meta, map()}]) ::
+          reply()
+  def call(agent, tool, args, opts) when is_binary(tool) do
+    %{id: id, meta: %{} = meta} = opts |> Keyword.validate!(id: nil, meta: %{}) |> Map.new()
+    if id == nil, do: raise(ArgumentError, "a call needs an :id, to be sent again safely")
+
+    entry = Entry.call_requested(tool, args, source: {:app, id})
+    call(agent, {:start, put_in(entry.data.meta, meta)})
+  end
+
+  @doc """
   Stops the open Run, or one call.
 
   Answers once the stop is on the Tape. From then on no new call starts, and the
@@ -204,7 +256,8 @@ defmodule Shifu do
       a restart. Their `assigns` are older by that.
     * `run` - the open Run, or `nil`
     * `calls` - what is not finished, in the background too
-    * `held` - calls that a plugin holds, with the reason
+    * `held` - calls that plugins propose and another plugin holds, with the reason. One
+      of `call/4` isn't in there, whoever sent it has the reason.
     * `wait` - what the plugins wait for
     * `broken` - the plugins that broke and hold something up, such as the result of a
       call, and the ones that are skipped, as `t:Shifu.PluginCrash.t/0`

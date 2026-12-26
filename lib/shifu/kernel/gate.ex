@@ -20,8 +20,8 @@ defmodule Shifu.Kernel.Gate do
   @typedoc """
   What came of an entry.
 
-  With `:hold` and `:deny` nothing was added. A denied call or result is `:ok`:
-  that it was denied is written.
+  With `:hold` and `:deny` nothing was added. A denied result is `:ok`, and so is a
+  denied call unless the application sent it: that it was denied is written.
   """
   @type result ::
           {:ok, Draft.t()}
@@ -224,6 +224,10 @@ defmodule Shifu.Kernel.Gate do
   end
 
   defp background?(_state, _entry), do: false
+
+  # Whoever sent it gets the reason, so nobody has to find it on the Tape.
+  defp deny(_draft, %Entry{type: :call_requested, data: %{source: {:app, _id}}}, reason),
+    do: {:deny, reason}
 
   # What was added doesn't come along: it may hold what was denied.
   defp deny(draft, %Entry{type: :call_requested} = entry, reason) do

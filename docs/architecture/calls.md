@@ -38,7 +38,7 @@
 | 返回 `{:unknown, reason}`，但插件检查它时坏了，然后被停止 | `unknown` | `{:plugin_crashed, plugin}` |
 | 节点重启，进程没了，也没人看到它怎样结束 | `unknown` | `:lost` |
 | 停止，进程被结束 | `cancelled` | 无 |
-| 参数不对，没有这个工具，或插件拒绝启动 | `denied` | 原因 |
+| 插件提议的调用参数不对，没有这个工具，或别的插件拒绝启动 | `denied` | 原因 |
 | 插件拒绝结果 | `result_denied` | `%{was: :ok \| :error, reason: reason}`，不含结果本身 |
 
 `unknown` 只用于真的说不清的时候。（已定）`error` 和 `cancelled` 不等于什么都没发生，都可能已经做了一部分。

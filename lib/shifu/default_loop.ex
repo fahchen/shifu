@@ -191,9 +191,10 @@ defmodule Shifu.DefaultLoop do
 
   `position` is the entry it comes from. `source` says who asked for a call:
   `{position, index}` is a tool of the answer at that position, counted from 1,
-  and a `t:Shifu.Plugin.id/0` is a plugin. The model knows nothing of a call it did not ask
-  for, so the tool has to describe such a result in words. `note` explains what
-  `content` means to the model, if that needs to be said.
+  `{:app, id}` is the application, and a `t:Shifu.Plugin.id/0` is a plugin. The
+  model knows nothing of a call it did not ask for, so the tool has to describe
+  such a result in words. `note` explains what `content` means to the model, if
+  that needs to be said.
 
   `request` is the call that asked for the answer. Messages that arrived while
   it was running stand before the answer, but the model has not seen them: their
