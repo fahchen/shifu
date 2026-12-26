@@ -18,7 +18,8 @@ defmodule Shifu.DefaultLoopTest do
 
       s = fold(s, [Entry.input_received("m1", "hi")])
       assert {:ok, [request]} = next(s)
-      assert request.data == %{tool: "model", args: %{}, source: DefaultLoop, meta: %{}}
+      assert %{tool: "model", args: args, source: DefaultLoop, meta: meta} = request.data
+      assert {args, meta} == {%{}, %{}}
 
       s = fold(s, [request])
       assert next(s) == {:wait, :calls}
@@ -492,6 +493,29 @@ defmodule Shifu.DefaultLoopTest do
       assert List.last(s.assigns.messages).content == {:ok, "2 failures"}
     end
 
+    test "of others that don't want to wake the model, don't when they get there", context do
+      call = &Entry.call_requested("tests", %{}, [source: &1] ++ &2)
+      # Its own answer is what the model has seen last.
+      s = ask(fold(context.session, [Entry.call_finished(4, :ok, "passed")]))
+      s = fold(s, [answer(6, "done")])
+      id = s.position + 1
+
+      for {source, opts, moved, news?} <- [
+            {{:app, "a"}, [wake: false], %{}, false},
+            {SomePlugin, [wake: false], %{}, false},
+            {SomePlugin, [], %{wake: false}, false},
+            {SomePlugin, [], %{}, true},
+            # The model waits for that one.
+            {{3, 2}, [wake: false], %{}, true},
+            {{3, 2}, [], %{wake: false}, true}
+          ] do
+        after_it = fold(s, [call.(source, opts), Entry.call_deferred(id, moved)])
+        assert %{content: {:running, nil}} = List.last(after_it.assigns.messages)
+        assert {:ok, [%{type: type}]} = next(after_it)
+        assert type == if(news?, do: :call_requested, else: :run_finished)
+      end
+    end
+
     test "can't be model requests", %{session: s} do
       assert check(s, Entry.call_deferred(4)) == :ok
       assert check(s, Entry.input_received("m2", "hi")) == :ok
@@ -499,6 +523,12 @@ defmodule Shifu.DefaultLoopTest do
       s = s |> fold([Entry.call_finished(4, :ok, "passed")]) |> ask()
       deferred = Entry.call_deferred(s.position)
       assert check(s, deferred) == {:deny, :model_in_background}
+
+      # Nor from the start. What others ask is up to them.
+      request = &Entry.call_requested("model", %{}, source: &1, background: &2)
+      assert check(s, request.(DefaultLoop, true)) == {:deny, :model_in_background}
+      assert check(s, request.(DefaultLoop, false)) == :ok
+      assert check(s, request.(SomePlugin, true)) == :ok
     end
   end
 

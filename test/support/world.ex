@@ -17,6 +17,7 @@ defmodule Shifu.World do
     * `:plan` - the tools the model asks for in each answer. After the last one
       it asks for none.
     * `:inputs`, `:stops`, `:moves` - how many there may be
+    * `:calls` - how often the application starts a tool
     * `:model_errors`, `:post_errors`, `:post_unknowns`, `:findings` - how many
       requests and posts fail, how many posts have an unknown outcome and how
       many lints find something
@@ -48,6 +49,7 @@ defmodule Shifu.World do
     inputs: 1,
     stops: 0,
     moves: 0,
+    calls: 0,
     model_errors: 0,
     summary_errors: 0,
     summaries: 0,
@@ -303,7 +305,7 @@ defmodule Shifu.World do
   defp from_user(scenario, status, entries) do
     count = fn what -> Enum.count(entries, &(from_user(&1) == what)) end
 
-    for what <- [:inputs, :stops, :moves, :assigns, :summaries],
+    for what <- [:inputs, :stops, :moves, :calls, :assigns, :summaries],
         count.(what) < scenario[what],
         event <- may_do(what, count.(what) + 1, status),
         do: event
@@ -312,6 +314,7 @@ defmodule Shifu.World do
   defp from_user(%{type: :input_received, data: %{input_id: "input" <> _id}}), do: :inputs
   defp from_user(%{type: :stop_requested, data: %{stop_id: id}}) when id != nil, do: :stops
   defp from_user(%{type: :call_deferred, data: %{meta: %{by: :user}}}), do: :moves
+  defp from_user(%{type: :call_requested, data: %{source: {:app, _id}}}), do: :calls
   defp from_user(%{type: :assigned, data: %{by: :app}}), do: :assigns
   defp from_user(%{data: %{name: "compact", by: :app}}), do: :summaries
   defp from_user(_other), do: nil
@@ -319,6 +322,10 @@ defmodule Shifu.World do
   defp may_do(:inputs, number, _status), do: [{:input, number}]
   defp may_do(:stops, number, status), do: stops(status, number)
   defp may_do(:moves, _number, status), do: moves(status)
+
+  defp may_do(:calls, number, _status),
+    do: for(background <- [nil, true, false], do: {:call, number, background})
+
   defp may_do(:assigns, number, _status), do: [{:assign, number}]
   defp may_do(:summaries, number, _status), do: [{:compact, number}]
 
@@ -410,6 +417,11 @@ defmodule Shifu.World do
 
   defp tell(agent, {:stop, number, target}), do: Shifu.stop(agent, "stop #{number}", target)
   defp tell(agent, {:move, id, meta}), do: Shifu.background(agent, id, meta)
+
+  defp tell(agent, {:call, number, background}) do
+    opts = [id: "call #{number}", background: background]
+    Shifu.call(agent, "search", %{for: number}, opts)
+  end
 
   defp tell(agent, {:decide, answer, decision}),
     do: Shifu.append(agent, {answer, decision}, Entry.custom(answer, decision))

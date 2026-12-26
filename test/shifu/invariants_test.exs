@@ -83,6 +83,12 @@ defmodule Shifu.InvariantsTest do
     assert "a call is moved twice (1)" in check([tool("a", 9)] ++ moves)
     assert "a Run ends before its calls (2)" in check([tool("a", 9), done()])
 
+    background = call_requested("a", %{}, source: {9, 1}, background: true)
+    problem = "a call for the background is in the foreground (1)"
+    assert problem in check([background, ok(1)])
+    refute problem in check([background, call_deferred(1), ok(1)])
+    refute problem in check([background, call_finished(1, :denied, :no)])
+
     assert "a call starts in a Run that is being stopped (3)" in check([
              input(),
              stop(:run),
