@@ -10,11 +10,15 @@ defmodule Stress do
 
   @doc """
   Reads `--name value` arguments, `defaults` says which there are and their types.
-  Picks a seed if none is given, and prints it.
+  Picks a seed if none is given, prints it, and starts `Stress.Watchdog`.
+
+  `--stall` and `--limit` are the seconds of the latter. Without a `--limit` it is
+  `:duration` of the defaults and two minutes.
   """
   @spec options([String.t()], keyword()) :: map()
   def options(argv, defaults) do
-    defaults = [seed: :rand.uniform(1_000_000_000), log: false] ++ defaults
+    common = [seed: :rand.uniform(1_000_000_000), log: false, stall: 60, limit: 0]
+    defaults = common ++ defaults
     types = Enum.map(defaults, fn {name, value} -> {name, type(value)} end)
     {given, []} = OptionParser.parse!(argv, strict: types)
     options = Map.new(Keyword.merge(defaults, given))
@@ -22,7 +26,12 @@ defmodule Stress do
     # Kills and faults are what these scripts are about, so their reports are noise.
     if not options.log, do: Logger.configure(level: :none)
     say("seed #{options.seed} (again with --seed #{options.seed})")
-    options
+
+    limit =
+      if options.limit == 0, do: Map.fetch!(options, :duration) + 120, else: options.limit
+
+    Stress.Watchdog.start(%{options | limit: limit})
+    %{options | limit: limit}
   end
 
   defp type(value) when is_boolean(value), do: :boolean
@@ -72,16 +81,24 @@ defmodule Stress do
 
   @doc "Waits until `fun` returns something true, `nil` once `left` milliseconds are over."
   @spec await((-> term()), integer()) :: term()
-  def await(fun, left \\ 10_000) do
-    case fun.() do
-      nothing when nothing in [nil, false] and left > 0 ->
-        Process.sleep(2)
-        await(fun, left - 2)
+  def await(fun, left \\ 10_000), do: await_until(fun, now() + left)
 
-      result ->
-        result
+  defp await_until(fun, deadline) do
+    result = fun.()
+
+    if result in [nil, false] do
+      if now() < deadline do
+        Process.sleep(2)
+        await_until(fun, deadline)
+      end
+    else
+      result
     end
   end
+
+  @doc "Milliseconds, to measure with."
+  @spec now() :: integer()
+  def now, do: System.monotonic_time(:millisecond)
 
   @doc "Whether no process of a Session is left."
   @spec nothing_left?() :: boolean()
@@ -100,6 +117,127 @@ defmodule Stress do
   @doc "The process of the run of a call."
   @spec worker(String.t(), pos_integer()) :: pid() | nil
   def worker(session_id, call_id), do: Names.whereis({:call, session_id, call_id})
+end
+
+defmodule Stress.Watchdog do
+  @moduledoc """
+  Ends a script that is stuck, whatever it is stuck in: it halts the node.
+
+  Each process that works on a Session says so with `watch/2`, and then what it waits
+  for and when something was done. The script is stuck when one of them has done
+  nothing for `stall` seconds, or when it runs longer than `limit` seconds. Then the
+  seed is printed, what was waited for, where the processes of the Session are, and
+  its Tape.
+  """
+
+  # Longest the report may take. A Tape that can't be read mustn't hold it up.
+  @report 20_000
+
+  @doc "Starts it, with the `:stall` and `:limit` of the options."
+  @spec start(map()) :: :ok
+  def start(options) do
+    starter = self()
+
+    spawn(fn ->
+      :ets.new(__MODULE__, [:named_table, :public])
+      send(starter, {__MODULE__, :up})
+      look(options, Stress.now() + options.limit * 1_000)
+    end)
+
+    receive do
+      {__MODULE__, :up} -> :ok
+    end
+  end
+
+  @doc "This process works on a Session from now on, whose Tape `tape` returns."
+  @spec watch(String.t(), (-> [Shifu.Entry.t()])) :: :ok
+  def watch(session_id, tape) do
+    :ets.insert(__MODULE__, {self(), Stress.now(), "the start", session_id, tape})
+    :ok
+  end
+
+  @doc "Says what this process waits for now."
+  @spec waiting(String.t()) :: :ok
+  def waiting(what) do
+    :ets.update_element(__MODULE__, self(), {3, what})
+    :ok
+  end
+
+  @doc "Something was done: an entry is written, or a history is over."
+  @spec progress() :: :ok
+  def progress do
+    :ets.update_element(__MODULE__, self(), {2, Stress.now()})
+    :ok
+  end
+
+  @doc "This process has no Session any more."
+  @spec done() :: :ok
+  def done do
+    :ets.delete(__MODULE__, self())
+    :ok
+  end
+
+  defp look(options, deadline) do
+    Process.sleep(500)
+    workers = :ets.tab2list(__MODULE__)
+    stalled = Stress.now() - options.stall * 1_000
+    stuck = Enum.find(workers, fn {_pid, at, _what, _id, _tape} -> at < stalled end)
+
+    cond do
+      stuck ->
+        halt(options, "nothing done for #{options.stall} s", stuck)
+
+      Stress.now() > deadline ->
+        oldest = Enum.min_by(workers, &elem(&1, 1), fn -> nil end)
+        halt(options, "over the limit of #{options.limit} s", oldest)
+
+      true ->
+        look(options, deadline)
+    end
+  end
+
+  defp halt(options, why, worker) do
+    spawn(fn ->
+      Process.sleep(@report)
+      :erlang.halt(1, flush: false)
+    end)
+
+    Stress.say("\nSTUCK, seed #{options.seed}: #{why}")
+    report(worker)
+    System.halt(1)
+  end
+
+  defp report(nil), do: Stress.say("no Session was at work")
+
+  defp report({pid, at, what, session_id, tape}) do
+    Stress.say("#{session_id}: waiting for #{what}, #{Stress.now() - at} ms without progress")
+
+    processes =
+      for {key, process} <-
+            Registry.select(Shifu.Registry, [{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}]),
+          elem(key, 1) == session_id,
+          do: {key, process}
+
+    for {name, process} <- [{"the script", pid} | processes], do: stacktrace(name, process)
+
+    entries = tape.()
+
+    Stress.say([
+      "Tape, #{length(entries)} entries:\n",
+      Enum.map(entries, &[Stress.line(&1), ?\n])
+    ])
+  end
+
+  defp stacktrace(name, pid) do
+    case Process.info(pid, [:current_stacktrace, :message_queue_len]) do
+      [current_stacktrace: stack, message_queue_len: waiting] ->
+        head = "\n#{inspect(name)} #{inspect(pid)}, #{waiting} messages waiting\n"
+        Stress.say([head, Exception.format_stacktrace(stack)])
+
+      nil ->
+        :ok
+    end
+  end
 end
 
 defmodule Stress.Check do

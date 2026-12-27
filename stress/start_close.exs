@@ -1,7 +1,8 @@
 # Four processes start and close the Session of one ID at random, and callers are
 # killed in between.
 #
-#     mix run stress/start_close.exs [--histories 10000] [--seed N] [--log]
+#     mix run stress/start_close.exs [--histories 10000] [--duration 1800] [--seed N]
+#       [--stall 60] [--limit S] [--log]
 #
 # A history passes if its answers can be put into an order that makes sense: each
 # call takes effect at one moment between its beginning and its answer, a start
@@ -39,13 +40,15 @@ defmodule Stress.StartClose do
 
   @spec main([String.t()]) :: :ok
   def main(argv) do
-    options = Stress.options(argv, histories: 10_000)
+    options = Stress.options(argv, histories: 10_000, duration: 1_800)
     {:ok, storage} = Shifu.Tape.Memory.start_link([])
     Process.put(:ops, %{})
 
     for history <- 1..options.histories do
       id = "start_close-#{history}"
+      Stress.Watchdog.watch(id, fn -> tape(storage, id) end)
       Stress.guard(options, fn -> tape(storage, id) end, fn -> play(options, storage, id) end)
+      Stress.Watchdog.done()
       if rem(history, 1_000) == 0, do: Stress.say("#{history} histories")
     end
 
@@ -76,12 +79,14 @@ defmodule Stress.StartClose do
       callers |> Enum.at(caller) |> elem(0) |> Process.exit(:kill)
     end)
 
+    Stress.Watchdog.waiting("the callers to end")
     Enum.each(callers, &await_end(options, storage, id, &1))
     ops = ops(Agent.get(log, &Enum.reverse/1))
     Agent.stop(log)
     count(ops)
 
     # A killed caller may still have a Session come up, or go down, after this.
+    Stress.Watchdog.waiting("the last starts and closes, and for no process to be left")
     settle(options, storage, id, ops)
   end
 
