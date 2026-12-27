@@ -8,6 +8,8 @@ defmodule Shifu.Model.Request do
 
   @defaults [base_url: nil, api_key: nil, headers: [], req_options: []]
   @max_error 2_000
+  # Headers that are for a key, whatever its value.
+  @auth ~w(authorization x-api-key api-key x-goog-api-key proxy-authorization cookie)
   @min_secret 8
 
   # What a service calls an error that the same request would get again. There is no
@@ -49,10 +51,23 @@ defmodule Shifu.Model.Request do
       opts.api_key != nil and not is_function(opts.api_key, 0) ->
         raise ArgumentError, ":api_key has to be a function that returns the key"
 
+      (header = written_auth(opts.headers)) != nil ->
+        raise ArgumentError,
+              "the header #{inspect(header)} may not be written in :headers: use " <>
+                "Shifu.secret/1 with Shifu.Model, or a function for all headers"
+
       true ->
         _request = HTTP.new(opts.req_options)
         opts
     end
+  end
+
+  # The name of one, and never its value: the message goes to the log.
+  defp written_auth(headers) when is_function(headers), do: nil
+
+  defp written_auth(headers) do
+    names = for {name, _value} <- headers, do: name
+    Enum.find(names, &(String.downcase(to_string(&1)) in @auth))
   end
 
   @spec headers(map(), (String.t() -> {String.t(), String.t()})) ::

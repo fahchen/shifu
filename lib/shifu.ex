@@ -41,6 +41,7 @@ defmodule Shifu do
   alias Shifu.Kernel.EntryPipeline
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.SessionSupervisor
+  alias Shifu.Secrets.Ref
 
   @typedoc """
   The registered name of the process that owns a Session.
@@ -134,6 +135,17 @@ defmodule Shifu do
   """
   @spec close_session(String.t()) :: :ok | {:error, :not_found}
   def close_session(id), do: SessionSupervisor.close(id)
+
+  @doc """
+  Stands for the secret of that name, in the options of a plugin. `Shifu.Secrets`
+  names it and reads it.
+  """
+  @spec secret(String.t()) :: Ref.t()
+  def secret(name) when is_binary(name), do: %Ref{kind: :secret, name: name}
+
+  @doc "The same for a variable, which isn't secret."
+  @spec variable(String.t()) :: Ref.t()
+  def variable(name) when is_binary(name), do: %Ref{kind: :variable, name: name}
 
   @doc "The name to reach a Session by, whether it is running or not."
   @spec agent(String.t()) :: agent()

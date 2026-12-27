@@ -6,7 +6,9 @@ defmodule Shifu.Model.Anthropic do
                  api_key: &MyApp.Secrets.anthropic_key/0}
 
   The `:api_key` and function-valued `:headers` options are thunks so secrets do
-  not appear in session configuration. `:max_tokens` defaults to 4096.
+  not appear in session configuration. `:max_tokens` defaults to 4096. As with
+  `Shifu.Model.OpenAI`, a key header may not be written into `:headers`, and under
+  `Shifu.Model` the key and header values may be references.
 
   An answer goes back block by block as it came, see `Shifu.Model.Native`. If a plugin
   changed it, only its text and tools do, without the thinking, because the service

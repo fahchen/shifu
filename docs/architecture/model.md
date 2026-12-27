@@ -30,10 +30,15 @@ HTTP 用 Req。自带三个 Provider：`Shifu.Model.OpenAI` 接 OpenAI Chat Comp
 
 ## 请求
 
-- **参数原样发出。** `Shifu.DefaultLoop` 的 `:model_params` 里写什么，每个请求就发什么，比如 `model` 和 `temperature`。Loop 不检查它。它在 Loop 启动时定下，整个 Session 都不变。它作为调用的参数写进 Tape，所以里面不能放密钥。密钥放在带来 `model` 工具的插件的选项里，比如 `Shifu.Model` 的，那些选项不写进 Tape 和 Snapshot。
+- **参数原样发出。** `Shifu.DefaultLoop` 的 `:model_params` 里写什么，每个请求就发什么，比如 `model` 和 `temperature`。Loop 不检查它。它在 Loop 启动时定下，整个 Session 都不变。它作为调用的参数写进 Tape，所以里面不能直接放密钥。密钥放在带来 `model` 工具的插件的选项里，比如 `Shifu.Model` 的，那些选项不写进 Tape 和 Snapshot。
+- **参数里可以写引用。** map 和列表里任意深处的[引用](secrets.md)，在每次请求时取值再发出。Tape 上的参数还是引用，值在读取的结果里。
 - **对话的顺序。** 模型要求每个工具调用后面紧跟一个结果，所以中间来的输入排到结果后面。请求期间来的内容排在回答后面，因为模型回答时还没看到。（已定）
 - **迟到的后台结果写成一条用户消息。** 那个调用已经有了“在后台运行”的结果，不能再有第二个。插件自己发起的调用也这样写。（已定）
-- **密钥只能是函数。** 直接写密钥，启动失败，因为进程崩溃时选项会出现在日志里。服务返回的错误里带着密钥的话，会先去掉。（已定）
+- **密钥只能是函数或引用。** 直接写密钥，启动失败，因为进程崩溃时选项会出现在日志里。服务返回的错误里带着密钥的话，会先去掉。（已定）
+- **引用由 `Shifu.Model` 换成函数。** `api_key` 和 `headers` 里某个头的值都能写引用，每次请求时取值，读取记在这次 `model` 调用名下。自己写的 Provider 不用改。它的 `init` 在启动时调一次，这时还没有值；选项里有引用的，每次请求再调一次。有引用的 `Shifu.Model` 要 `read_secret` 或 `read_variable`，没配 `Shifu.Secrets` 就启动失败。（提案）
+- **请求头的值原样发出。** `{"authorization", Shifu.secret("x")}` 的密钥里要自己带上 `"Bearer "`。
+- **这些请求头不能直接写值。** `authorization`、`x-api-key`、`api-key`、`x-goog-api-key`、`proxy-authorization` 和 `cookie`，不分大小写。直接写了，启动失败，报错里只有头的名字。别的头照样能直接写，整个 `headers` 写成一个函数也照样。（提案）
+- **取不到时。** 见[启动和取不到](secrets.md#启动和取不到)。
 
 ## 回答和失败
 

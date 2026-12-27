@@ -11,6 +11,8 @@ defmodule Shifu.Model.OpenAI.Responses do
   An answer goes back item by item as it came, see `Shifu.Model.Native`. If a plugin
   changed it, only its text and tools do, without the reasoning.
 
+  The options are those of `Shifu.Model.OpenAI`.
+
   The text of a refusal counts as text.
 
   `:finish_reason` is `"completed"`, or why the answer is incomplete:

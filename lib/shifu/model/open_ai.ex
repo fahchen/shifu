@@ -14,9 +14,13 @@ defmodule Shifu.Model.OpenAI do
 
     * `:base_url` - where the API is, up to and including the version. Required.
     * `:api_key` - a function that returns the key. A key itself is refused,
-      because options show up in the log when a process crashes.
+      because options show up in the log when a process crashes. Under
+      `Shifu.Model` it may be a reference such as `Shifu.secret("openai")`, see
+      there.
     * `:headers` - more headers as `{name, value}`, or a function that returns them
-      if they are secret
+      if they are secret. A value written into `authorization`, `x-api-key`,
+      `api-key`, `x-goog-api-key`, `proxy-authorization` or `cookie` is refused.
+      Under `Shifu.Model` a value may be a reference.
     * `:req_options` - options for `Req`, which sends the requests. See
       `Shifu.Model.HTTP` for what is different by default. Some examples:
 

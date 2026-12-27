@@ -44,7 +44,9 @@ defmodule Shifu.Model.Provider do
   @type config :: term()
 
   @doc """
-  Checks the options, once when the Session starts.
+  Checks the options, once when the Session starts. If they hold references to
+  secrets or variables, `Shifu.Model` calls it without them then, and again with the
+  values for each request, see there.
 
   It raises if they are wrong. The message goes to the application and maybe to
   the log, so it must not contain a key. What has to be a secret should be a

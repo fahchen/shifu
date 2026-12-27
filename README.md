@@ -100,12 +100,19 @@ what you send waits.
 Everything that happened is in `tapes/s_1.jsonl`. So the Session can be closed, or its
 node can go down, and the same `Shifu.start_session/1` goes on where it was.
 
-For a service with a key, give the provider a function that returns it. The key itself
-is refused, because options show up in the log when a process crashes:
+For a service with a key, give it a name with `Shifu.Secrets`, and the provider the
+reference. The value is read for each request, is taken out of what is written to the
+Tape, and is never in the options. A key itself is refused, because options show up in
+the log when a process crashes. These go in front of the other plugins:
 
 ```elixir
-{Shifu.Model.OpenAI,
- base_url: "https://api.openai.com/v1", api_key: fn -> System.fetch_env!("OPENAI_API_KEY") end}
+[
+  {Shifu.Secrets, secrets: %{"openai" => {:env, "OPENAI_API_KEY"}}},
+  {Shifu.Model,
+   provider:
+     {Shifu.Model.OpenAI,
+      base_url: "https://api.openai.com/v1", api_key: Shifu.secret("openai")}}
+]
 ```
 
 `Shifu.Model.OpenAI` is for every service with the chat completions API. There are
