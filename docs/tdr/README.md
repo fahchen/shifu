@@ -13,6 +13,7 @@
 | [TDR-0001](architecture/TDR-0001-kernel-loop-application.md) | Shifu 只做基础框架，分内核、默认 Loop 和应用三层 | 2026-12-23 |
 | [TDR-0002](architecture/TDR-0002-strict-only-where-data-would-be-wrong.md) | 内核只在数据会出错的地方严格，其余给默认 | 2026-12-25 |
 | [TDR-0005](architecture/TDR-0005-typed-structor.md) | 用 typed_structor 定义结构 | 2026-12-25 |
+| [TDR-0034](architecture/TDR-0034-a-process-per-branch.md) | 每条分支一个独立的进程，挂在 Agent 下面 | 2026-12-27 |
 
 ## Tape
 
@@ -24,19 +25,22 @@
 | [TDR-0007](tape/TDR-0007-jsonl-with-erlang-term.md) | 文件存储用 JSON Lines，每行带 Erlang term，以 term 为准 | 2026-12-25 |
 | [TDR-0026](tape/TDR-0026-rebuild-when-the-tape-cannot-be-written.md) | 写不进 Tape 时，Agent 不退出，原地重建 | 2026-12-26 |
 | [TDR-0027](tape/TDR-0027-refuse-unknown-versions.md) | 读到不认识的 Entry 版本就报错，先不做转换 | 2026-12-26 |
+| [TDR-0032](tape/TDR-0032-branches-on-one-tape.md) | 分支和主线写在同一份 Tape 上，用关系区分，只带回结论 | 2026-12-27 |
+| [TDR-0035](tape/TDR-0035-rewind-takes-back-the-whole-state.md) | rewind 退整个状态，应用和模型用同一个 | 2026-12-27 |
 
 ## 调用
 
 | 编号 | 决策 | 日期 |
 | --- | --- | --- |
 | [TDR-0008](calls/TDR-0008-one-outcome-per-call.md) | 每个调用只有一个结局，共六种 | 2026-12-25 |
-| [TDR-0009](calls/TDR-0009-tape-position-as-call-id.md) | 用 Tape 上的位置作调用 ID | 2026-12-23 |
+| [TDR-0009](calls/TDR-0009-tape-position-as-call-id.md) | 用 Tape 上的位置作调用 ID（被 [TDR-0033](calls/TDR-0033-number-in-the-line-as-call-id.md) 取代） | 2026-12-23 |
 | [TDR-0010](calls/TDR-0010-ask-before-writing-the-intent.md) | 先问插件，再写入意图，轮到时才启动 | 2026-12-23 |
 | [TDR-0011](calls/TDR-0011-foreground-and-background.md) | 调用分前台和后台，后台的单独停 | 2026-12-23 |
 | [TDR-0012](calls/TDR-0012-stop.md) | 停止不问插件，盖住它之前的一切，按真实结果记录 | 2026-12-25 |
 | [TDR-0013](calls/TDR-0013-local-tasks-survive-the-agent.md) | Agent 崩溃时，本地任务接着跑 | 2026-12-23 |
 | [TDR-0029](calls/TDR-0029-calls-of-the-application.md) | 应用启动工具也走 shifu，被要求等就不写，由应用再发 | 2026-12-26 |
 | [TDR-0030](calls/TDR-0030-background-of-a-single-call.md) | 单个调用用自己的 background 指定后台，内核在写入前补全 | 2026-12-27 |
+| [TDR-0033](calls/TDR-0033-number-in-the-line-as-call-id.md) | 用线上的编号作调用 ID | 2026-12-27 |
 
 ## 插件
 
@@ -48,6 +52,7 @@
 | [TDR-0017](plugins/TDR-0017-plugins-run-in-tasks.md) | 插件在 Task 里跑，坏了默认停住新的调用 | 2026-12-25 |
 | [TDR-0018](plugins/TDR-0018-assign-through-the-tape.md) | 工具、插件和应用都能改 assigns，但要经过 Tape | 2026-12-25 |
 | [TDR-0028](plugins/TDR-0028-plugin-and-alias.md) | 同一个插件配多次时用别名区分，Tape 上插件和别名都记 | 2026-12-26 |
+| [TDR-0031](plugins/TDR-0031-plugin-list-on-the-tape.md) | 插件列表写进 Tape，运行时能加、改、去掉 | 2026-12-27 |
 
 ## 工具
 
