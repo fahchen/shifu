@@ -752,6 +752,7 @@ defmodule Shifu.StartAndCloseTest do
       agent = start(context, plugins: [{First, check_entry: check}])
       pid = pid(context)
       session = session(context)
+      _state = rest(context)
       hold(session, context, :entry_pipelines)
 
       input = Task.async(fn -> Shifu.send_input(agent, "m1", "hi") end)

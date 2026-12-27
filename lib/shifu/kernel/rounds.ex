@@ -135,8 +135,20 @@ defmodule Shifu.Kernel.Rounds do
 
   def resume(%Runtime{} = runtime), do: runtime
 
-  @doc "Goes on with the round if the message is about it."
+  @doc """
+  Goes on with the round if the message is about it.
+
+  A task that is ended before it gets to a plugin was ended with its supervisor, and
+  the round starts over.
+  """
   @spec news(Runtime.t(), message :: term()) :: {:ok, Runtime.t()} | :none
+  def news(
+        %Runtime{round: %__MODULE__{task: %{at: nil, task: %{ref: ref}}} = round} = runtime,
+        {:DOWN, ref, :process, _pid, reason}
+      )
+      when reason in [:killed, :shutdown],
+      do: {:ok, attempt(runtime, round)}
+
   def news(%Runtime{round: %__MODULE__{task: task} = round} = runtime, message)
       when task != nil do
     case EntryPipeline.news(round.task, message) do
