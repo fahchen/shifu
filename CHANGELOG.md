@@ -20,6 +20,11 @@ The first version. Nothing is released yet.
   `:starting`, and what is sent to it waits. `Shifu.status/1` says how the processes of
   each plugin are doing. Closing a Session ends its calls first, then the processes of
   plugins, and holds up no other Session.
+- **Storage that hangs holds up nothing but writing.** The Tape is read and written by
+  a process of its own, so a stop still ends tools and `Shifu.status/1` still answers.
+  After `:storage_timeout`, 5 seconds by default, that process is replaced and the
+  Session is computed again from the Tape. A Tape that takes long to read can do it
+  in parts, with the optional callback `read_part/3`.
 - **Tapes.** `Shifu.Tape.Jsonl` keeps a Tape in a file of JSON lines, and
   `Shifu.Tape.Memory` in memory. A group of entries is written as a whole or not at
   all. A Tape with an entry in a version that Shifu doesn't know is refused, and

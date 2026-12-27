@@ -16,7 +16,7 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 | [model.md](model.md) | 请求模型的工具和 OpenAI 兼容接口 |
 | [application.md](application.md) | 应用的接口，以及怎样做暂停、审批和排队 |
 | [timelines.md](timelines.md) | 几种情况下 Tape 上依次写了什么，在哪里崩溃会怎样 |
-| [processes.md](processes.md) | 监督树、每个进程做什么、启动和关闭。第 1 步已实现，其余还没有 |
+| [processes.md](processes.md) | 监督树、每个进程做什么、启动和关闭。第 1、2 步已实现，其余还没有 |
 | [branches.md](branches.md) | rewind、fork 和 merge。设计已定，还没有实现 |
 | [plugin-list.md](plugin-list.md) | 插件列表存进 Tape，运行时能改。设计已定，还没有实现 |
 | [secrets.md](secrets.md) | 给密钥和变量起名字，用时才取，写入前遮掉。设计已定，还没有实现 |
@@ -57,7 +57,7 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 
 | 概念 | 是什么 | 标记 |
 | --- | --- | --- |
-| Tape | 只追加的事实日志。每个 Session 一条，只有它的 Agent 能写 | 已定 |
+| Tape | 只追加的事实日志。每个 Session 一条，只有它的 Agent 决定写什么和写的先后，由 TapeWriter 写 | 已定 |
 | Entry | 一条记录，写进 Tape 才是事实。位置从 1 递增，写入前是 `nil` | 已定 |
 | Session | 从 Tape 算出来的当前状态。相同的 Tape、代码和插件配置得到相同的 Session | 已定 |
 | Agent | 持有 Session 的 GenServer，一次处理一条消息 | 已定 |
@@ -71,7 +71,7 @@ Run 和 Turn 的说法沿用 [Pi](../research/pi-state-hooks-lifecycle.md)。
 
 ## 还没完成的实现和文档
 
-- **[进程](processes.md)。** 新的监督树和先返回的 `send_input`，设计已定，代码还没有写。会改掉的规则也写在那里。
+- **[进程](processes.md)。** `Branch` 和先返回的 `send_input`，设计已定，代码还没有写。会改掉的规则也写在那里。
 - **[rewind 和分支](branches.md)，以及[存进 Tape 的插件列表](plugin-list.md)。** 设计已定，代码还没有写。其他文件写的都是现在的代码，会改掉哪些规则，写在这两份的末尾。
 - **[密钥和变量](secrets.md)。** 设计已定，代码还没有写。会改掉的规则也写在那里。
 - **读取旧格式的 Entry 时转换数据。** 先不做，等格式第一次要变时再定，读到不认识的版本会报错，见 [TDR-0027](../tdr/tape/TDR-0027-refuse-unknown-versions.md)。旧 Entry 缺少后来加的 `meta` 或 `background` 时，仍可重放。

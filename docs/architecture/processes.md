@@ -1,6 +1,6 @@
 # 进程
 
-每个 Session 有自己的一棵监督树。协调的进程和干活的进程分开，主线和分支用同一套结构。**第 1 步已经实现**：`Agent` 还管着主线，`TapeWriter`、`BranchSupervisor` 和 `Branch` 还没有，现在的结构见[内核](kernel.md#进程结构)。下面说 `Branch` 做的事，现在由 `Agent` 做。还会改掉的规则，列在[改掉的现有规则](#改掉的现有规则)。
+每个 Session 有自己的一棵监督树。协调的进程和干活的进程分开，主线和分支用同一套结构。**第 1、2 步已经实现**：`Agent` 还管着主线，`BranchSupervisor` 和 `Branch` 还没有，现在的结构见[内核](kernel.md#进程结构)。下面说 `Branch` 做的事，现在由 `Agent` 做。还会改掉的规则，列在[改掉的现有规则](#改掉的现有规则)。
 
 ## 监督树
 
@@ -128,7 +128,10 @@ Shifu.Supervisor                rest_for_one
 **存储卡住时，** `Agent` 到时限就结束 `TapeWriter`，和写入出错一样处理：各条线从 Tape 重建，不收新的输入，停止仍然有效，见[写入失败](kernel.md#写入失败)。（提案）
 
 - **时限从开始处理那一次算起，** 排队的时间不算，不然读一条很长的 Tape 会让后面的写入超时。读按段来，每段各算。（提案）
-- **默认 5 秒，可以在启动时改，不能太短。** 每次结束 `TapeWriter` 都算重启一次，5 秒内超过 3 次，Session 就没了。（提案）
+- **默认 5 秒，可以在启动时改，不能太短。** 选项是 `:storage_timeout`，单位毫秒，`:infinity` 是不限。每次结束 `TapeWriter` 都算重启一次，5 秒内超过 3 次，Session 就没了。（提案）
+- **两次结束挨得近就停 3 秒。** 和上一次相隔不到 5 秒的话，3 秒之内不再读写。supervisor 按整秒计数，两头都算，停 3 秒才保证第 4 次和第 1 次隔得够远。（提案）
+- **按段读是可以不写的回调** `read_part/3`，见 [Tape](tape.md#存储)。没有它的存储，整次读算一段。读 Snapshot 和读后面的 Entries 也各算各的。（提案）
+- **存 Snapshot 不让 Session 等，** 时限一样。超时了也按存储出错处理。（提案）
 - **被结束的那次写入，可能晚一点才写成。** 不会乱，因为下一次追加的位置对不上，会再重建一次。
 
 ## 发输入
@@ -172,7 +175,6 @@ end
 | 现在 | 以后 |
 | --- | --- |
 | 内核是一个 Session 一个的 GenServer（[kernel.md](kernel.md)） | `Agent` 管整个 Session，`Branch` 管一条线 |
-| `Agent` 自己读写存储，存储慢时它也停下 | `TapeWriter` 读写，`Agent` 有时限 |
 | 跳过的插件一直不调用，直到 `Agent` 重启（[plugins.md](plugins.md#插件出错时)） | 直到那条线的 `Branch` 重启 |
 | 只有 `Agent` 能写 Tape，`Agent` 持有 Session（[概念](README.md#概念)） | 只有 `Agent` 排写入的顺序，`TapeWriter` 来写，每条线的 `Branch` 持有自己的 Session |
 | `send_input` 写进 Tape 才返回 `:ok`（[application.md](application.md)） | 先返回 `{:ok, ref}`，写进 Tape 再告诉发送的人 |
@@ -182,7 +184,7 @@ end
 每一步一个 PR，都能单独合并。前一步合并了，再开始下一步：（提案）
 
 1. **换成新的树和名字，`Agent` 还管着主线。**（已实现）去掉共用的 `init` 监督者和里面那一层，加 `PluginManager`、`Plugins`、`EntryPipelines` 和 `ToolRunners`，先就绪再处理，关闭按反序。
-2. **`TapeWriter`。** 读写存储搬出 `Agent`，加时限。
+2. **`TapeWriter`。**（已实现）读写存储搬出 `Agent`，加时限。
 3. **`Branch`。** 一条线的状态和决定搬出 `Agent`，加主线的 `BranchSupervisor`。从外面看，行为不变。
 4. **`send_input` 先返回。** 连同 README 和例子。
 
