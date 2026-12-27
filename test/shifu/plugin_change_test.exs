@@ -40,6 +40,7 @@ defmodule Shifu.PluginChangeTest do
   defp changed(context, result) do
     assert result == :ok
     _state = rest(context)
+    await(fn -> Shifu.Listed.caught_up?(Shifu.agent(context.id)) end)
     :ok
   end
 

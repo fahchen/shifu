@@ -33,10 +33,15 @@ defmodule Shifu.Listed do
     opts = Shifu.Held.name(opts)
 
     with {:ok, agent} <- Shifu.start_session([id: context.id, tape: context.storage] ++ opts) do
-      Shifu.SessionCase.await(fn -> not match?(%{state: :starting}, Shifu.status(agent)) end)
+      Shifu.SessionCase.await(fn -> caught_up?(agent) end)
       {:ok, agent}
     end
   end
+
+  @doc "Whether the Session has applied all that is on the Tape."
+  @spec caught_up?(Shifu.agent()) :: boolean()
+  def caught_up?(agent),
+    do: match?(%{behind: 0, state: state} when state != :starting, Shifu.status(agent))
 
   @doc "The lists of plugins on the Tape, without options."
   @spec lists(map()) :: [[module() | {module(), atom()}]]

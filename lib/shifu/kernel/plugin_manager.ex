@@ -132,12 +132,10 @@ defmodule Shifu.Kernel.PluginManager do
     {:noreply, state}
   end
 
-  def handle_cast(:tell_branch, %{job: {:load, config, _data, _base}} = state) do
-    tell_which(state, config)
+  def handle_cast(:tell_branch, state) do
+    with %{job: {:load, config, _data, _base}} <- state, do: tell_which(state, config)
     {:noreply, state}
   end
-
-  def handle_cast(:tell_branch, state), do: {:noreply, state}
 
   def handle_cast(:retry, state) do
     Process.send_after(self(), :retry, state.delay)
