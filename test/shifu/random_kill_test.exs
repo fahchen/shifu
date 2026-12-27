@@ -97,7 +97,7 @@ defmodule Shifu.RandomKillTest do
   defp send_until(context, agent, id, seed, left \\ 400) do
     assert left > 0, "seed #{seed}: input #{id} is never written"
 
-    case Shifu.send_input(agent, id, "go") do
+    case send_and_wait(agent, id, "go") do
       :ok ->
         :ok
 

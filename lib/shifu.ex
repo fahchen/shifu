@@ -20,7 +20,8 @@ defmodule Shifu do
         )
 
       :ok = Shifu.subscribe(agent)
-      :ok = Shifu.send_input(agent, "m_1", "Where is this function defined?")
+      {:ok, ref} = Shifu.send_input(agent, "m_1", "Where is this function defined?")
+      :ok = Shifu.await_reply(ref)
 
   ## Answers
 
@@ -28,9 +29,15 @@ defmodule Shifu do
   written. After an `{:error, reason}` it may or may not be: send the same thing
   under the same ID again, it is never written twice. `{:rejected, reason}` is
   final.
+
+  All of them wait for that answer, except `send_input/4`. It returns `{:ok, ref}`
+  as soon as the input is sent, and the answer comes later, exactly one for each
+  `ref`, see `check_reply/2` and `await_reply/2`. So an input isn't received before
+  its answer is `:ok`: keep it until then.
   """
 
   alias Shifu.Entry
+  alias Shifu.Kernel.Crash
   alias Shifu.Kernel.EntryPipeline
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.SessionSupervisor
@@ -44,6 +51,9 @@ defmodule Shifu do
   @type agent :: GenServer.name()
 
   @type reply :: :ok | {:rejected, reason :: term()} | {:error, reason :: term()}
+
+  @typedoc "Stands for an input that was sent and waits for its answer, see `send_input/4`."
+  @opaque ref :: :gen_server.request_id()
 
   @type option ::
           {:id, String.t()}
@@ -141,9 +151,58 @@ defmodule Shifu do
 
       Shifu.send_input(agent, "m1", "deploy it", %{channel: "C1", user: "U7"})
   """
-  @spec send_input(agent(), input_id :: term(), content :: term(), meta :: map()) :: reply()
-  def send_input(agent, input_id, content, meta \\ %{}),
-    do: call(agent, {:take, Entry.input_received(input_id, content, meta)})
+  @spec send_input(agent(), input_id :: term(), content :: term(), meta :: map()) :: {:ok, ref()}
+  def send_input(agent, input_id, content, meta \\ %{}) do
+    refuse_inside_a_callback()
+    request = {:take, Entry.input_received(input_id, content, meta)}
+    {:ok, :gen_server.send_request(agent, request)}
+  end
+
+  @doc """
+  Tells whether a message to the calling process is the answer for `ref`.
+
+  It is for the process that sent the input, in its `handle_info` for instance. Any
+  other message is `:no_reply`, and stays yours to handle.
+
+      def handle_info(message, state) do
+        case Shifu.check_reply(message, state.ref) do
+          {:reply, :ok} -> # it is on the Tape
+          {:reply, {:rejected, reason}} -> # a plugin refused it, don't send it again
+          {:reply, {:error, reason}} -> # nobody knows, send it again with the same ID
+          :no_reply -> # another message
+        end
+      end
+  """
+  @spec check_reply(message :: term(), ref()) :: {:reply, reply()} | :no_reply
+  def check_reply(message, ref) do
+    case :gen_server.check_response(message, ref) do
+      :no_reply -> :no_reply
+      response -> {:reply, answer(response)}
+    end
+  end
+
+  @doc """
+  Waits for the answer for `ref`, in the process that sent the input.
+
+  When `timeout` milliseconds are over first, it is `{:error, :timeout}`. The answer
+  still comes, so it can be waited for again.
+
+      {:ok, ref} = Shifu.send_input(agent, "m_1", "Hello")
+      :ok = Shifu.await_reply(ref)
+  """
+  @spec await_reply(ref(), timeout()) :: reply()
+  def await_reply(ref, timeout \\ 5_000) do
+    case :gen_server.wait_response(ref, timeout) do
+      :timeout -> {:error, :timeout}
+      response -> answer(response)
+    end
+  end
+
+  defp answer({:reply, reply}), do: reply
+
+  # The process that owns the Session isn't there, or has ended.
+  defp answer({:error, {reason, _agent}}),
+    do: {:error, {:no_reply, Crash.without_args(reason)}}
 
   @doc """
   Writes a custom entry, for the plugins to act on, or values for `assigns`.
@@ -343,11 +402,14 @@ defmodule Shifu do
 
   # Without an answer nobody knows what happened, which is not the caller's crash.
   defp call(agent, request) do
-    if EntryPipeline.inside?(),
-      do: raise("a plugin can't call a Session from a callback: the Session waits for it")
-
+    refuse_inside_a_callback()
     GenServer.call(agent, request)
   catch
     :exit, reason -> {:error, {:no_reply, reason}}
+  end
+
+  defp refuse_inside_a_callback do
+    if EntryPipeline.inside?(),
+      do: raise("a plugin can't call a Session from a callback: the Session waits for it")
   end
 end

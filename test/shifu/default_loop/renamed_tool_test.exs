@@ -26,7 +26,7 @@ defmodule Shifu.DefaultLoop.RenamedToolTest do
     edit = [input_schema: %{type: "object"}, run: fn args, _context -> {:ok, args} end]
     toolbox = %{"model" => [run: &answer/2], "edit_file" => edit}
     agent = start(context, plugins: [Names, DefaultLoop], toolbox: toolbox)
-    :ok = Shifu.send_input(agent, "m1", "go")
+    :ok = send_and_wait(agent, "m1", "go")
     await(fn -> List.last(types(context)) == :run_finished end)
 
     calls = for %{type: :call_requested, data: data} <- entries(context), do: data.tool

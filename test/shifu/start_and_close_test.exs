@@ -284,7 +284,7 @@ defmodule Shifu.StartAndCloseTest do
 
       sent =
         for n <- 1..3 do
-          task = Task.async(fn -> Shifu.send_input(agent, n, "hi") end)
+          task = Task.async(fn -> send_and_wait(agent, n, "hi") end)
           await(fn -> put_off(agent) == n end)
           task
         end
@@ -297,13 +297,13 @@ defmodule Shifu.StartAndCloseTest do
 
     test "a stop is written at once, before what waits", context do
       agent = start(context)
-      :ok = Shifu.send_input(agent, "m1", "hi")
+      :ok = send_and_wait(agent, "m1", "hi")
       :ok = Shifu.close_session(context.id)
 
       plugins = [{Starting, fun: Starting.waits(self())}]
       {:ok, ^agent} = Shifu.start_session(options(context, plugins))
       assert_receive {:starting, child}
-      input = Task.async(fn -> Shifu.send_input(agent, "m2", "hi") end)
+      input = Task.async(fn -> send_and_wait(agent, "m2", "hi") end)
       await(fn -> put_off(agent) == 1 end)
       # Before the Tape is being read, the stop would be answered with an error.
       _state = rest(context)
@@ -318,14 +318,14 @@ defmodule Shifu.StartAndCloseTest do
 
     test "a stop is kept while the state isn't there, and written first", context do
       agent = start(context)
-      :ok = Shifu.send_input(agent, "m1", "hi")
+      :ok = send_and_wait(agent, "m1", "hi")
       :ok = Shifu.close_session(context.id)
 
       plugins = [{First, init: gated(self())}]
       starting = Task.async(fn -> Shifu.start_session(options(context, plugins)) end)
       init = asked()
       assert %{state: :starting, plugins: %{First => :starting}} = Shifu.status(agent)
-      input = Task.async(fn -> Shifu.send_input(agent, "m2", "hi") end)
+      input = Task.async(fn -> send_and_wait(agent, "m2", "hi") end)
       await(fn -> put_off(agent) == 1 end)
 
       assert Shifu.stop(agent, "s1", :run) == {:error, :rebuilding}
@@ -432,7 +432,7 @@ defmodule Shifu.StartAndCloseTest do
 
             receive do
               {:EXIT, _supervisor, _reason} ->
-                send(test, {:said, Shifu.send_input(agent, "last", "words")})
+                send(test, {:said, send_and_wait(agent, "last", "words")})
             end
           end)
 
@@ -440,7 +440,7 @@ defmodule Shifu.StartAndCloseTest do
       end
 
       start(context, plugins: [{Starting, fun: last_words}])
-      :ok = Shifu.send_input(agent, "m1", "hi")
+      :ok = send_and_wait(agent, "m1", "hi")
       assert Shifu.close_session(context.id) == :ok
       assert_receive {:said, {:error, :rebuilding}}
       assert types(context) == [:input_received]
@@ -546,13 +546,13 @@ defmodule Shifu.StartAndCloseTest do
       end
 
       agent = start(context, plugins: [{First, check_entry: check}])
-      input = Task.async(fn -> Shifu.send_input(agent, "m1", "hi") end)
+      input = Task.async(fn -> send_and_wait(agent, "m1", "hi") end)
       assert_receive {:asking, pipeline}
       Process.exit(pipeline, :kill)
 
       assert {:error, %PluginCrash{plugin: First, reason: {:exit, :killed}}} = Task.await(input)
       assert entries(context) == []
-      assert Shifu.send_input(agent, "m1", "hi") == :ok
+      assert send_and_wait(agent, "m1", "hi") == :ok
     end
 
     test "an entry pipeline of a plugin that may be skipped", context do
@@ -564,7 +564,7 @@ defmodule Shifu.StartAndCloseTest do
       end
 
       agent = start(context, plugins: [{First, on_crash: :skip, check_entry: check}])
-      input = Task.async(fn -> Shifu.send_input(agent, "m1", "hi") end)
+      input = Task.async(fn -> send_and_wait(agent, "m1", "hi") end)
       assert_receive {:asking, pipeline}
       Process.exit(pipeline, :kill)
       assert Task.await(input) == :ok
@@ -614,7 +614,7 @@ defmodule Shifu.StartAndCloseTest do
       Process.exit(Names.whereis({:plugin_manager, context.id}), :kill)
       init = asked()
       assert %{state: :starting} = Shifu.status(agent)
-      input = Task.async(fn -> Shifu.send_input(agent, "m1", "hi") end)
+      input = Task.async(fn -> send_and_wait(agent, "m1", "hi") end)
       await(fn -> put_off(agent) == 1 end)
       answer(init)
 
@@ -665,7 +665,7 @@ defmodule Shifu.StartAndCloseTest do
       end
 
       agent = start(context, plugins: [{First, init: gated_once(test), check_entry: check}])
-      input = Task.async(fn -> Shifu.send_input(agent, "m1", "hi") end)
+      input = Task.async(fn -> send_and_wait(agent, "m1", "hi") end)
       assert_receive {:asking, pipeline}
       monitor = Process.monitor(pipeline)
       Process.exit(Names.whereis({:plugin_manager, context.id}), :kill)
@@ -725,7 +725,7 @@ defmodule Shifu.StartAndCloseTest do
         pid = Names.whereis({part, context.id})
         Process.exit(pid, :kill)
         await(fn -> Names.whereis({part, context.id}) not in [nil, pid] end)
-        await(fn -> Shifu.send_input(agent, id, "hi") == :ok end)
+        await(fn -> send_and_wait(agent, id, "hi") == :ok end)
       end
 
       assert session(context) == session
@@ -742,7 +742,7 @@ defmodule Shifu.StartAndCloseTest do
       end)
 
       assert Shifu.call(agent, "wait", %{}, id: "c1") == :ok
-      assert Shifu.send_input(agent, "m1", "hi") == {:error, :rebuilding}
+      assert send_and_wait(agent, "m1", "hi") == {:error, :rebuilding}
       assert %{state: :rebuilding} = Shifu.status(agent)
       refute_received :ran
 
@@ -785,7 +785,7 @@ defmodule Shifu.StartAndCloseTest do
       _state = rest(context)
       hold(supervisor, context, :entry_pipelines)
 
-      input = Task.async(fn -> Shifu.send_input(agent, "m1", "hi") end)
+      input = Task.async(fn -> send_and_wait(agent, "m1", "hi") end)
       assert Task.yield(input, 30) == nil
       :ok = :sys.resume(supervisor)
       assert Task.await(input) == :ok
@@ -897,8 +897,8 @@ defmodule Shifu.StartAndCloseTest do
 
       agent = start(context, plugins: [{First, init: gated_once(test), check_entry: check}])
       pid = pid(context)
-      :ok = Shifu.send_input(agent, "m0", "hi")
-      input = Task.async(fn -> Shifu.send_input(agent, "m1", "hi") end)
+      :ok = send_and_wait(agent, "m0", "hi")
+      input = Task.async(fn -> send_and_wait(agent, "m1", "hi") end)
       assert_receive :asking
       Process.exit(Names.whereis({:plugin_manager, context.id}), :kill)
       init = asked()
@@ -916,7 +916,7 @@ defmodule Shifu.StartAndCloseTest do
 
       :atomics.put(up, 1, 1)
       await(fn -> match?(%{state: :ready}, Shifu.status(agent)) end)
-      assert Shifu.send_input(agent, "m1", "hi") == :ok
+      assert send_and_wait(agent, "m1", "hi") == :ok
       assert pid(context) == pid
     end
 
@@ -932,7 +932,7 @@ defmodule Shifu.StartAndCloseTest do
 
     test "the Tape, while the manager starts again: it is read without it", context do
       agent = start(context, plugins: [{First, init: gated_once(self())}])
-      :ok = Shifu.send_input(agent, "m1", "hi")
+      :ok = send_and_wait(agent, "m1", "hi")
       Process.exit(Names.whereis({:plugin_manager, context.id}), :kill)
       init = asked()
 
@@ -947,7 +947,7 @@ defmodule Shifu.StartAndCloseTest do
 
     test "the agent over and over: the Session ends, and can be opened again", context do
       agent = start(context)
-      :ok = Shifu.send_input(agent, "m1", "hi")
+      :ok = send_and_wait(agent, "m1", "hi")
       session = session(context)
       monitor = Process.monitor(session)
 

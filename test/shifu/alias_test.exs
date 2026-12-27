@@ -47,7 +47,7 @@ defmodule Shifu.AliasTest do
     plugins = [{Notes, text: "code"}, {Notes, as: :docs, text: "docs"}]
     options = [plugins: plugins, toolbox: @toolbox, snapshot_every: 2]
     agent = start(context, options)
-    assert Shifu.send_input(agent, "m1", "hi") == :ok
+    assert send_and_wait(agent, "m1", "hi") == :ok
 
     # Each made one call for its one note. Otherwise there would be more, or none.
     expected = [
@@ -61,7 +61,7 @@ defmodule Shifu.AliasTest do
 
     # Also after everything was computed again.
     crash(context)
-    assert Shifu.send_input(agent, "m2", "hi") == :ok
+    assert send_and_wait(agent, "m2", "hi") == :ok
     await(fn -> length(entries(context)) == 14 end)
     assert who(context) == expected ++ expected
   end
@@ -88,7 +88,7 @@ defmodule Shifu.AliasTest do
     assert Shifu.assign(agent, :mode, :plan) == :ok
     await(fn -> match?(%{behind: 0, position: 6}, Shifu.status(agent)) end)
     assert who(context) == [{:note, Notes, "code"}, {:call, Notes, "code"}]
-    assert Shifu.send_input(agent, "m2", "hi") == :ok
+    assert send_and_wait(agent, "m2", "hi") == :ok
     await(fn -> length(entries(context)) == 13 end)
 
     assert Enum.drop(who(context), 2) == [
@@ -105,7 +105,7 @@ defmodule Shifu.AliasTest do
     agent =
       start(context, plugins: [{DefaultLoop, as: :main}], toolbox: %{"model" => [run: model]})
 
-    assert Shifu.send_input(agent, "m1", "hi") == :ok
+    assert send_and_wait(agent, "m1", "hi") == :ok
     await(fn -> List.last(types(context)) == :run_finished end)
     assert [_input, %{data: %{source: {DefaultLoop, :main}}} | _rest] = entries(context)
     assert %{messages: [_question, %{content: %{text: "hello"}}]} = Shifu.status(agent).assigns

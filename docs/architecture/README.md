@@ -71,7 +71,7 @@ Run 和 Turn 的说法沿用 [Pi](../research/pi-state-hooks-lifecycle.md)。
 
 ## 还没完成的实现和文档
 
-- **[进程](processes.md)。** `Branch` 和先返回的 `send_input`，设计已定，代码还没有写。会改掉的规则也写在那里。
+- **[进程](processes.md)。** 主线的进程结构和先返回的 `send_input` 已经写好，`Branches` 还没有。
 - **[rewind 和分支](branches.md)，以及[存进 Tape 的插件列表](plugin-list.md)。** 设计已定，代码还没有写。其他文件写的都是现在的代码，会改掉哪些规则，写在这两份的末尾。
 - **[密钥和变量](secrets.md)。** 设计已定，代码还没有写。会改掉的规则也写在那里。
 - **读取旧格式的 Entry 时转换数据。** 先不做，等格式第一次要变时再定，读到不认识的版本会报错，见 [TDR-0027](../tdr/tape/TDR-0027-refuse-unknown-versions.md)。旧 Entry 缺少后来加的 `meta` 或 `background` 时，仍可重放。

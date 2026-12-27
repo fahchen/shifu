@@ -26,7 +26,8 @@ defmodule Shifu.Examples.Builds.Watcher do
 
   @impl GenServer
   def init(opts) do
-    state = Map.merge(opts, %{next: 1, monitor: nil, starting: MapSet.new()})
+    # `waiting` has the results that were sent and have no answer yet.
+    state = Map.merge(opts, %{next: 1, monitor: nil, starting: MapSet.new(), waiting: %{}})
     {:ok, state, {:continue, :subscribe}}
   end
 
@@ -50,11 +51,32 @@ defmodule Shifu.Examples.Builds.Watcher do
 
   def handle_info({:build, build, result}, state) do
     text = "Build #{build} is over: #{result}"
+    {:ok, ref} = Shifu.send_input(state.agent, {:build, build}, text)
+    {:noreply, put_in(state.waiting[ref], {build, result})}
+  end
 
-    with {:error, _reason} <- Shifu.send_input(state.agent, {:build, build}, text),
-         do: Process.send_after(self(), {:build, build, result}, @pause)
+  def handle_info(message, state) do
+    case Enum.find_value(state.waiting, &answer(message, &1)) do
+      nil -> {:noreply, state}
+      {ref, reply} -> {:noreply, answered(reply, ref, state)}
+    end
+  end
 
-    {:noreply, state}
+  defp answer(message, {ref, _result}) do
+    case Shifu.check_reply(message, ref) do
+      {:reply, reply} -> {ref, reply}
+      :no_reply -> nil
+    end
+  end
+
+  # One that may not have been written is sent again, under the same ID.
+  defp answered(reply, ref, state) do
+    {{build, result}, waiting} = Map.pop!(state.waiting, ref)
+
+    if match?({:error, _reason}, reply),
+      do: Process.send_after(self(), {:build, build, result}, @pause)
+
+    %{state | waiting: waiting}
   end
 
   defp subscribe(state) do

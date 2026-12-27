@@ -40,7 +40,8 @@ id = "pause-demo"
 
 :ok = Shifu.subscribe(agent)
 :ok = Shifu.append(agent, "pause", Entry.custom("paused", nil))
-:ok = Shifu.send_input(agent, "hello", "Say hello")
+{:ok, ref} = Shifu.send_input(agent, "hello", "Say hello")
+:ok = Shifu.await_reply(ref)
 
 held =
   Enum.find(1..400, fn _attempt ->

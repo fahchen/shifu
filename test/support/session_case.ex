@@ -52,6 +52,13 @@ defmodule Shifu.SessionCase do
     [id: context.id, tape: context.storage, plugins: without_delay(plugins)] ++ opts
   end
 
+  @doc "Sends an input and waits for its answer."
+  @spec send_and_wait(Shifu.agent(), term(), term(), map()) :: Shifu.reply()
+  def send_and_wait(agent, input_id, content, meta \\ %{}) do
+    {:ok, ref} = Shifu.send_input(agent, input_id, content, meta)
+    Shifu.await_reply(ref)
+  end
+
   @doc "The plugins, with a loop that sends a failed request again at once by default."
   @spec without_delay([Shifu.Plugin.spec()]) :: [Shifu.Plugin.spec()]
   def without_delay(plugins) do

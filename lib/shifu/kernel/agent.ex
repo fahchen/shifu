@@ -273,7 +273,7 @@ defmodule Shifu.Kernel.Agent do
     }
   end
 
-  defp timed_out(%{expired?: true}, {:error, _killed}), do: {:error, :timeout}
+  defp timed_out(%{expired?: true}, {:error, _killed}), do: {:error, :storage_timeout}
   defp timed_out(_limits, answer), do: answer
 
   defp configure(agent, manager),

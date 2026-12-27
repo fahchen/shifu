@@ -25,7 +25,7 @@ defmodule Shifu.CallsTest do
     agent = start(context, [plugins: plugins, toolbox: toolbox] ++ opts)
 
     :ok = Shifu.subscribe(agent)
-    :ok = Shifu.send_input(agent, "m1", "go")
+    :ok = send_and_wait(agent, "m1", "go")
     agent
   end
 
@@ -296,7 +296,7 @@ defmodule Shifu.CallsTest do
 
       FaultyTape.break(context.faults, :append, fn _id, _position, _entries, _opts -> :ok end)
       FaultyTape.break(context.faults, :append, stop)
-      :ok = Shifu.send_input(agent, "m1", "go")
+      :ok = send_and_wait(agent, "m1", "go")
 
       assert %{type: :stop_requested} = entry(3)
       assert outcome(4) == {2, :cancelled, nil}
@@ -666,7 +666,7 @@ defmodule Shifu.CallsTest do
 
       workers = for id <- 2..3, do: running(id)
       assert Shifu.stop(agent, "s1", :run) == :ok
-      assert Shifu.send_input(agent, "m2", "and then this") == :ok
+      assert send_and_wait(agent, "m2", "and then this") == :ok
 
       finished = fn -> Enum.filter(entries(context), &(&1.type == :call_finished)) end
       await(fn -> length(finished.()) == 2 end)
@@ -881,7 +881,7 @@ defmodule Shifu.CallsTest do
 
       FaultyTape.break(context.faults, :append, fn _id, _position, _entries, _opts -> :ok end)
       FaultyTape.break(context.faults, :append, &__MODULE__.write_and_kill/4)
-      :ok = Shifu.send_input(agent, "m1", "go")
+      :ok = send_and_wait(agent, "m1", "go")
       await(fn -> List.last(types(context)) == :run_finished end)
       # Nobody can tell this from one that ran and was killed.
       assert [_input, _a, %{data: %{outcome: :unknown, value: :lost}}, _end] = entries(context)
@@ -997,7 +997,7 @@ defmodule Shifu.CallsTest do
         FaultyTape.break(context.faults, :append, @breaks[unquote(name)])
         agent = start(context, plugins: [{Caller, calls: calls}], toolbox: toolbox)
 
-        await(fn -> Shifu.send_input(agent, "m1", "go") == :ok end)
+        await(fn -> send_and_wait(agent, "m1", "go") == :ok end)
 
         await(fn -> List.last(types(context)) == :run_finished end)
 

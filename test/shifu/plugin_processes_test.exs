@@ -59,7 +59,7 @@ defmodule Shifu.PluginProcessesTest do
     # The notice may come before the Tape is read.
     await(fn -> match?(%{state: :ready}, Shifu.status(agent)) end)
     assert %{state: :ready, plugins: ^stopped} = Shifu.status(agent)
-    assert Shifu.send_input(agent, "m1", "hi") == :ok
+    assert send_and_wait(agent, "m1", "hi") == :ok
     await(fn -> types(context) == [:input_received, :run_finished] end)
 
     # The next agent knows as well.
@@ -92,7 +92,7 @@ defmodule Shifu.PluginProcessesTest do
     assert_receive {:DOWN, ^monitor, :process, ^supervisor, _reason}
     assert_receive {:shifu, _id, {:notice, {:plugin_processes_stopped, Echo}}}
     now(agent, %{Echo => :stopped, {Echo, :docs} => :running})
-    assert Shifu.send_input(agent, "m1", "hi") == :ok
+    assert send_and_wait(agent, "m1", "hi") == :ok
     refute_received {:shifu, _id, {:notice, _notice}}
 
     # The next agent is told that they started, and finds out.

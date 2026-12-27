@@ -135,7 +135,7 @@ defmodule Shifu.RealModelTest do
 
   # Follows the Run until it is over or a request fails.
   defp say(agent, id, input) do
-    :ok = Shifu.send_input(agent, id, input)
+    :ok = send_and_wait(agent, id, input)
     follow(%{text: nil, pieces: [], tools: [], requests: []})
   end
 

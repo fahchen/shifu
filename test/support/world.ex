@@ -34,7 +34,7 @@ defmodule Shifu.World do
     * `:late` - whether the model answers just when a stop comes in
   """
 
-  import Shifu.SessionCase, only: [without_delay: 1]
+  import Shifu.SessionCase, only: [send_and_wait: 3, without_delay: 1]
 
   alias Shifu.DefaultLoop
   alias Shifu.Entry
@@ -90,7 +90,7 @@ defmodule Shifu.World do
     }
 
     :rand.seed(:exsss, seed)
-    send_until(world, fn -> Shifu.send_input(world.agent, "input 1", "do 1") end)
+    send_until(world, fn -> send_and_wait(world.agent, "input 1", "do 1") end)
     status = turns(world)
     entries = entries(world)
     # Gone already if it broke in the end.
@@ -413,7 +413,7 @@ defmodule Shifu.World do
   end
 
   defp tell(agent, {:input, number}),
-    do: Shifu.send_input(agent, "input #{number}", "do #{number}")
+    do: send_and_wait(agent, "input #{number}", "do #{number}")
 
   defp tell(agent, {:stop, number, target}), do: Shifu.stop(agent, "stop #{number}", target)
   defp tell(agent, {:move, id, meta}), do: Shifu.background(agent, id, meta)

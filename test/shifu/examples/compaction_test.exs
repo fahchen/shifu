@@ -71,7 +71,7 @@ defmodule Shifu.Examples.CompactionTest do
       )
 
     for id <- 1..3 do
-      assert Shifu.send_input(agent, id, "hi") == :ok
+      assert send_and_wait(agent, id, "hi") == :ok
       await(fn -> match?(%{run: nil, wait: nil}, Shifu.status(agent)) end)
     end
 
@@ -127,7 +127,7 @@ defmodule Shifu.Examples.CompactionTest do
   end
 
   defp say(context, agent, text),
-    do: finish(context, fn -> Shifu.send_input(agent, text, text) end)
+    do: finish(context, fn -> send_and_wait(agent, text, text) end)
 
   defp compact(context, agent, id),
     do: finish(context, fn -> Shifu.append(agent, id, Compaction.compact()) end)
@@ -278,7 +278,7 @@ defmodule Shifu.Examples.CompactionTest do
     end
 
     {agent, _options} = start_with(context, summarize: wait)
-    :ok = Shifu.send_input(agent, "one", "one")
+    :ok = send_and_wait(agent, "one", "one")
     assert_receive :summarizing, 2_000
     before = Shifu.status(agent).assigns
     [{id, %{tool: "compact"}}] = Enum.to_list(Shifu.status(agent).calls)
@@ -428,7 +428,7 @@ defmodule Shifu.Examples.CompactionTest do
     redactor = {Redactor, secrets: {__MODULE__, :secrets, []}}
     budget = {Budget, max: 4, tools: ["model", "compact"]}
     {agent, _options} = start_with(context, [summarize: secrets], [redactor, budget])
-    :ok = Shifu.send_input(agent, "one", "one")
+    :ok = send_and_wait(agent, "one", "one")
     await(fn -> Shifu.status(agent).held != [] end)
 
     assert [%{reason: :over_budget, entry: %{data: %{tool: "compact"}}}] =

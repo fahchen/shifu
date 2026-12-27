@@ -139,7 +139,7 @@ Tape 上有意图就代表已经放行，没有意图就肯定没启动过。等
 
 ## 自带的进程
 
-写在 `init` 返回的 `children` 里，放在单独的 Supervisor 下。（已定）有始有终的事用调用，一直开着的用 `children`，比如监听一个频道。它的状态不在 Tape 上，重要的结果要用 `Shifu.append` 或 `Shifu.send_input` 写回来。
+写在 `init` 返回的 `children` 里，放在单独的 Supervisor 下。（已定）有始有终的事用调用，一直开着的用 `children`，比如监听一个频道。它的状态不在 Tape 上，重要的结果要用 `Shifu.append` 或 `Shifu.send_input` 写回来。`send_input` 先返回，收到 `:ok` 之前要留着结果，见[发输入](processes.md#发输入)。
 
 它们在 `start_session` 返回之后启动，按插件的顺序一个插件一个插件地来。有一个起不来，这个插件的进程全停，记成 `:stopped`，通知应用，别的插件照常。反复崩溃被放弃的也记 `:stopped`。都启动过一遍之前，Session 是 `:starting`，不问插件，也不启动工具，所以进程启动时不要等 Session 的回答。（提案）`init` 返回的 `children` 当场检查，写错了就启动失败。
 

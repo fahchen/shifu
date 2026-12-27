@@ -9,6 +9,42 @@ may break what worked before.
 
 The first version. Nothing is released yet.
 
+### Changed
+
+- **Breaking: `send_input` returns first.** It returns `{:ok, ref}` as soon as the input
+  is sent, and the answer comes later, exactly one for each `ref`. Keep the input until
+  the answer is `:ok`.
+
+  Before:
+
+  ```elixir
+  :ok = Shifu.send_input(agent, "m_1", "Hello")
+  ```
+
+  After, in a script or a test:
+
+  ```elixir
+  {:ok, ref} = Shifu.send_input(agent, "m_1", "Hello")
+  :ok = Shifu.await_reply(ref)
+  ```
+
+  After, in a `GenServer`:
+
+  ```elixir
+  def handle_info(message, state) do
+    case Shifu.check_reply(message, state.ref) do
+      {:reply, :ok} -> ...
+      {:reply, {:rejected, reason}} -> ...
+      {:reply, {:error, reason}} -> ...
+      :no_reply -> ...
+    end
+  end
+  ```
+
+- **Breaking: a storage over its time limit** answers `{:error, :storage_timeout}`, no
+  longer `{:error, :timeout}`, which `Shifu.await_reply/2` uses for an answer that
+  hasn't come yet.
+
 ### Added
 
 - **Sessions.** `Shifu.start_session/1` starts a Session or goes on with the one on the

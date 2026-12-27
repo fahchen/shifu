@@ -90,7 +90,7 @@ defmodule Shifu.AppCallTest do
 
     test "joins the open Run, and a stop ends it", context do
       agent = open(context, [Stubborn], %{"tests" => [run: hangs()]})
-      assert Shifu.send_input(agent, "m1", "hi") == :ok
+      assert send_and_wait(agent, "m1", "hi") == :ok
       assert Shifu.call(agent, "tests", %{}, id: "t_1") == :ok
       assert_receive {:running, 2}
       assert %{run: %{started_at: 1}} = Shifu.status(agent)
@@ -132,7 +132,7 @@ defmodule Shifu.AppCallTest do
       crash(context)
       await(fn -> Shifu.call(agent, "deploy", %{env: "test"}, id: "d_1") == :ok end)
       # The same ID of something else is another one.
-      assert Shifu.send_input(agent, "d_1", "hi") == :ok
+      assert send_and_wait(agent, "d_1", "hi") == :ok
 
       sent = for %{data: %{source: {:app, id}}} <- entries(context), do: id
       assert sent == ["d_1"]
@@ -206,7 +206,7 @@ defmodule Shifu.AppCallTest do
   test "it can't start in a Run that is being stopped, but in the next one", context do
     agent = open(context, [])
     pid = branch(context)
-    assert Shifu.send_input(agent, "m1", "hi") == :ok
+    assert send_and_wait(agent, "m1", "hi") == :ok
 
     # Both are there before the agent gets to end the Run.
     :ok = :sys.suspend(pid)

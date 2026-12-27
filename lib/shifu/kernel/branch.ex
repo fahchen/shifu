@@ -235,7 +235,7 @@ defmodule Shifu.Kernel.Branch do
   end
 
   # Only the agent kills the writer, and it does that when its time is over.
-  defp timed_out({:error, :killed}), do: {:error, :timeout}
+  defp timed_out({:error, :killed}), do: {:error, :storage_timeout}
   defp timed_out(answer), do: answer
 
   # Goes on with what waited for the answer. A group that was computed from too

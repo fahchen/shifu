@@ -5,7 +5,9 @@
 ```elixir
 Shifu.start_session(options)               # 启动，或接着 Tape 上的继续。只列插件，不登记工具。问完 init 就返回
 Shifu.close_session(id)                    # 结束进程，不是停止，Run 下次接着跑。调用的进程自己关，等关完
-Shifu.send_input(agent, input_id, content) # 发送输入
+Shifu.send_input(agent, input_id, content) # 发送输入，马上返回 {:ok, ref}
+Shifu.check_reply(message, ref)            # 一条消息是不是这条输入的结果
+Shifu.await_reply(ref, timeout)            # 在脚本和测试里等结果
 Shifu.append(agent, entry_id, entry)       # 写入自定义 Entry，或 assigns 的新值
 Shifu.assign(agent, key, value)            # 改 assigns 里的一个值，不带 ID
 Shifu.call(agent, tool, args, id: id)      # 启动一个工具，照样问插件
@@ -17,6 +19,7 @@ Shifu.subscribe(agent, from_position)      # 接收新 Entry 和临时通知
 ```
 
 - **回答。** 写入 Tape 之后才回复 `:ok`。`{:rejected, reason}` 表示重发也没用。`{:error, reason}` 表示不确定写没写，用同一个 ID 重发，不会写两次。（已定）
+- **`send_input` 先返回。** `{:ok, ref}` 只表示发出去了，上面的回答之后才来，每个 `ref` 恰好一个，见[发输入](processes.md#发输入)。收到 `:ok` 之前要留着这条输入。`await_reply` 等超时回 `{:error, :timeout}`，结果还会来，可以接着等。存储超过时限是 `{:error, :storage_timeout}`。（提案）
 - **ID 要明写。** 发输入、停止和启动工具时都要，不写的话，超时重发会写两遍。（已定）转到后台不用带，重复调用没有副作用。
 - **自己启动工具。** 和别的调用走同一套：问插件、写进 Tape、能停止，默认 Loop 会让模型看到结果，不想叫模型就在 `meta` 里写 `wake: false`。没有 Run 时开始一个。（已定，[TDR-0029](../tdr/calls/TDR-0029-calls-of-the-application.md)）写 `background: true` 就在后台跑，Run 不等它，见[前台和后台](calls.md#前台和后台)。（已定）
 

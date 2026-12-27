@@ -474,8 +474,12 @@ defmodule Shifu.Kernel.Runtime do
   def answered(%__MODULE__{} = runtime, :snapshot, :ok), do: runtime
 
   # Storage that hangs, with nothing that would find out.
-  def answered(%__MODULE__{storing: nil, kernel: %{}} = runtime, :snapshot, {:error, :timeout}),
-    do: give_up_state(runtime, "save a snapshot", :timeout)
+  def answered(
+        %__MODULE__{storing: nil, kernel: %{}} = runtime,
+        :snapshot,
+        {:error, :storage_timeout}
+      ),
+      do: give_up_state(runtime, "save a snapshot", :storage_timeout)
 
   def answered(%__MODULE__{} = runtime, :snapshot, {:error, reason}) do
     warn(runtime, "can't save a snapshot", reason)

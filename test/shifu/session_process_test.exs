@@ -75,7 +75,7 @@ defmodule Shifu.SessionProcessTest do
 
     test "under a supervisor of the application", context do
       start_supervised!({Shifu, id: context.id, tape: context.storage})
-      assert Shifu.send_input(Shifu.agent(context.id), "m1", "hi") == :ok
+      assert send_and_wait(Shifu.agent(context.id), "m1", "hi") == :ok
       stop_supervised!({Shifu, context.id})
       assert Shifu.close_session(context.id) == {:error, :not_found}
     end
@@ -83,7 +83,7 @@ defmodule Shifu.SessionProcessTest do
     test "again by the supervisor of the application, once it is given up", context do
       start_supervised!({Shifu, id: context.id, tape: context.storage})
       agent = Shifu.agent(context.id)
-      assert Shifu.send_input(agent, "m1", "hi") == :ok
+      assert send_and_wait(agent, "m1", "hi") == :ok
       session = Names.whereis({:session, context.id})
       monitor = Process.monitor(session)
 
@@ -93,15 +93,15 @@ defmodule Shifu.SessionProcessTest do
 
       await(fn -> match?(%{state: :ready, position: 1}, Shifu.status(agent)) end)
       assert Names.whereis({:session, context.id}) not in [nil, session]
-      assert Shifu.send_input(agent, "m2", "hi") == :ok
+      assert send_and_wait(agent, "m2", "hi") == :ok
     end
 
     test "again goes on where the Tape ends", context do
       agent = start(context)
-      assert Shifu.send_input(agent, "m1", "hi") == :ok
+      assert send_and_wait(agent, "m1", "hi") == :ok
       assert Shifu.close_session(context.id) == :ok
 
-      assert {:error, {:no_reply, _reason}} = Shifu.send_input(agent, "m2", "hi")
+      assert {:error, {:no_reply, _reason}} = send_and_wait(agent, "m2", "hi")
 
       assert %{state: :ready, position: 1, run: %{started_at: 1}} = Shifu.status(start(context))
     end
@@ -111,8 +111,8 @@ defmodule Shifu.SessionProcessTest do
     test "answers once the entry is written, and writes it once", context do
       agent = start(context)
 
-      assert Shifu.send_input(agent, "m1", "hi") == :ok
-      assert Shifu.send_input(agent, "m1", "hi") == :ok
+      assert send_and_wait(agent, "m1", "hi") == :ok
+      assert send_and_wait(agent, "m1", "hi") == :ok
       assert Shifu.append(agent, "m1", custom("paused", nil)) == :ok
 
       assert {:ok, [input, custom]} = Tape.read(context.tape)
@@ -124,7 +124,7 @@ defmodule Shifu.SessionProcessTest do
       deny = [check_entry: fn _session, _entry -> {:deny, :closed} end]
       agent = start(context, plugins: [{First, deny}])
 
-      assert Shifu.send_input(agent, "m1", "hi") == {:rejected, :closed}
+      assert send_and_wait(agent, "m1", "hi") == {:rejected, :closed}
       assert types(context) == []
     end
 
@@ -137,9 +137,9 @@ defmodule Shifu.SessionProcessTest do
 
       agent = start(context, plugins: [{First, check_entry: flaky}])
 
-      assert {:error, %PluginCrash{plugin: First}} = Shifu.send_input(agent, "m1", "hi")
+      assert {:error, %PluginCrash{plugin: First}} = send_and_wait(agent, "m1", "hi")
       Agent.update(broken, &not/1)
-      assert Shifu.send_input(agent, "m1", "hi") == :ok
+      assert send_and_wait(agent, "m1", "hi") == :ok
     end
   end
 
@@ -148,7 +148,7 @@ defmodule Shifu.SessionProcessTest do
       keep = &Shifu.Plugin.assign(&1, :last, &2.data.content)
       plugins = [{First, apply_entry: keep, key: "whisper option"}]
       agent = start(context, plugins: plugins)
-      assert Shifu.send_input(agent, "m1", "whisper input") == :ok
+      assert send_and_wait(agent, "m1", "whisper input") == :ok
       _state = rest(context)
 
       log =
@@ -174,7 +174,7 @@ defmodule Shifu.SessionProcessTest do
 
       for _try <- 1..20, do: FaultyTape.break(context.faults, :read, :error)
       FaultyTape.break(context.faults, :append, :error)
-      assert {:error, _reason} = Shifu.send_input(agent, "m1", "hi")
+      assert {:error, _reason} = send_and_wait(agent, "m1", "hi")
       await(fn -> match?(%{state: :rebuilding}, Shifu.status(agent)) end)
 
       status = inspect(:sys.get_status(pid(context)), limit: :infinity)
@@ -187,7 +187,7 @@ defmodule Shifu.SessionProcessTest do
     test "is asked after every entry", context do
       agent = start(context, plugins: [Finisher])
       assert Shifu.subscribe(agent) == :ok
-      assert Shifu.send_input(agent, "m1", "hi") == :ok
+      assert send_and_wait(agent, "m1", "hi") == :ok
 
       id = context.id
       assert_receive {:shifu, ^id, {:entry, %Entry{position: 1, type: :input_received}}}
@@ -198,7 +198,7 @@ defmodule Shifu.SessionProcessTest do
     test "comes after what has already arrived", context do
       agent = start(context, plugins: [Finisher])
       suspend(context)
-      tasks = for id <- 1..3, do: Task.async(fn -> Shifu.send_input(agent, id, "hi") end)
+      tasks = for id <- 1..3, do: Task.async(fn -> send_and_wait(agent, id, "hi") end)
 
       await(fn ->
         match?(
@@ -229,7 +229,7 @@ defmodule Shifu.SessionProcessTest do
       # The test hears of it before the agent has the answer.
       await(fn -> match?(%{wait: :backoff}, Shifu.status(agent)) end)
 
-      assert Shifu.send_input(agent, "m1", "hi") == :ok
+      assert send_and_wait(agent, "m1", "hi") == :ok
       assert_receive {:asked, 1}
       refute_receive {:asked, 1}, 50
       assert Shifu.ask_again(agent) == :ok
@@ -282,7 +282,7 @@ defmodule Shifu.SessionProcessTest do
       end
 
       agent = start(context, plugins: [{First, propose: endless}], max_proposals: :infinity)
-      :ok = Shifu.send_input(agent, "m1", "hi")
+      :ok = send_and_wait(agent, "m1", "hi")
       await(fn -> Shifu.status(agent).position > 150 end)
       assert Shifu.stop(agent, "s1", :run) == :ok
       await(fn -> List.last(types(context)) == :run_finished end)
@@ -317,9 +317,9 @@ defmodule Shifu.SessionProcessTest do
     remember = fn session, entry -> put_in(session.assigns[entry.type], entry.data.meta) end
     agent = start(context, plugins: [{First, prepare_entry: trim, apply_entry: remember}])
 
-    :ok = Shifu.send_input(agent, "m1", "hi", %{channel: "C1", token: "sk-1"})
+    :ok = send_and_wait(agent, "m1", "hi", %{channel: "C1", token: "sk-1"})
     # The ID alone says that it is the same.
-    :ok = Shifu.send_input(agent, "m1", "hi", %{channel: "C2"})
+    :ok = send_and_wait(agent, "m1", "hi", %{channel: "C2"})
     :ok = Shifu.stop(agent, "s1", :run, %{user: "U7"})
     await(fn -> length(types(context)) == 3 end)
 
@@ -338,7 +338,7 @@ defmodule Shifu.SessionProcessTest do
 
   test "a stop ends the Run, and does no harm twice", context do
     agent = start(context)
-    :ok = Shifu.send_input(agent, "m1", "hi")
+    :ok = send_and_wait(agent, "m1", "hi")
     assert Shifu.stop(agent, "s1", :run) == :ok
     await(fn -> types(context) == [:input_received, :stop_requested, :run_finished] end)
     assert Shifu.stop(agent, "s1", :run) == :ok
@@ -349,10 +349,10 @@ defmodule Shifu.SessionProcessTest do
   describe "a subscriber" do
     test "gets every entry once, from the position it asks for", context do
       agent = start(context)
-      for id <- 1..3, do: assert(Shifu.send_input(agent, id, "hi") == :ok)
+      for id <- 1..3, do: assert(send_and_wait(agent, id, "hi") == :ok)
 
       assert Shifu.subscribe(agent, 2) == :ok
-      assert Shifu.send_input(agent, 4, "hi") == :ok
+      assert send_and_wait(agent, 4, "hi") == :ok
 
       positions =
         for _time <- 1..3 do
@@ -367,7 +367,7 @@ defmodule Shifu.SessionProcessTest do
     test "can ask for entries that are not there yet", context do
       agent = start(context)
       assert Shifu.subscribe(agent, 3) == :ok
-      for id <- 1..3, do: assert(Shifu.send_input(agent, id, "hi") == :ok)
+      for id <- 1..3, do: assert(send_and_wait(agent, id, "hi") == :ok)
 
       assert_receive {:shifu, _id, {:entry, %Entry{position: 3}}}
       refute_received {:shifu, _id, {:entry, _entry}}
@@ -423,7 +423,7 @@ defmodule Shifu.SessionProcessTest do
       agent = start(context, plugins: plugins)
       assert Shifu.subscribe(agent) == :ok
 
-      for id <- 1..4, do: assert(Shifu.send_input(agent, id, "hi") == :ok)
+      for id <- 1..4, do: assert(send_and_wait(agent, id, "hi") == :ok)
       assert %{run: %{started_at: 1}, assigns: %{added: 4}} = Shifu.status(agent)
 
       assert_receive {:shifu, _id, {:notice, {:ignored_change, First, [:run]}}}
@@ -456,11 +456,11 @@ defmodule Shifu.SessionProcessTest do
         capture_log(fn ->
           agent = start(context, plugins: plugins)
           assert Shifu.subscribe(agent) == :ok
-          assert Shifu.send_input(agent, "m1", "hi") == :ok
+          assert send_and_wait(agent, "m1", "hi") == :ok
           assert_receive {:shifu, _id, {:notice, {:plugin_crashed, %PluginCrash{} = crash}}}
           assert crash.plugin == {First, :docs}
           assert [%PluginCrash{plugin: {First, :docs}}] = Shifu.status(agent).broken
-          assert Shifu.send_input(agent, "m2", "hi") == :ok
+          assert send_and_wait(agent, "m2", "hi") == :ok
           refute_received {:shifu, _id, {:notice, _notice}}
         end)
 
@@ -481,7 +481,7 @@ defmodule Shifu.SessionProcessTest do
 
           # Nothing is held up by that.
           assert Shifu.status(agent).broken == []
-          assert Shifu.send_input(agent, "m1", "hi") == :ok
+          assert send_and_wait(agent, "m1", "hi") == :ok
         end)
 
       assert log =~ "{:invalid_proposal, Shifu.SessionProcessTest.First, :not_open}"
@@ -495,9 +495,9 @@ defmodule Shifu.SessionProcessTest do
         agent = if id == 1, do: start(context), else: Shifu.agent(context.id)
         FaultyTape.break(context.faults, :append, fault)
 
-        assert {:error, _reason} = Shifu.send_input(agent, id, "hi")
+        assert {:error, _reason} = send_and_wait(agent, id, "hi")
         await(fn -> Shifu.status(agent).state == :ready end)
-        assert Shifu.send_input(agent, id, "hi") == :ok
+        assert send_and_wait(agent, id, "hi") == :ok
       end
 
       assert {:ok, entries} = Tape.read(context.tape)
@@ -514,9 +514,9 @@ defmodule Shifu.SessionProcessTest do
       end
 
       FaultyTape.break(context.faults, :append, write)
-      assert Shifu.send_input(agent, "m1", "hi") == {:error, :conflict}
+      assert send_and_wait(agent, "m1", "hi") == {:error, :conflict}
       await(fn -> Shifu.status(agent).state == :ready end)
-      assert Shifu.send_input(agent, "m1", "hi") == :ok
+      assert send_and_wait(agent, "m1", "hi") == :ok
       assert types(context) == [:custom, :input_received]
     end
 
@@ -527,11 +527,11 @@ defmodule Shifu.SessionProcessTest do
       pid = pid(context)
       assert Shifu.subscribe(agent) == :ok
       await(fn -> match?(%{state: :rebuilding}, Shifu.status(agent)) end)
-      assert Shifu.send_input(agent, "m1", "hi") == {:error, :rebuilding}
+      assert send_and_wait(agent, "m1", "hi") == {:error, :rebuilding}
       # Left over from before the storage failed.
       send(branch(context), :advance)
 
-      await(fn -> Shifu.send_input(agent, "m1", "hi") == :ok end)
+      await(fn -> send_and_wait(agent, "m1", "hi") == :ok end)
       assert pid(context) == pid
       assert_receive {:shifu, _id, {:entry, %Entry{position: 1}}}
     end
@@ -547,7 +547,7 @@ defmodule Shifu.SessionProcessTest do
         capture_log(fn ->
           agent = start(context)
           assert %{state: :rebuilding} = Shifu.status(agent)
-          assert Shifu.send_input(agent, "m2", "hi") == {:error, :rebuilding}
+          assert send_and_wait(agent, "m2", "hi") == {:error, :rebuilding}
         end)
 
       assert log =~ "can't read the Tape"
@@ -562,7 +562,7 @@ defmodule Shifu.SessionProcessTest do
       FaultyTape.break(context.faults, :read, fn _id, _from, _opts -> :ok end)
       FaultyTape.break(context.faults, :read, :error)
 
-      assert {:error, {:exit, :timeout}} = Shifu.send_input(agent, "m1", "hi")
+      assert {:error, {:exit, :timeout}} = send_and_wait(agent, "m1", "hi")
       assert_receive {:shifu, _id, {:entry, %Entry{position: 1}}}
       refute_receive {:shifu, _id, {:entry, _entry}}, 20
     end
@@ -572,23 +572,23 @@ defmodule Shifu.SessionProcessTest do
       FaultyTape.break(context.faults, :append, fn _id, _position, _entries, _opts -> :ok end)
       FaultyTape.break(context.faults, :append, :error)
 
-      assert Shifu.send_input(agent, "m1", "hi") == :ok
+      assert send_and_wait(agent, "m1", "hi") == :ok
       await(fn -> types(context) == [:input_received, :run_finished] end)
     end
 
     test "gets a snapshot now and then, and can do without", context do
       agent = start(context, snapshot_every: 2)
 
-      assert Shifu.send_input(agent, 1, "hi") == :ok
+      assert send_and_wait(agent, 1, "hi") == :ok
       assert Tape.load_snapshot(context.tape) == {:ok, nil}
-      assert Shifu.send_input(agent, 2, "hi") == :ok
+      assert send_and_wait(agent, 2, "hi") == :ok
       # A snapshot is saved without the sender waiting for it.
       _state = rest(context)
       assert {:ok, %{session: %{position: 2}}} = Tape.load_snapshot(context.tape)
 
       FaultyTape.break(context.faults, :save_snapshot, :error)
-      assert Shifu.send_input(agent, 3, "hi") == :ok
-      assert Shifu.send_input(agent, 4, "hi") == :ok
+      assert send_and_wait(agent, 3, "hi") == :ok
+      assert send_and_wait(agent, 4, "hi") == :ok
       _state = rest(context)
       assert {:ok, %{session: %{position: 2}}} = Tape.load_snapshot(context.tape)
 
@@ -608,7 +608,7 @@ defmodule Shifu.SessionProcessTest do
       agent = start(context, plugins: [{First, count}, Finisher])
 
       for {entry, position} <- [{"m1", 2}, {"m2", 4}] do
-        assert Shifu.send_input(agent, entry, "hi") == :ok
+        assert send_and_wait(agent, entry, "hi") == :ok
         await(fn -> Shifu.status(agent).position == position end)
         before = Shifu.status(agent)
         crash(context)
@@ -625,9 +625,9 @@ defmodule Shifu.SessionProcessTest do
         exit(:gone)
       end)
 
-      assert {:error, {:no_reply, _reason}} = Shifu.send_input(agent, "m1", "hi")
+      assert {:error, {:no_reply, _reason}} = send_and_wait(agent, "m1", "hi")
       await(fn -> types(context) == [:input_received, :run_finished] end)
-      assert Shifu.send_input(agent, "m1", "hi") == :ok
+      assert send_and_wait(agent, "m1", "hi") == :ok
       assert length(types(context)) == 2
     end
   end
@@ -661,7 +661,7 @@ defmodule Shifu.SessionProcessTest do
 
       busy =
         for n <- 1..200 do
-          :ok = Shifu.send_input(agent, n, Enum.to_list(1..1_000))
+          :ok = send_and_wait(agent, n, Enum.to_list(1..1_000))
           memory.()
         end
 
@@ -725,7 +725,7 @@ defmodule Shifu.SessionProcessTest do
 
       assert_receive {:shifu, _id, {:notice, {:plugin_processes_stopped, Echo}}}
       assert pid(context) == pid
-      assert Shifu.send_input(agent, "m1", "hi") == :ok
+      assert send_and_wait(agent, "m1", "hi") == :ok
     end
   end
 

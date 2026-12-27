@@ -12,7 +12,7 @@ defmodule Shifu.UnwrittenStopTest do
   # that it runs, and waits.
   defp run(context, names) do
     agent = start(context, options(names))
-    :ok = Shifu.send_input(agent, "m1", "go")
+    :ok = send_and_wait(agent, "m1", "go")
     agent
   end
 
@@ -70,7 +70,7 @@ defmodule Shifu.UnwrittenStopTest do
 
       assert outcomes(context) == %{2 => {:cancelled, nil}}
       assert Shifu.stop(agent, "s1", :run) == :ok
-      assert Shifu.send_input(agent, "m2", "again") == :ok
+      assert send_and_wait(agent, "m2", "again") == :ok
       assert running(7)
     end
   end

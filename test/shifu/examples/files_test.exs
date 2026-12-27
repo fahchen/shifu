@@ -17,7 +17,7 @@ defmodule Shifu.Examples.FilesTest do
 
     plugins = [{Files, root: context.tmp_dir}, DefaultLoop]
     agent = start(context, plugins: plugins, toolbox: %{"model" => [run: answer]})
-    :ok = Shifu.send_input(agent, "m1", "go")
+    :ok = send_and_wait(agent, "m1", "go")
     await(fn -> List.last(types(context)) == :run_finished end)
 
     names = for {name, _args} <- tools, do: name
@@ -98,7 +98,7 @@ defmodule Shifu.Examples.FilesTest do
 
       await(fn ->
         if Names.whereis({:session, context.id}) == nil, do: start_again(context, opts)
-        Shifu.send_input(agent, "m1", "go") == :ok and List.last(types(context)) == :run_finished
+        send_and_wait(agent, "m1", "go") == :ok and List.last(types(context)) == :run_finished
       end)
 
       assert File.read!(Path.join(context.tmp_dir, "a")) == "two"

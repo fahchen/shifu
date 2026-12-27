@@ -25,7 +25,7 @@ defmodule Shifu.Examples.PauseTest do
   end
 
   test "holds new calls until it is resumed, also after a restart", %{agent: agent} = context do
-    :ok = Shifu.send_input(agent, "m1", "go")
+    :ok = send_and_wait(agent, "m1", "go")
     assert_receive {:asked, 2, model}
     :ok = Shifu.append(agent, "a1", Entry.custom("paused", nil))
 
@@ -44,7 +44,7 @@ defmodule Shifu.Examples.PauseTest do
 
   test "can be stopped while it is paused", %{agent: agent} = context do
     :ok = Shifu.append(agent, "a1", Entry.custom("paused", nil))
-    :ok = Shifu.send_input(agent, "m1", "go")
+    :ok = send_and_wait(agent, "m1", "go")
     :ok = Shifu.stop(agent, "s1", :run)
     await(fn -> List.last(types(context)) == :run_finished end)
     refute_received {:asked, _id, _pid}

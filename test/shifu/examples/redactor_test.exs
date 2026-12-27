@@ -43,7 +43,7 @@ defmodule Shifu.Examples.RedactorTest do
         ] ++ opts
       )
 
-    :ok = Shifu.send_input(agent, "m1", "go")
+    :ok = send_and_wait(agent, "m1", "go")
     await(fn -> List.last(types(context)) == :run_finished end)
     refute inspect(Enum.reject(entries(context), &(&1.position == 5))) =~ "a secret"
     Enum.at(entries(context), 4)
@@ -107,7 +107,7 @@ defmodule Shifu.Examples.RedactorTest do
         toolbox: %{"model" => [run: model]}
       )
 
-    :ok = Shifu.send_input(agent, "m1", "Deploy it, my key is sk-1.")
+    :ok = send_and_wait(agent, "m1", "Deploy it, my key is sk-1.")
     await(fn -> List.last(types(context)) == :run_finished end)
 
     assert [%{data: %{content: text}}, %{data: %{name: "redacted", data: %{count: 1}}} | _rest] =
@@ -171,7 +171,7 @@ defmodule Shifu.Examples.RedactorTest do
     toolbox = %{"search" => [run: wait]}
     agent = start(context, plugins: [@redactor, Search], toolbox: toolbox)
 
-    :ok = Shifu.send_input(agent, "m1", "hi", Search.meta())
+    :ok = send_and_wait(agent, "m1", "hi", Search.meta())
     await(fn -> length(entries(context)) == 4 end)
     :ok = Shifu.background(agent, 3, Search.meta())
     await(fn -> :run_finished in types(context) end)

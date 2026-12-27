@@ -52,7 +52,8 @@ compaction = {Compaction, summarize: &CompactionDemo.summarize/1, max_tokens: 15
 :ok = Shifu.subscribe(agent)
 
 for text <- ["one", "two", "three", "four"] do
-  :ok = Shifu.send_input(agent, text, text)
+  {:ok, ref} = Shifu.send_input(agent, text, text)
+  :ok = Shifu.await_reply(ref)
   :ok = PrintTape.run(id)
 end
 

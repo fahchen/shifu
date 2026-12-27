@@ -102,7 +102,7 @@ defmodule Shifu.Model.EditedAnswerTest do
     events = [@events, {:send, events(Anthropic, @anthropic)}]
     agent = start_with(context, [Late, Anthropic], [events], max_retries: 0)
 
-    :ok = Shifu.send_input(agent, "m1", "go")
+    :ok = send_and_wait(agent, "m1", "go")
     await(fn -> Shifu.status(agent).wait == :model_failed end)
 
     assert %{outcome: :result_denied, value: %{was: :ok, reason: {:changed_after, Shifu.Model}}} =
@@ -125,7 +125,7 @@ defmodule Shifu.Model.EditedAnswerTest do
     plugins = [{Shifu.Model, provider: {Anthropic, base_url: @url}}, DefaultLoop]
     agent = start(context, plugins: plugins, toolbox: toolbox, tools: %{"model" => Toolbox})
 
-    :ok = Shifu.send_input(agent, "m1", "go")
+    :ok = send_and_wait(agent, "m1", "go")
     await(fn -> List.last(types(context)) == :run_finished end)
     assert Enum.any?(entries(context), &match?(%{data: %{value: ^mine}}, &1))
   end
@@ -147,7 +147,7 @@ defmodule Shifu.Model.EditedAnswerTest do
     answers = [[@events, {:send, events(context.provider, items)}], [@events, {:send, last}]]
 
     agent = start_with(context, plugins, answers)
-    :ok = Shifu.send_input(agent, "m1", "go")
+    :ok = send_and_wait(agent, "m1", "go")
     await(fn -> List.last(types(context)) == :run_finished end)
     assert_receive {:request, 2, %{body: body}}
     assert_receive {:request, 1, _request}

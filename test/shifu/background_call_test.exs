@@ -50,7 +50,7 @@ defmodule Shifu.BackgroundCallTest do
     toolbox = %{"server" => [run: waits()] ++ server}
     agent = start(context, plugins: [{Caller, calls: calls}], toolbox: toolbox)
     :ok = Shifu.subscribe(agent)
-    :ok = Shifu.send_input(agent, "m1", "go")
+    :ok = send_and_wait(agent, "m1", "go")
     agent
   end
 
@@ -168,7 +168,7 @@ defmodule Shifu.BackgroundCallTest do
         toolbox: %{"model" => [run: ask]}
       )
 
-    assert Shifu.send_input(agent, "m1", "start the server") == :ok
+    assert send_and_wait(agent, "m1", "start the server") == :ok
     server = running(4)
 
     # The model goes on at once, and hears of the server later.

@@ -77,7 +77,8 @@ Send it an input, and wait until the Run is over:
 
 ```elixir
 :ok = Shifu.subscribe(agent)
-:ok = Shifu.send_input(agent, "m_1", "Roll two dice, and tell me what they show.")
+{:ok, ref} = Shifu.send_input(agent, "m_1", "Roll two dice, and tell me what they show.")
+:ok = Shifu.await_reply(ref)
 
 receive do
   {:shifu, "s_1", {:entry, %{type: :run_finished}}} -> :ok

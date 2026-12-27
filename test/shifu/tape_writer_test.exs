@@ -121,7 +121,7 @@ defmodule Shifu.TapeWriterTest do
 
     plugins = [{Caller, calls: [{"a", %{}, []}]}]
     agent = start(context, [plugins: plugins, toolbox: %{"a" => [run: run]}] ++ opts)
-    :ok = Shifu.send_input(agent, "m1", "go")
+    :ok = send_and_wait(agent, "m1", "go")
     assert_receive {:running, tool}, 2_000
     {agent, tool}
   end
@@ -158,12 +158,12 @@ defmodule Shifu.TapeWriterTest do
       writer = writer(context)
       hang(context)
 
-      assert Shifu.send_input(agent, "m1", "hi") == {:error, :timeout}
+      assert send_and_wait(agent, "m1", "hi") == {:error, :storage_timeout}
       new_writer(context, writer)
       assert pid(context) == agent_pid
 
       ready(context)
-      assert Shifu.send_input(agent, "m1", "hi") == :ok
+      assert send_and_wait(agent, "m1", "hi") == :ok
       assert [%{data: %{input_id: "m1"}}] = entries(context)
     end
 
@@ -184,7 +184,7 @@ defmodule Shifu.TapeWriterTest do
       end
 
       FaultyTape.break(context.faults, :append, late)
-      assert Shifu.send_input(agent, "m1", "hi") == {:error, :timeout}
+      assert send_and_wait(agent, "m1", "hi") == {:error, :storage_timeout}
       assert_receive {:late, other, _monitor}
       ready(context)
 
@@ -193,10 +193,10 @@ defmodule Shifu.TapeWriterTest do
       assert_receive {:DOWN, ^reference, :process, ^other, :normal}
 
       # The Session hasn't seen it.
-      assert Shifu.send_input(agent, "m1", "hi") == {:error, :conflict}
+      assert send_and_wait(agent, "m1", "hi") == {:error, :conflict}
       ready(context)
-      assert Shifu.send_input(agent, "m1", "hi") == :ok
-      assert Shifu.send_input(agent, "m2", "hi") == :ok
+      assert send_and_wait(agent, "m1", "hi") == :ok
+      assert send_and_wait(agent, "m2", "hi") == :ok
 
       assert [%{position: 1, data: %{input_id: "m1"}}, %{position: 2}] = entries(context)
       before = Shifu.status(agent)
@@ -209,13 +209,13 @@ defmodule Shifu.TapeWriterTest do
       agent = start(context, storage_timeout: 100)
       writer = writer(context)
       hang(context)
-      spawn(fn -> Shifu.send_input(agent, "m1", "hi") end)
+      spawn(fn -> send_and_wait(agent, "m1", "hi") end)
       held()
       crash(context)
 
       new_writer(context, writer)
       ready(context)
-      assert Shifu.send_input(agent, "m1", "hi") == :ok
+      assert send_and_wait(agent, "m1", "hi") == :ok
     end
 
     test "on a snapshot holds up nobody, until it is over", context do
@@ -223,21 +223,21 @@ defmodule Shifu.TapeWriterTest do
       writer = writer(context)
       hang_snapshot(context)
 
-      assert Shifu.send_input(agent, "m1", "hi") == :ok
+      assert send_and_wait(agent, "m1", "hi") == :ok
       assert %{state: :ready, position: 1} = Shifu.status(agent)
       new_writer(context, writer)
       ready(context)
-      assert Shifu.send_input(agent, "m2", "hi") == :ok
+      assert send_and_wait(agent, "m2", "hi") == :ok
     end
 
     test "on a snapshot, with a group behind it, fails that group", context do
       agent = start(context, storage_timeout: 200, snapshot_every: 1)
       hang_snapshot(context)
 
-      assert Shifu.send_input(agent, "m1", "hi") == :ok
-      assert Shifu.send_input(agent, "m2", "hi") == {:error, :timeout}
+      assert send_and_wait(agent, "m1", "hi") == :ok
+      assert send_and_wait(agent, "m2", "hi") == {:error, :storage_timeout}
       ready(context)
-      assert Shifu.send_input(agent, "m2", "hi") == :ok
+      assert send_and_wait(agent, "m2", "hi") == :ok
     end
 
     test "on a snapshot ends the round that goes on", context do
@@ -249,8 +249,8 @@ defmodule Shifu.TapeWriterTest do
         )
 
       hang_snapshot(context)
-      assert Shifu.send_input(agent, "m1", "hi") == :ok
-      assert Shifu.send_input(agent, "m2", "hi") == {:error, :rebuilding}
+      assert send_and_wait(agent, "m1", "hi") == :ok
+      assert send_and_wait(agent, "m2", "hi") == {:error, :rebuilding}
     end
 
     @tag timeout: 60_000
@@ -271,7 +271,7 @@ defmodule Shifu.TapeWriterTest do
       for _time <- 1..3,
           do: FaultyTape.break(context.faults, :load_snapshot, fn _id, _opts -> stuck.() end)
 
-      assert Shifu.send_input(agent, "m1", "hi") == {:error, :timeout}
+      assert send_and_wait(agent, "m1", "hi") == {:error, :storage_timeout}
       assert_receive {:kill, _first}
       assert_receive {:kill, second}, 2_000
 
@@ -284,14 +284,14 @@ defmodule Shifu.TapeWriterTest do
       assert third - second >= 3_000
       assert fourth - third >= 3_000
 
-      await(fn -> Shifu.send_input(agent, "m1", "hi") == :ok end, 2_000)
+      await(fn -> send_and_wait(agent, "m1", "hi") == :ok end, 2_000)
       refute_received {:DOWN, ^session, :process, _pid, _reason}
     end
   end
 
   test "while a Session isn't ready, what needs no plugin goes on after a read", context do
     agent = start(context)
-    :ok = Shifu.send_input(agent, "m1", "hi")
+    :ok = send_and_wait(agent, "m1", "hi")
     :ok = Shifu.close_session(context.id)
 
     plugins = [{Starting, fun: Starting.waits(self())}]
@@ -308,7 +308,7 @@ defmodule Shifu.TapeWriterTest do
     subscribed = Task.async(fn -> Shifu.subscribe(agent) end)
     reader = held()
     # One that has to wait for the plugins, and one that doesn't, behind it.
-    input = Task.async(fn -> Shifu.send_input(agent, "m2", "hi") end)
+    input = Task.async(fn -> send_and_wait(agent, "m2", "hi") end)
     await(fn -> put_off(context) == 1 end)
     another = Task.async(fn -> Shifu.subscribe(agent, 2) end)
     await(fn -> :queue.len(:sys.get_state(pid(context)).jobs) == 1 end)
@@ -358,7 +358,7 @@ defmodule Shifu.TapeWriterTest do
       append = Task.async(fn -> Shifu.append(agent, "a1", note(1)) end)
       writer = held()
 
-      input = Task.async(fn -> Shifu.send_input(agent, "m2", "more") end)
+      input = Task.async(fn -> send_and_wait(agent, "m2", "more") end)
       await(fn -> put_off(context) == 1 end)
       call = Task.async(fn -> Shifu.stop(agent, "s1", 2) end)
       await(fn -> stops(context) == 1 end)
@@ -416,7 +416,7 @@ defmodule Shifu.TapeWriterTest do
       agent = start(%{context | storage: {Watched, [log: log] ++ opts}})
 
       1..20
-      |> Enum.map(fn id -> Task.async(fn -> Shifu.send_input(agent, id, "hi") end) end)
+      |> Enum.map(fn id -> Task.async(fn -> send_and_wait(agent, id, "hi") end) end)
       |> Task.await_many()
 
       _state = rest(context)
@@ -429,7 +429,7 @@ defmodule Shifu.TapeWriterTest do
     {_adapter, opts} = context.storage
     storage = {Slow, [delay: 40] ++ opts}
     agent = start(%{context | storage: storage}, storage_timeout: 250)
-    for id <- 1..10, do: :ok = Shifu.send_input(agent, id, "hi")
+    for id <- 1..10, do: :ok = send_and_wait(agent, id, "hi")
     crash(context)
     writer = writer(context)
     ready(context)

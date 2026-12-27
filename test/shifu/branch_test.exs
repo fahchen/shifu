@@ -44,7 +44,7 @@ defmodule Shifu.BranchTest do
   defp running(context, opts \\ []) do
     plugins = [{Caller, calls: [{"a", %{}, []}]}] ++ Keyword.get(opts, :plugins, [])
     agent = start(context, plugins: plugins, toolbox: %{"a" => [run: waits(self())]})
-    :ok = Shifu.send_input(agent, "m1", "go")
+    :ok = send_and_wait(agent, "m1", "go")
     assert_receive {:running, tool}
     {agent, tool}
   end
@@ -125,7 +125,7 @@ defmodule Shifu.BranchTest do
     send(tool, {:return, {:ok, 1}})
     await(fn -> :run_finished in types(context) end)
     assert finished(context) == [{2, :ok}]
-    assert Shifu.send_input(agent, "m2", "again") == :ok
+    assert send_and_wait(agent, "m2", "again") == :ok
     refute_received {:running, _again}
   end
 
@@ -147,13 +147,13 @@ defmodule Shifu.BranchTest do
 
   test "a sender hears of a branch that is killed while it handles the input", context do
     agent = start(context, plugins: [hangs_once(fn _entry -> true end)])
-    input = Task.async(fn -> Shifu.send_input(agent, "m1", "hi") end)
+    input = Task.async(fn -> send_and_wait(agent, "m1", "hi") end)
     assert_receive {:asking, _pipeline}
     kill(:branch, context)
 
     assert Task.await(input, 1_000) == {:error, :killed}
     ready(agent)
-    assert Shifu.send_input(agent, "m1", "hi") == :ok
+    assert send_and_wait(agent, "m1", "hi") == :ok
   end
 
   test "an agent that is killed: tools run on, and no entry is missed", context do
@@ -182,7 +182,7 @@ defmodule Shifu.BranchTest do
 
     {Gate, check} = hangs_once(&(&1.type == :custom))
     agent = start(context, plugins: [{Gate, [propose: proposes] ++ check}])
-    :ok = Shifu.send_input(agent, "m1", "hi")
+    :ok = send_and_wait(agent, "m1", "hi")
     assert_receive {:asking, _pipeline}
     assert Shifu.stop(agent, "s1", :run) == :ok
     await(fn -> :run_finished in types(context) end)
@@ -244,11 +244,11 @@ defmodule Shifu.BranchTest do
 
   test "a group computed before the Tape had more is computed again", context do
     agent = start(context)
-    :ok = Shifu.send_input(agent, "m1", "hi")
+    :ok = send_and_wait(agent, "m1", "hi")
     _state = rest(context)
     write_elsewhere(context)
 
-    assert Shifu.send_input(agent, "m2", "hi") == :ok
+    assert send_and_wait(agent, "m2", "hi") == :ok
 
     assert [%{position: 1}, %{position: 2}, %{position: 3, data: %{input_id: "m2"}}] =
              entries(context)
@@ -261,7 +261,7 @@ defmodule Shifu.BranchTest do
 
     {Gate, check} = hangs_once(&(&1.type == :run_finished))
     agent = start(context, plugins: [{Gate, [propose: proposes] ++ check}])
-    :ok = Shifu.send_input(agent, "m1", "hi")
+    :ok = send_and_wait(agent, "m1", "hi")
     assert_receive {:asking, pipeline}
     write_elsewhere(context)
     send(pipeline, :go_on)
@@ -282,38 +282,38 @@ defmodule Shifu.BranchTest do
 
   test "a Tape that ends elsewhere than the agent says is read once more", context do
     agent = start(context)
-    :ok = Shifu.send_input(agent, "m1", "hi")
+    :ok = send_and_wait(agent, "m1", "hi")
     _state = rest(context)
     late = Entry.put_position(Entry.input_received("late", "hi"), 2, DateTime.utc_now())
     :ok = Tape.Memory.append(context.id, 1, [late], elem(context.storage, 1))
 
     kill(:branch, context)
     await(fn -> match?(%{state: :ready, position: 2}, Shifu.status(agent)) end)
-    assert Shifu.send_input(agent, "m2", "hi") == :ok
+    assert send_and_wait(agent, "m2", "hi") == :ok
     assert length(entries(context)) == 3
   end
 
   test "a group that waits while the Tape can't be read for a subscriber fails", context do
     agent = start(context)
-    :ok = Shifu.send_input(agent, "m1", "hi")
+    :ok = send_and_wait(agent, "m1", "hi")
     hang(context, :read)
     subscribed = Task.async(fn -> Shifu.subscribe(agent) end)
     assert_receive {:held, writer}
-    input = Task.async(fn -> Shifu.send_input(agent, "m2", "hi") end)
+    input = Task.async(fn -> send_and_wait(agent, "m2", "hi") end)
     await(fn -> :queue.len(:sys.get_state(pid(context)).jobs) == 1 end)
     send(writer, :fail)
 
     assert Task.await(subscribed) == :ok
     assert Task.await(input) == {:error, :rebuilding}
     ready(agent)
-    assert Shifu.send_input(agent, "m2", "hi") == :ok
+    assert send_and_wait(agent, "m2", "hi") == :ok
   end
 
   test "what is being written for a branch that is gone is written", context do
     agent = start(context)
     :ok = Shifu.subscribe(agent)
     hang(context, :append)
-    input = Task.async(fn -> Shifu.send_input(agent, "m1", "hi") end)
+    input = Task.async(fn -> send_and_wait(agent, "m1", "hi") end)
     assert_receive {:held, writer}
 
     supervisor = named(:branch_supervisor, context)
@@ -351,7 +351,7 @@ defmodule Shifu.BranchTest do
 
   test "what needs no plugin goes first while the Session isn't ready", context do
     agent = start(context)
-    :ok = Shifu.send_input(agent, "m1", "hi")
+    :ok = send_and_wait(agent, "m1", "hi")
     :ok = Shifu.close_session(context.id)
     plugins = [{Starting, fun: Starting.waits(self())}]
     hang(context, :read)
@@ -361,7 +361,7 @@ defmodule Shifu.BranchTest do
 
     assert_receive {:starting, child}
     assert_receive {:held, reader}
-    input = Task.async(fn -> Shifu.send_input(agent, "m2", "hi") end)
+    input = Task.async(fn -> send_and_wait(agent, "m2", "hi") end)
     await(fn -> :queue.len(:sys.get_state(branch(context)).put_off) == 1 end)
     send(branch(context), :try_again)
     await(fn -> Process.info(branch(context), :message_queue_len) == {:message_queue_len, 0} end)
@@ -399,12 +399,12 @@ defmodule Shifu.BranchTest do
 
     # As if the manager had told it twice.
     GenServer.cast(branch(context), {:setup, self(), {:error, :late}, false})
-    assert Shifu.send_input(agent, "m1", "hi") == :ok
+    assert send_and_wait(agent, "m1", "hi") == :ok
   end
 
   test "a branch reads the Tape once all it needs for it is there", context do
     agent = start(context)
-    :ok = Shifu.send_input(agent, "m1", "hi")
+    :ok = send_and_wait(agent, "m1", "hi")
     _state = rest(context)
     line = named(:branch_supervisor, context)
     :ok = :sys.suspend(line)
@@ -416,12 +416,12 @@ defmodule Shifu.BranchTest do
 
     :ok = :sys.resume(line)
     ready(agent)
-    assert Shifu.send_input(agent, "m2", "hi") == :ok
+    assert send_and_wait(agent, "m2", "hi") == :ok
   end
 
   test "what is read for an agent that is gone meanwhile is dropped", context do
     agent = start(context)
-    :ok = Shifu.send_input(agent, "m1", "hi")
+    :ok = send_and_wait(agent, "m1", "hi")
     _state = rest(context)
     hang(context, :read)
     kill(:branch, context)
@@ -432,8 +432,49 @@ defmodule Shifu.BranchTest do
     send(reader, :go_on)
 
     ready(agent)
-    assert Shifu.send_input(agent, "m2", "hi") == :ok
+    assert send_and_wait(agent, "m2", "hi") == :ok
     assert length(entries(context)) == 2
+  end
+
+  test "a new branch that can't read the Tape tries again", context do
+    agent = start(context)
+    :ok = send_and_wait(agent, "m1", "hi")
+    _state = rest(context)
+    hang(context, :read)
+    kill(:branch, context)
+    assert_receive {:held, reader}
+    send(reader, :fail)
+
+    ready(agent)
+    assert send_and_wait(agent, "m2", "hi") == :ok
+  end
+
+  test "the manager of plugins drops what it has no use for", context do
+    test = self()
+
+    init = fn _agent ->
+      send(test, {:init, self()})
+      receive(do: (:go_on -> %{}))
+    end
+
+    options = [id: context.id, tape: context.storage, plugins: [{Gate, init: init}]]
+    starting = Task.async(fn -> Shifu.start_session(options) end)
+    assert_receive {:init, asking}
+    manager = named(:plugin_manager, context)
+
+    # While it asks: the same list again, a branch that has nothing to hear yet,
+    # and a message that is for nobody.
+    GenServer.cast(manager, {:config, nil, %{}})
+    GenServer.cast(manager, :tell_branch)
+    send(manager, :stray)
+    send(asking, :go_on)
+    assert {:ok, agent} = Task.await(starting)
+    ready(agent)
+
+    # And with nothing left to ask.
+    send(manager, :stray)
+    _state = :sys.get_state(manager)
+    assert send_and_wait(agent, "m1", "hi") == :ok
   end
 
   test "a mistake in the agent is logged without the options and the message", context do

@@ -75,7 +75,7 @@ defmodule Shifu.Model.ProviderFormatsInSessionTest do
         ]
       )
 
-    :ok = Shifu.send_input(agent, "m1", "look up a")
+    :ok = send_and_wait(agent, "m1", "look up a")
 
     assert_receive {:tool_ran, "a"}, 1_000
     await(fn -> :run_finished in types(context) end)

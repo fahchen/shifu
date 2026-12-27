@@ -75,6 +75,6 @@ context.emit          # 先给人看一段输出，不写 Tape
 
 调用活不过它的节点。要跑几个小时，或等人来做的事，由调用启动，马上返回编号，结果以后作为一条输入送进来。（已定）模型看到的是一条消息，不是那次调用的结果。[`Builds`](../../examples/plugins/builds.ex) 是完整的例子。
 
-- **谁来盯着。** 插件在 `children` 里带一个普通的 GenServer。它用 `Shifu.subscribe` 从 Tape 上知道启动了哪些，跑完就调用 `Shifu.send_input`。它不包装也不监视工具的进程。（已定）
+- **谁来盯着。** 插件在 `children` 里带一个普通的 GenServer。它用 `Shifu.subscribe` 从 Tape 上知道启动了哪些，跑完就调用 `Shifu.send_input`，收到 `:ok` 之前留着结果。它不包装也不监视工具的进程。（已定）
 - **怎么对上。** `ok` 的值里有编号。崩溃、丢失或停掉的没有编号，就用 `Context.idempotency_key/2` 去问那个服务。服务要认这样的键才行。（已定）
 - **停止。** 停掉调用，不会停掉它在外面启动的东西。要停，就由这个 GenServer 去停。

@@ -66,7 +66,7 @@ Mailbox 里的一条消息（输入、应用的 Entry 和调用、调用结果�
 - **原地重建。** Branch 不退出，丢掉内存里的状态，从 Tape 重建，间隔越来越长。Agent 忘掉它记的位置和 ID，下次被问时从 Tape 重读。如果每次都退出，存储停几秒就会用完 Supervisor 的重启次数，连正在跑的后台任务一起停掉。（已定，[TDR-0026](../tdr/tape/TDR-0026-rebuild-when-the-tape-cannot-be-written.md)）
 - **存储恢复之前，不收新的输入。** 发送方收到错误，要重发。已经在跑的任务照跑。内核自己得出的结果，比如超时，留在内存里，恢复后再写。（已定）
 - **两个节点误开同一个 Session。** 两边都不会退出，会一直抢写。Tape 不会乱，但两边都做不成事。同一个节点上不会发生，因为名字只能登记一次。（已定）
-- **存储卡住也算。** 一次追加、读取或存 Snapshot 超过 `:storage_timeout`（默认 5 秒），Agent 结束 TapeWriter，由 supervisor 换一个，按写入出错处理。时限和重启次数见[进程](processes.md#谁坏了会怎样)。（提案）
+- **存储卡住也算。** 一次追加、读取或存 Snapshot 超过 `:storage_timeout`（默认 5 秒），Agent 结束 TapeWriter，由 supervisor 换一个，按写入出错处理，发送方收到 `{:error, :storage_timeout}`。时限和重启次数见[进程](processes.md#谁坏了会怎样)。（提案）
 - **停止仍然有效。** 它盖住的进程马上结束。停止先记在内存里，存储恢复后最先写。应用这时收到的是错误，因为 Tape 上还没有，要用同一个 ID 再发，直到收到 `:ok`。（已定，[TDR-0012](../tdr/calls/TDR-0012-stop.md)）Agent 或 Branch 在写下之前崩溃的话，停止就丢了：进程已经结束，调用记 `unknown`，内容是 `:lost`，Run 却接着跑。
 - **两种前台调用等停止写下后才结束。** Branch 刚启动、还没读过 Tape，不知道哪些属于这个 Run；或者转到后台时出了错，不知道转成了没有。（已定）
 
