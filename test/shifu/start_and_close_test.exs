@@ -476,11 +476,18 @@ defmodule Shifu.StartAndCloseTest do
       start(context, plugins: plugins, toolbox: tool(stubborn_tool(self())))
       assert_receive {:running, tool}
       session = session(context)
+      line = Names.whereis({:branch_supervisor, context.id})
+      monitor = Process.monitor(line)
 
       closing = Task.async(fn -> Shifu.close_session(context.id) end)
       assert_receive {:ending, ^tool}
       Process.exit(session, :kill)
       assert Task.await(closing) == :ok
+
+      # The line lives on under the names of the Session until its tool is over,
+      # which has taken the signal to end.
+      Process.exit(tool, :kill)
+      assert_receive {:DOWN, ^monitor, :process, ^line, _reason}
     end
 
     test "a supervisor of the application waits for it too", context do
