@@ -37,6 +37,32 @@ defmodule Shifu.TapeWriterTest do
     defdelegate load_snapshot(id, opts), to: Memory
   end
 
+  # A Tape that is read one entry at a time, slowly.
+  defmodule Slow do
+    @behaviour Shifu.Tape
+
+    alias Shifu.Tape.Memory
+
+    @impl Shifu.Tape
+    def read_part(id, from, opts) do
+      Process.sleep(opts[:delay])
+
+      case Memory.read(id, from, opts) do
+        {:ok, [first, _next | _later]} -> {:ok, [first], :more}
+        {:ok, last} -> {:ok, last, :done}
+      end
+    end
+
+    @impl Shifu.Tape
+    defdelegate append(id, expected, entries, opts), to: Memory
+    @impl Shifu.Tape
+    def read(_id, _from, _opts), do: raise("read in parts instead")
+    @impl Shifu.Tape
+    defdelegate save_snapshot(id, snapshot, opts), to: Memory
+    @impl Shifu.Tape
+    defdelegate load_snapshot(id, opts), to: Memory
+  end
+
   # A plugin that never comes back from checking the second input.
   defmodule Stuck do
     @behaviour Shifu.Plugin
@@ -367,6 +393,21 @@ defmodule Shifu.TapeWriterTest do
       calls = log |> Agent.get(& &1) |> Enum.reverse()
       assert calls == Enum.flat_map(1..20, fn _id -> [:in, :out] end)
     end
+  end
+
+  test "a long Tape is read in parts, each with the whole time", context do
+    {_adapter, opts} = context.storage
+    storage = {Slow, [delay: 40] ++ opts}
+    agent = start(%{context | storage: storage}, storage_timeout: 250)
+    for id <- 1..10, do: :ok = Shifu.send_input(agent, id, "hi")
+    crash(context)
+    writer = writer(context)
+    ready(context)
+    assert %{position: 10} = Shifu.status(agent)
+
+    assert Shifu.subscribe(agent) == :ok
+    for position <- 1..10, do: assert_received({:shifu, _id, {:entry, %{position: ^position}}})
+    assert writer(context) == writer
   end
 
   test "a writer that is killed leaves the tools to run", context do

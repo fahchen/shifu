@@ -5,8 +5,8 @@ defmodule Shifu.Kernel.TapeWriter do
 
   Storage may hang, and then only this process does. The agent asks with a message
   and goes on, see `Shifu.Kernel.Requests`. Before this process starts on a
-  request it says so: the time limit of the agent runs from there, so what waited in
-  line doesn't count.
+  request, and before each further part of a read, it says so: the time limit of
+  the agent runs from there, so what waited in line doesn't count.
 
   It takes one request at a time. Whether it is busy stands beside its name, so an
   agent that started again knows that there is something to wait for.
@@ -53,9 +53,10 @@ defmodule Shifu.Kernel.TapeWriter do
 
   @impl GenServer
   def handle_call(request, {caller, _tag}, writer) do
+    at_work = fn -> send(caller, {__MODULE__, :at_work, self()}) end
     mark(writer, :busy)
-    send(caller, {__MODULE__, :at_work, self()})
-    answer = Crash.private(fn -> perform(request, writer.tape) end)
+    at_work.()
+    answer = Crash.private(fn -> perform(request, writer.tape, at_work) end)
     mark(writer, :idle)
     {:reply, answer, writer}
   end
@@ -75,13 +76,13 @@ defmodule Shifu.Kernel.TapeWriter do
     end)
   end
 
-  defp perform({:load, initial}, tape), do: Storage.load(tape, initial)
+  defp perform({:load, initial}, tape, at_work), do: Storage.load(tape, initial, at_work)
 
-  defp perform({:append, expected, entries}, tape),
+  defp perform({:append, expected, entries}, tape, _at_work),
     do: Storage.append(tape, expected, entries)
 
-  defp perform({:read, from}, tape), do: Storage.read(tape, from)
-  defp perform({:save_snapshot, state}, tape), do: Storage.save_snapshot(tape, state)
+  defp perform({:read, from}, tape, at_work), do: Storage.read(tape, from, at_work)
+  defp perform({:save_snapshot, state}, tape, _at_work), do: Storage.save_snapshot(tape, state)
 
   defp mark(writer, mark) do
     {_new, _old} =

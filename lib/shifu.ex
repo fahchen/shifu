@@ -72,9 +72,10 @@ defmodule Shifu do
       next message, and subscribers get a notice: usually a plugin forgot when to stop.
       With `:infinity` such a plugin fills the Tape, until somebody notices.
     * `:storage_timeout` - milliseconds the storage has for one append, read or
-      snapshot, 5_000 by default, `:infinity` for no limit. When it is over, the process
-      that reads and writes is killed and started again, and the Session is computed
-      again from the Tape. Don't make it too short: each time counts as a restart, and after more
+      snapshot, 5_000 by default, `:infinity` for no limit. A read in parts has that for
+      each part, see `c:Shifu.Tape.read_part/3`. When it is over, the process that reads
+      and writes is killed and started again, and the Session is computed again from
+      the Tape. Don't make it too short: each time counts as a restart, and after more
       than 3 of them in 5 seconds the Session is given up. So after two kills close to
       each other there is a pause of 3 seconds before the next try.
 

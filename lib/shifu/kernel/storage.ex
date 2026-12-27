@@ -20,11 +20,14 @@ defmodule Shifu.Kernel.Storage do
 
   A snapshot only saves time. If it is damaged, was made with another
   configuration or is ahead of the Tape, the Tape is read from the start.
+
+  `further` is called before each call of the adapter but the first, see `read/3`.
   """
-  @spec load(Tape.t(), State.t()) :: {:ok, State.t(), [Entry.t()]} | {:error, term()}
-  def load(%Tape{} = tape, %State{} = initial) do
-    with :error <- after_snapshot(tape, initial),
-         {:ok, entries} <- read(tape, 1),
+  @spec load(Tape.t(), State.t(), (-> term())) ::
+          {:ok, State.t(), [Entry.t()]} | {:error, term()}
+  def load(%Tape{} = tape, %State{} = initial, further \\ &nothing/0) do
+    with :error <- after_snapshot(tape, initial, further),
+         {:ok, entries} <- read(tape, 1, further),
          do: {:ok, initial, entries}
   end
 
@@ -33,9 +36,25 @@ defmodule Shifu.Kernel.Storage do
   def append(%Tape{} = tape, expected, entries),
     do: guard(fn -> Tape.append(tape, expected, entries) end)
 
-  @doc "Reads the Tape."
-  @spec read(Tape.t(), Entry.position()) :: {:ok, [Entry.t()]} | {:error, term()}
-  def read(%Tape{} = tape, from), do: guard(fn -> Tape.read(tape, from) end)
+  @doc "Reads the Tape, in parts if the adapter can. `further` is called before each but the first."
+  @spec read(Tape.t(), Entry.position(), (-> term())) :: {:ok, [Entry.t()]} | {:error, term()}
+  def read(%Tape{} = tape, from, further \\ &nothing/0), do: parts(tape, from, further, [])
+
+  defp parts(tape, from, further, read) do
+    case guard(fn -> Tape.read_part(tape, from) end) do
+      {:ok, entries, :more} ->
+        further.()
+        parts(tape, from + length(entries), further, [entries | read])
+
+      {:ok, entries, :done} ->
+        {:ok, [entries | read] |> Enum.reverse() |> Enum.concat()}
+
+      error ->
+        error
+    end
+  end
+
+  defp nothing, do: :ok
 
   @doc "Stores a snapshot, unless the state isn't fit for one."
   @spec save_snapshot(Tape.t(), State.t()) :: :ok | {:error, term()}
@@ -47,10 +66,11 @@ defmodule Shifu.Kernel.Storage do
   end
 
   # Reads from the last entry the snapshot covers, to see that it is there.
-  defp after_snapshot(tape, initial) do
+  defp after_snapshot(tape, initial, further) do
     with {:ok, snapshot} when snapshot != nil <- guard(fn -> Tape.load_snapshot(tape) end),
          {:ok, state} <- Snapshot.unpack(initial, snapshot),
-         {:ok, [_last | entries]} <- read(tape, state.session.position) do
+         _told = further.(),
+         {:ok, [_last | entries]} <- read(tape, state.session.position, further) do
       {:ok, state, entries}
     else
       {:error, reason} ->
