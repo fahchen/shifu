@@ -61,6 +61,7 @@ defmodule Shifu do
           | {:tape, Shifu.Tape.spec()}
           | {:plugins, [Shifu.Plugin.spec()]}
           | {:tools, %{optional(String.t()) => Shifu.Plugin.id()}}
+          | {:branches, %{optional(String.t()) => [plugins: [Shifu.Plugin.spec()]]}}
           | {:snapshot_every, pos_integer()}
           | {:max_proposals, pos_integer() | :infinity}
           | {:storage_timeout, timeout()}
@@ -73,10 +74,14 @@ defmodule Shifu do
     * `:id` - names the Session. Required.
     * `:tape` - where the entries are stored, see `Shifu.Tape`. Required.
     * `:plugins` - in the order they are asked, see `Shifu.Plugin` for the options
-      each of them has. If none of them has a `propose/1`, a warning is logged.
+      each of them has. If none of them has a `propose/1`, a warning is logged. The
+      list is written to the Tape, and later starts may leave it out, see below.
     * `:tools` - which plugin a tool is from if several bring one of that name, as
       `%{"search" => MyApp.Search}`, or `{MyApp.Search, :docs}` for a plugin with an
       alias. Without it such a Session doesn't start.
+    * `:branches` - named lists of plugins for branches, as
+      `%{"research" => [plugins: [MyApp.Search, MyApp.Loop]]}`. They are checked and
+      written to the Tape. Branches aren't there yet, so nothing else uses them.
     * `:snapshot_every` - number of entries between two snapshots, 100 by default
     * `:max_proposals` - how many proposals in a row are written while nothing else
       happens, 100 by default. After that the plugins aren't asked any more until the
@@ -90,10 +95,33 @@ defmodule Shifu do
       than 3 of them in 5 seconds the Session is given up. So after two kills close to
       each other there is a pause of 3 seconds before the next try.
 
+  ## The list of plugins
+
+  `:plugins`, `:tools` and `:branches` are on the Tape, in a `:configured` entry, which
+  is the first one of a new Tape. `add_plugin/3`, `update_plugin/3` and
+  `remove_plugin/2` change the list while the Session runs.
+
+    * Without `:plugins` the Session has the list on its Tape. A Tape without one that
+      has entries can't be started that way, which is `{:error, :no_plugin_list}`.
+      `:tools` and `:branches` go with `:plugins`, on their own they are
+      `{:error, {:needs_plugins, option}}`.
+    * With the same `:plugins`, `:tools` and `:branches` as the last time, the list on
+      the Tape counts, with the changes made at runtime.
+    * With others, the application has changed its configuration: they replace the
+      list on the Tape.
+
+  Options have to be storable: no anonymous functions, pids, references or ports,
+  anywhere inside them. A named function such as `&MyApp.key/0` is fine. Otherwise it
+  is `{:error, {:unstorable_option, plugin, option}}`. A secret that is written into an
+  option is on the Tape, so give its name, see `Shifu.Secrets`.
+
   This returns once `init` of each plugin has answered, or with what one of them did
   wrong. The processes that plugins bring start after that. Until they have, `status/1`
   says `:starting`: no plugin is asked, no tool starts, and what is sent waits. A stop
   and `status/1` don't.
+
+  The Tape is read for this. If it can't be, this is `{:error, reason}`, after
+  `:storage_timeout` at the latest, and there is no Session.
 
   If a Session of the same ID is just being closed, this waits until it is gone.
 
@@ -150,6 +178,70 @@ defmodule Shifu do
   @doc "The name to reach a Session by, whether it is running or not."
   @spec agent(String.t()) :: agent()
   def agent(id), do: Names.via({:agent, id})
+
+  @doc """
+  Adds a plugin to a Session that runs, at the end of the list or before another one.
+
+      :ok = Shifu.add_plugin(agent, {WebSearch, site: "hexdocs.pm"}, before: MyApp.Loop)
+
+  Its `init` is asked, and what would keep a Session from starting with the new list
+  is the error: `{:duplicate_plugin, plugin}`, `{:duplicate_tool, name, plugins}`,
+  `{:missing_tool, name, plugin}`, `{:unstorable_option, plugin, option}`, a
+  `t:Shifu.PluginCrash.t/0` and so on. Nothing changes then. `{:no_such_plugin, plugin}`
+  says that there is none to put it before.
+
+  `:ok` says that the new list is on the Tape. It counts from the next round on: the
+  Session is computed again with it from the start of the Tape, as after a restart, so
+  a long Tape takes a while. Calls that run go on. Processes that the plugin brings
+  start then, and until they are up nothing is proposed and no call starts, see
+  `status/1`. Other things go on, so its callbacks may be asked before.
+
+  Changes are made one after the other. `{:error, :rebuilding}`, `{:error, :restarted}`
+  and `{:error, {:no_reply, reason}}` say that nobody knows: the list may be on the
+  Tape or not, and `status/1` doesn't say either. Making the change again is safe, it
+  is an error then if it was there, such as `{:duplicate_plugin, plugin}`.
+
+  A model has no tool for this. Only the application can do it.
+  """
+  @spec add_plugin(agent(), Shifu.Plugin.spec(), before: Shifu.Plugin.id()) :: reply()
+  def add_plugin(agent, plugin, opts \\ []) do
+    opts = Keyword.validate!(opts, before: nil)
+    configure(agent, {:add, plugin, opts[:before]})
+  end
+
+  @doc """
+  Replaces the options of a plugin, all of them. Its alias stays. See `add_plugin/3`.
+
+      :ok = Shifu.update_plugin(agent, WebSearch, site: "elixir-lang.org")
+
+  Its `init` is asked again. Processes of it whose child specification is as before go
+  on, the others are ended and started again, also if a tool of it runs.
+
+  Changing the options of `Shifu.Secrets` keeps what the Run has read. It is
+  `{:error, :busy}` while that is so and the change would turn `:redact` off.
+  """
+  @spec update_plugin(agent(), Shifu.Plugin.id(), keyword()) :: reply()
+  def update_plugin(agent, plugin, opts) when is_list(opts),
+    do: configure(agent, {:update, plugin, opts})
+
+  @doc """
+  Takes a plugin out of the list. See `add_plugin/3`.
+
+  Its private state is gone, what it has written to `assigns` stays. Tools of it that
+  run go on, and its processes stop once they have ended and their results are
+  written. A call of one of its tools that has not started yet is denied with
+  `:not_registered`.
+
+  It is an error while another plugin needs one of its tools. `Shifu.Secrets` can't be
+  taken out while the open Run, or a call in the background, has read a secret, because
+  nothing would take it out of what is written. That is `{:error, :busy}`, try again
+  later.
+  """
+  @spec remove_plugin(agent(), Shifu.Plugin.id()) :: reply()
+  def remove_plugin(agent, plugin), do: configure(agent, {:remove, plugin})
+
+  # `init` of a plugin may take its time, which has limits of its own.
+  defp configure(agent, change), do: call(agent, {:configure, change}, :infinity)
 
   @doc """
   Sends an input. It opens a Run if there is none.
@@ -413,9 +505,9 @@ defmodule Shifu do
     do: call(agent, {:subscribe, self(), from})
 
   # Without an answer nobody knows what happened, which is not the caller's crash.
-  defp call(agent, request) do
+  defp call(agent, request, timeout \\ 5_000) do
     refuse_inside_a_callback()
-    GenServer.call(agent, request)
+    GenServer.call(agent, request, timeout)
   catch
     :exit, reason -> {:error, {:no_reply, reason}}
   end

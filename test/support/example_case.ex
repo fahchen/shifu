@@ -15,7 +15,7 @@ defmodule Shifu.ExampleCase do
 
   # A Session of a scenario has between 5 and 40 groups. What breaks later than
   # its last one breaks nothing.
-  @appends 16
+  @appends 17
 
   # What else happens differs from seed to seed.
   @seeds 3

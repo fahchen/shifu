@@ -12,11 +12,12 @@ defmodule Shifu.Kernel.Snapshot do
 
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.PluginConfig
+  alias Shifu.Kernel.PluginList
   alias Shifu.Kernel.State
   alias Shifu.Session
 
   # Goes up with every change to the Session or to the rules for its fields.
-  @format 2
+  @format 3
 
   @doc "Packs the state, unless a plugin is skipped and its part is out of date."
   @spec pack(State.t()) :: {:ok, term()} | :error
@@ -39,7 +40,19 @@ defmodule Shifu.Kernel.Snapshot do
 
   def unpack(%State{}, _other), do: :error
 
-  # Options may hold secrets, so only a hash of them is stored.
+  @doc """
+  The list of plugins as of the last entry a snapshot covers, and the position of that
+  one. It comes from the Tape alone, so it counts for any configuration.
+  """
+  @spec list(term(), String.t()) ::
+          {:ok, Shifu.Entry.position() | 0, PluginList.t() | nil} | :error
+  def list(%{format: @format, session: %Session{id: id} = session}, id),
+    do: {:ok, session.position, session.configured}
+
+  def list(_other, _id), do: :error
+
+  # Options may hold secrets, so only a hash of them is stored here. The list of
+  # plugins in the Session has them as they are on the Tape.
   defp fingerprint(%Config{plugins: plugins}) do
     Enum.map(plugins, fn plugin ->
       opts = :erlang.md5(:erlang.term_to_binary(plugin.opts))

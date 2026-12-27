@@ -540,8 +540,10 @@ defmodule Shifu.Invariants do
         do: {not (inspect(call.value) =~ "secret"), call.id, "a secret is on the Tape"}
   end
 
+  # The options of the plugins, in their list, aren't redacted.
   defp redacted(tape) do
     for entry <- tape.entries,
+        entry.type != :configured,
         do: {not (inspect(entry.data) =~ "secret"), entry.position, "a secret is on the Tape"}
   end
 

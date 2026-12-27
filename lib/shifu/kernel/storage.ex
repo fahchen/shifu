@@ -10,6 +10,7 @@ defmodule Shifu.Kernel.Storage do
 
   alias Shifu.Entry
   alias Shifu.Kernel.Crash
+  alias Shifu.Kernel.PluginList
   alias Shifu.Kernel.Snapshot
   alias Shifu.Kernel.State
   alias Shifu.Tape
@@ -29,6 +30,42 @@ defmodule Shifu.Kernel.Storage do
     with :error <- after_snapshot(tape, initial, further),
          {:ok, entries} <- read(tape, 1, further),
          do: {:ok, initial, entries}
+  end
+
+  @doc """
+  The list of plugins on the Tape, `nil` if there is none, and the last position.
+  """
+  @spec configured(Tape.t(), (-> term())) ::
+          {:ok, PluginList.t() | nil, Entry.position() | 0} | {:error, term()}
+  def configured(%Tape{} = tape, further) do
+    with {:ok, position, list} when position > 0 <- snapshot_list(tape),
+         _told = further.(),
+         {:ok, [_last | entries]} <- read(tape, position, further) do
+      {:ok, last_list(entries, list), position + length(entries)}
+    else
+      {:error, reason} -> {:error, reason}
+      _no_snapshot_to_go_by -> from_the_start(tape, further)
+    end
+  end
+
+  defp snapshot_list(tape) do
+    case guard(fn -> Tape.load_snapshot(tape) end) do
+      {:ok, snapshot} -> Snapshot.list(snapshot, tape.session_id)
+      # `load/3` says so when it comes to it.
+      {:error, _reason} -> :error
+    end
+  end
+
+  defp from_the_start(tape, further) do
+    with {:ok, entries} <- read(tape, 1, further),
+         do: {:ok, last_list(entries, nil), length(entries)}
+  end
+
+  defp last_list(entries, list) do
+    Enum.reduce(entries, list, fn
+      %Entry{type: :configured, data: data}, _earlier -> Map.delete(data, :meta)
+      _entry, list -> list
+    end)
   end
 
   @doc "Writes the group of a draft."

@@ -45,7 +45,7 @@ defmodule Shifu.Examples.RedactorTest do
 
     :ok = send_and_wait(agent, "m1", "go")
     await(fn -> List.last(types(context)) == :run_finished end)
-    refute inspect(Enum.reject(entries(context), &(&1.position == 5))) =~ "a secret"
+    refute inspect(Enum.reject(entries(context), &(&1.position == 6))) =~ "a secret"
     Enum.at(entries(context), 4)
   end
 
@@ -53,7 +53,7 @@ defmodule Shifu.Examples.RedactorTest do
     assert read(context, [@redactor]).data.value ==
              "a *** and a ***"
 
-    assert %Entry{type: :custom, data: %{name: "redacted", beside: 5, data: %{count: 2}}} =
+    assert %Entry{type: :custom, data: %{name: "redacted", beside: 6, data: %{count: 2}}} =
              Enum.at(entries(context), 5)
   end
 
@@ -75,8 +75,8 @@ defmodule Shifu.Examples.RedactorTest do
 
     # The copy is of what was written.
     assert [
-             %{position: 6, data: %{name: "redacted", beside: 5, by: Redactor}},
-             %{position: 7, data: %{name: "quoted", beside: 5, data: {:ok, ["a *** and a ***"]}}},
+             %{position: 7, data: %{name: "redacted", beside: 6, by: Redactor}},
+             %{position: 8, data: %{name: "quoted", beside: 6, data: {:ok, ["a *** and a ***"]}}},
              %{type: :call_requested}
            ] = context |> entries() |> Enum.slice(5, 3)
   end
@@ -85,9 +85,9 @@ defmodule Shifu.Examples.RedactorTest do
     read(context, [Quote, @redactor])
 
     assert [
-             %{position: 6, data: %{name: "quoted", beside: 5, data: {:ok, ["a *** and a ***"]}}},
-             %{position: 7, data: %{name: "redacted", beside: 6, data: %{count: 2}}},
-             %{position: 8, data: %{name: "redacted", beside: 5, data: %{count: 2}}},
+             %{position: 7, data: %{name: "quoted", beside: 6, data: {:ok, ["a *** and a ***"]}}},
+             %{position: 8, data: %{name: "redacted", beside: 7, data: %{count: 2}}},
+             %{position: 9, data: %{name: "redacted", beside: 6, data: %{count: 2}}},
              %{type: :call_requested}
            ] = context |> entries() |> Enum.slice(5, 4)
   end
@@ -156,8 +156,8 @@ defmodule Shifu.Examples.RedactorTest do
     def propose(session) do
       case session.position do
         # The input and the note about it
-        2 -> {:ok, [call("search", %{}, Map.to_list(@meta))]}
-        6 -> {:ok, [run_finished(:done, @meta)]}
+        3 -> {:ok, [call("search", %{}, Map.to_list(@meta))]}
+        7 -> {:ok, [run_finished(:done, @meta)]}
         _other -> :pass
       end
     end
@@ -173,7 +173,7 @@ defmodule Shifu.Examples.RedactorTest do
 
     :ok = send_and_wait(agent, "m1", "hi", Search.meta())
     await(fn -> length(entries(context)) == 4 end)
-    :ok = Shifu.background(agent, 3, Search.meta())
+    :ok = Shifu.background(agent, 4, Search.meta())
     await(fn -> :run_finished in types(context) end)
     :ok = Shifu.append(agent, "c1", Entry.custom("note", nil, meta: Search.meta()))
 

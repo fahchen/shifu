@@ -59,10 +59,6 @@ defmodule Shifu.Secrets.Keeper do
           [{String.t(), (-> binary())}]
   def values(keeper, ids), do: GenServer.call(keeper, {:values, ids})
 
-  @doc "The environment variables that secrets come from."
-  @spec env(GenServer.name()) :: [String.t()]
-  def env(keeper), do: GenServer.call(keeper, :env)
-
   @impl GenServer
   def init(opts) do
     Process.flag(:sensitive, true)
@@ -72,7 +68,6 @@ defmodule Shifu.Secrets.Keeper do
     # `seen` is the last position of the Session that `follower` has told of.
     state = %{
       agent: Keyword.fetch!(opts, :agent),
-      env: Keyword.fetch!(opts, :env),
       waiting: %{},
       kept: %{},
       seen: nil,
@@ -128,8 +123,6 @@ defmodule Shifu.Secrets.Keeper do
     kept = if ids == :all, do: state.kept, else: Map.take(state.kept, ids)
     {:reply, for({_id, %{name: name, value: value}} <- kept, do: {name, value}), state}
   end
-
-  def handle_call(:env, _from, state), do: {:reply, state.env, state}
 
   @impl GenServer
   def handle_info({:written, follower, entry}, %{follower: follower} = state) do

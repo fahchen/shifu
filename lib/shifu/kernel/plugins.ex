@@ -10,14 +10,17 @@ defmodule Shifu.Kernel.Plugins do
   use Supervisor
 
   alias Shifu.Kernel.Names
+  alias Shifu.Kernel.PluginList
   alias Shifu.Kernel.PluginManager
 
-  @doc "Starts the supervisor of the Session with that ID."
-  @spec start_link(String.t()) :: Supervisor.on_start()
-  def start_link(session_id),
-    do: Supervisor.start_link(__MODULE__, session_id, name: Names.via({:plugins, session_id}))
+  @doc """
+  Starts the supervisor of the Session with that ID, for a manager that takes the same
+  argument.
+  """
+  @spec start_link({String.t(), (-> PluginList.given() | nil)}) :: Supervisor.on_start()
+  def start_link({session_id, _given} = arg),
+    do: Supervisor.start_link(__MODULE__, arg, name: Names.via({:plugins, session_id}))
 
   @impl Supervisor
-  def init(session_id),
-    do: Supervisor.init([{PluginManager, session_id}], strategy: :one_for_one)
+  def init(arg), do: Supervisor.init([{PluginManager, arg}], strategy: :one_for_one)
 end

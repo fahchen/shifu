@@ -48,6 +48,8 @@ defmodule Shifu.Kernel.Runtime do
   alias Shifu.Kernel.Calls
   alias Shifu.Kernel.Draft
   alias Shifu.Kernel.Names
+  alias Shifu.Kernel.PluginConfig
+  alias Shifu.Kernel.PluginList
   alias Shifu.Kernel.Requests
   alias Shifu.Kernel.Round
   alias Shifu.Kernel.Rounds
@@ -71,6 +73,11 @@ defmodule Shifu.Kernel.Runtime do
       * `initial` - the state for an empty Tape, without what plugins bring until
         they have said that
       * `starting?` - plugins aren't ready, so none is asked
+      * `holding?` - processes of plugins that were changed aren't up yet, so none
+        proposes and no call starts
+      * `list` - the list of plugins and the one on the Tape that it replaces, see
+        `Shifu.Kernel.Setup`
+      * `change` - of the list of plugins, see `change/3`
       * `kernel` - the state now, `nil` as long as the Tape can't be read
       * `behind` - `nil`, or the state plugins have last seen and the entries since
       * `crash` - how a plugin broke in the last round, `nil` if none did
@@ -96,6 +103,9 @@ defmodule Shifu.Kernel.Runtime do
     field :initial, State.t(), enforce: true
     field :kernel, State.t()
     field :starting?, boolean(), default: true
+    field :holding?, boolean(), default: false
+    field :list, {PluginList.t(), PluginList.t() | nil}
+    field :change, change()
     field :calls, Calls.t(), enforce: true
     field :snapshot_every, pos_integer(), enforce: true
     field :max_proposals, pos_integer() | :infinity, enforce: true
@@ -127,6 +137,9 @@ defmodule Shifu.Kernel.Runtime do
   runtime.
   """
   @type storing :: %{ref: reference(), entries: [Entry.t()], then: (term(), t() -> t())}
+
+  @typedoc "`refused` says why it can't be written."
+  @type change :: %{from: from(), setup: Setup.t(), refused: term()}
 
   @typedoc "What comes of writing."
   @type written :: ({:ok | {:error, term()}, t()} -> t())
@@ -175,15 +188,63 @@ defmodule Shifu.Kernel.Runtime do
   A state that is there already keeps what it got from the Tape.
   """
   @spec set_up(t(), Setup.t()) :: t()
-  def set_up(%__MODULE__{} = runtime, %Setup{state: state}) do
+  def set_up(%__MODULE__{} = runtime, %Setup{state: state, data: data, base: base}) do
     kernel =
       with %State{session: session} = kernel <- runtime.kernel do
         %{kernel | config: state.config, session: %{session | tools: state.session.tools}}
       end
 
     calls = %{runtime.calls | tools: state.config.tools}
-    %{runtime | initial: state, kernel: kernel, calls: calls}
+    %{runtime | initial: state, kernel: kernel, calls: calls, list: data && {data, base}}
   end
+
+  @doc """
+  Writes the list of plugins of a setup, between two rounds, unless it can't be for
+  now.
+
+  `change` stays until the branch has seen what the Tape has: a write that failed may
+  be there all the same.
+  """
+  @spec change(t(), from(), Setup.t()) :: t()
+  def change(%__MODULE__{} = runtime, from, %Setup{} = setup) do
+    runtime = %{runtime | change: %{from: from, setup: setup, refused: nil}}
+    job = fn state, at -> {secrets_in_use(state, setup), Draft.new(state, at)} end
+
+    Rounds.run(runtime, [], job, fn
+      {:stuck, reason, runtime} ->
+        refuse(runtime, reason)
+
+      {{:error, reason}, _draft, runtime} ->
+        refuse(runtime, reason)
+
+      {:ok, _draft, runtime} ->
+        # Not if the manager has started again meanwhile: whoever asked has been told.
+        if runtime.change != nil and runtime.kernel.session.configured == setup.base,
+          do: force(runtime, [Entry.configured(setup.data)], &elem(&1, 1)),
+          else: runtime
+    end)
+  end
+
+  defp refuse(runtime, reason),
+    do: %{runtime | change: runtime.change && %{runtime.change | refused: reason}}
+
+  # Without `Shifu.Secrets` nothing takes out what the Run has read, so that waits
+  # until the Run is over.
+  defp secrets_in_use(%State{config: config, session: session}, %Setup{} = setup) do
+    in_use? =
+      Enum.any?(config.plugins, fn plugin ->
+        id = PluginConfig.id(plugin)
+
+        plugin.module == Shifu.Secrets and
+          match?(%{reads: reads} when map_size(reads) > 0, session.private[id]) and
+          not redacts?(setup.state.config.plugins, id)
+      end)
+
+    if in_use?, do: {:error, :busy}, else: :ok
+  end
+
+  defp redacts?(plugins, id),
+    do: Enum.any?(plugins, &(PluginConfig.id(&1) == id and Keyword.get(&1.opts, :redact, true)))
 
   @doc "Has this process look again shortly for what to do."
   @spec try_again(t()) :: t()
@@ -232,11 +293,22 @@ defmodule Shifu.Kernel.Runtime do
     runtime = %{runtime | kernel: state, last: nil, behind: nil, idle: @idle, steps: 0}
     runtime = runtime |> lag(entries) |> Map.put(:snapshot_position, state.session.position)
 
-    write_stops(runtime, fn
-      %{kernel: nil} = runtime -> then.({:error, runtime})
-      runtime -> then.({:ok, advance(runtime)})
+    write_list(runtime, fn runtime ->
+      write_stops(runtime, fn
+        %{kernel: nil} = runtime -> then.({:error, runtime})
+        runtime -> then.({:ok, advance(runtime)})
+      end)
     end)
   end
+
+  # Before anything else, also before a stop: on a new Tape it comes first.
+  defp write_list(%{list: {data, base}} = runtime, then) when data != base do
+    if runtime.kernel.session.configured == base,
+      do: put_on_tape(runtime, [Entry.configured(data)], fn {_reply, rt} -> then.(rt) end),
+      else: then.(runtime)
+  end
+
+  defp write_list(runtime, then), do: then.(runtime)
 
   # What plugins brought may be newer than what a request was sent with.
   defp current(state, %State{config: config, session: %{tools: tools}}),
@@ -505,6 +577,8 @@ defmodule Shifu.Kernel.Runtime do
   def agent_gone(%__MODULE__{} = runtime) do
     if runtime.later, do: Process.cancel_timer(runtime.later)
     runtime = Rounds.park(%{runtime | agent: nil, stops: []})
+    # A change that was not yet at the Tape goes with the round.
+    runtime = if runtime.change, do: refuse(runtime, :interrupted), else: runtime
     # As after a restart, nothing is known of the Session before.
     %{lose_state(runtime) | round: nil, storing: nil, last: nil, later: nil, crash: nil}
   end

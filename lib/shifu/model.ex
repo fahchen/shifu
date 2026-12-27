@@ -29,7 +29,9 @@ defmodule Shifu.Model do
   An option that is wrong makes `c:Shifu.Plugin.init/2` crash, so the Session
   doesn't start: `Shifu.start_session/1` returns `{:error, %Shifu.PluginCrash{}}`.
 
-  None of these options is written to the Tape or to a snapshot.
+  These options are written to the Tape with the list of plugins, and have to be
+  storable, see `Shifu.start_session/1`. So a key is given as a reference or a named
+  function, never written out.
 
   ## Secrets and variables
 

@@ -116,7 +116,8 @@ defmodule Shifu.RandomKillTest do
   end
 
   defp check(context, status, runs, seed) do
-    entries = entries(context)
+    # All of the Tape, with the list of plugins.
+    {:ok, entries} = Shifu.Tape.Memory.read(context.id, 1, elem(context.storage, 1))
     message = "seed #{seed}: #{inspect(Enum.map(entries, &{&1.position, &1.type}))}"
 
     assert Enum.map(entries, & &1.position) == Enum.to_list(1..length(entries)), message

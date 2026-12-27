@@ -36,7 +36,8 @@ defmodule Shifu.ReadmeTest do
         ]
       ])
 
-    %{blocks: blocks, binding: [dir: context.tmp_dir, service: service]}
+    # Options go on the Tape, where an anonymous function can't be.
+    %{blocks: blocks, binding: [dir: context.tmp_dir, service: Shifu.Held.name(service)]}
   end
 
   test "getting started gets an answer that used the tool", %{blocks: blocks, binding: binding} do

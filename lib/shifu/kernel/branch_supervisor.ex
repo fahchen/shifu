@@ -19,7 +19,10 @@ defmodule Shifu.Kernel.BranchSupervisor do
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.Plugins
 
-  @doc "Starts the processes of a line. Takes the options of `Shifu.Kernel.Branch`."
+  @doc """
+  Starts the processes of a line. Takes the options of `Shifu.Kernel.Branch`, and
+  `:given` for `Shifu.Kernel.PluginManager`.
+  """
   @spec start_link(keyword()) :: Supervisor.on_start()
   def start_link(opts) do
     name = Names.via({:branch_supervisor, Keyword.fetch!(opts, :id)})
@@ -37,7 +40,7 @@ defmodule Shifu.Kernel.BranchSupervisor do
       Supervisor.child_spec({Task.Supervisor, name: Names.via({:entry_pipelines, id})},
         id: :entry_pipelines
       ),
-      {Plugins, id},
+      {Plugins, {id, opts[:given]}},
       # The function of each call goes through it, with the Session as of the request.
       Supervisor.child_spec({DynamicSupervisor, tool_runners}, id: :tool_runners)
     ]

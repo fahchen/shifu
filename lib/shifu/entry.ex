@@ -11,10 +11,10 @@ defmodule Shifu.Entry do
 
     * `position` - place on the Tape, from 1. Filled in by the kernel.
     * `written_at` - when it was written. Filled in by the kernel.
-    * `type` - one of the eight types below.
+    * `type` - one of the nine types below.
     * `version` - format of `data`. For `:custom` it belongs to whoever writes
       the entry, and the kernel takes any. For the other types it belongs to the
-      kernel, which only knows 1, see `known_version?/1`.
+      kernel, which knows one for each, see `known_version?/1`.
     * `data` - the content, a map. Its keys are fixed for each type, see below. A
       `:custom` entry has a `data` of its own in there, which may be anything.
 
@@ -30,6 +30,13 @@ defmodule Shifu.Entry do
   | `:run_finished` | `reason` |
   | `:assigned` | `entry_id`, `by`, `assigns`, `beside` |
   | `:custom` | `entry_id`, `by`, `name`, `data`, `beside` |
+  | `:configured` | `plugins`, `tools`, `branches`, `given` |
+
+  `:configured` says which plugins a Session has, see `Shifu.add_plugin/3`. Only the
+  kernel writes it, and no plugin is asked about it. `plugins` are all of them as
+  `{module, options}`, in order. `tools` and `branches` are the options of that name of
+  `Shifu.start_session/1`. `given` is what the application has given the last time it
+  gave `:plugins`, as a map with these three keys, or `nil` if it never did.
 
   Each of them has `meta` as well, a map for what isn't part of the content, such as
   the channel an input comes from. The kernel stores it and never interprets it, and
@@ -84,7 +91,8 @@ defmodule Shifu.Entry do
     :stop_requested,
     :run_finished,
     :assigned,
-    :custom
+    :custom,
+    :configured
   ]
 
   @outcomes [:ok, :error, :denied, :result_denied, :cancelled, :unknown]
@@ -92,6 +100,9 @@ defmodule Shifu.Entry do
   # The format of `data` for every type but `:custom`. The format of
   # `Shifu.Kernel.Snapshot` goes up with it: entries before one aren't read again.
   @version 1
+  # A version of its own, so that a Shifu that doesn't know the type refuses the Tape
+  # instead of breaking on it.
+  @configured_version 2
 
   typed_structor do
     field :position, position()
@@ -115,6 +126,7 @@ defmodule Shifu.Entry do
           | :run_finished
           | :assigned
           | :custom
+          | :configured
 
   @typedoc """
   How a call ended.
@@ -248,6 +260,12 @@ defmodule Shifu.Entry do
     %{entry | version: Keyword.get(opts, :version, 1)}
   end
 
+  @doc false
+  # The list of plugins, which only the kernel writes.
+  @spec configured(Shifu.Kernel.PluginList.t()) :: t()
+  def configured(list),
+    do: %{new(:configured, Map.put(list, :meta, %{})) | version: @configured_version}
+
   @doc """
   Whether `data` has a format that this version of Shifu knows.
 
@@ -262,6 +280,10 @@ defmodule Shifu.Entry do
   """
   @spec known_version?(t()) :: boolean()
   def known_version?(%__MODULE__{type: :custom}), do: true
+
+  def known_version?(%__MODULE__{type: :configured, version: version}),
+    do: version == @configured_version
+
   def known_version?(%__MODULE__{version: version}), do: version == @version
 
   @doc """

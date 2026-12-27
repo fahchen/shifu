@@ -80,7 +80,7 @@ defmodule Shifu.ModelInSessionTest do
     :ok = send_and_wait(agent, "m1", "look for a")
     assert_receive {:shifu, _id, {:entry, %{type: :run_finished}}}, 1_000
 
-    assert_receive {:shifu, _id, {:notice, {:output, 6, {:text, "found it"}}}}
+    assert_receive {:shifu, _id, {:notice, {:output, 7, {:text, "found it"}}}}
 
     # The internal tools are not offered
     assert_receive {:request, 1, %{url: @url <> "/chat/completions", body: body}}
@@ -111,7 +111,7 @@ defmodule Shifu.ModelInSessionTest do
     :ok = Shifu.subscribe(agent)
     :ok = send_and_wait(agent, "m1", "count")
 
-    {streamed, %{value: %{text: text}}} = streamed(2)
+    {streamed, %{value: %{text: text}}} = streamed(3)
     assert streamed == pieces
     assert text == Enum.join(pieces)
     assert_receive {:shifu, _id, {:entry, %{type: :run_finished}}}
@@ -123,10 +123,10 @@ defmodule Shifu.ModelInSessionTest do
     agent = start_model(context, service)
     :ok = Shifu.subscribe(agent)
     :ok = send_and_wait(agent, "m1", "hi")
-    assert_receive {:shifu, _id, {:notice, {:output, 2, {:text, "a"}}}}
+    assert_receive {:shifu, _id, {:notice, {:output, 3, {:text, "a"}}}}
     :ok = Shifu.stop(agent, "s1", :run)
 
-    {streamed, %{outcome: :cancelled}} = streamed(2)
+    {streamed, %{outcome: :cancelled}} = streamed(3)
     assert Enum.uniq(streamed) in [[], ["a"]]
     assert_receive {:closed, 1}
     # The agent has gone through all that was sent before
@@ -236,7 +236,7 @@ defmodule Shifu.ModelInSessionTest do
     service = FakeService.start([[@events, {:repeat, ": ping\n"}], says("again")])
     :ok = send_and_wait(start_model(context, service), "m1", "hi")
     assert_receive {:repeating, 1, _service}
-    Process.exit(Shifu.Kernel.Names.whereis({:call, context.id, 2}), :kill)
+    Process.exit(Shifu.Kernel.Names.whereis({:call, context.id, 3}), :kill)
     assert_receive {:closed, 1}
     await(fn -> :run_finished in types(context) end)
 

@@ -19,45 +19,41 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
   use Supervisor, restart: :temporary
 
-  require Logger
-
   alias Shifu.Kernel.Agent
   alias Shifu.Kernel.BranchSupervisor
-  alias Shifu.Kernel.Config
   alias Shifu.Kernel.Names
+  alias Shifu.Kernel.PluginList
   alias Shifu.Kernel.TapeWriter
   alias Shifu.Tape
 
   @defaults [
-    plugins: [],
-    tools: %{},
     snapshot_every: 100,
     max_proposals: 100,
     storage_timeout: 5_000
   ]
   @required [:id, :tape]
+  # Without a default, because it matters whether they are given.
+  @list [:plugins, :tools, :branches]
 
   # In milliseconds. What a Session has handled stays in the memory of a process until
   # that collects its garbage, which one without messages never does.
   @hibernate_after 15_000
 
-  @typep prepared :: {:prepared, Config.t(), keyword()}
+  @typep prepared :: {:prepared, PluginList.given() | nil, keyword()}
 
   @doc """
   Checks the options, as far as that can be done without asking a plugin.
   """
   @spec prepare(keyword()) :: {:ok, prepared()} | {:error, term()}
   def prepare(opts) do
-    opts = Keyword.validate!(opts, @required ++ @defaults)
-    id = Keyword.fetch!(opts, :id)
+    opts = Keyword.validate!(opts, @required ++ @list ++ @defaults)
+    _id = Keyword.fetch!(opts, :id)
     _tape = Keyword.fetch!(opts, :tape)
 
     with :ok <- max_proposals(opts[:max_proposals]),
          :ok <- storage_timeout(opts[:storage_timeout]),
-         {:ok, config} <- Config.new(opts[:plugins]) do
-      if config.pipeline.propose == [], do: warn(id)
-      {:ok, {:prepared, config, opts}}
-    end
+         {:ok, given} <- PluginList.given(opts),
+         do: {:ok, {:prepared, given, Keyword.drop(opts, @list)}}
   end
 
   defp max_proposals(max) when max == :infinity or (is_integer(max) and max > 0), do: :ok
@@ -65,14 +61,6 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
   defp storage_timeout(ms) when ms == :infinity or (is_integer(ms) and ms > 0), do: :ok
   defp storage_timeout(other), do: {:error, {:invalid_option, {:storage_timeout, other}}}
-
-  # That may be what somebody wants, but more likely a plugin is missing.
-  defp warn(id) do
-    Logger.warning(
-      "no plugin of the shifu Session #{id} has a propose/1: " <>
-        "it records what it is sent, and does nothing by itself"
-    )
-  end
 
   @doc """
   Starts a Session under `Shifu.Sessions`, and waits until its plugins have said what
@@ -83,10 +71,10 @@ defmodule Shifu.Kernel.SessionSupervisor do
     do: start(prepared, &DynamicSupervisor.start_child(Shifu.Sessions, {__MODULE__, &1}))
 
   # Waits for a Session of the same ID that is closing, and then for init.
-  defp start({:prepared, config, opts} = prepared, start_tree) do
+  defp start({:prepared, given, opts} = prepared, start_tree) do
     waiter = Process.alias()
 
-    case start_tree.({:prepared, config, Keyword.put(opts, :waiter, waiter)}) do
+    case start_tree.({:prepared, given, Keyword.put(opts, :waiter, waiter)}) do
       {:error, {:already_started, pid}} = error ->
         if running?(pid),
           do: await(error, waiter),
@@ -132,7 +120,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
   it waits as `start/1` does, and that supervisor with it.
   """
   @spec start_link(prepared() | keyword()) :: Supervisor.on_start() | {:error, term()}
-  def start_link({:prepared, _config, opts} = prepared),
+  def start_link({:prepared, _given, opts} = prepared),
     do: Supervisor.start_link(__MODULE__, prepared, name: Names.via({:session, opts[:id]}))
 
   def start_link(opts) do
@@ -169,13 +157,11 @@ defmodule Shifu.Kernel.SessionSupervisor do
   end
 
   @impl Supervisor
-  def init({:prepared, config, opts}) do
+  def init({:prepared, given, opts}) do
     id = opts[:id]
 
     agent = [
       id: id,
-      config: config,
-      tools: opts[:tools],
       storage_timeout: opts[:storage_timeout],
       waiter: opts[:waiter],
       hibernate_after: @hibernate_after
@@ -186,7 +172,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
     # A function, so that no log of a supervisor shows the options of the plugins.
     branch = [
       id: id,
-      config: fn -> config end,
+      given: fn -> given end,
       snapshot_every: opts[:snapshot_every],
       max_proposals: opts[:max_proposals],
       hibernate_after: @hibernate_after

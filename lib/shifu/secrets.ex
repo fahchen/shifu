@@ -132,7 +132,9 @@ defmodule Shifu.Secrets do
     %{
       tools: [tool(:secret, named.secret, redact?), tool(:variable, named.variable, redact?)],
       private: %{redact: redact?, reads: %{}},
-      children: [{Keeper, name: keeper(agent), agent: agent, env: env}]
+      # The variables are apart, so a change of the list that only names others leaves
+      # the keeper, and what it has of the open Run, as it is.
+      children: [{Keeper, name: keeper(agent), agent: agent}, env_spec(agent, env)]
     }
   end
 
@@ -218,7 +220,7 @@ defmodule Shifu.Secrets do
   """
   @spec hidden_env(Context.t()) :: [{String.t(), nil}]
   def hidden_env(%Context{agent: agent}),
-    do: for(variable <- Keeper.env(keeper(agent)), do: {variable, nil})
+    do: for(variable <- Agent.get(env_name(agent), & &1), do: {variable, nil})
 
   @doc """
   The value a reference stands for, right now.
@@ -317,6 +319,12 @@ defmodule Shifu.Secrets do
     do: match?(%{calls: %{^holder => %{mode: :background}}}, Shifu.status(agent))
 
   defp keeper(agent), do: Shifu.Plugin.name(agent, __MODULE__)
+  defp env_name(agent), do: Shifu.Plugin.name(agent, {__MODULE__, :env})
+
+  # Names of environment variables, so nothing to hide.
+  defp env_spec(agent, env) do
+    %{id: :env, start: {Agent, :start_link, [Enum, :uniq, [env], [name: env_name(agent)]]}}
+  end
 
   # The reason of an exit holds the arguments of the call, so it goes no further.
   defp with_keeper(fun) do

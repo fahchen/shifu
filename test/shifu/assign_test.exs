@@ -93,7 +93,7 @@ defmodule Shifu.AssignTest do
 
       assert [_input, _request, result, assigned, _end] = entries(context)
       assert %{type: :call_finished, data: %{outcome: :ok, value: 1}} = result
-      assert %{type: :assigned, data: %{by: "name", beside: 3}} = assigned
+      assert %{type: :assigned, data: %{by: "name", beside: 4}} = assigned
       assert assigned.written_at == result.written_at
       assert assigns(context) == %{title: "Fix it"}
     end
@@ -160,7 +160,7 @@ defmodule Shifu.AssignTest do
 
     test "in the background sets them when it ends", context do
       agent = run(context, [{"a", []}], %{"a" => [background: true, run: waits()]})
-      worker = running(2)
+      worker = running(3)
       await(fn -> :run_finished in types(context) end)
       assert Shifu.status(agent).assigns == %{}
       send(worker, {:return, {:ok, 1, assigns: %{a: 1}}})
@@ -169,7 +169,7 @@ defmodule Shifu.AssignTest do
 
     test "sets nothing if it is stopped first", context do
       agent = run(context, [{"a", []}], %{"a" => [run: waits()]})
-      worker = running(2)
+      worker = running(3)
       monitor = Process.monitor(worker)
       :ok = Shifu.stop(agent, "s1", :run)
       # Until then its result would still count.
@@ -181,7 +181,7 @@ defmodule Shifu.AssignTest do
 
     test "that ends while the agent restarts still sets them once", context do
       run(context, [{"a", []}], %{"a" => [run: waits()]})
-      worker = running(2)
+      worker = running(3)
       crash(context)
       send(worker, {:return, {:ok, 1, assigns: %{a: 1}}})
       finished(context)
@@ -242,7 +242,7 @@ defmodule Shifu.AssignTest do
       :ok = send_and_wait(agent, "m1", "hi")
       assert assigned(context) == [{First, %{n: 1}}, {First, %{n: 2}}]
       assert assigns(context) == %{n: 2}
-      assert [1, 1] = for(%{type: :assigned, data: data} <- entries(context), do: data.beside)
+      assert [2, 2] = for(%{type: :assigned, data: data} <- entries(context), do: data.beside)
     end
 
     test "has the word after a tool on the same key", context do

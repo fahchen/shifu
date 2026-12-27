@@ -1,0 +1,55 @@
+defmodule Shifu.Listed do
+  @moduledoc """
+  Plugins and helpers for the tests of the list of plugins on the Tape.
+
+  Options go on the Tape, so tests wrap those with functions or pids in
+  `Shifu.Held.name/1`.
+  """
+
+  alias Shifu.Tape
+
+  defmodule Counter do
+    @moduledoc "Counts the inputs, `:step` at a time."
+    use Shifu.Plugin
+
+    alias Shifu.Plugin
+
+    @impl Shifu.Plugin
+    def init(_agent, opts), do: %{private: %{step: Keyword.get(opts, :step, 1), count: 0}}
+
+    @impl Shifu.Plugin
+    def apply_entry(%{private: private} = session, %{type: :input_received}) do
+      session
+      |> Plugin.put_private(:count, private.count + private.step)
+      |> Plugin.assign(:counted, private.count + private.step)
+    end
+
+    def apply_entry(session, _entry), do: session
+  end
+
+  @doc "Starts the Session of a test with just these options, and waits until it is up."
+  @spec open(map(), keyword()) :: {:ok, Shifu.agent()} | {:error, term()}
+  def open(context, opts \\ []) do
+    opts = Shifu.Held.name(opts)
+
+    with {:ok, agent} <- Shifu.start_session([id: context.id, tape: context.storage] ++ opts) do
+      Shifu.SessionCase.await(fn -> not match?(%{state: :starting}, Shifu.status(agent)) end)
+      {:ok, agent}
+    end
+  end
+
+  @doc "The lists of plugins on the Tape, without options."
+  @spec lists(map()) :: [[module() | {module(), atom()}]]
+  def lists(context) do
+    Enum.map(configured(context), fn data -> Enum.map(data.plugins, &id/1) end)
+  end
+
+  defp id({module, opts}), do: if(opts[:as], do: {module, opts[:as]}, else: module)
+
+  @doc "The data of each `:configured` entry."
+  @spec configured(map()) :: [map()]
+  def configured(context) do
+    {:ok, entries} = Tape.read(context.tape)
+    for %{type: :configured, data: data} <- entries, do: data
+  end
+end

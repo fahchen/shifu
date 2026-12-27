@@ -102,9 +102,10 @@ defmodule Shifu.SecretsModelTest do
     data
   end
 
+  # Without the lists of plugins, see `entries/1`.
   defp on_tape(context) do
     {:ok, entries} = Tape.read(context.tape)
-    entries
+    Enum.reject(entries, &(&1.type == :configured))
   end
 
   defp refute_on_tape(context, value) do
@@ -129,7 +130,7 @@ defmodule Shifu.SecretsModelTest do
       assert_receive {:request, 1, %{headers: headers}}
       assert headers[unquote(header)] == [unquote(sent)]
 
-      assert %{data: %{args: %{for: 1, name: "key"}}} =
+      assert %{data: %{args: %{for: 2, name: "key"}}} =
                Enum.find(on_tape(context), &match?(%{data: %{tool: "read_secret"}}, &1))
 
       refute_on_tape(context, @key)

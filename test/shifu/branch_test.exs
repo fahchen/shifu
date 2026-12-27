@@ -124,7 +124,7 @@ defmodule Shifu.BranchTest do
     assert Process.alive?(child)
     send(tool, {:return, {:ok, 1}})
     await(fn -> :run_finished in types(context) end)
-    assert finished(context) == [{2, :ok}]
+    assert finished(context) == [{3, :ok}]
     assert send_and_wait(agent, "m2", "again") == :ok
     refute_received {:running, _again}
   end
@@ -138,7 +138,7 @@ defmodule Shifu.BranchTest do
     end)
 
     assert Shifu.call(agent, "a", %{}, id: "c1") == {:error, :killed}
-    await(fn -> finished(context) == [{1, :unknown}] end)
+    await(fn -> finished(context) == [{2, :unknown}] end)
     ready(agent)
     assert Shifu.call(agent, "a", %{}, id: "c1") == :ok
     assert [:call_requested, :call_finished | _run] = types(context)
@@ -159,17 +159,17 @@ defmodule Shifu.BranchTest do
   test "an agent that is killed: tools run on, and no entry is missed", context do
     {agent, tool} = running(context)
     :ok = Shifu.subscribe(agent)
-    assert_receive {:shifu, _id, {:entry, %Entry{position: 2}}}
+    assert_receive {:shifu, _id, {:entry, %Entry{position: 3}}}
     branch_pid = branch(context)
 
     crash(context)
 
     assert branch(context) == branch_pid
     assert Process.alive?(tool)
-    assert Shifu.subscribe(agent, 3) == :ok
+    assert Shifu.subscribe(agent, 4) == :ok
     send(tool, {:return, {:ok, 1}})
-    assert_receive {:shifu, _id, {:entry, %Entry{position: 3, type: :call_finished}}}
-    assert_receive {:shifu, _id, {:entry, %Entry{position: 4, type: :run_finished}}}
+    assert_receive {:shifu, _id, {:entry, %Entry{position: 4, type: :call_finished}}}
+    assert_receive {:shifu, _id, {:entry, %Entry{position: 5, type: :run_finished}}}
     refute_received {:running, _again}
   end
 
@@ -204,7 +204,7 @@ defmodule Shifu.BranchTest do
     kill(:branch, context)
     assert_receive {:DOWN, ^tool_monitor, :process, ^tool, :shutdown}
     next(:branch_supervisor, context, line)
-    await(fn -> finished(context) == [{2, :unknown}] end)
+    await(fn -> finished(context) == [{3, :unknown}] end)
     assert [:lost] = for(%{type: :call_finished, data: data} <- entries(context), do: data.value)
     assert named(:session, context) == session
     assert pid(context) == agent_pid
@@ -250,7 +250,7 @@ defmodule Shifu.BranchTest do
 
     assert send_and_wait(agent, "m2", "hi") == :ok
 
-    assert [%{position: 1}, %{position: 2}, %{position: 3, data: %{input_id: "m2"}}] =
+    assert [%{position: 2}, %{position: 3}, %{position: 4, data: %{input_id: "m2"}}] =
              entries(context)
   end
 
@@ -271,7 +271,7 @@ defmodule Shifu.BranchTest do
 
   # A group that the agent has written and the branch doesn't know of.
   defp write_elsewhere(context) do
-    last = length(entries(context))
+    last = List.last(entries(context)).position
     entry = Entry.put_position(Entry.custom("elsewhere", nil), last + 1, DateTime.utc_now())
     :ok = Tape.Memory.append(context.id, last, [entry], elem(context.storage, 1))
 
@@ -284,11 +284,11 @@ defmodule Shifu.BranchTest do
     agent = start(context)
     :ok = send_and_wait(agent, "m1", "hi")
     _state = rest(context)
-    late = Entry.put_position(Entry.input_received("late", "hi"), 2, DateTime.utc_now())
-    :ok = Tape.Memory.append(context.id, 1, [late], elem(context.storage, 1))
+    late = Entry.put_position(Entry.input_received("late", "hi"), 3, DateTime.utc_now())
+    :ok = Tape.Memory.append(context.id, 2, [late], elem(context.storage, 1))
 
     kill(:branch, context)
-    await(fn -> match?(%{state: :ready, position: 2}, Shifu.status(agent)) end)
+    await(fn -> match?(%{state: :ready, position: 3}, Shifu.status(agent)) end)
     assert send_and_wait(agent, "m2", "hi") == :ok
     assert length(entries(context)) == 3
   end
@@ -325,11 +325,11 @@ defmodule Shifu.BranchTest do
     status = Task.async(fn -> Shifu.status(agent) end)
     await(fn -> :queue.len(:sys.get_state(pid(context)).held) == 1 end)
     send(writer, :go_on)
-    assert_receive {:shifu, _id, {:entry, %Entry{position: 1}}}
+    assert_receive {:shifu, _id, {:entry, %Entry{position: 2}}}
     :ok = :sys.resume(supervisor)
 
     assert %{state: _state} = Task.await(status)
-    await(fn -> match?(%{state: :ready, position: 1}, Shifu.status(agent)) end)
+    await(fn -> match?(%{state: :ready, position: 2}, Shifu.status(agent)) end)
   end
 
   test "a tool that was done when a stop came for a new branch keeps its result", context do
@@ -338,7 +338,7 @@ defmodule Shifu.BranchTest do
     kill(:branch, context)
     assert_receive {:held, reader}
     send(tool, {:return, {:ok, "there"}})
-    done = fn -> match?({_pid, {_deadline, :done}}, Names.lookup({:call, context.id, 2})) end
+    done = fn -> match?({_pid, {_deadline, :done}}, Names.lookup({:call, context.id, 3})) end
     await(done)
     stop = Task.async(fn -> Shifu.stop(agent, "s1", :run) end)
     await(fn -> :sys.get_state(branch(context)).runtime.stops != [] end)
@@ -346,7 +346,7 @@ defmodule Shifu.BranchTest do
 
     assert Task.await(stop) == :ok
     await(fn -> :run_finished in types(context) end)
-    assert finished(context) == [{2, :ok}]
+    assert finished(context) == [{3, :ok}]
   end
 
   test "what needs no plugin goes first while the Session isn't ready", context do
@@ -354,6 +354,8 @@ defmodule Shifu.BranchTest do
     :ok = send_and_wait(agent, "m1", "hi")
     :ok = Shifu.close_session(context.id)
     plugins = [{Starting, fun: Starting.waits(self())}]
+    # The first read is for the list of plugins, without which there is no start.
+    FaultyTape.break(context.faults, :read, fn _id, _from, _opts -> :ok end)
     hang(context, :read)
 
     {:ok, agent} =

@@ -32,6 +32,7 @@ defmodule Shifu.Kernel.TapeWriter do
   @type request ::
           {:load, State.t()}
           | {:index, State.t()}
+          | :configured
           | {:append, non_neg_integer(), [Shifu.Entry.t(), ...]}
           | {:read, Shifu.Entry.position()}
           | {:save_snapshot, State.t()}
@@ -82,6 +83,8 @@ defmodule Shifu.Kernel.TapeWriter do
   end
 
   defp perform({:load, initial}, tape, at_work), do: Storage.load(tape, initial, at_work)
+
+  defp perform(:configured, tape, at_work), do: Storage.configured(tape, at_work)
 
   defp perform({:index, initial}, tape, at_work) do
     with {:ok, state, entries} <- Storage.load(tape, initial, at_work) do

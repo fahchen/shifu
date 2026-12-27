@@ -22,6 +22,9 @@ defmodule Shifu.Session do
     * `assigns` - state that is shared by the application, the plugins and the tools
     * `private` - state of each plugin, by `t:Shifu.Plugin.id/0`. A plugin only sees its
       own.
+    * `configured` - the data of the last `:configured` entry, without its metadata.
+      `nil` if there is none, and in what plugins and tools get to see, which holds the
+      options of no other plugin.
     * `plugin` - the plugin that is looking at the Session, as the Tape names it, see
       `t:Shifu.Plugin.id/0`. `nil` outside of the callbacks of a plugin.
 
@@ -56,6 +59,7 @@ defmodule Shifu.Session do
     field :assigns, map(), default: %{}
     field :private, map(), default: %{}
     field :plugin, Plugin.id()
+    field :configured, Shifu.Kernel.PluginList.t()
   end
 
   @type tool :: %{description: String.t() | nil, input_schema: map(), output_schema: map()}
@@ -106,7 +110,12 @@ defmodule Shifu.Session do
   """
   @spec view(t(), Plugin.id()) :: t()
   def view(%__MODULE__{} = session, plugin),
-    do: %{session | private: Map.get(session.private, plugin, %{}), plugin: plugin}
+    do: %{
+      session
+      | private: Map.get(session.private, plugin, %{}),
+        plugin: plugin,
+        configured: nil
+    }
 
   @doc """
   Takes over what `plugin` changed in its view.
@@ -196,6 +205,9 @@ defmodule Shifu.Session do
 
   defp update(session, :run_finished, _data), do: %{session | run: nil}
   defp update(session, :custom, _data), do: session
+
+  defp update(session, :configured, data),
+    do: %{session | configured: Map.delete(data, :meta)}
 
   defp update(session, :assigned, data),
     do: %{session | assigns: Map.merge(session.assigns, data.assigns)}

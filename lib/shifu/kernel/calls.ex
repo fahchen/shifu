@@ -294,7 +294,7 @@ defmodule Shifu.Kernel.Calls do
       session_id: calls.session_id,
       call_id: id,
       agent: agent,
-      session: %{session | private: %{}},
+      session: %{session | private: %{}, configured: nil},
       emit: &emit(agent, id, &1)
     }
   end
