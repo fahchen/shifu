@@ -12,6 +12,10 @@ defmodule Shifu.Kernel.Lines do
   another line, from the highest of both. A `run` is a stretch of the Tape in which
   one line writes and its numbers go up by one, so that the number of any position
   can be told later. A Tape of one line has one run and no jumps.
+
+  It also keeps what concerns all lines together: which calls have no outcome, and
+  which branches there are. A branch is named after the call that opened it, and it
+  is finished once that call is.
   """
 
   use TypedStructor
@@ -25,6 +29,8 @@ defmodule Shifu.Kernel.Lines do
       * `highest` - the last number each line has used
       * `runs` - `{first position, line, its number}`, newest first
       * `jumps` - `{position, the one before it on its path}`, newest first
+      * `open` - the calls of all lines without an outcome, see `call/2`
+      * `branches` - whether each one that was opened is finished
     """
 
     field :position, non_neg_integer(), default: 0
@@ -32,7 +38,22 @@ defmodule Shifu.Kernel.Lines do
     field :highest, %{optional(Entry.branch()) => Entry.line_number()}, default: %{}
     field :runs, [{Entry.position(), Entry.branch(), Entry.line_number()}], default: []
     field :jumps, [{Entry.position(), non_neg_integer()}], default: []
+    field :open, MapSet.t(call()), default: MapSet.new()
+    field :branches, %{optional(String.t()) => :open | :finished}, default: %{}
   end
+
+  @typedoc "A call among those of all lines: its ID on the main line, else with the line."
+  @type call :: Entry.call_id() | {String.t(), Entry.call_id()}
+
+  @doc "What tells a call of a line apart from those of the others."
+  @spec call(Entry.branch(), Entry.call_id()) :: call()
+  def call(nil, call_id), do: call_id
+  def call(branch, call_id), do: {branch, call_id}
+
+  @doc "The name of the branch that the call of a line opens."
+  @spec child(Entry.branch(), Entry.call_id()) :: String.t()
+  def child(nil, call_id), do: Integer.to_string(call_id)
+  def child(branch, call_id), do: "#{branch}/#{call_id}"
 
   @doc "Takes the entry at the next position, which comes back with its number."
   @spec add(t(), Entry.t()) :: {Entry.t(), t()}
@@ -48,8 +69,28 @@ defmodule Shifu.Kernel.Lines do
         highest: Map.put(lines.highest, branch, number)
     }
 
-    {%{entry | number: number}, lines}
+    entry = %{entry | number: number}
+    {entry, calls(lines, entry)}
   end
+
+  defp calls(lines, %Entry{type: :call_requested, branch: branch, number: number, data: data}) do
+    lines = %{lines | open: MapSet.put(lines.open, call(branch, number))}
+
+    if data[:fork],
+      do: put_in(lines.branches[child(branch, number)], :open),
+      else: lines
+  end
+
+  defp calls(lines, %Entry{type: :call_finished, branch: branch, data: %{call_id: id}}) do
+    name = child(branch, id)
+    lines = %{lines | open: MapSet.delete(lines.open, call(branch, id))}
+
+    if is_map_key(lines.branches, name),
+      do: put_in(lines.branches[name], :finished),
+      else: lines
+  end
+
+  defp calls(lines, %Entry{}), do: lines
 
   @doc """
   Fills in the numbers of entries in the order of the Tape, and takes those that

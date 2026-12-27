@@ -5,6 +5,10 @@ defmodule Shifu.Kernel.Runtime do
   Entries go to the Tape first and to the state and the calls after that. Only the
   `Shifu.Kernel.Agent` writes, and it sends them to the subscribers.
 
+  A line hears of the entries of the other lines from the agent. They wait in
+  `inbox` while something is being written or plugins are asked, and are recorded
+  after that. They change nothing of the Session but its position and IDs.
+
   Reading and writing is a message and one back: a write and the last position
   are asked of the agent, the entries of the `Shifu.Kernel.TapeWriter`. So what
   comes after it is a function, `then`, which is kept with the request and gets the
@@ -13,9 +17,11 @@ defmodule Shifu.Kernel.Runtime do
   A stop ends what it covers at once and is written next, before anything that was
   put off. A snapshot is saved without waiting.
 
-  A group is computed from the last entry of the line. If the Tape has more by the
+  A group is computed from the last entry of the line. If the line has more by the
   time it gets to the agent, it isn't written: the state is computed again, and the
-  message the group came from is handled again.
+  message the group came from is handled again. Entries of other lines don't matter
+  for that. The group only gets later positions then, and plugins are shown it once
+  more with those.
 
   Nothing is appended while the supervisor of the tool runners isn't there. A
   Session that is closed ends it first, before any process of a plugin. So plugins
@@ -71,6 +77,9 @@ defmodule Shifu.Kernel.Runtime do
   typed_structor do
     @typedoc """
       * `agent` - the one this has said hello to, `nil` if none
+      * `branch` - the name of the line, `nil` for the main one
+      * `inbox` - entries of other lines that are not recorded yet, newest first
+      * `refused` - why what a branch is told can't be written
       * `initial` - the state for an empty Tape, without what plugins bring until
         they have said that
       * `starting?` - plugins aren't ready, so none is asked
@@ -101,6 +110,9 @@ defmodule Shifu.Kernel.Runtime do
     """
 
     field :agent, pid()
+    field :branch, Entry.branch()
+    field :inbox, [Entry.t()], default: []
+    field :refused, term()
 
     field :initial, State.t(), enforce: true
     field :kernel, State.t()
@@ -170,6 +182,10 @@ defmodule Shifu.Kernel.Runtime do
   @spec session_id(t()) :: String.t()
   def session_id(%__MODULE__{} = runtime), do: runtime.initial.session.id
 
+  @doc "What the processes of the line are registered under."
+  @spec line(t()) :: Names.line()
+  def line(%__MODULE__{branch: branch} = runtime), do: Names.line(session_id(runtime), branch)
+
   @doc "The time to write entries with."
   @spec now() :: DateTime.t()
   def now, do: DateTime.utc_now()
@@ -186,6 +202,8 @@ defmodule Shifu.Kernel.Runtime do
   @doc "Answers what the agent has handed over."
   @spec reply(t(), from(), term()) :: :ok
 
+  # What the kernel does of its own accord has nobody to answer.
+  def reply(%__MODULE__{}, nil, _reply), do: :ok
   def reply(%__MODULE__{} = runtime, {from, _rewind}, reply), do: reply(runtime, from, reply)
 
   def reply(%__MODULE__{agent: agent}, from, reply),
@@ -193,8 +211,8 @@ defmodule Shifu.Kernel.Runtime do
 
   @doc "Has the agent show no more output of a call."
   @spec close_output(t(), Entry.call_id()) :: t()
-  def close_output(%__MODULE__{agent: agent} = runtime, call_id) do
-    :ok = GenServer.cast(agent, {:close_output, call_id})
+  def close_output(%__MODULE__{agent: agent, branch: branch} = runtime, call_id) do
+    :ok = GenServer.cast(agent, {:close_output, Lines.call(branch, call_id)})
     runtime
   end
 
@@ -209,6 +227,8 @@ defmodule Shifu.Kernel.Runtime do
   """
   @spec set_up(t(), Setup.t()) :: t()
   def set_up(%__MODULE__{} = runtime, %Setup{state: state, data: data, base: base}) do
+    state = put_in(state.session.branch, runtime.branch)
+
     kernel =
       with %State{session: session} = kernel <- runtime.kernel do
         %{kernel | config: state.config, session: %{session | tools: state.session.tools}}
@@ -283,7 +303,12 @@ defmodule Shifu.Kernel.Runtime do
   defp may_change(%State{session: session}, {_from, _rewind}, _setup),
     do: if(open?(session), do: {:error, :busy}, else: :ok)
 
-  defp may_change(state, _from, setup), do: secrets_in_use(state, setup)
+  # Branches share the plugins and their processes, so those stay as they are.
+  defp may_change(%State{session: session} = state, _from, setup) do
+    if Enum.any?(session.calls, fn {_id, call} -> call.fork and call.outcome == nil end),
+      do: {:error, :busy},
+      else: secrets_in_use(state, setup)
+  end
 
   defp put_change(runtime, {_from, rewind}, setup) do
     # Another with the same ID may have been first.
@@ -314,14 +339,33 @@ defmodule Shifu.Kernel.Runtime do
   # Nothing of the state at hand is of the new path, so none of the group is recorded
   # on it: the state is computed again, written or not.
   defp put_rewind(runtime, group) do
-    request = {:write, position(runtime), place(runtime, group)}
+    request = {:write, tip(runtime), place(runtime, group)}
 
-    again = fn runtime ->
+    again = fn runtime, _first ->
       send(self(), :rebuild)
       lose_state(runtime)
     end
 
     append(runtime, request, [], again, fn {_reply, runtime} -> runtime end)
+  end
+
+  @doc """
+  Writes the group that opens the line: it goes on from position `from` of the Tape,
+  `nil` for the last one, and what is open there is laid down as by a rewind.
+  """
+  @spec open_line(t(), non_neg_integer() | nil) :: t()
+  def open_line(%__MODULE__{} = runtime, from) do
+    from = from || position(runtime)
+
+    store(runtime, {:target, runtime.initial, from}, [], fn
+      {:ok, target}, runtime ->
+        list = with {data, _base} <- runtime.list, do: data
+        opening = Map.put(target, :entry, Entry.branched(from, nil))
+        put_rewind(runtime, rewind_group(opening, list || target.list))
+
+      {:error, reason}, runtime ->
+        storage_failed(runtime, "read the Tape", reason)
+    end)
   end
 
   defp refuse(runtime, reason),
@@ -374,16 +418,25 @@ defmodule Shifu.Kernel.Runtime do
     store(runtime, {:load, runtime.initial}, [], fn
       {:ok, state, entries}, runtime ->
         case state.session.position + length(entries) do
-          ^position ->
-            loaded(runtime, state, entries, then)
-
-          other ->
-            :ok = GenServer.cast(runtime.agent, {:not_the_end, other})
-            then.({:error, storage_failed(runtime, "read the Tape", {:ends_at, other})})
+          ^position -> loaded(runtime, state, entries, then)
+          other -> ask_again(runtime, {state, entries, other}, position, then)
         end
 
       {:error, reason}, runtime ->
         then.({:error, storage_failed(runtime, "read the Tape", reason)})
+    end)
+  end
+
+  # Another line may have written between the answer and the read, which the agent
+  # knows of by now. A read that is short of the first answer is out of the question.
+  defp ask_again(runtime, {state, entries, other}, first, then) do
+    store(runtime, :position, [], fn
+      {:position, position}, runtime when other > first and position >= other ->
+        loaded(runtime, state, entries, then)
+
+      _short, runtime ->
+        :ok = GenServer.cast(runtime.agent, {:not_the_end, other})
+        then.({:error, storage_failed(runtime, "read the Tape", {:ends_at, other})})
     end)
   end
 
@@ -398,6 +451,15 @@ defmodule Shifu.Kernel.Runtime do
         runtime -> then.({:ok, advance(runtime)})
       end)
     end)
+  end
+
+  # A branch has the list of the application on its path as well, once it is opened.
+  defp write_list(%{branch: branch, list: {data, _base}} = runtime, then) when branch != nil do
+    %{forked_at: forked_at, session: %{configured: on_path}} = runtime.kernel
+
+    if forked_at != nil and on_path != data,
+      do: put_on_tape(runtime, [Entry.configured(data)], fn {_reply, rt} -> then.(rt) end),
+      else: then.(runtime)
   end
 
   # Before anything else, also before a stop: on a new Tape it comes first.
@@ -471,7 +533,7 @@ defmodule Shifu.Kernel.Runtime do
   defp kill_covered(runtime, entry), do: end_calls(runtime, runtime.last, entry, &Calls.kill/2)
 
   defp end_calls(runtime, session, entry, fun) do
-    Enum.reduce(covered(session, entry.data.target), runtime, fn id, runtime ->
+    Enum.reduce(covered(session, entry.data), runtime, fn id, runtime ->
       close_output(%{runtime | calls: fun.(runtime.calls, id)}, id)
     end)
   end
@@ -504,13 +566,16 @@ defmodule Shifu.Kernel.Runtime do
 
   # Before the Tape was read for the first time, nobody knows which calls belong to
   # the Run. Those end when the stop is written.
-  defp covered(nil, :run), do: []
+  defp covered(nil, %{target: :run}), do: []
 
-  defp covered(last, :run) do
-    for {id, %{mode: :foreground, outcome: nil}} <- last.calls, do: id
-  end
+  # The stop that ends a branch covers what is in the background, too.
+  defp covered(last, %{target: :run, all: true}),
+    do: for({id, %{outcome: nil}} <- last.calls, do: id)
 
-  defp covered(_last, call_id), do: [call_id]
+  defp covered(last, %{target: :run}),
+    do: for({id, %{mode: :foreground, outcome: nil}} <- last.calls, do: id)
+
+  defp covered(_last, %{target: call_id}), do: [call_id]
 
   # One stays first until it is written, so they keep their order.
   defp write_stops(%{kernel: kernel, stops: stops} = runtime, then)
@@ -549,8 +614,20 @@ defmodule Shifu.Kernel.Runtime do
 
   defp put_on_tape(runtime, entries, then) do
     entries = place(runtime, entries)
-    keep = fn runtime -> runtime |> lag(entries) |> written(entries, %{}) |> advance() end
-    append(runtime, {:write, position(runtime)}, entries, keep, then)
+
+    keep = fn runtime, first ->
+      entries = at(entries, first)
+      runtime |> lag(entries) |> written(entries, %{}) |> advance()
+    end
+
+    append(runtime, {:write, tip(runtime)}, entries, keep, then)
+  end
+
+  # Other lines may have written before the group.
+  defp at(entries, first) do
+    entries
+    |> Enum.with_index(first)
+    |> Enum.map(fn {entry, position} -> %{entry | position: position} end)
   end
 
   # The positions and numbers the group gets at the end of the Tape.
@@ -560,7 +637,9 @@ defmodule Shifu.Kernel.Runtime do
     entries =
       entries
       |> Enum.with_index(position(runtime) + 1)
-      |> Enum.map(fn {entry, position} -> Entry.put_position(entry, position, now) end)
+      |> Enum.map(fn {entry, position} ->
+        Entry.put_position(%{entry | branch: runtime.branch}, position, now)
+      end)
 
     {entries, _lines} = Lines.fill(runtime.kernel.lines, entries)
     entries
@@ -589,20 +668,28 @@ defmodule Shifu.Kernel.Runtime do
   def write(%__MODULE__{} = runtime, %Draft{} = draft, then) do
     entries = Draft.entries(draft)
 
-    keep = fn runtime ->
-      draft = %{draft | state: current(draft.state, runtime.initial)}
-      runtime |> keep(draft) |> written(entries, draft.requests) |> snapshot() |> advance()
+    keep = fn runtime, first ->
+      # Nothing of other lines came before the group, or it is computed once more,
+      # which plugins do in their next round.
+      if match?([%{position: ^first} | _later], entries) do
+        draft = %{draft | state: current(draft.state, runtime.initial)}
+        runtime |> keep(draft) |> written(entries, draft.requests) |> snapshot() |> advance()
+      else
+        entries = at(entries, first)
+        runtime = noted(runtime, draft)
+        runtime |> lag(entries) |> written(entries, draft.requests) |> advance()
+      end
     end
 
-    append(runtime, {:write, position(runtime)}, entries, keep, &stops_next(&1, then))
+    append(runtime, {:write, tip(runtime)}, entries, keep, &stops_next(&1, then))
   end
 
   # `entries` are what stops are checked against while they are being written.
   defp append(runtime, request, entries, keep, then) do
-    if Names.whereis({:tool_runners, session_id(runtime)}) do
+    if Names.whereis({:tool_runners, line(runtime)}) do
       store(runtime, request, entries, fn
-        :ok, runtime ->
-          then.({:ok, keep.(%{runtime | failures: 0, crashes: 0})})
+        {:ok, first}, runtime ->
+          wrote(%{runtime | failures: 0, crashes: 0}, first, keep, then)
 
         {:stale, _position}, runtime ->
           %{lose_state(runtime) | stale?: true}
@@ -616,14 +703,69 @@ defmodule Shifu.Kernel.Runtime do
     end
   end
 
+  defp wrote(runtime, first, keep, then) do
+    case catch_others(runtime, first) do
+      {:ok, runtime} -> then.({:ok, keep.(runtime, first)})
+      :missing -> then.({{:error, :rebuilding}, miss(runtime)})
+    end
+  end
+
+  # What other lines wrote before position `first` has arrived by now, unless
+  # something went wrong since this line read the Tape.
+  defp catch_others(runtime, first) do
+    %{position: position} = runtime.kernel.session
+    {before, later} = runtime.inbox |> Enum.reverse() |> Enum.split_while(&(&1.position < first))
+    before = Enum.drop_while(before, &(&1.position <= position))
+
+    if length(before) == first - position - 1 do
+      runtime = lag(runtime, Enum.map(before, &{:off, &1}))
+      {:ok, %{runtime | inbox: Enum.reverse(later)}}
+    else
+      :missing
+    end
+  end
+
+  # The state is computed again, which has all of them.
+  defp miss(runtime) do
+    send(self(), :rebuild)
+    forget(%{runtime | inbox: []}, :rebuilding)
+  end
+
+  @doc "Takes note of entries that other lines have written."
+  @spec heard(t(), [Entry.t()]) :: t()
+  def heard(%__MODULE__{} = runtime, entries),
+    do: %{runtime | inbox: Enum.reverse(entries, runtime.inbox)}
+
+  @doc "Records what other lines have written, if nothing goes on that was computed without it."
+  @spec absorb(t()) :: t()
+  def absorb(
+        %__MODULE__{inbox: [_newest | _older], kernel: %{}, storing: nil, round: nil} = runtime
+      ) do
+    %{position: position} = runtime.kernel.session
+
+    entries =
+      runtime.inbox |> Enum.reverse() |> Enum.drop_while(&(&1.position <= position))
+
+    contiguous? =
+      entries
+      |> Enum.with_index(position + 1)
+      |> Enum.all?(fn {entry, at} -> entry.position == at end)
+
+    if contiguous?,
+      do: %{lag(runtime, Enum.map(entries, &{:off, &1})) | inbox: []},
+      else: miss(runtime)
+  end
+
+  def absorb(%__MODULE__{} = runtime), do: runtime
+
   defp store(%{storing: nil} = runtime, request, entries, then) do
     ref = make_ref()
 
     runtime =
       case request do
-        :position -> cast_agent(runtime, {:position, ref})
-        {:write, base} -> cast_agent(runtime, {:write, ref, base, entries})
-        {:write, base, group} -> cast_agent(runtime, {:write, ref, base, group})
+        :position -> cast_agent(runtime, {:position, runtime.branch, ref})
+        {:write, tip} -> cast_agent(runtime, {:write, runtime.branch, ref, tip, entries})
+        {:write, tip, group} -> cast_agent(runtime, {:write, runtime.branch, ref, tip, group})
         {:load, _initial} -> ask_writer(runtime, request, {:storing, ref})
         {:target, _initial, _position} -> ask_writer(runtime, request, {:storing, ref})
       end
@@ -689,6 +831,7 @@ defmodule Shifu.Kernel.Runtime do
     # A change that was not yet at the Tape goes with the round.
     runtime = if runtime.change, do: refuse(runtime, :interrupted), else: runtime
     # As after a restart, nothing is known of the Session before.
+    runtime = %{runtime | inbox: []}
     %{lose_state(runtime) | round: nil, storing: nil, last: nil, later: nil, crash: nil}
   end
 
@@ -748,7 +891,7 @@ defmodule Shifu.Kernel.Runtime do
   @spec notify(t(), term()) :: t()
   def notify(%__MODULE__{agent: agent} = runtime, notice) do
     log(runtime, notice)
-    if agent, do: GenServer.cast(agent, {:notice, notice})
+    if agent, do: GenServer.cast(agent, {:notice, runtime.branch, notice})
     runtime
   end
 
@@ -806,7 +949,8 @@ defmodule Shifu.Kernel.Runtime do
   defp delay(0), do: 0
   defp delay(failures), do: min(50 * Integer.pow(2, min(failures, 10)), @max_delay)
 
-  defp snapshot(runtime) do
+  # Only of the main line.
+  defp snapshot(%{branch: nil} = runtime) do
     if position(runtime) - runtime.snapshot_position >= runtime.snapshot_every do
       requests = Requests.ask(runtime.requests, {:save_snapshot, runtime.kernel}, :snapshot)
       %{runtime | requests: requests, snapshot_position: position(runtime)}
@@ -814,6 +958,8 @@ defmodule Shifu.Kernel.Runtime do
       runtime
     end
   end
+
+  defp snapshot(runtime), do: runtime
 
   defp log(runtime, {:plugin_crashed, %PluginCrash{} = crash}) do
     Logger.error(fn ->
@@ -837,4 +983,5 @@ defmodule Shifu.Kernel.Runtime do
     do: Logger.warning("shifu #{what} of #{session_id(runtime)}: #{inspect(reason)}")
 
   defp position(runtime), do: runtime.kernel.session.position
+  defp tip(runtime), do: Lines.tip(runtime.kernel.lines, runtime.branch)
 end

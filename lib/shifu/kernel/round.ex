@@ -183,6 +183,10 @@ defmodule Shifu.Kernel.Round do
       else: {:error, :malformed}
   end
 
+  # A plugin has no way to open a branch.
+  defp owned(%{data: %{fork: _fork}}, :call_requested, _plugin_id),
+    do: {:error, :only_the_kernel}
+
   defp owned(%{data: %{source: nil} = data} = entry, :call_requested, plugin_id),
     do: {:ok, %{entry | data: %{data | source: plugin_id}}}
 

@@ -11,6 +11,10 @@ defmodule Shifu.Kernel.PluginManager do
   their time, and may call the agent while they start. So it, the agent and the
   branch only send messages to each other, and none waits for another.
 
+  A branch uses the plugins of the main line, so what this says about them it says
+  to every branch process of the Session. Changes and what comes of them concern the
+  main line only.
+
   ## Changes
 
   One change of the list is made at a time, the others wait in line. This asks what
@@ -101,7 +105,7 @@ defmodule Shifu.Kernel.PluginManager do
   # The branch first, so it has stopped watching what is ended then.
   @impl GenServer
   def handle_continue(:hello, state) do
-    tell_branch(state, {:plugin_manager, self()})
+    tell_branches(state, {:plugin_manager, self()})
     tell_agent(state, {:plugin_manager, self()})
 
     for {id, _pid, _type, _modules} <- Supervisor.which_children(plugins(state)),
@@ -123,20 +127,26 @@ defmodule Shifu.Kernel.PluginManager do
   # The answer is on its way.
   def handle_cast(:tell_agent, state), do: {:noreply, state}
 
-  # From a branch that started again.
-  def handle_cast(:tell_branch, %{result: result, retrying?: false} = state)
+  # From a branch process that started.
+  def handle_cast({:tell_branch, pid}, %{result: result, retrying?: false} = state)
       when result != nil do
-    tell_branch(state, {:setup, self(), current(state), false})
-    for {plugin, outcome} <- state.outcomes, do: tell_branch(state, {:plugin, plugin, outcome})
+    GenServer.cast(pid, {:setup, self(), current(state), false})
+
+    for {plugin, outcome} <- state.outcomes,
+        do: GenServer.cast(pid, {:plugin, plugin, outcome})
 
     # The one before may not have got to it.
-    with {from, setup} <- state.change, do: tell_branch(state, {:change, self(), from, setup})
+    with {from, setup} <- state.change,
+         true <- pid == Names.whereis({:branch, state.id}),
+         do: GenServer.cast(pid, {:change, self(), from, setup})
 
     {:noreply, state}
   end
 
-  def handle_cast(:tell_branch, state) do
-    with %{job: {:load, config, _data, _base}} <- state, do: tell_which(state, config)
+  def handle_cast({:tell_branch, pid}, state) do
+    with %{job: {:load, config, _data, _base}} <- state,
+         do: GenServer.cast(pid, which(config))
+
     {:noreply, state}
   end
 
@@ -160,7 +170,7 @@ defmodule Shifu.Kernel.PluginManager do
   # being written while this read it.
   def handle_cast({:tape_has, data}, %{change: {_from, %{data: data} = setup}} = state) do
     state = take_over(state, setup)
-    tell_branch(state, {:setup, self(), current(state), false})
+    tell_branches(state, {:setup, self(), current(state), false})
     {:noreply, next_change(state)}
   end
 
@@ -185,7 +195,7 @@ defmodule Shifu.Kernel.PluginManager do
     case ending(state, plugin, children) do
       nil ->
         {outcome, state} = start(state, plugin, children)
-        tell_branch(state, {:plugin, plugin, outcome})
+        tell_branches(state, {:plugin, plugin, outcome})
         state = %{state | left: left, outcomes: Map.put(state.outcomes, plugin, outcome)}
         {:noreply, state |> start_next() |> next_change()}
 
@@ -236,7 +246,7 @@ defmodule Shifu.Kernel.PluginManager do
   defp prepare(state, job, data, base) do
     case Config.new(data.plugins) do
       {:ok, config} ->
-        if job == :load, do: tell_which(state, config)
+        if job == :load, do: tell_branches(state, which(config))
         ask(%{state | job: {job, config, data, base}}, config.pipeline.init, [])
 
       {:error, reason} ->
@@ -341,7 +351,7 @@ defmodule Shifu.Kernel.PluginManager do
 
     message = {:setup, self(), result, state.retrying?}
     # The branch first: whoever the agent answers may ask it at once.
-    tell_branch(state, message)
+    tell_branches(state, message)
     tell_agent(state, message)
 
     case result do
@@ -490,8 +500,12 @@ defmodule Shifu.Kernel.PluginManager do
   end
 
   # So the status says which plugins the Session waits for.
-  defp tell_which(state, config),
-    do: tell_branch(state, {:plugins, Enum.map(config.plugins, &PluginConfig.id/1)})
+  defp which(config), do: {:plugins, Enum.map(config.plugins, &PluginConfig.id/1)}
+
+  defp tell_branches(state, message) do
+    tell_branch(state, message)
+    Enum.each(Names.branches(state.id), &GenServer.cast(&1, message))
+  end
 
   defp tell_agent(state, message), do: GenServer.cast(Names.via({:agent, state.id}), message)
   defp tell_branch(state, message), do: GenServer.cast(Names.via({:branch, state.id}), message)

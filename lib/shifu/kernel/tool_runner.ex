@@ -37,7 +37,7 @@ defmodule Shifu.Kernel.ToolRunner do
         }
 
   @typedoc "How a call ended, and what to write along with that."
-  @type result :: {:ok | :error | :unknown, term(), added :: [Entry.t()]}
+  @type result :: {:ok | :error | :unknown | :cancelled, term(), added :: [Entry.t()]}
   @type stage :: :waiting | :running | :done
 
   @doc "Starts the process. Returns once it is registered."

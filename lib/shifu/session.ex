@@ -186,7 +186,8 @@ defmodule Shifu.Session do
       tool: data.tool,
       args: data.args,
       source: data.source,
-      meta: data.meta
+      meta: data.meta,
+      fork: data[:fork] == true
     }
 
     session = open_run(session, number)

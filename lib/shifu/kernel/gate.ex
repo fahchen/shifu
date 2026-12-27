@@ -66,6 +66,9 @@ defmodule Shifu.Kernel.Gate do
     if Draft.skippable?(draft, crash), do: again.(crashed), else: {:crash, crash, crashed}
   end
 
+  # A call that opens a branch is of the kernel, not of a tool.
+  defp registered(_state, %Entry{data: %{fork: true}}), do: :ok
+
   defp registered(state, %Entry{type: :call_requested, data: %{tool: tool}} = entry) do
     if is_map_key(state.config.tools, tool), do: :ok, else: {:deny, :not_registered, entry}
   end
@@ -153,6 +156,8 @@ defmodule Shifu.Kernel.Gate do
 
   # Before the next plugin looks for a key, and may not find it. Whether a call is in the
   # background is up to the call, and only if it says nothing up to the tool.
+  defp complete(_state, %Entry{data: %{fork: true}} = entry), do: entry
+
   defp complete(state, %Entry{type: :call_requested, data: data} = entry) do
     {args, default} =
       case Map.fetch(state.config.tools, data.tool) do
@@ -166,6 +171,8 @@ defmodule Shifu.Kernel.Gate do
   end
 
   defp complete(_state, entry), do: entry
+
+  defp valid_args(_state, %Entry{data: %{fork: true}}), do: :ok
 
   defp valid_args(state, %Entry{type: :call_requested, data: data} = entry) do
     {_tool, input, _output} = Map.fetch!(state.config.tools, data.tool)

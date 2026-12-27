@@ -65,6 +65,14 @@ defmodule Shifu.Kernel.Subscribers do
     end)
   end
 
+  @doc "As `send_notice/2`, for a notice of a branch."
+  @spec send_branch_notice(t(), String.t(), term()) :: :ok
+  def send_branch_notice(%__MODULE__{} = subscribers, branch, notice) do
+    Enum.each(subscribers.next, fn {pid, _next} ->
+      send(pid, {:shifu, subscribers.session_id, {:branch, branch, notice}})
+    end)
+  end
+
   defp send_entry(subscribers, pid, %Entry{position: position} = entry, next)
        when position >= next do
     send(pid, {:shifu, subscribers.session_id, {:entry, entry}})

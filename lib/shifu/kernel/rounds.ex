@@ -103,7 +103,7 @@ defmodule Shifu.Kernel.Rounds do
   # The task gets a copy of what its function refers to, so not the whole round.
   defp attempt(%{kernel: state} = runtime, %{job: job} = round) do
     now = Runtime.now()
-    supervisor = Names.via({:entry_pipelines, Runtime.session_id(runtime)})
+    supervisor = Names.via({:entry_pipelines, Runtime.line(runtime)})
     task = EntryPipeline.start(supervisor, fn -> job.(state, now) end, round.known)
     %{runtime | round: %{round | task: task}}
   catch
