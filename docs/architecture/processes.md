@@ -1,6 +1,6 @@
 # 进程
 
-每个 Session 有自己的一棵监督树。协调的进程和干活的进程分开，主线和分支用同一套结构。**第 1、2 步已经实现**：`Agent` 还管着主线，`BranchSupervisor` 和 `Branch` 还没有，现在的结构见[内核](kernel.md#进程结构)。下面说 `Branch` 做的事，现在由 `Agent` 做。还会改掉的规则，列在[改掉的现有规则](#改掉的现有规则)。
+每个 Session 有自己的一棵监督树。协调的进程和干活的进程分开，主线和分支用同一套结构。**第 1、2、3 步已经实现**：只有主线，`Branches` 还没有，现在的结构见[内核](kernel.md#进程结构)。还会改掉的规则，列在[改掉的现有规则](#改掉的现有规则)。
 
 ## 监督树
 
@@ -66,7 +66,7 @@ Shifu.Supervisor                rest_for_one
 - **一次只写一组。** 前一组有了结果，才交下一组。（已定）
 - **算好之后那条线又写了别的，就重算。** 比如中间来了停止。`Agent` 拒绝过期的那组，`Branch` 从头处理那条消息。（提案）
 - **停止不排队。** `Agent` 直接交给 `Branch`，正在问的那一轮马上结束，不问插件。它排在其他还没写的组前面，正在写的那一组先写完。（提案）
-- **`Agent` 自己只留四样：** 最后的位置、收过的 ID、还没有结局的调用、订阅的人。前三样重启后从 Tape 得出。（提案）
+- **`Agent` 自己只留四样：** 最后的位置、收过的 ID、还没有结局的调用、订阅的人。前三样由 `TapeWriter` 从 Tape 算出来，写入出错后忘掉，下次要用时重读。调用有了结果但还没写下时，`Branch` 告诉它，之后的流式输出就丢掉。（提案）
 - **`Branch` 恢复时，先向 `Agent` 登记。** `Agent` 丢掉上一个 `Branch` 还没写的组，等正在写的写完，再告诉它最后的位置。它读到这个位置为止，直接向 `TapeWriter` 要。不然刚好晚一步写成的那组，它会看不到。上一个留下的 `EntryPipeline` 也先结束。（提案）
 
 ## 就绪以后才开始服务
@@ -174,9 +174,6 @@ end
 
 | 现在 | 以后 |
 | --- | --- |
-| 内核是一个 Session 一个的 GenServer（[kernel.md](kernel.md)） | `Agent` 管整个 Session，`Branch` 管一条线 |
-| 跳过的插件一直不调用，直到 `Agent` 重启（[plugins.md](plugins.md#插件出错时)） | 直到那条线的 `Branch` 重启 |
-| 只有 `Agent` 能写 Tape，`Agent` 持有 Session（[概念](README.md#概念)） | 只有 `Agent` 排写入的顺序，`TapeWriter` 来写，每条线的 `Branch` 持有自己的 Session |
 | `send_input` 写进 Tape 才返回 `:ok`（[application.md](application.md)） | 先返回 `{:ok, ref}`，写进 Tape 再告诉发送的人 |
 
 ## 实现的顺序
@@ -185,7 +182,7 @@ end
 
 1. **换成新的树和名字，`Agent` 还管着主线。**（已实现）去掉共用的 `init` 监督者和里面那一层，加 `PluginManager`、`Plugins`、`EntryPipelines` 和 `ToolRunners`，先就绪再处理，关闭按反序。
 2. **`TapeWriter`。**（已实现）读写存储搬出 `Agent`，加时限。
-3. **`Branch`。** 一条线的状态和决定搬出 `Agent`，加主线的 `BranchSupervisor`。从外面看，行为不变。
+3. **`Branch`。**（已实现）一条线的状态和决定搬出 `Agent`，加主线的 `BranchSupervisor`。从外面看，行为不变。
 4. **`send_input` 先返回。** 连同 README 和例子。
 
 rewind 和 fork 接在第 3 步后面，见[那里的顺序](branches.md#实现的顺序)。[密钥](secrets.md)接在第 1 步后面就行。

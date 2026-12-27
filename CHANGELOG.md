@@ -19,7 +19,9 @@ The first version. Nothing is released yet.
   plugins, not for their processes. Until those have started the Session is
   `:starting`, and what is sent to it waits. `Shifu.status/1` says how the processes of
   each plugin are doing. Closing a Session ends its calls first, then the processes of
-  plugins, and holds up no other Session.
+  plugins, and holds up no other Session. What a Session does is decided by a process
+  apart from the one that applications talk to, so a crash of either leaves the other
+  and the tools running.
 - **Storage that hangs holds up nothing but writing.** The Tape is read and written by
   a process of its own, so a stop still ends tools and `Shifu.status/1` still answers.
   After `:storage_timeout`, 5 seconds by default, that process is replaced and the
