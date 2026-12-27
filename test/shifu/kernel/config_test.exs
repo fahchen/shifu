@@ -48,7 +48,9 @@ defmodule Shifu.Kernel.ConfigTest do
       assert_receive {:"$gen_cast", {:plugin_manager, manager}}
       assert manager == Names.whereis({:plugin_manager, id})
       GenServer.cast(manager, {:config, config, tools})
-      assert_receive {:"$gen_cast", {:setup, ^manager, result, false}}, 2_000
+      # A child that names no module is looked for on the whole code path, which takes
+      # seconds while the other tests keep the code server busy.
+      assert_receive {:"$gen_cast", {:setup, ^manager, result, false}}, 10_000
 
       with {:ok, setup} <- result, do: {:ok, setup.state, setup.children}
     end
