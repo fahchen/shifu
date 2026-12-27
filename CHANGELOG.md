@@ -9,6 +9,14 @@ may break what worked before.
 
 The first version. Nothing is released yet.
 
+### Added
+
+- **Named secrets and variables.** `Shifu.Secrets` gives them names, `Shifu.secret/1`
+  and `Shifu.variable/1` refer to them in the options of other plugins, and
+  `Shifu.Secrets.fetch/2` reads them when they are used. A source is an environment
+  variable, a module with the `Shifu.Secrets.Source` behaviour or a named function.
+  Each read is a call on the Tape; the value of a secret is not in it.
+
 ### Changed
 
 - **Breaking: `send_input` returns first.** It returns `{:ok, ref}` as soon as the input
