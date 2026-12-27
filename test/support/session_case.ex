@@ -183,14 +183,17 @@ defmodule Shifu.SessionCase do
   @doc """
   Waits until the function returns something that is true, and returns that.
 
-  Fails with a `FunctionClauseError` once it has waited for too long.
+  Fails once it has waited for too long, and says for which function.
   """
   @spec await((-> term()), non_neg_integer()) :: term()
-  def await(fun, left \\ 400) when left > 0 do
-    with nothing when nothing in [nil, false] <- fun.() do
-      Process.sleep(5)
-      await(fun, left - 1)
-    end
+  def await(fun, tries \\ 400) do
+    found = Enum.find_value(1..tries, fn _try -> fun.() || pause() end)
+    found || ExUnit.Assertions.flunk("waited too long for #{inspect(fun)}")
+  end
+
+  defp pause do
+    Process.sleep(5)
+    nil
   end
 
   @doc """

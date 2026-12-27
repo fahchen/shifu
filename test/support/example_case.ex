@@ -91,7 +91,6 @@ defmodule Shifu.ExampleCase do
     arrived(Names.whereis({:branch, id}))
   end
 
-  defp arrived(branch) do
-    if :sys.get_state(branch).runtime.stops == [], do: arrived(branch)
-  end
+  defp arrived(branch),
+    do: SessionCase.await(fn -> :sys.get_state(branch).runtime.stops != [] end)
 end

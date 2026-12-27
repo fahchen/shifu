@@ -27,6 +27,8 @@ defmodule Shifu.Kernel.EntryPipelineTest do
       receive do
         {:"$gen_cast", message} -> message
         message -> message
+      after
+        5_000 -> flunk("no news of the task #{inspect(task)}")
       end
 
     case EntryPipeline.news(task, message) do

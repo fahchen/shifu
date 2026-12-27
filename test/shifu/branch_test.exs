@@ -214,14 +214,17 @@ defmodule Shifu.BranchTest do
     keep_killing(context, monitor)
   end
 
-  defp keep_killing(context, monitor) do
+  defp keep_killing(context, monitor, left \\ 2_000)
+  defp keep_killing(_context, _monitor, 0), do: flunk("the Session never shut down")
+
+  defp keep_killing(context, monitor, left) do
     receive do
       {:DOWN, ^monitor, :process, _pid, reason} -> assert reason == :shutdown
     after
       0 ->
         with pid when pid != nil <- named(:branch, context), do: Process.exit(pid, :kill)
         Process.sleep(1)
-        keep_killing(context, monitor)
+        keep_killing(context, monitor, left - 1)
     end
   end
 
