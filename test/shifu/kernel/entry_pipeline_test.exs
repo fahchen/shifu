@@ -144,31 +144,24 @@ defmodule Shifu.Kernel.EntryPipelineTest do
     assert await(start(&EntryPipeline.inside?/0)) == {:done, true, []}
   end
 
-  describe "a single callback" do
-    defmodule Single do
-      def run(fun), do: fun.()
-    end
+  test "ends the tasks whose owner is gone" do
+    supervisor = start_supervised!(Task.Supervisor)
+    test = self()
 
-    defp call(fun, timeout \\ 5_000) do
-      supervisor = start_supervised!(Task.Supervisor, id: make_ref())
-      EntryPipeline.call(supervisor, %PluginConfig{module: Single, timeout: timeout}, :run, [fun])
-    end
+    owner =
+      spawn(fn ->
+        task = Task.Supervisor.async_nolink(supervisor, fn -> Process.sleep(:infinity) end)
+        send(test, {:orphan, task.pid})
+      end)
 
-    defp crash(reason), do: %PluginCrash{plugin: Single, callback: :run, reason: reason}
+    assert_receive {:orphan, orphan}
+    monitor = Process.monitor(owner)
+    assert_receive {:DOWN, ^monitor, :process, ^owner, _reason}
+    mine = Task.Supervisor.async_nolink(supervisor, fn -> Process.sleep(:infinity) end)
 
-    test "is waited for, and is inside a task" do
-      assert call(&EntryPipeline.inside?/0) == {{:ok, true}, []}
-      assert call(fn -> EntryPipeline.tell(:notice) end) == {{:ok, :ok}, [:notice]}
-    end
-
-    test "that breaks or takes too long is a crash, and leaves nothing behind" do
-      assert {{:crash, %PluginCrash{reason: %RuntimeError{}}}, []} = call(fn -> raise "oops" end)
-
-      assert call(fn -> Process.exit(self(), :kill) end) ==
-               {{:crash, crash({:exit, :killed})}, []}
-
-      assert call(fn -> Process.sleep(:infinity) end, 20) == {{:crash, crash(:timeout)}, []}
-      refute_received _anything
-    end
+    monitor = Process.monitor(orphan)
+    assert EntryPipeline.end_orphans(supervisor) == :ok
+    assert_receive {:DOWN, ^monitor, :process, ^orphan, :killed}
+    assert Process.alive?(mine.pid)
   end
 end

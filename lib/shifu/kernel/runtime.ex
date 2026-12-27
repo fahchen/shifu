@@ -3,7 +3,13 @@ defmodule Shifu.Kernel.Runtime do
   What the agent of a Session holds, and the steps every message has in common.
 
   Entries go to the Tape first and to the state, the calls and the subscribers
-  after that. When the Tape can't be written, whether the group is there is
+  after that.
+
+  Nothing is appended while the supervisor of the tool runners isn't there. A
+  Session that is closed ends it first, before any process of a plugin. So plugins
+  that were asked while it was there had all their processes. Without it the group
+  is dropped, and this computes the Session again once it is back, which it never is
+  if the Session is closing. When the Tape can't be written, whether the group is there is
   unknown, or somebody else is writing. Either way everything here is forgotten
   and computed again from the Tape.
 
@@ -28,9 +34,11 @@ defmodule Shifu.Kernel.Runtime do
   alias Shifu.Entry
   alias Shifu.Kernel.Calls
   alias Shifu.Kernel.Draft
+  alias Shifu.Kernel.Names
   alias Shifu.Kernel.Round
   alias Shifu.Kernel.Rounds
   alias Shifu.Kernel.Rules
+  alias Shifu.Kernel.Setup
   alias Shifu.Kernel.State
   alias Shifu.Kernel.Storage
   alias Shifu.Kernel.Subscribers
@@ -48,7 +56,9 @@ defmodule Shifu.Kernel.Runtime do
 
   typed_structor do
     @typedoc """
-      * `initial` - the state for an empty Tape
+      * `initial` - the state for an empty Tape, without what plugins bring until
+        they have said that
+      * `starting?` - plugins aren't ready, so none is asked
       * `kernel` - the state now, `nil` as long as the Tape can't be read
       * `behind` - `nil`, or the state plugins have last seen and the entries since
       * `crash` - how a plugin broke in the last round, `nil` if none did
@@ -67,6 +77,7 @@ defmodule Shifu.Kernel.Runtime do
 
     field :initial, State.t(), enforce: true
     field :kernel, State.t()
+    field :starting?, boolean(), default: true
     field :tape, Tape.t(), enforce: true
     field :subscribers, Subscribers.t(), enforce: true
     field :calls, Calls.t(), enforce: true
@@ -107,6 +118,29 @@ defmodule Shifu.Kernel.Runtime do
   def advance(%__MODULE__{} = runtime) do
     send(self(), :advance)
     %{runtime | advancing?: true}
+  end
+
+  @doc """
+  Takes over what plugins brought.
+
+  A state that is there already keeps what it got from the Tape.
+  """
+  @spec set_up(t(), Setup.t()) :: t()
+  def set_up(%__MODULE__{} = runtime, %Setup{state: state}) do
+    kernel =
+      with %State{session: session} = kernel <- runtime.kernel do
+        %{kernel | config: state.config, session: %{session | tools: state.session.tools}}
+      end
+
+    calls = %{runtime.calls | tools: state.config.tools}
+    %{runtime | initial: state, kernel: kernel, calls: calls}
+  end
+
+  @doc "Has this process look again shortly for what to do."
+  @spec try_again(t()) :: t()
+  def try_again(%__MODULE__{} = runtime) do
+    Process.send_after(self(), :try_again, 10)
+    runtime
   end
 
   @doc """
@@ -244,9 +278,14 @@ defmodule Shifu.Kernel.Runtime do
   end
 
   defp append(runtime, entries, continue) do
-    case Storage.append(runtime.tape, position(runtime), entries) do
-      :ok -> {:ok, continue.(%{runtime | failures: 0, crashes: 0})}
-      {:error, reason} -> {{:error, reason}, not_written(runtime, entries, reason)}
+    if Names.whereis({:tool_runners, session_id(runtime)}) do
+      case Storage.append(runtime.tape, position(runtime), entries) do
+        :ok -> {:ok, continue.(%{runtime | failures: 0, crashes: 0})}
+        {:error, reason} -> {{:error, reason}, not_written(runtime, entries, reason)}
+      end
+    else
+      Process.send_after(self(), :rebuild, 10)
+      {{:error, :rebuilding}, forget(runtime)}
     end
   end
 
@@ -344,14 +383,17 @@ defmodule Shifu.Kernel.Runtime do
   def storage_failed(%__MODULE__{} = runtime, what, reason) do
     warn(runtime, "can't #{what}", reason)
     Process.send_after(self(), :rebuild, delay(runtime.failures))
+    %{forget(runtime) | failures: runtime.failures + 1}
+  end
 
+  # The state is computed again from the Tape.
+  defp forget(runtime) do
     %{
       runtime
       | kernel: nil,
         last: if(runtime.kernel, do: runtime.kernel.session, else: runtime.last),
         behind: nil,
-        calls: Calls.forget(runtime.calls),
-        failures: runtime.failures + 1
+        calls: Calls.forget(runtime.calls)
     }
   end
 

@@ -11,6 +11,8 @@ defmodule Shifu.Kernel.Names do
   @type key ::
           {:session, String.t()}
           | {:agent, String.t()}
+          | {:plugins, String.t()}
+          | {:plugin_manager, String.t()}
           | {:plugin, String.t(), Plugin.id()}
           | {:child, String.t(), term()}
           | {:tool_runners, String.t()}

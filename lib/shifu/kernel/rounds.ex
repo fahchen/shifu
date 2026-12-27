@@ -11,6 +11,10 @@ defmodule Shifu.Kernel.Rounds do
 
   A round that has no plugin to ask needs no process, and is over right away.
 
+  A round that can't be asked about now waits without a task, and starts over from
+  there: while the Session isn't ready, and while the supervisor of its tasks is
+  being restarted.
+
   If a plugin takes the task down, the round also starts over, and that callback
   isn't called again. So a hard crash ends up in the same place as an exception.
   """
@@ -93,17 +97,42 @@ defmodule Shifu.Kernel.Rounds do
     end
   end
 
+  defp attempt(%{starting?: true} = runtime, round),
+    do: %{runtime | round: %{round | task: nil}}
+
   # The task gets a copy of what its function refers to, so not the whole round.
   defp attempt(%{kernel: state} = runtime, %{job: job} = round) do
     now = Runtime.now()
     supervisor = Names.via({:entry_pipelines, Runtime.session_id(runtime)})
     task = EntryPipeline.start(supervisor, fn -> job.(state, now) end, round.known)
     %{runtime | round: %{round | task: task}}
+  catch
+    # The supervisor of the tasks isn't there.
+    :exit, _reason ->
+      Process.send_after(self(), :resume_round, 10)
+      %{runtime | round: %{round | task: nil}}
   end
+
+  @doc "Ends the task of the round that goes on, which starts over with `resume/1`."
+  @spec park(Runtime.t()) :: Runtime.t()
+  def park(%Runtime{round: %__MODULE__{task: task} = round} = runtime) when task != nil do
+    :ok = EntryPipeline.kill(task)
+    %{runtime | round: %{round | task: nil}}
+  end
+
+  def park(%Runtime{} = runtime), do: runtime
+
+  @doc "Starts a round over that waits without a task."
+  @spec resume(Runtime.t()) :: Runtime.t()
+  def resume(%Runtime{round: %__MODULE__{task: nil, again: again}} = runtime),
+    do: again.(%{runtime | round: nil})
+
+  def resume(%Runtime{} = runtime), do: runtime
 
   @doc "Goes on with the round if the message is about it."
   @spec news(Runtime.t(), message :: term()) :: {:ok, Runtime.t()} | :none
-  def news(%Runtime{round: %__MODULE__{} = round} = runtime, message) do
+  def news(%Runtime{round: %__MODULE__{task: task} = round} = runtime, message)
+      when task != nil do
     case EntryPipeline.news(round.task, message) do
       {:done, result, notices} ->
         {:ok, %{runtime | round: nil} |> tell(result, notices) |> finish(round, result)}
@@ -129,8 +158,7 @@ defmodule Shifu.Kernel.Rounds do
   @doc "Stops while a round goes on. Whoever asked for that gets the answer from here."
   @spec stop(Runtime.t(), Entry.t(), GenServer.from()) :: Runtime.t()
   def stop(%Runtime{round: %__MODULE__{} = round} = runtime, entry, from) do
-    :ok = EntryPipeline.kill(round.task)
-    {reply, runtime} = Runtime.stop(%{runtime | round: nil}, entry)
+    {reply, runtime} = Runtime.stop(%{park(runtime) | round: nil}, entry)
     GenServer.reply(from, reply)
 
     case if(runtime.kernel, do: CallFlow.end_stopped(runtime), else: runtime) do

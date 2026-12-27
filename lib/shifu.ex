@@ -78,8 +78,7 @@ defmodule Shifu do
   @spec start_session([option()]) :: {:ok, agent()} | {:error, term()}
   def start_session(opts) do
     with {:ok, prepared} <- SessionSupervisor.prepare(opts),
-         {:ok, _pid} <-
-           DynamicSupervisor.start_child(Shifu.Sessions, {SessionSupervisor, prepared}),
+         {:ok, _pid} <- SessionSupervisor.start(prepared),
          do: {:ok, agent(opts[:id])}
   end
 
@@ -102,14 +101,14 @@ defmodule Shifu do
 
   Its Tape stays. This is not a stop: a Run that is open goes on when the
   Session is started again.
+
+  The calling process closes it, and waits until its processes have ended: the calls
+  first, then the processes of plugins, then the rest. There is no time limit, and it
+  holds up no other Session. A call that is cut off this way is `:unknown` with
+  `:lost` once the Session is started again.
   """
   @spec close_session(String.t()) :: :ok | {:error, :not_found}
-  def close_session(id) do
-    case Names.whereis({:session, id}) do
-      nil -> {:error, :not_found}
-      pid -> DynamicSupervisor.terminate_child(Shifu.Sessions, pid)
-    end
-  end
+  def close_session(id), do: SessionSupervisor.close(id)
 
   @doc "The name to reach a Session by, whether it is running or not."
   @spec agent(String.t()) :: agent()

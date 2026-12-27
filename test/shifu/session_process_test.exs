@@ -6,11 +6,12 @@ defmodule Shifu.SessionProcessTest do
 
   alias Shifu.Entry
   alias Shifu.FaultyTape
+  alias Shifu.Kernel.Config
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.Runtime
-  alias Shifu.Kernel.Setup
   alias Shifu.Kernel.Subscribers
   alias Shifu.PluginCrash
+  alias Shifu.SetupHelper
   alias Shifu.Tape
 
   defmodule First do
@@ -173,7 +174,7 @@ defmodule Shifu.SessionProcessTest do
       for _try <- 1..20, do: FaultyTape.break(context.faults, :read, :error)
       FaultyTape.break(context.faults, :append, :error)
       assert {:error, _reason} = Shifu.send_input(agent, "m1", "hi")
-      await(fn -> Shifu.status(agent) == %{state: :rebuilding} end)
+      await(fn -> match?(%{state: :rebuilding}, Shifu.status(agent)) end)
 
       status = inspect(:sys.get_status(pid(context)), limit: :infinity)
       assert status =~ "position: :rebuilding"
@@ -524,7 +525,7 @@ defmodule Shifu.SessionProcessTest do
       agent = start(context)
       pid = pid(context)
       assert Shifu.subscribe(agent) == :ok
-      await(fn -> Shifu.status(agent) == %{state: :rebuilding} end)
+      await(fn -> match?(%{state: :rebuilding}, Shifu.status(agent)) end)
       assert Shifu.send_input(agent, "m1", "hi") == {:error, :rebuilding}
       # Left over from before the storage failed.
       send(pid, :advance)
@@ -544,7 +545,7 @@ defmodule Shifu.SessionProcessTest do
       log =
         capture_log(fn ->
           agent = start(context)
-          assert Shifu.status(agent) == %{state: :rebuilding}
+          assert %{state: :rebuilding} = Shifu.status(agent)
           assert Shifu.send_input(agent, "m2", "hi") == {:error, :rebuilding}
         end)
 
@@ -629,12 +630,23 @@ defmodule Shifu.SessionProcessTest do
   describe "a Session without messages" do
     test "doesn't keep in memory what earlier ones left there", context do
       setup = [id: context.id, plugins: [{First, propose: fn _session -> :pass end}], tools: %{}]
-      {:ok, %{state: state}} = Setup.new(setup)
-      options = [state: state, tape: context.tape, snapshot_every: 100, max_proposals: 100]
+      {:ok, config} = Config.new(setup[:plugins])
+
+      options = [
+        id: context.id,
+        config: config,
+        tools: %{},
+        tape: context.tape,
+        snapshot_every: 100,
+        max_proposals: 100
+      ]
+
       start_supervised!({Task.Supervisor, name: Names.via({:entry_pipelines, context.id})})
       start_supervised!({DynamicSupervisor, name: Names.via({:tool_runners, context.id})})
       pid = start_supervised!({Shifu.Kernel.Agent, [hibernate_after: 50] ++ options})
       agent = Shifu.agent(context.id)
+      # What the manager of plugins would tell it.
+      GenServer.cast(pid, {:setup, self(), SetupHelper.new(setup), false})
 
       memory = fn -> pid |> Process.info(:memory) |> elem(1) end
 

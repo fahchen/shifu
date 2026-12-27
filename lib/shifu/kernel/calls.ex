@@ -10,6 +10,7 @@ defmodule Shifu.Kernel.Calls do
 
   alias Shifu.Entry
   alias Shifu.Kernel.Config
+  alias Shifu.Kernel.EntryPipeline
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.OpenCall
   alias Shifu.Kernel.Schema
@@ -58,12 +59,13 @@ defmodule Shifu.Kernel.Calls do
   end
 
   @doc """
-  Runs a call in a worker.
+  Runs a call in a worker. It is `:unavailable` while the supervisor of the workers
+  is being restarted, and nothing has happened then.
 
   If the tool has a time limit, the agent gets `{:run_timeout, pid}` when it is
   over.
   """
-  @spec run(t(), OpenCall.t(), Call.t()) :: t()
+  @spec run(t(), OpenCall.t(), Call.t()) :: {:ok, t()} | :unavailable
   def run(%__MODULE__{} = calls, %OpenCall{status: :requested} = open, %Call{} = call) do
     {%Tool{run: run, timeout: timeout}, _input, output} = Map.fetch!(calls.tools, call.tool)
     context = context(calls, open)
@@ -76,10 +78,17 @@ defmodule Shifu.Kernel.Calls do
       deadline: deadline(timeout)
     }
 
-    {:ok, pid} = DynamicSupervisor.start_child(supervisor(calls), {ToolRunner, job})
-    calls = running(calls, open, pid, job.deadline)
-    :ok = ToolRunner.begin(pid)
-    calls
+    with {:ok, pid} <- start(calls, job) do
+      calls = running(calls, open, pid, job.deadline)
+      :ok = ToolRunner.begin(pid)
+      {:ok, calls}
+    end
+  end
+
+  defp start(calls, job) do
+    DynamicSupervisor.start_child(supervisor(calls), {ToolRunner, job})
+  catch
+    :exit, _not_there -> :unavailable
   end
 
   defp added(:ok, _tool), do: {:ok, nil, []}
@@ -145,9 +154,7 @@ defmodule Shifu.Kernel.Calls do
         not Enum.any?(Registry.keys(Shifu.Registry, pid), &(&1 in names)),
         do: Process.exit(pid, :kill)
 
-    rounds = Names.via({:entry_pipelines, calls.session_id})
-    for pid <- Task.Supervisor.children(rounds), do: Process.exit(pid, :kill)
-    :ok
+    EntryPipeline.end_orphans(Names.via({:entry_pipelines, calls.session_id}))
   end
 
   @doc """

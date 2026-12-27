@@ -36,6 +36,12 @@ defmodule Shifu.SessionCase do
   @spec start(map(), keyword()) :: Shifu.agent()
   def start(context, opts \\ []) do
     {:ok, agent} = Shifu.start_session(options(context, opts))
+    started(agent)
+  end
+
+  # Until the processes of plugins are there, the Session does nothing yet.
+  defp started(agent) do
+    await(fn -> not match?(%{state: :starting}, Shifu.status(agent)) end)
     agent
   end
 
@@ -61,7 +67,7 @@ defmodule Shifu.SessionCase do
   def start_again(context, opts) do
     options = options(context, opts)
     await(fn -> match?({:ok, _pid}, Shifu.start_session(options)) end)
-    Shifu.agent(context.id)
+    started(Shifu.agent(context.id))
   end
 
   @doc "The process that owns the Session of the test."
@@ -96,19 +102,21 @@ defmodule Shifu.SessionCase do
     pid = pid(context)
     Process.exit(pid, :kill)
     await(fn -> pid(context) not in [nil, pid] end)
+    _agent = started(Shifu.agent(context.id))
+    :ok
   end
 
   @doc """
   Kills the agent that calls it, or everything in its Session.
 
-  The supervisors go first. One that hears that the agent died while it is still
+  The supervisor goes first. One that hears that the agent died while it is still
   alive starts the next agent, which may lose a call of its own before it dies, too.
   """
   @spec die(:agent | :session) :: no_return()
   def die(what) do
-    # The supervisor of the agent, and that of the Session.
-    [core, session | _others] = Process.get(:"$ancestors")
-    if what == :session, do: for(pid <- [session, core], do: Process.exit(pid, :kill))
+    # The supervisor of the Session.
+    [session | _others] = Process.get(:"$ancestors")
+    if what == :session, do: Process.exit(session, :kill)
     Process.exit(self(), :kill)
   end
 

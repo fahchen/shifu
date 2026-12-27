@@ -8,8 +8,7 @@ defmodule Shifu.Kernel.EntryPipeline do
   of that plugin starts.
 
   The process that starts one with `start/3` has to be a `GenServer`. It goes on
-  with its messages, and shows them to `news/2`. `call/4` is for one that has
-  nothing else to do.
+  with its messages, and shows them to `news/2`.
   """
 
   use TypedStructor
@@ -106,27 +105,16 @@ defmodule Shifu.Kernel.EntryPipeline do
   defp crash(plugin, callback, reason),
     do: %PluginCrash{plugin: PluginConfig.id(plugin), callback: callback, reason: reason}
 
-  @doc """
-  Calls one callback in a task of its own and waits for it, not longer than the plugin
-  may take. Returns what there is to tell as well.
-  """
-  @spec call(Supervisor.supervisor(), PluginConfig.t(), atom(), [term()]) ::
-          {{:ok, term()} | {:crash, PluginCrash.t()}, notices :: [term()]}
-  def call(supervisor, %PluginConfig{} = plugin, callback, args) do
-    fun = fn -> PluginConfig.call(plugin, callback, args) end
-    says = fn _at -> :ok end
-    task = Task.Supervisor.async_nolink(supervisor, fn -> inside(fun, %{}, says) end)
+  @doc "Ends the tasks under a supervisor whose owner is gone."
+  @spec end_orphans(Supervisor.supervisor()) :: :ok
+  def end_orphans(supervisor) do
+    for pid <- Task.Supervisor.children(supervisor),
+        {:dictionary, dictionary} <- [Process.info(pid, :dictionary)],
+        [owner | _callers] = Keyword.fetch!(dictionary, :"$callers"),
+        not Process.alive?(owner),
+        do: Process.exit(pid, :kill)
 
-    case Task.yield(task, plugin.timeout) || Task.shutdown(task, :brutal_kill) do
-      {:ok, answer} ->
-        answer
-
-      {:exit, reason} ->
-        {{:crash, crash(plugin, callback, {:exit, Crash.without_args(reason)})}, []}
-
-      nil ->
-        {{:crash, crash(plugin, callback, :timeout)}, []}
-    end
+    :ok
   end
 
   # In the task

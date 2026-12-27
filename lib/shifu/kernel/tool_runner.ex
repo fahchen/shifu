@@ -88,9 +88,16 @@ defmodule Shifu.Kernel.ToolRunner do
       {pid, _not_done} ->
         # At once, even if the tool traps exits. The supervisor knows when it is over.
         Process.exit(pid, :kill)
-        _gone = DynamicSupervisor.terminate_child(supervisor, pid)
+        forget(supervisor, pid)
         :ended
     end
+  end
+
+  # The supervisor may be gone, or be ending all of its processes.
+  defp forget(supervisor, pid) do
+    _gone = DynamicSupervisor.terminate_child(supervisor, pid)
+  catch
+    :exit, _not_there -> :ok
   end
 
   defp result(pid) do

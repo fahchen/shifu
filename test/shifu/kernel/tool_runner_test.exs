@@ -191,6 +191,16 @@ defmodule Shifu.Kernel.ToolRunnerTest do
       refute_received _anything
     end
 
+    test "ends the work without a supervisor to tell", %{name: name} do
+      job = %{agent: self(), name: name, run: fn -> :never end, deadline: :infinity}
+      {:ok, pid} = ToolRunner.start_link(job)
+      Process.unlink(pid)
+      monitor = Process.monitor(pid)
+
+      assert ToolRunner.halt({:via, Registry, {Shifu.Registry, {:none, name}}}, name) == :ended
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :killed}
+    end
+
     test "ends one that didn't begin", %{name: name, supervisor: supervisor, start: start} do
       pid = start.(fn -> :never end)
       assert ToolRunner.halt(supervisor, name) == :ended

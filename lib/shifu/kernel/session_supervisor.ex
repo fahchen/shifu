@@ -3,17 +3,18 @@ defmodule Shifu.Kernel.SessionSupervisor do
   The processes of one Session.
 
       SessionSupervisor        one_for_one
-      ├─ CoreSupervisor        rest_for_one
-      │   ├─ DynamicSupervisor     runs calls
-      │   ├─ Task.Supervisor       runs rounds of plugins
-      │   └─ Agent
-      └─ PluginSupervisor      temporary, one for each plugin that has processes
+      ├─ Agent                 coordinates the Session
+      ├─ EntryPipelines        ask plugins about entries, and `init`
+      ├─ Plugins               the processes that plugins bring along
+      └─ ToolRunners           run calls
 
-  Workers come before the agent, so they go on when it restarts.
+  They start in that order and end in the reverse one, so what is ended first is
+  never needed by what is left. A process that breaks is started again alone, so
+  calls and the processes of plugins go on when the agent does.
 
-  Plugins stand beside the core and not behind it. A plugin whose processes
-  keep crashing can't take the Session down, and they live on when the agent
-  restarts.
+  All of them start at once. What takes a while, asking plugins above all, comes
+  after that. So nobody who starts another Session waits for it, only who started
+  this one.
   """
 
   use Supervisor, restart: :temporary
@@ -21,9 +22,9 @@ defmodule Shifu.Kernel.SessionSupervisor do
   require Logger
 
   alias Shifu.Kernel.Agent
+  alias Shifu.Kernel.Config
   alias Shifu.Kernel.Names
-  alias Shifu.Kernel.PluginSupervisor
-  alias Shifu.Kernel.Setup
+  alias Shifu.Kernel.Plugins
   alias Shifu.Tape
 
   @defaults [
@@ -38,22 +39,21 @@ defmodule Shifu.Kernel.SessionSupervisor do
   # that collects its garbage, which one without messages never does.
   @hibernate_after 15_000
 
-  @typep prepared :: {:prepared, Setup.t(), keyword()}
+  @typep prepared :: {:prepared, Config.t(), keyword()}
 
   @doc """
-  Checks the options and asks the plugins what they bring.
-
-  Whoever starts the Session does that first, because plugins may take a while.
+  Checks the options, as far as that can be done without asking a plugin.
   """
   @spec prepare(keyword()) :: {:ok, prepared()} | {:error, term()}
   def prepare(opts) do
     opts = Keyword.validate!(opts, @required ++ @defaults)
+    id = Keyword.fetch!(opts, :id)
     _tape = Keyword.fetch!(opts, :tape)
 
     with :ok <- max_proposals(opts[:max_proposals]),
-         {:ok, setup} <- Setup.new(opts) do
-      if setup.state.config.pipeline.propose == [], do: warn(setup.id)
-      {:ok, {:prepared, setup, opts}}
+         {:ok, config} <- Config.new(opts[:plugins]) do
+      if config.pipeline.propose == [], do: warn(id)
+      {:ok, {:prepared, config, opts}}
     end
   end
 
@@ -68,43 +68,127 @@ defmodule Shifu.Kernel.SessionSupervisor do
     )
   end
 
-  @doc "Starts a Session. See `Shifu.start_session/1` for the options."
-  @spec start_link(prepared() | keyword()) :: Supervisor.on_start() | {:error, term()}
-  def start_link({:prepared, setup, _opts} = prepared),
-    do: Supervisor.start_link(__MODULE__, prepared, name: Names.via({:session, setup.id}))
+  @doc """
+  Starts a Session under `Shifu.Sessions`, and waits until its plugins have said what
+  they bring. See `Shifu.start_session/1`.
+  """
+  @spec start(prepared()) :: {:ok, pid()} | {:error, term()}
+  def start({:prepared, config, opts}) do
+    waiter = Process.alias()
+    prepared = {:prepared, config, Keyword.put(opts, :waiter, waiter)}
 
-  def start_link(opts), do: with({:ok, prepared} <- prepare(opts), do: start_link(prepared))
+    case DynamicSupervisor.start_child(Shifu.Sessions, {__MODULE__, prepared}) do
+      {:error, {:already_started, pid}} = error ->
+        if running?(pid),
+          do: await(error, waiter),
+          else: start({:prepared, config, opts})
+
+      result ->
+        await(result, waiter)
+    end
+  end
+
+  # One that is closing answers nothing, and this returns once it is gone.
+  defp running?(pid) do
+    _children = Supervisor.count_children(pid)
+    true
+  catch
+    :exit, _closed -> false
+  end
+
+  @doc """
+  Ends a Session of `Shifu.Sessions`, in the process that asks for that, so no other
+  Session waits for it.
+  """
+  @spec close(String.t()) :: :ok | {:error, :not_found}
+  def close(id) do
+    pid = Names.whereis({:session, id})
+
+    if pid != nil and List.keymember?(DynamicSupervisor.which_children(Shifu.Sessions), pid, 1),
+      do: stop(pid),
+      else: {:error, :not_found}
+  end
+
+  defp stop(pid) do
+    Supervisor.stop(pid, :shutdown)
+  catch
+    # Somebody else closed it at the same time.
+    :exit, _gone -> :ok
+  end
+
+  @doc """
+  Starts the processes of a Session.
+
+  With the options of `Shifu.start_session/1`, for a supervisor of the application,
+  it waits as `start/1` does, and that supervisor with it.
+  """
+  @spec start_link(prepared() | keyword()) :: Supervisor.on_start() | {:error, term()}
+  def start_link({:prepared, _config, opts} = prepared),
+    do: Supervisor.start_link(__MODULE__, prepared, name: Names.via({:session, opts[:id]}))
+
+  def start_link(opts) do
+    with {:ok, {:prepared, config, opts}} <- prepare(opts) do
+      waiter = Process.alias()
+      await(start_link({:prepared, config, Keyword.put(opts, :waiter, waiter)}), waiter)
+    end
+  end
+
+  # The agent answers through the alias, also one that started again. A Session that
+  # can't start ends itself.
+  defp await({:ok, pid}, waiter) do
+    monitor = Process.monitor(pid)
+
+    receive do
+      {^waiter, :ok} ->
+        Process.demonitor(monitor, [:flush])
+        Process.unalias(waiter)
+        {:ok, pid}
+
+      {^waiter, {:error, reason}} ->
+        Process.unalias(waiter)
+
+        receive do
+          {:DOWN, ^monitor, :process, ^pid, _ended} -> {:error, reason}
+        end
+
+      {:DOWN, ^monitor, :process, ^pid, reason} ->
+        Process.unalias(waiter)
+        {:error, reason}
+    end
+  end
+
+  defp await(error, waiter) do
+    Process.unalias(waiter)
+    error
+  end
 
   @impl Supervisor
-  def init({:prepared, %Setup{id: id} = setup, opts}) do
+  def init({:prepared, config, opts}) do
+    id = opts[:id]
+
     agent = [
-      state: setup.state,
+      id: id,
+      config: config,
+      tools: opts[:tools],
       tape: Tape.new(id, opts[:tape]),
       snapshot_every: opts[:snapshot_every],
       max_proposals: opts[:max_proposals],
+      waiter: opts[:waiter],
       hibernate_after: @hibernate_after
     ]
 
+    tool_runners = [name: Names.via({:tool_runners, id}), hibernate_after: @hibernate_after]
+
     children = [
+      {Agent, agent},
+      Supervisor.child_spec({Task.Supervisor, name: Names.via({:entry_pipelines, id})},
+        id: :entry_pipelines
+      ),
+      {Plugins, id},
       # The function of each call goes through it, with the Session as of the request.
-      {DynamicSupervisor,
-       name: Names.via({:tool_runners, id}), hibernate_after: @hibernate_after},
-      {Task.Supervisor, name: Names.via({:entry_pipelines, id})},
-      {Agent, agent}
+      Supervisor.child_spec({DynamicSupervisor, tool_runners}, id: :tool_runners)
     ]
 
-    core = %{
-      id: :core,
-      type: :supervisor,
-      start: {Supervisor, :start_link, [children, [strategy: :rest_for_one]]}
-    }
-
-    plugins =
-      for {plugin, children} <- setup.children do
-        spec = {PluginSupervisor, session_id: id, plugin: plugin, children: children}
-        Supervisor.child_spec(spec, id: plugin)
-      end
-
-    Supervisor.init([core | plugins], strategy: :one_for_one)
+    Supervisor.init(children, strategy: :one_for_one)
   end
 end

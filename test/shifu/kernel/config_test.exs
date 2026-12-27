@@ -5,8 +5,9 @@ defmodule Shifu.Kernel.ConfigTest do
 
   alias Shifu.DefaultLoop
   alias Shifu.Kernel.Config
+  alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginConfig
-  alias Shifu.Kernel.Setup
+  alias Shifu.Kernel.Plugins
   alias Shifu.PluginCrash
   alias Shifu.Tool
 
@@ -35,9 +36,22 @@ defmodule Shifu.Kernel.ConfigTest do
   defp tool(fields \\ []), do: struct!(@tool, fields)
   defp brings(parts), do: [init: fn _agent -> parts end]
 
+  # What the manager of a Session tells its agent, which is this process.
   defp started(plugins, tools \\ %{}) do
-    with {:ok, setup} <- Setup.new(id: "s_1", plugins: plugins, tools: tools),
-         do: {:ok, setup.state, setup.children}
+    with {:ok, config} <- Config.new(plugins) do
+      id = "config #{System.unique_integer([:positive])}"
+      {:ok, _owner} = Registry.register(Shifu.Registry, {:agent, id}, nil)
+      name = Names.via({:entry_pipelines, id})
+      start_supervised!({Task.Supervisor, name: name}, id: {:entry_pipelines, id})
+      start_supervised!({Plugins, id}, id: {:plugins, id})
+
+      assert_receive {:"$gen_cast", {:plugin_manager, manager}}
+      assert manager == Names.whereis({:plugin_manager, id})
+      GenServer.cast(manager, {:config, config, tools})
+      assert_receive {:"$gen_cast", {:setup, ^manager, result, false}}, 2_000
+
+      with {:ok, setup} <- result, do: {:ok, setup.state, setup.children}
+    end
   end
 
   test "plugins keep their order, and the kernel's options are not passed on to them" do

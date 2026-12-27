@@ -58,8 +58,11 @@ defmodule Shifu.Kernel.CallFlow do
   defp work_on([id | later], runtime, then) do
     case runtime.calls.open do
       %{^id => %{status: :requested} = open} ->
-        calls = Calls.run(runtime.calls, open, call(runtime, id))
-        work_on(later, %{runtime | calls: calls}, then)
+        case Calls.run(runtime.calls, open, call(runtime, id)) do
+          {:ok, calls} -> work_on(later, %{runtime | calls: calls}, then)
+          # Nothing comes after a call that has yet to start.
+          :unavailable -> Runtime.try_again(runtime)
+        end
 
       %{^id => %{status: :finished} = open} ->
         write_result(runtime, open, &work_on(later, &1, then))
