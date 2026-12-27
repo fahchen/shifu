@@ -50,14 +50,30 @@ defmodule Shifu.Held do
 
   defp named(fun) do
     {:arity, arity} = :erlang.fun_info(fun, :arity)
-    # One atom for each function a test keeps, which is bounded by the tests.
+    # One atom for each number, which is bounded.
     # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
     Function.capture(__MODULE__, :"#{keep(fun)}", arity)
   end
 
+  # Numbers come around again, as each name is an atom and an export that stay for
+  # good, and a run that is repeated would fill the VM with them. Far more than the
+  # tests that run at one time keep.
+  @numbers 20_000
+
   # The number can be looked up before anybody learns of it.
   defp keep(value) do
-    number = System.unique_integer([:positive])
+    case :ets.lookup(__MODULE__, {:value, value}) do
+      [{_key, number}] -> number
+      [] -> keep_new(value)
+    end
+  end
+
+  defp keep_new(value) do
+    number = :ets.update_counter(__MODULE__, :last, {2, 1, @numbers, 1}, {:last, 0})
+
+    with [{_number, old}] <- :ets.lookup(__MODULE__, number),
+         do: :ets.delete(__MODULE__, {:value, old})
+
     true = :ets.insert(__MODULE__, {number, value})
     _already_there = :ets.insert_new(__MODULE__, {{:value, value}, number})
     :ets.lookup_element(__MODULE__, {:value, value}, 2)
