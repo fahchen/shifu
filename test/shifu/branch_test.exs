@@ -402,6 +402,40 @@ defmodule Shifu.BranchTest do
     assert Shifu.send_input(agent, "m1", "hi") == :ok
   end
 
+  test "a branch reads the Tape once all it needs for it is there", context do
+    agent = start(context)
+    :ok = Shifu.send_input(agent, "m1", "hi")
+    _state = rest(context)
+    line = named(:branch_supervisor, context)
+    :ok = :sys.suspend(line)
+    kill(:tool_runners, context)
+    old = kill(:agent, context)
+    next(:agent, context, old)
+    await(fn -> :sys.get_state(branch(context)).runtime.agent == pid(context) end)
+    assert %{state: :rebuilding} = Shifu.status(agent)
+
+    :ok = :sys.resume(line)
+    ready(agent)
+    assert Shifu.send_input(agent, "m2", "hi") == :ok
+  end
+
+  test "what is read for an agent that is gone meanwhile is dropped", context do
+    agent = start(context)
+    :ok = Shifu.send_input(agent, "m1", "hi")
+    _state = rest(context)
+    hang(context, :read)
+    kill(:branch, context)
+    assert_receive {:held, reader}
+    old = kill(:agent, context)
+    next(:agent, context, old)
+    await(fn -> :sys.get_state(branch(context)).runtime.agent == pid(context) end)
+    send(reader, :go_on)
+
+    ready(agent)
+    assert Shifu.send_input(agent, "m2", "hi") == :ok
+    assert length(entries(context)) == 2
+  end
+
   test "a mistake in the agent is logged without the options and the message", context do
     agent = start(context, plugins: [{Gate, key: "branch-test-option"}])
     _state = rest(context)

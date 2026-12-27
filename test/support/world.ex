@@ -470,7 +470,10 @@ defmodule Shifu.World do
     end
   end
 
-  defp quiet?(%{id: id}) do
+  @doc false
+  # Public, so that a test can ask about a Session that has no branch right now.
+  @spec quiet?(%{:id => String.t(), optional(atom()) => term()}) :: boolean()
+  def quiet?(%{id: id}) do
     %{runtime: runtime} = :sys.get_state(Names.whereis({:branch, id}))
 
     not runtime.advancing? and runtime.round == nil and runtime.storing == nil and

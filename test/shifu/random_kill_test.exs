@@ -6,6 +6,9 @@ defmodule Shifu.RandomKillTest do
 
   use Shifu.SessionCase, async: true
 
+  # Excluded to see what the other tests cover by themselves.
+  @moduletag :random
+
   alias Shifu.Kernel.Names
 
   # One call for each input that has none yet, and the end of a Run.
