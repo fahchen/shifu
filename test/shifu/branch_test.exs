@@ -402,19 +402,19 @@ defmodule Shifu.BranchTest do
   end
 
   test "a mistake in the agent is logged without the options and the message", context do
-    agent = start(context, plugins: [{Gate, key: "secret option"}])
+    agent = start(context, plugins: [{Gate, key: "branch-test-option"}])
     _state = rest(context)
     old = pid(context)
 
     log =
       capture_log(fn ->
-        GenServer.cast(agent, {:unknown, "whisper"})
+        GenServer.cast(agent, {:unknown, "branch-test-message"})
         next(:agent, context, old)
         ready(agent)
       end)
 
     assert log =~ "Shifu.Kernel.Agent"
-    refute log =~ "whisper"
-    refute log =~ "secret"
+    refute log =~ "branch-test-message"
+    refute log =~ "branch-test-option"
   end
 end
