@@ -1020,4 +1020,36 @@ defmodule Shifu.CallsTest do
       end
     end
   end
+
+  test "a stop while a result before it is written keeps a cancelled call from starting",
+       context do
+    test = self()
+    agent = start(context, toolbox: %{"a" => [run: waits()], "b" => [run: waits()]})
+    :ok = Shifu.call(agent, "a", %{}, id: "1")
+    assert_receive {:running, _first, a}
+    :ok = Shifu.call(agent, "b", %{}, id: "2")
+    assert_receive {:running, second, _b}
+    branch = branch(context)
+
+    held = fn _id, _at, _entries, _opts ->
+      send(test, {:held, self()})
+      receive(do: (:go_on -> :ok))
+    end
+
+    # The first result can't be written. So it waits, and is seen to with the other
+    # call once the Session is computed again.
+    FaultyTape.break(context.faults, :append, :error)
+    FaultyTape.break(context.faults, :append, held)
+    send(a, {:return, :ok})
+
+    # The stop comes while that result is written, with the other call still to see to.
+    assert_receive {:held, writer}
+    stopping = Task.async(fn -> Shifu.stop(agent, "s1", second) end)
+    await(fn -> :sys.get_state(branch).runtime.stops != [] end)
+    send(writer, :go_on)
+
+    assert Task.await(stopping) == :ok
+    await(fn -> match?(%{calls: calls} when calls == %{}, Shifu.status(agent)) end)
+    assert branch(context) == branch
+  end
 end
