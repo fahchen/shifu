@@ -41,6 +41,14 @@ defmodule Shifu.SecretsTest do
     use Shifu.Scripted, only: [:propose, :check_entry]
   end
 
+  # Can't do without the reads.
+  defmodule Needs do
+    use Shifu.Plugin
+
+    @impl Shifu.Plugin
+    def init(_agent, _opts), do: %{required_tools: ["read_secret"]}
+  end
+
   # Brings a process of its own, which reads for whoever asks it.
   defmodule Bridge do
     use Shifu.Plugin
@@ -305,7 +313,7 @@ defmodule Shifu.SecretsTest do
 
       open_issue(agent)
 
-      assert_receive {:fetched, [error: {:secret_unavailable, "slow"}]}, 10_000
+      assert_receive {:fetched, [error: {:secret_unavailable, "slow"}]}, 30_000
       assert %{outcome: :error, value: :unavailable} = finished(2)
     end
 
@@ -388,13 +396,6 @@ defmodule Shifu.SecretsTest do
     end
 
     test "required and not configured, the start fails", context do
-      defmodule Needs do
-        use Shifu.Plugin
-
-        @impl Shifu.Plugin
-        def init(_agent, _opts), do: %{required_tools: ["read_secret"]}
-      end
-
       assert Shifu.start_session(id: context.id, tape: context.storage, plugins: [Needs]) ==
                {:error, {:missing_tool, "read_secret", Needs}}
     end

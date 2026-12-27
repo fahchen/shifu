@@ -373,8 +373,9 @@ defmodule Shifu.SecretsRedactTest do
       {agent, log} =
         with_log(fn -> session(context, toolbox, secrets: {Secrets, opts}) end)
 
-      refute log =~ "shorter"
-      Elixir.Agent.update(value, fn _long -> "1234567" end)
+      # Other tests run meanwhile, and they warn about secrets of their own.
+      refute log =~ ~s(the secret "pin" is shorter)
+      Elixir.Agent.update(value, fn _long -> "q7z-k9x" end)
 
       log =
         capture_log(fn ->
@@ -383,7 +384,7 @@ defmodule Shifu.SecretsRedactTest do
         end)
 
       assert log =~ ~s(the secret "pin" is shorter than 8 bytes)
-      refute log =~ "1234567"
+      refute log =~ "q7z-k9x"
     end
 
     test "leaves the arguments of the reads, so a short secret can be read", context do

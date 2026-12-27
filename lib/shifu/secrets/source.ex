@@ -103,10 +103,12 @@ defmodule Shifu.Secrets.Source do
 
   defp guard(kind, source, caller) do
     Process.flag(:trap_exit, true)
-    wait(Task.async(fn -> ask(kind, source) end), caller, @limit)
+    deadline = System.monotonic_time(:millisecond) + @limit
+    wait(Task.async(fn -> ask(kind, source) end), caller, deadline)
   end
 
-  defp wait(task, caller, left) do
+  # By the clock: waits that are counted add up to more than the limit on a busy node.
+  defp wait(task, caller, deadline) do
     case Task.yield(task, @tick) do
       {:ok, answer} ->
         answer
@@ -114,13 +116,10 @@ defmodule Shifu.Secrets.Source do
       {:exit, _reason} ->
         {:error, :broken}
 
-      nil when left > @tick ->
-        if Process.alive?(caller),
-          do: wait(task, caller, left - @tick),
-          else: give_up(task)
-
       nil ->
-        give_up(task)
+        if Process.alive?(caller) and System.monotonic_time(:millisecond) < deadline,
+          do: wait(task, caller, deadline),
+          else: give_up(task)
     end
   end
 
