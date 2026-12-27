@@ -61,7 +61,9 @@ defmodule Shifu.SessionProcessTest do
       assert capture_log(fn -> start(context) end) =~ warning
       other = %{context | id: context.id <> " 2"}
       on_exit(fn -> Shifu.close_session(other.id) end)
-      refute capture_log(fn -> start(other, plugins: [Finisher]) end) =~ "2 has a propose/1"
+
+      refute capture_log(fn -> start(other, plugins: [Finisher]) end) =~
+               "#{other.id} has a propose/1"
     end
 
     test "a Session that is running already is an error", context do
