@@ -269,7 +269,7 @@ defmodule Shifu do
   What the Session is doing.
 
     * `state` - `:ready`, or `:rebuilding` as long as the Tape can't be read. The
-      other keys are only there when it is `:ready`.
+      other keys are only there when it is `:ready`, except for `plugins`.
     * `position` - of the last entry
     * `behind` - how many entries the plugins have not seen yet, for instance after
       a restart. Their `assigns` are older by that.

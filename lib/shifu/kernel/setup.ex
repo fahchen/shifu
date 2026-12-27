@@ -120,7 +120,7 @@ defmodule Shifu.Kernel.Setup do
   defp check_children(plugin, parts) do
     children = parts |> Map.get(:children, []) |> Enum.map(&Supervisor.child_spec(&1, []))
 
-    case :supervisor.check_childspecs(children) do
+    case :supervisor.check_childspecs(children, :never) do
       :ok -> {:ok, Map.put(parts, :children, children)}
       {:error, reason} -> PluginConfig.wrong_answer(plugin, :init, {:invalid_children, reason})
     end

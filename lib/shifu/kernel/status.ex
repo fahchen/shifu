@@ -9,7 +9,7 @@ defmodule Shifu.Kernel.Status do
 
   @doc "The status, also while a round is going on."
   @spec of(Runtime.t(), %{optional(Plugin.id()) => PluginState.t()}) :: map()
-  def of(%Runtime{kernel: nil}, _plugins), do: %{state: :rebuilding}
+  def of(%Runtime{kernel: nil}, plugins), do: %{state: :rebuilding, plugins: plugins}
 
   def of(%Runtime{kernel: %{session: session} = kernel} = runtime, plugins) do
     %{

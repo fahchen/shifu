@@ -39,7 +39,7 @@ defmodule Shifu.UnwrittenStopTest do
     FaultyTape.break(context.faults, :append, :error)
     for _time <- 1..reads, do: FaultyTape.break(context.faults, :read, :error)
     assert {:error, _reason} = Shifu.append(agent, "a1", Entry.custom("note", nil))
-    assert Shifu.status(agent) == %{state: :rebuilding}
+    assert %{state: :rebuilding} = Shifu.status(agent)
   end
 
   defp outcomes(context) do

@@ -104,13 +104,9 @@ defmodule Shifu.Kernel.Agent do
   # What happened before this process started, and an agent before this one was told.
   defp before({plugin, :failed}, agent), do: move!(agent, plugin, :failed)
 
-  defp before({plugin, {:started, supervisor}}, agent) do
-    agent = move!(agent, plugin, :started)
-
-    if Process.alive?(supervisor),
-      do: watch(agent, plugin, supervisor),
-      else: move!(agent, plugin, :ended)
-  end
+  # If that supervisor is gone by now, the monitor says so at once.
+  defp before({plugin, {:started, supervisor}}, agent),
+    do: agent |> move!(plugin, :started) |> watch(plugin, supervisor)
 
   defp move!(agent, plugin, event) do
     {:ok, state} = PluginState.next(agent.plugins[plugin], event)

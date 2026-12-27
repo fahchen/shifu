@@ -146,6 +146,7 @@ Tape 上有意图就代表已经放行，没有意图就肯定没启动过。等
 - **Session 不等它们。** `start_session` 先返回，再由一个单独的进程按插件的顺序启动 `children`。启动得慢，不拖住别的 Session，也不拖住应用自己的 Supervisor。启动时可以用 Agent，发消息、写 Tape 都行。
 - **应用自己要用插件的进程时，先等它起来。** 先订阅，再看 `status`。还是 `:starting` 的话，等通知 `{:plugin_processes_started, plugin}`。
 - **先都起来，再开始做事。** 还有插件的进程在启动时，Agent 照样收输入、写 Tape，停止也有效，但不问 `propose`，也不启动工具，所以工具总能找到它要用的进程。进程不要在自己的 `init` 里等工具跑完或等提议，会一直等下去，放到 `handle_continue` 里做。
+- **把关和更新状态的回调不等。** `check_entry`、`apply_entry` 这些马上就会被调用。它们要问自己的进程，而进程还没起来的话，这一条按插件坏了处理，发送方收到错误，重发就行。
 - **Agent 记着每个插件的情况。** 在 `status` 的 `plugins` 里，Agent 重启后也查得到。没带 `children` 的是 `:no_processes`，一直不变。其他的只这样变：
 
 ```text

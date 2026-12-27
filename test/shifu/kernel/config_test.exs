@@ -153,7 +153,9 @@ defmodule Shifu.Kernel.ConfigTest do
 
     # They start later, when it is too late for an answer.
     test "has processes with a right specification" do
-      for wrong <- [[:no_module], [1], [%{id: 1}], [Agent, Agent], [%{id: 1, start: :a}]] do
+      significant = Supervisor.child_spec(Agent, significant: true)
+
+      for wrong <- [[:no_module], [1], [%{id: 1}], [Agent, Agent], [significant]] do
         assert {:error, %PluginCrash{plugin: Empty, callback: :init, reason: reason}} =
                  answers(%{children: wrong})
 

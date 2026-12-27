@@ -41,12 +41,14 @@ defmodule Shifu.SessionProcessTest do
       do: %{children: [{Elixir.Agent, fn -> {agent, opts} end}]}
   end
 
-  # Brings a process that starts with the function in its options.
+  # Brings a process that starts with the function in its options, or one for each.
   defmodule Starting do
     use Shifu.Plugin
 
-    def init(_agent, opts),
-      do: %{children: [%{id: :one, start: {Kernel, :apply, [opts[:fun], []]}}]}
+    def init(_agent, opts) do
+      funs = opts[:fun] |> List.wrap() |> Enum.with_index()
+      %{children: for({fun, id} <- funs, do: %{id: id, start: {Kernel, :apply, [fun, []]}})}
+    end
   end
 
   defmodule NoStart do
@@ -320,6 +322,54 @@ defmodule Shifu.SessionProcessTest do
       refute_received {:shifu, _id, {:notice, _notice}}
     end
 
+    test "doesn't take the process of another Session for its own", context do
+      pid = start_supervised!({Agent, fn -> nil end})
+      taken = fn -> {:error, {:already_started, pid}} end
+      agent = start(context, plugins: [{Starting, fun: taken}])
+      await(fn -> same?(%{Starting => :stopped}, Shifu.status(agent).plugins) end)
+      assert Process.alive?(pid)
+    end
+
+    test "ends the others if one doesn't start, and tells why even if that breaks", context do
+      # Its supervisor is killed while it ends this one.
+      stubborn = fn ->
+        supervisor = self()
+
+        started =
+          Task.start_link(fn ->
+            Process.flag(:trap_exit, true)
+            send(supervisor, :ready)
+            receive(do: ({:EXIT, _supervisor, _reason} -> Process.exit(supervisor, :kill)))
+          end)
+
+        receive(do: (:ready -> started))
+      end
+
+      agent = start(context, plugins: [{Starting, fun: [stubborn, slow(self())]}])
+      assert Shifu.subscribe(agent) == :ok
+      assert_receive {:starting, one}
+      send(one, {:fail, :no_network})
+
+      assert_receive {:shifu, _id, {:notice, notice}}
+      assert notice == {:plugin_processes_failed, Starting, :no_network}
+      assert Names.whereis({:plugin, context.id, Starting}) == nil
+    end
+
+    test "tells why one didn't start, but no options", context do
+      # No clause takes that, and the stacktrace shows the arguments.
+      wrong = fn -> :lists.nth(0, ["secret option"]) end
+
+      log =
+        capture_log(fn ->
+          agent = start(context, plugins: [{Starting, fun: wrong}])
+          await(fn -> same?(%{Starting => :stopped}, Shifu.status(agent).plugins) end)
+        end)
+
+      assert log =~ "plugin_processes_failed"
+      assert log =~ ":function_clause"
+      refute log =~ "secret"
+    end
+
     test "goes on without those whose supervisor is gone", context do
       fail = {Starting, fun: slow(self())}
       agent = start(context, plugins: [fail, Echo])
@@ -423,7 +473,7 @@ defmodule Shifu.SessionProcessTest do
       for _try <- 1..20, do: FaultyTape.break(context.faults, :read, :error)
       FaultyTape.break(context.faults, :append, :error)
       assert {:error, _reason} = Shifu.send_input(agent, "m1", "hi")
-      await(fn -> Shifu.status(agent) == %{state: :rebuilding} end)
+      await(fn -> match?(%{state: :rebuilding}, Shifu.status(agent)) end)
 
       status = inspect(:sys.get_status(pid(context)), limit: :infinity)
       assert status =~ "position: :rebuilding"
@@ -774,7 +824,7 @@ defmodule Shifu.SessionProcessTest do
       agent = start(context)
       pid = pid(context)
       assert Shifu.subscribe(agent) == :ok
-      await(fn -> Shifu.status(agent) == %{state: :rebuilding} end)
+      await(fn -> match?(%{state: :rebuilding}, Shifu.status(agent)) end)
       assert Shifu.send_input(agent, "m1", "hi") == {:error, :rebuilding}
       # Left over from before the storage failed.
       send(pid, :advance)
@@ -794,7 +844,7 @@ defmodule Shifu.SessionProcessTest do
       log =
         capture_log(fn ->
           agent = start(context)
-          assert Shifu.status(agent) == %{state: :rebuilding}
+          assert match?(%{state: :rebuilding}, Shifu.status(agent))
           assert Shifu.send_input(agent, "m2", "hi") == {:error, :rebuilding}
         end)
 
