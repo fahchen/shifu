@@ -49,7 +49,11 @@ defmodule Shifu.UnwrittenStopTest do
   end
 
   defp stops(context), do: for(%{type: :stop_requested, data: data} <- entries(context), do: data)
-  defp finished(context), do: await(fn -> List.last(types(context)) == :run_finished end)
+  # The agent hears that it is written after the Tape has it.
+  defp finished(context) do
+    await(fn -> List.last(types(context)) == :run_finished end)
+    rest(context)
+  end
 
   for fault <- [:error, :exit, :lost_answer] do
     test "it ends the tool at once, and is written later, after #{fault}", context do

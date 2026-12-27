@@ -87,6 +87,7 @@ defmodule Shifu.StartAndCloseTest do
 
     assert Enum.reverse(started) == [
              {Shifu.Kernel.Agent, pid(context), :permanent},
+             {Shifu.Kernel.TapeWriter, Names.whereis({:tape_writer, context.id}), :permanent},
              {:entry_pipelines, Names.whereis({:entry_pipelines, context.id}), :permanent},
              {Shifu.Kernel.Plugins, Names.whereis({:plugins, context.id}), :permanent},
              {:tool_runners, Names.whereis({:tool_runners, context.id}), :permanent}
@@ -485,6 +486,7 @@ defmodule Shifu.StartAndCloseTest do
       start_supervised!({Shifu, options(context, [])})
       assert Shifu.close_session(context.id) == {:error, :not_found}
       assert Shifu.close_session("no such Session") == {:error, :not_found}
+      _state = rest(context)
       assert %{state: :ready} = Shifu.status(Shifu.agent(context.id))
     end
   end
@@ -847,6 +849,7 @@ defmodule Shifu.StartAndCloseTest do
       _state = :sys.get_state(manager)
       GenServer.cast(agent, {:setup, manager, {:error, :late}, false})
       GenServer.cast(agent, {:plugin, First, {:failed, :late}})
+      _state = rest(context)
       assert %{state: :ready, plugins: %{First => :no_processes}} = Shifu.status(agent)
     end
 

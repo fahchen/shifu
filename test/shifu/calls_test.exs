@@ -290,7 +290,7 @@ defmodule Shifu.CallsTest do
       # The stop arrives while the request is being written.
       stop = fn _id, _expected, _entries, _opts ->
         Task.start(fn -> Shifu.stop(agent, "s1", :run) end)
-        await(fn -> match?({:messages, [_first | _rest]}, Process.info(self(), :messages)) end)
+        await(fn -> :sys.get_state(agent).runtime.stops != [] end)
       end
 
       FaultyTape.break(context.faults, :append, fn _id, _position, _entries, _opts -> :ok end)
@@ -933,8 +933,7 @@ defmodule Shifu.CallsTest do
 
       FaultyTape.break(context.faults, :append, fn id, expected, entries, opts ->
         :ok = FaultyTape.append(id, expected, entries, opts)
-        Process.exit(Names.whereis({:session, id}), :kill)
-        Process.exit(self(), :kill)
+        die(:session)
       end)
 
       assert {:error, _reason} = Shifu.stop(agent, "s1", :run)
@@ -956,11 +955,15 @@ defmodule Shifu.CallsTest do
       storage_answer: :lost_answer
     ]
 
-    def kill(_id, _expected, _entries, _opts), do: Process.exit(self(), :kill)
+    def kill(_id, _expected, _entries, _opts) do
+      die(:agent)
+      exit(:gone)
+    end
 
     def write_and_kill(id, expected, entries, opts) do
       :ok = FaultyTape.append(id, expected, entries, opts)
-      Process.exit(self(), :kill)
+      die(:agent)
+      exit(:gone)
     end
 
     # Five groups: the input, two requests, two results, the end of the Run.

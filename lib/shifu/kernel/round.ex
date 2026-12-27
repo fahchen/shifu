@@ -54,7 +54,7 @@ defmodule Shifu.Kernel.Round do
   That is an input, a call or another entry of the application, a move to the
   background, or the result of a call, with the values that the tool has `added` for
   `assigns`. Plugins are asked about it. A stop goes through
-  `Shifu.Kernel.Runtime.force/2` instead.
+  `Shifu.Kernel.Runtime.force/3` instead.
   """
   @spec take(State.t(), Entry.t(), [Entry.t()], DateTime.t()) :: {:ok | refusal(), Draft.t()}
   def take(%State{} = state, %Entry{} = entry, added \\ [], at) do

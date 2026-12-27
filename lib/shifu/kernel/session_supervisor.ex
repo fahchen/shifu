@@ -4,6 +4,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
       SessionSupervisor        one_for_one
       ├─ Agent                 coordinates the Session
+      ├─ TapeWriter            reads and writes the Tape
       ├─ EntryPipelines        ask plugins about entries, and `init`
       ├─ Plugins               the processes that plugins bring along
       └─ ToolRunners           run calls
@@ -25,13 +26,15 @@ defmodule Shifu.Kernel.SessionSupervisor do
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.Plugins
+  alias Shifu.Kernel.TapeWriter
   alias Shifu.Tape
 
   @defaults [
     plugins: [],
     tools: %{},
     snapshot_every: 100,
-    max_proposals: 100
+    max_proposals: 100,
+    storage_timeout: 5_000
   ]
   @required [:id, :tape]
 
@@ -51,6 +54,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
     _tape = Keyword.fetch!(opts, :tape)
 
     with :ok <- max_proposals(opts[:max_proposals]),
+         :ok <- storage_timeout(opts[:storage_timeout]),
          {:ok, config} <- Config.new(opts[:plugins]) do
       if config.pipeline.propose == [], do: warn(id)
       {:ok, {:prepared, config, opts}}
@@ -59,6 +63,9 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
   defp max_proposals(max) when max == :infinity or (is_integer(max) and max > 0), do: :ok
   defp max_proposals(other), do: {:error, {:invalid_option, {:max_proposals, other}}}
+
+  defp storage_timeout(ms) when ms == :infinity or (is_integer(ms) and ms > 0), do: :ok
+  defp storage_timeout(other), do: {:error, {:invalid_option, {:storage_timeout, other}}}
 
   # That may be what somebody wants, but more likely a plugin is missing.
   defp warn(id) do
@@ -170,17 +177,19 @@ defmodule Shifu.Kernel.SessionSupervisor do
       id: id,
       config: config,
       tools: opts[:tools],
-      tape: Tape.new(id, opts[:tape]),
+      storage_timeout: opts[:storage_timeout],
       snapshot_every: opts[:snapshot_every],
       max_proposals: opts[:max_proposals],
       waiter: opts[:waiter],
       hibernate_after: @hibernate_after
     ]
 
+    writer = [id: id, tape: Tape.new(id, opts[:tape]), hibernate_after: @hibernate_after]
     tool_runners = [name: Names.via({:tool_runners, id}), hibernate_after: @hibernate_after]
 
     children = [
       {Agent, agent},
+      {TapeWriter, writer},
       Supervisor.child_spec({Task.Supervisor, name: Names.via({:entry_pipelines, id})},
         id: :entry_pipelines
       ),

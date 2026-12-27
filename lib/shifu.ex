@@ -52,6 +52,7 @@ defmodule Shifu do
           | {:tools, %{optional(String.t()) => Shifu.Plugin.id()}}
           | {:snapshot_every, pos_integer()}
           | {:max_proposals, pos_integer() | :infinity}
+          | {:storage_timeout, timeout()}
 
   @doc """
   Starts a Session, or continues the one that is on the Tape.
@@ -70,6 +71,12 @@ defmodule Shifu do
       happens, 100 by default. After that the plugins aren't asked any more until the
       next message, and subscribers get a notice: usually a plugin forgot when to stop.
       With `:infinity` such a plugin fills the Tape, until somebody notices.
+    * `:storage_timeout` - milliseconds the storage has for one append, read or
+      snapshot, 5_000 by default, `:infinity` for no limit. When it is over, the process
+      that reads and writes is killed and started again, and the Session is computed
+      again from the Tape. Don't make it too short: each time counts as a restart, and after more
+      than 3 of them in 5 seconds the Session is given up. So after two kills close to
+      each other there is a pause of 3 seconds before the next try.
 
   This returns once `init` of each plugin has answered, or with what one of them did
   wrong. The processes that plugins bring start after that. Until they have, `status/1`

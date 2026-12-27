@@ -9,6 +9,18 @@ defmodule Shifu.Kernel.Crash do
   that.
   """
 
+  @doc """
+  Runs a function in a process that works on what a log mustn't show. If it breaks,
+  the stacktrace, which goes to the log and to whoever waits for an answer, has
+  numbers in place of arguments.
+  """
+  @spec private((-> result)) :: result when result: term()
+  def private(fun) do
+    fun.()
+  catch
+    kind, reason -> :erlang.raise(kind, reason, without_args(__STACKTRACE__))
+  end
+
   @doc "The reason of an exit, or an exception, in a line for the Tape and a model."
   @spec text(:error | :exit | :throw, term(), Exception.stacktrace()) :: String.t()
   def text(kind, reason, stacktrace \\ [])

@@ -23,6 +23,11 @@ defmodule Shifu.Kernel.Agent do
   supervisor of the Session, which answers only if it isn't closing. Until then, and
   if it is, nothing is written about them.
 
+  The Tape is read and written by `Shifu.Kernel.TapeWriter`, so storage that hangs
+  doesn't stop this process. While one such request goes on, it puts off whatever
+  arrives, as during a round, and takes a stop, a question for the status and the output
+  of a tool all the same. `Shifu.Kernel.Requests` ends a writer that takes too long.
+
   When the Tape can't be written, this process computes the Session again from
   the Tape without exiting. A storage that is down for a while would otherwise
   use up the restarts of the supervisor and take the running calls with it.
@@ -43,6 +48,7 @@ defmodule Shifu.Kernel.Agent do
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.PluginState
+  alias Shifu.Kernel.Requests
   alias Shifu.Kernel.Round
   alias Shifu.Kernel.Rounds
   alias Shifu.Kernel.Rules
@@ -51,13 +57,15 @@ defmodule Shifu.Kernel.Agent do
   alias Shifu.Kernel.State
   alias Shifu.Kernel.Status
   alias Shifu.Kernel.Subscribers
+  alias Shifu.Kernel.TapeWriter
   alias Shifu.Plugin
 
   @typep message :: {:call, term(), GenServer.from()} | {:cast, term()} | {:info, term()}
 
   typed_structor do
     @typedoc """
-      * `put_off` - what arrived while plugins were being asked, or weren't ready
+      * `put_off` - what arrived while plugins were being asked, or weren't ready, or
+        the storage was at work
       * `choice` - which plugin a tool is from if several bring it
       * `waiter` - who waits until the plugins have said what they bring
       * `answered?` - they have, to the manager that runs now
@@ -86,7 +94,7 @@ defmodule Shifu.Kernel.Agent do
     * `:id` - of the Session
     * `:config` - its plugins, without their tools
     * `:tools` - which plugin a tool is from if several bring it
-    * `:tape` - where the entries are
+    * `:storage_timeout` - milliseconds the storage has for one request
     * `:snapshot_every` - number of entries between two snapshots
     * `:max_proposals` - how many in a row, without a message in between
     * `:waiter` - an alias that is told how asking the plugins went
@@ -107,7 +115,7 @@ defmodule Shifu.Kernel.Agent do
 
     runtime = %Runtime{
       initial: State.new(config, session_id, Map.new(ids, &{&1, %{}})),
-      tape: Keyword.fetch!(opts, :tape),
+      requests: Requests.new(session_id, Keyword.fetch!(opts, :storage_timeout)),
       subscribers: Subscribers.new(session_id),
       calls: %Calls{session_id: session_id, tools: %{}},
       snapshot_every: Keyword.fetch!(opts, :snapshot_every),
@@ -136,13 +144,14 @@ defmodule Shifu.Kernel.Agent do
   def handle_call({:output, call_id, chunk}, _from, agent),
     do: {:reply, :ok, update(agent, &CallFlow.output(&1, call_id, chunk))}
 
-  def handle_call({:stop, entry}, _from, %{runtime: %{round: nil}} = agent) do
-    {reply, runtime} = private(fn -> Runtime.stop(%{agent.runtime | steps: 0}, entry) end)
-    {:reply, reply, %{agent | runtime: runtime}}
-  end
+  def handle_call({:stop, entry}, from, %{runtime: %{round: round, storing: nil}} = agent)
+      when round != nil,
+      do: {:noreply, agent |> update(&Rounds.stop(&1, entry, from)) |> catch_up()}
 
-  def handle_call({:stop, entry}, from, agent),
-    do: {:noreply, agent |> update(&Rounds.stop(&1, entry, from)) |> catch_up()}
+  def handle_call({:stop, entry}, from, agent) do
+    stop = &Runtime.stop(%{&1 | steps: 0}, entry, from, fn runtime -> runtime end)
+    {:noreply, agent |> update(stop) |> catch_up()}
+  end
 
   def handle_call(request, from, agent), do: {:noreply, arrived(agent, {:call, request, from})}
 
@@ -184,18 +193,46 @@ defmodule Shifu.Kernel.Agent do
   @impl GenServer
   def handle_info(:rebuild, agent), do: {:noreply, rebuild(agent)}
 
+  # It may write, which has to wait for what is being written.
+  def handle_info(:resume_round, %{runtime: %{storing: storing}} = agent) when storing != nil do
+    Process.send_after(self(), :resume_round, 10)
+    {:noreply, agent}
+  end
+
   def handle_info(:resume_round, agent),
     do: {:noreply, agent |> update(&Rounds.resume/1) |> catch_up()}
 
+  def handle_info({TapeWriter, :at_work, writer}, agent),
+    do: {:noreply, requests(agent, &Requests.at_work(&1, writer))}
+
+  def handle_info({:timeout, timer, Requests}, agent),
+    do: {:noreply, requests(agent, &Requests.expired(&1, timer))}
+
   def handle_info(message, agent) do
+    case Requests.answer(agent.runtime.requests, message) do
+      {:ok, label, answer, requests} ->
+        agent = put_in(agent.runtime.requests, requests)
+        {:noreply, agent |> update(&Runtime.answered(&1, label, answer)) |> settle()}
+
+      :none ->
+        {:noreply, asked(agent, message)}
+    end
+  end
+
+  defp requests(agent, fun), do: put_in(agent.runtime.requests, fun.(agent.runtime.requests))
+
+  # Goes on with what waited for the storage.
+  defp settle(agent), do: agent |> ready() |> catch_up()
+
+  defp asked(agent, message) do
     case :gen_server.check_response(message, agent.asked, true) do
       {answer, label, asked} ->
         agent = %{agent | asked: asked}
         # An error says that it is closing.
-        {:noreply, if(match?({:reply, _}, answer), do: broke(agent, label), else: agent)}
+        if match?({:reply, _}, answer), do: broke(agent, label), else: agent
 
       _not_an_answer ->
-        {:noreply, info(agent, message)}
+        info(agent, message)
     end
   end
 
@@ -247,6 +284,9 @@ defmodule Shifu.Kernel.Agent do
     }
   end
 
+  defp arrived(%{runtime: %{storing: storing}} = agent, message) when storing != nil,
+    do: put_off(agent, message)
+
   defp arrived(%{runtime: %{starting?: true}} = agent, message) do
     if needs_plugins?(agent, message),
       do: put_off(agent, message),
@@ -259,7 +299,7 @@ defmodule Shifu.Kernel.Agent do
   defp arrived(agent, {:call, _request, _from} = message), do: put_off(agent, message)
 
   defp arrived(agent, {_kind, content} = message) do
-    case private(fn -> Rounds.news(agent.runtime, content) end) do
+    case Crash.private(fn -> Rounds.news(agent.runtime, content) end) do
       {:ok, runtime} -> catch_up(%{agent | runtime: runtime})
       :none -> put_off(agent, message)
     end
@@ -274,8 +314,22 @@ defmodule Shifu.Kernel.Agent do
 
   defp put_off(agent, message), do: %{agent | put_off: :queue.in(message, agent.put_off)}
 
-  # Until one of them has plugins asked again.
-  defp catch_up(%{runtime: %{round: nil, starting?: false}} = agent) do
+  # Until one of them has plugins asked, or the storage at work, again. While the
+  # Session isn't ready, only what needs no plugin is taken up.
+  defp catch_up(%{runtime: %{storing: nil, starting?: true}} = agent) do
+    waiting = :queue.to_list(agent.put_off)
+
+    case Enum.split_while(waiting, &needs_plugins?(agent, &1)) do
+      {_all, []} ->
+        agent
+
+      {before, [message | later]} ->
+        agent = %{agent | put_off: :queue.from_list(before ++ later)}
+        agent |> handle(message) |> catch_up()
+    end
+  end
+
+  defp catch_up(%{runtime: %{storing: nil, round: nil}} = agent) do
     case :queue.out(agent.put_off) do
       {{:value, message}, left} -> %{agent | put_off: left} |> handle(message) |> catch_up()
       {:empty, _nothing} -> agent
@@ -285,9 +339,12 @@ defmodule Shifu.Kernel.Agent do
   defp catch_up(agent), do: agent
 
   defp handle(agent, {:call, {:subscribe, pid, position}, from}) do
-    agent = update(agent, &Runtime.subscribe(&1, pid, position))
-    GenServer.reply(from, :ok)
-    agent
+    answer = fn runtime ->
+      GenServer.reply(from, :ok)
+      runtime
+    end
+
+    update(agent, &Runtime.subscribe(&1, pid, position, answer))
   end
 
   defp handle(%{runtime: %{kernel: nil}} = agent, {:call, _request, from}) do
@@ -355,30 +412,39 @@ defmodule Shifu.Kernel.Agent do
   end
 
   # Reads the Tape, if that is what is to be done: once the plugins have said what
-  # they bring, and the processes that calls and rounds need are there.
-  defp rebuild(%{set_up?: true, runtime: %{kernel: nil} = runtime} = agent) do
-    if Enum.all?([:entry_pipelines, :tool_runners], &there?(runtime, &1)) do
-      ready(%{update(agent, &read_tape/1) | tried?: true})
-    else
-      Process.send_after(self(), :rebuild, 10)
-      agent
+  # they bring, and the processes that are needed are there.
+  defp rebuild(%{set_up?: true, runtime: %{kernel: nil, storing: nil} = runtime} = agent) do
+    pause = Requests.pause(runtime.requests)
+
+    cond do
+      pause > 0 ->
+        Process.send_after(self(), :rebuild, pause)
+        agent
+
+      Enum.all?([:tape_writer, :entry_pipelines, :tool_runners], &there?(runtime, &1)) ->
+        settle(%{update(agent, &read_tape/1) | tried?: true})
+
+      true ->
+        Process.send_after(self(), :rebuild, 10)
+        agent
     end
   end
 
-  # The state is there already, or nothing is known yet to compute it with.
-  defp rebuild(agent), do: ready(agent)
+  # The state is there already, or being read, or nothing is known yet to compute
+  # it with.
+  defp rebuild(agent), do: settle(agent)
 
   defp read_tape(runtime) do
-    case Runtime.rebuild(runtime) do
-      {:ok, runtime} -> CallFlow.resume(runtime)
+    Runtime.rebuild(runtime, fn
+      {:ok, runtime} -> CallFlow.resume(runtime, & &1)
       {:error, runtime} -> runtime
-    end
+    end)
   end
 
   defp there?(runtime, part), do: Names.whereis({part, Runtime.session_id(runtime)}) != nil
 
   # Gets ready if nothing is missing.
-  defp ready(%{runtime: %{starting?: true}, answered?: true, tried?: true} = agent) do
+  defp ready(%{runtime: %{starting?: true, storing: nil}, answered?: true, tried?: true} = agent) do
     if :starting in Map.values(agent.plugins) do
       agent
     else
@@ -437,12 +503,14 @@ defmodule Shifu.Kernel.Agent do
 
   # What is stopped ends without the plugins, so also before they are ready.
   defp step(%{starting?: true} = runtime) do
-    runtime = runtime |> stop_waiting() |> CallFlow.end_stopped()
-
-    if not runtime.advancing? and runtime.kernel != nil and
-         Plugin.stopping?(runtime.kernel.session),
-       do: finish_stopped(runtime),
-       else: runtime
+    runtime
+    |> stop_waiting()
+    |> CallFlow.end_stopped(fn runtime ->
+      if not runtime.advancing? and runtime.kernel != nil and
+           Plugin.stopping?(runtime.kernel.session),
+         do: finish_stopped(runtime),
+         else: runtime
+    end)
   end
 
   defp step(runtime), do: runtime |> stop_waiting() |> CallFlow.work(&decide/1)
@@ -463,7 +531,7 @@ defmodule Shifu.Kernel.Agent do
     entry = Entry.run_finished(:stopped)
 
     case Rules.check(runtime.kernel.session, entry) do
-      :ok -> runtime |> Runtime.force([entry]) |> elem(1)
+      :ok -> Runtime.force(runtime, [entry], &elem(&1, 1))
       {:error, :busy} -> runtime
     end
   end
@@ -479,8 +547,7 @@ defmodule Shifu.Kernel.Agent do
         runtime
 
       {:write, draft, runtime} ->
-        {_reply, runtime} = Runtime.write(%{runtime | steps: runtime.steps + 1}, draft)
-        runtime
+        Runtime.write(%{runtime | steps: runtime.steps + 1}, draft, &elem(&1, 1))
 
       {{:idle, idle}, _draft, runtime} ->
         wait(%{runtime | idle: idle}, idle.after)
@@ -508,13 +575,5 @@ defmodule Shifu.Kernel.Agent do
   defp message(agent, fun), do: update(agent, &fun.(%{&1 | steps: 0}))
 
   defp update(agent, fun),
-    do: %{agent | runtime: private(fn -> fun.(agent.runtime) end)}
-
-  # What it works on doesn't show if this process breaks. A stacktrace may hold the
-  # arguments of a function, and goes to the log and to whoever waits for an answer.
-  defp private(fun) do
-    fun.()
-  catch
-    kind, reason -> :erlang.raise(kind, reason, Crash.without_args(__STACKTRACE__))
-  end
+    do: %{agent | runtime: Crash.private(fn -> fun.(agent.runtime) end)}
 end

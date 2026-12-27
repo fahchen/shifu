@@ -110,7 +110,8 @@ defmodule Shifu.Kernel.EntryPipeline do
   def end_orphans(supervisor) do
     for pid <- Task.Supervisor.children(supervisor),
         {:dictionary, dictionary} <- [Process.info(pid, :dictionary)],
-        [owner | _callers] = Keyword.fetch!(dictionary, :"$callers"),
+        # One that has only just started may not say yet who owns it. It isn't old.
+        {:"$callers", [owner | _callers]} <- [List.keyfind(dictionary, :"$callers", 0)],
         not Process.alive?(owner),
         do: Process.exit(pid, :kill)
 

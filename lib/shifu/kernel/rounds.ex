@@ -176,13 +176,15 @@ defmodule Shifu.Kernel.Rounds do
   @doc "Stops while a round goes on. Whoever asked for that gets the answer from here."
   @spec stop(Runtime.t(), Entry.t(), GenServer.from()) :: Runtime.t()
   def stop(%Runtime{round: %__MODULE__{} = round} = runtime, entry, from) do
-    {reply, runtime} = Runtime.stop(%{park(runtime) | round: nil}, entry)
-    GenServer.reply(from, reply)
-
-    case if(runtime.kernel, do: CallFlow.end_stopped(runtime), else: runtime) do
+    go_on = fn
       %{kernel: nil} = runtime -> round.then.({:stuck, :rebuilding, runtime})
       runtime -> round.again.(runtime)
     end
+
+    Runtime.stop(%{park(runtime) | round: nil}, entry, from, fn
+      %{kernel: nil} = runtime -> go_on.(runtime)
+      runtime -> CallFlow.end_stopped(runtime, go_on)
+    end)
   end
 
   defp finish(runtime, round, {{:stuck, crash}, draft}),

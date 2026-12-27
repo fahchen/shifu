@@ -7,7 +7,6 @@ defmodule Shifu.Kernel.RoundsNewsTest do
   alias Shifu.Kernel.Runtime
   alias Shifu.Kernel.Subscribers
   alias Shifu.SetupHelper
-  alias Shifu.Tape
 
   # A supervisor of tasks can be killed before a task of a round gets to a plugin. No
   # Session can be brought into that moment, so this is told to the rounds by hand.
@@ -25,7 +24,6 @@ defmodule Shifu.Kernel.RoundsNewsTest do
       initial: setup.state,
       kernel: setup.state,
       starting?: false,
-      tape: Tape.new(id, {Tape.Memory, server: self()}),
       subscribers: Subscribers.new(id),
       calls: %Calls{session_id: id, tools: %{}},
       snapshot_every: 100,

@@ -445,11 +445,6 @@ defmodule Shifu.RoundsTest do
     defp put_off(context), do: :queue.len(:sys.get_state(pid(context)).put_off)
 
     # Those that the agent didn't take from its mailbox yet.
-    defp waiting_calls(context) do
-      {:messages, messages} = Process.info(pid(context), :messages)
-      Enum.count(messages, &match?({:"$gen_call", _from, _request}, &1))
-    end
-
     test "a result is not lost, and a stop ends other calls at once", context do
       hang = hangs(self(), &(&1.type == :call_finished))
 
@@ -577,7 +572,7 @@ defmodule Shifu.RoundsTest do
       # The input arrives while the call is being written.
       send_input = fn _id, _expected, _entries, _opts ->
         spawn(fn -> Shifu.send_input(agent, "m2", "hi") end)
-        await(fn -> waiting_calls(context) == 1 end)
+        await(fn -> put_off(context) == 1 end)
       end
 
       FaultyTape.break(context.faults, :append, fn _id, _position, _entries, _opts -> :ok end)

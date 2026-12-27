@@ -581,11 +581,14 @@ defmodule Shifu.SessionProcessTest do
       assert Shifu.send_input(agent, 1, "hi") == :ok
       assert Tape.load_snapshot(context.tape) == {:ok, nil}
       assert Shifu.send_input(agent, 2, "hi") == :ok
+      # A snapshot is saved without the sender waiting for it.
+      _state = rest(context)
       assert {:ok, %{session: %{position: 2}}} = Tape.load_snapshot(context.tape)
 
       FaultyTape.break(context.faults, :save_snapshot, :error)
       assert Shifu.send_input(agent, 3, "hi") == :ok
       assert Shifu.send_input(agent, 4, "hi") == :ok
+      _state = rest(context)
       assert {:ok, %{session: %{position: 2}}} = Tape.load_snapshot(context.tape)
 
       crash(context)
@@ -617,7 +620,8 @@ defmodule Shifu.SessionProcessTest do
       # The input is written, but the agent is gone before it goes on.
       FaultyTape.break(context.faults, :append, fn id, expected, entries, opts ->
         FaultyTape.append(id, expected, entries, opts)
-        Process.exit(self(), :kill)
+        die(:agent)
+        exit(:gone)
       end)
 
       assert {:error, {:no_reply, _reason}} = Shifu.send_input(agent, "m1", "hi")
@@ -638,12 +642,14 @@ defmodule Shifu.SessionProcessTest do
         tools: %{},
         tape: context.tape,
         snapshot_every: 100,
-        max_proposals: 100
+        max_proposals: 100,
+        storage_timeout: 5_000
       ]
 
       start_supervised!({Task.Supervisor, name: Names.via({:entry_pipelines, context.id})})
       start_supervised!({DynamicSupervisor, name: Names.via({:tool_runners, context.id})})
       pid = start_supervised!({Shifu.Kernel.Agent, [hibernate_after: 50] ++ options})
+      start_supervised!({Shifu.Kernel.TapeWriter, options})
       agent = Shifu.agent(context.id)
       # What the manager of plugins would tell it.
       GenServer.cast(pid, {:setup, self(), SetupHelper.new(setup), false})

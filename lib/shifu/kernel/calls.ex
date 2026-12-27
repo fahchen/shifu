@@ -199,6 +199,35 @@ defmodule Shifu.Kernel.Calls do
   end
 
   @doc """
+  Ends the worker of a call that a stop covers, before the stop is written. A result
+  that was there first is kept. Nothing more is heard of the worker, so the call
+  isn't taken for one that broke.
+  """
+  @spec cancel(t(), Entry.call_id()) :: t()
+  def cancel(%__MODULE__{} = calls, id) do
+    case calls.open do
+      %{^id => %{status: :running} = open} ->
+        case halt(calls, open) do
+          # It waits for the stop, which ends it like one that never started.
+          {:ended, calls} ->
+            put(calls, %{calls.open[id] | status: :requested})
+
+          {{:ok, {outcome, value, added}}, calls} ->
+            finished(calls, open, {Entry.call_finished(id, outcome, value), added})
+
+          {:gone, calls} ->
+            calls
+        end
+
+      %{^id => _not_running} ->
+        calls
+
+      _not_taken_back ->
+        kill(calls, id)
+    end
+  end
+
+  @doc """
   Ends the worker of a call while the Session can't be computed. A result that was
   there first is kept.
   """

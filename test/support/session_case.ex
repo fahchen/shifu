@@ -83,9 +83,15 @@ defmodule Shifu.SessionCase do
   def rest(context) do
     await(fn ->
       state = :sys.get_state(pid(context))
-      if match?(%{round: nil, advancing?: false}, state.runtime), do: state
+      if at_rest?(state.runtime), do: state
     end)
   end
+
+  # A snapshot is saved without the agent waiting for it, so that is looked at, too.
+  defp at_rest?(%{round: nil, storing: nil, advancing?: false, requests: requests}),
+    do: :gen_server.reqids_size(requests.asked) == 0
+
+  defp at_rest?(_runtime), do: false
 
   @doc "Suspends the agent once it rests, so what comes after that stays in its mailbox."
   @spec suspend(map()) :: pid()
@@ -107,17 +113,22 @@ defmodule Shifu.SessionCase do
   end
 
   @doc """
-  Kills the agent that calls it, or everything in its Session.
+  Kills the agent, or everything in its Session. It is called by the writer, which
+  dies with the latter, and doesn't answer the agent before that.
 
   The supervisor goes first. One that hears that the agent died while it is still
   alive starts the next agent, which may lose a call of its own before it dies, too.
   """
-  @spec die(:agent | :session) :: no_return()
+  @spec die(:agent | :session) :: nil | :ok
   def die(what) do
     # The supervisor of the Session.
     [session | _others] = Process.get(:"$ancestors")
+    [{:tape_writer, id}] = Registry.keys(Shifu.Registry, self())
+    agent = Names.whereis({:agent, id})
     if what == :session, do: Process.exit(session, :kill)
-    Process.exit(self(), :kill)
+    Process.exit(agent, :kill)
+    # The writer must not go on: the group would be answered for.
+    if what == :session, do: Process.sleep(:infinity)
   end
 
   @doc """
