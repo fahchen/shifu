@@ -3,7 +3,8 @@ defmodule Shifu.Kernel.State do
   What the kernel holds in memory between two rounds.
 
     * `config` - the plugins and tools
-    * `session` - the Session as of the last entry on the Tape
+    * `session` - the Session of a line as of the last entry on the Tape
+    * `lines` - how the lines of the Tape are to each other, as of that entry
     * `skipped` - the crash of each plugin with `on_crash: :skip` that had one.
       They are not called any more until the Session is started again.
   """
@@ -13,6 +14,7 @@ defmodule Shifu.Kernel.State do
   alias Shifu.Entry
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.EntryPipeline
+  alias Shifu.Kernel.Lines
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Plugin
   alias Shifu.PluginCrash
@@ -22,8 +24,12 @@ defmodule Shifu.Kernel.State do
   typed_structor do
     field :config, Config.t(), enforce: true
     field :session, Session.t(), enforce: true
+    field :lines, Lines.t(), default: %Lines{}
     field :skipped, %{optional(Plugin.id()) => PluginCrash.t()}, default: %{}
   end
+
+  @typedoc "An entry to go on with, `{:off, entry}` if it is not on the path of the line."
+  @type step :: Entry.t() | {:off, Entry.t()}
 
   @doc "The state for an empty Tape, with what each plugin starts from."
   @spec new(Config.t(), String.t(), %{optional(Plugin.id()) => map()}) :: t()
@@ -35,6 +41,19 @@ defmodule Shifu.Kernel.State do
 
     session = %{Session.new(session_id) | tools: tools, private: private}
     %__MODULE__{config: config, session: session}
+  end
+
+  @doc "Takes the next entry as far as that is up to the kernel. No plugin sees it."
+  @spec record(t(), step()) :: t()
+  def record(%__MODULE__{} = state, {:off, entry}) do
+    {entry, lines} = Lines.add(state.lines, entry)
+    %{state | lines: lines, session: Session.skip(state.session, entry)}
+  end
+
+  def record(%__MODULE__{} = state, entry) do
+    {entry, lines} = Lines.add(state.lines, entry)
+    session = state.session |> Session.record(entry) |> Session.prune(entry)
+    %{state | lines: lines, session: session}
   end
 
   @doc "The plugins that have a callback, in order and without the skipped ones."

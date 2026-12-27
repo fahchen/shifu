@@ -61,8 +61,8 @@ defmodule Shifu.Examples.Compaction do
 
   # Private state:
   #
-  #   :seen    position of the last request that the model answered
-  #   :from    position of the last summary. What a model counted before is out of date
+  #   :seen    number of the last request that the model answered
+  #   :from    number of the last summary. What a model counted before is out of date
   #   :upto    what the last summary includes. The next one has to get further, or
   #            a loop that doesn't know summaries would have it write them for ever
   #   :ended   where the last Run ended
@@ -158,16 +158,16 @@ defmodule Shifu.Examples.Compaction do
   @impl Shifu.Plugin
   def apply_entry(session, %{type: :input_received}), do: put_private(session, :failed, 0)
 
-  def apply_entry(session, %{type: :run_finished, position: position}),
-    do: put_private(session, :ended, position)
+  def apply_entry(session, %{type: :run_finished, number: number}),
+    do: put_private(session, :ended, number)
 
   def apply_entry(session, %{type: :custom, data: %{name: @tool, by: :app}}),
     do: session |> put_private(:asked, true) |> put_private(:failed, 0)
 
   def apply_entry(session, %{type: :custom, data: %{name: "compacted"}} = entry) do
     session
-    |> put_private(:from, entry.position)
-    |> put_private(:upto, min(entry.data.data.upto, entry.position))
+    |> put_private(:from, entry.number)
+    |> put_private(:upto, min(entry.data.data.upto, entry.number))
     |> put_private(:failed, 0)
     |> put_private(:asked, false)
   end

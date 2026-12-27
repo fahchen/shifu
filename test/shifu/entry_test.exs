@@ -17,13 +17,14 @@ defmodule Shifu.EntryTest do
       Entry.run_finished(:done),
       Entry.assigned(%{mode: :plan}),
       Entry.custom("paused", nil),
-      Entry.configured(@list)
+      Entry.configured(@list),
+      Entry.branched(0, "r1")
     ]
 
     assert Enum.map(entries, & &1.type) == Entry.types()
     assert Enum.all?(entries, &match?(%Entry{position: nil, written_at: nil}, &1))
     # An older Shifu has to refuse the Tape for the list of plugins.
-    assert Enum.map(entries, & &1.version) == [1, 1, 1, 1, 1, 1, 1, 1, 2]
+    assert Enum.map(entries, & &1.version) == [1, 1, 1, 1, 1, 1, 1, 1, 2, 2]
   end
 
   test "every type has metadata" do
@@ -38,14 +39,15 @@ defmodule Shifu.EntryTest do
       Entry.run_finished(:done, meta),
       Entry.assigned(%{mode: :plan}, meta: meta),
       Entry.custom("paused", nil, meta: meta),
-      Entry.configured(@list)
+      Entry.configured(@list),
+      Entry.branched(0, "r1")
     ]
 
     assert Enum.map(entries, & &1.type) == Entry.types()
-    # Only the kernel writes the list of plugins, with no metadata.
-    {listed, others} = List.pop_at(entries, -1)
+    # Only the kernel writes the last two, and here with no metadata.
+    {others, own} = Enum.split(entries, -2)
     assert Enum.all?(others, &(&1.data.meta == meta))
-    assert listed.data.meta == %{}
+    assert Enum.map(own, & &1.data.meta) == [%{}, %{}]
   end
 
   test "a call without a source or metadata" do

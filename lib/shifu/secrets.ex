@@ -154,7 +154,7 @@ defmodule Shifu.Secrets do
          session,
          %{type: :call_requested, data: %{tool: "read_secret"}} = entry
        ),
-       do: Map.put(reads, entry.position, Scope.read(session.calls, entry.data.args[:for]))
+       do: Map.put(reads, entry.number, Scope.read(session.calls, entry.data.args[:for]))
 
   defp reads_after(reads, _session, entry), do: Scope.written(reads, entry)
 

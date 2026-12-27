@@ -293,6 +293,7 @@ defmodule Shifu.Kernel.Calls do
     %Context{
       session_id: calls.session_id,
       call_id: id,
+      branch: session.branch,
       agent: agent,
       session: %{session | private: %{}, configured: nil},
       emit: &emit(agent, id, &1)

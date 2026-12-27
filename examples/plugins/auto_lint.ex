@@ -32,7 +32,7 @@ defmodule Shifu.Examples.AutoLint do
     do: session |> put_private(:before, session.assigns[:lint]) |> assign(:lint, :stale)
 
   def apply_entry(session, %{type: :call_requested, data: %{tool: "lint"}} = entry),
-    do: session |> put_private(:dirty, false) |> put_private(:latest, entry.position)
+    do: session |> put_private(:dirty, false) |> put_private(:latest, entry.number)
 
   def apply_entry(session, %{type: :call_finished, data: data}) do
     interrupted? = stopping?(session)

@@ -77,6 +77,10 @@ defmodule Shifu.Tape.Jsonl do
   @impl Shifu.Tape
   def load_snapshot(session_id, opts), do: session_id |> path(opts) |> Log.load_snapshot()
 
+  @impl Shifu.Tape
+  def load_snapshot(session_id, at_most, opts),
+    do: session_id |> path(opts) |> Log.load_snapshot(at_most)
+
   defp path(session_id, opts) do
     name = URI.encode(session_id, &(&1 in ?a..?z or &1 in ?0..?9 or &1 in [?-, ?_]))
     opts |> Keyword.fetch!(:dir) |> Path.join("#{name}.jsonl")

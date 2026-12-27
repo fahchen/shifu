@@ -93,15 +93,31 @@ defmodule Shifu.Tape.Jsonl.Log do
 
   One that was never finished or was damaged doesn't count, nor does one whose
   last entry isn't there any more. Then the one before is as good, only older.
+
+  With `at_most`, the last one that covers no more than that position. For that the
+  snapshot has to be a map with a `:position`.
   """
-  @spec load_snapshot(Path.t()) :: {:ok, term() | nil} | {:error, term()}
-  def load_snapshot(path) do
+  @spec load_snapshot(Path.t(), Entry.position() | nil) :: {:ok, term() | nil} | {:error, term()}
+  def load_snapshot(path, at_most \\ nil) do
     open_to_read(path, nil, fn file ->
       with :ok <- check_header(file),
-           {:ok, {commit, stop}} <- latest_snapshot(file),
+           {:ok, size} <- :file.position(file, :eof),
+           {:ok, {commit, stop}} <-
+             find_snapshot(file, size, &(counts?(file, &1) and early?(file, &1, at_most))),
            {:ok, line} <- lines(file, commit.offset, stop),
            do: {:ok, Format.snapshot(line)}
     end)
+  end
+
+  defp early?(_file, _found, nil), do: true
+
+  # What it covers was on the file before it, so most are early enough without
+  # reading them.
+  defp early?(_file, {%{after: last}, _stop}, at_most) when last <= at_most, do: true
+
+  defp early?(file, {commit, stop}, at_most) do
+    {:ok, line} = lines(file, commit.offset, stop)
+    match?(%{position: position} when position <= at_most, Format.snapshot(line))
   end
 
   @doc "Looks at the end of a file that is open for `append/3`."

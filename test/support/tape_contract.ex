@@ -79,6 +79,22 @@ defmodule Shifu.TapeContract do
         assert Tape.read(tape) == {:ok, []}
       end
 
+      test "a snapshot is found by the last position it covers", %{tape: tape} do
+        early = %{position: 2, filler: String.duplicate("a", 100)}
+        late = %{position: 7, filler: String.duplicate("b", 100)}
+
+        assert Tape.append(tape, 0, [entry(1, "a"), entry(2, "b")]) == :ok
+        assert Tape.save_snapshot(tape, early) == :ok
+        more = for position <- 3..7, do: entry(position, String.duplicate("c", 500))
+        assert Tape.append(tape, 2, more) == :ok
+        assert Tape.save_snapshot(tape, late) == :ok
+
+        assert Tape.load_snapshot(tape, 7) == {:ok, late}
+        assert Tape.load_snapshot(tape, 6) == {:ok, early}
+        assert Tape.load_snapshot(tape, 2) == {:ok, early}
+        assert Tape.load_snapshot(tape, 1) == {:ok, nil}
+      end
+
       test "Sessions don't see each other", %{tape: tape, storage: storage} do
         other = Tape.new("s_2", storage)
 

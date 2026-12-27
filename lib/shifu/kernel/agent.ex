@@ -33,6 +33,7 @@ defmodule Shifu.Kernel.Agent do
   alias Shifu.Kernel.Crash
   alias Shifu.Kernel.Index
   alias Shifu.Kernel.Limits
+  alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.Requests
   alias Shifu.Kernel.State
@@ -390,7 +391,15 @@ defmodule Shifu.Kernel.Agent do
     %{agent | index: nil}
   end
 
+  # The index was forgotten meanwhile, so nobody can number them. The subscriber is
+  # still behind, and gets them once it is there again.
+  defp done(%{index: nil} = agent, {:read, from}, {:ok, _entries}) do
+    if from, do: GenServer.reply(from, :ok)
+    agent
+  end
+
   defp done(agent, {:read, from}, {:ok, entries}) do
+    {entries, _lines} = Lines.fill(agent.index.lines, entries)
     subscribers = Subscribers.send_entries(agent.subscribers, entries)
     if from, do: GenServer.reply(from, :ok)
     %{agent | subscribers: subscribers}

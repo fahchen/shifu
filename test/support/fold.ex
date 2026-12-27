@@ -36,6 +36,7 @@ defmodule Shifu.Fold do
   def apply_entries(session, plugins, entries, at \\ @at) do
     Enum.reduce(entries, session, fn entry, session ->
       entry = Entry.put_position(entry, session.position + 1, at)
+      entry = %{entry | number: entry.position}
 
       plugins
       |> Enum.filter(&(&1 |> parts() |> elem(0) |> has?(:apply_entry)))

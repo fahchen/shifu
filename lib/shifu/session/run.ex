@@ -1,6 +1,6 @@
 defmodule Shifu.Session.Run do
   @moduledoc """
-  The open Run of a Session, as two places on the Tape.
+  The open Run of a Session, as two places in its line, numbers of entries.
 
     * `started_at` - the input or call that opened it. Once it is being stopped,
       the first input after the stop.
@@ -15,7 +15,7 @@ defmodule Shifu.Session.Run do
   use TypedStructor
 
   typed_structor do
-    field :started_at, Shifu.Entry.position(), enforce: true
-    field :stopped_at, Shifu.Entry.position()
+    field :started_at, Shifu.Entry.line_number(), enforce: true
+    field :stopped_at, Shifu.Entry.line_number()
   end
 end

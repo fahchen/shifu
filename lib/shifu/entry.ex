@@ -10,8 +10,12 @@ defmodule Shifu.Entry do
   ## Fields
 
     * `position` - place on the Tape, from 1. Filled in by the kernel.
+    * `number` - place in its line, from 1. The kernel fills it in when it writes or
+      reads the entry, it isn't on the Tape.
+    * `branch` - the line it is on, `nil` for the main line, else its name, such as
+      `"21"` or `"21/25"`.
     * `written_at` - when it was written. Filled in by the kernel.
-    * `type` - one of the nine types below.
+    * `type` - one of the ten types below.
     * `version` - format of `data`. For `:custom` it belongs to whoever writes
       the entry, and the kernel takes any. For the other types it belongs to the
       kernel, which knows one for each, see `known_version?/1`.
@@ -31,6 +35,20 @@ defmodule Shifu.Entry do
   | `:assigned` | `entry_id`, `by`, `assigns`, `beside` |
   | `:custom` | `entry_id`, `by`, `name`, `data`, `beside` |
   | `:configured` | `plugins`, `tools`, `branches`, `given` |
+  | `:branched` | `from`, `branch_id` |
+
+  `:branched` says where its line goes on from: `from` is a position of the Tape, or 0
+  for an empty start. The entries of a line are those on its path, which is found by
+  going back from its last entry. `branch_id` is what the application sends a rewind
+  under, `nil` otherwise. Only the kernel writes it, and no plugin is asked about it.
+
+  ## Positions and numbers
+
+  The Tape has one order, `position`, which all lines share. Appending, subscribing and
+  snapshots go by it. Each line also counts its own `number`, and whatever points
+  from one entry or the Session to another, such as `call_id`, `source` and
+  `run.started_at`, is such a number. Without a `:branched` entry both are the same.
+  A plugin that keeps a note of an entry keeps its `number`.
 
   `:configured` says which plugins a Session has, see `Shifu.add_plugin/3`. Only the
   kernel writes it, and no plugin is asked about it. `plugins` are all of them as
@@ -42,7 +60,7 @@ defmodule Shifu.Entry do
   the channel an input comes from. The kernel stores it and never interprets it, and
   plugins may change it. What the kernel writes by itself has an empty one.
 
-  A call is identified by the position of its `:call_requested` entry.
+  A call is identified by the number of its `:call_requested` entry.
 
   The IDs an application sends (`input_id`, `stop_id`, `entry_id`) let it send
   the same thing again without writing it twice. They are `nil` on entries that
@@ -92,7 +110,8 @@ defmodule Shifu.Entry do
     :run_finished,
     :assigned,
     :custom,
-    :configured
+    :configured,
+    :branched
   ]
 
   @outcomes [:ok, :error, :denied, :result_denied, :cancelled, :unknown]
@@ -100,22 +119,32 @@ defmodule Shifu.Entry do
   # The format of `data` for every type but `:custom`. The format of
   # `Shifu.Kernel.Snapshot` goes up with it: entries before one aren't read again.
   @version 1
-  # A version of its own, so that a Shifu that doesn't know the type refuses the Tape
-  # instead of breaking on it.
-  @configured_version 2
+  # A version of its own for the types that came later, so that a Shifu that doesn't
+  # know them refuses the Tape instead of breaking on it.
+  @later_types [:configured, :branched]
+  @later_version 2
 
   typed_structor do
     field :position, position()
+    field :number, line_number()
+    field :branch, branch()
     field :written_at, DateTime.t()
     field :type, type(), enforce: true
     field :version, pos_integer(), default: @version
     field :data, map(), default: %{}
   end
 
+  @typedoc "A place on the Tape."
   @type position :: pos_integer()
 
-  @typedoc "The position of the call's `:call_requested` entry."
-  @type call_id :: position()
+  @typedoc "A place in a line."
+  @type line_number :: pos_integer()
+
+  @typedoc "The name of a line, `nil` for the main one."
+  @type branch :: String.t() | nil
+
+  @typedoc "The number of the call's `:call_requested` entry."
+  @type call_id :: line_number()
 
   @type type ::
           :input_received
@@ -127,6 +156,7 @@ defmodule Shifu.Entry do
           | :assigned
           | :custom
           | :configured
+          | :branched
 
   @typedoc """
   How a call ended.
@@ -264,7 +294,15 @@ defmodule Shifu.Entry do
   # The list of plugins, which only the kernel writes.
   @spec configured(Shifu.Kernel.PluginList.t()) :: t()
   def configured(list),
-    do: %{new(:configured, Map.put(list, :meta, %{})) | version: @configured_version}
+    do: %{new(:configured, Map.put(list, :meta, %{})) | version: @later_version}
+
+  @doc false
+  # Where a line goes on from, which only the kernel writes.
+  @spec branched(non_neg_integer(), term(), map()) :: t()
+  def branched(from, branch_id, meta \\ %{}) do
+    data = %{from: from, branch_id: branch_id, meta: meta}
+    %{new(:branched, data) | version: @later_version}
+  end
 
   @doc """
   Whether `data` has a format that this version of Shifu knows.
@@ -281,8 +319,8 @@ defmodule Shifu.Entry do
   @spec known_version?(t()) :: boolean()
   def known_version?(%__MODULE__{type: :custom}), do: true
 
-  def known_version?(%__MODULE__{type: :configured, version: version}),
-    do: version == @configured_version
+  def known_version?(%__MODULE__{type: type, version: version}) when type in @later_types,
+    do: version == @later_version
 
   def known_version?(%__MODULE__{version: version}), do: version == @version
 

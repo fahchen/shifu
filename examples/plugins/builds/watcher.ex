@@ -92,12 +92,14 @@ defmodule Shifu.Examples.Builds.Watcher do
   end
 
   defp handle(%{type: :call_requested, data: %{tool: "start_build"}} = entry, _id, state),
-    do: %{state | starting: MapSet.put(state.starting, entry.position)}
+    do: %{state | starting: MapSet.put(state.starting, {entry.branch, entry.number})}
 
-  defp handle(%{type: :call_finished, data: %{call_id: call_id} = data}, id, state) do
-    if call_id in state.starting do
-      started(data, Context.idempotency_key(id, call_id), state.service)
-      %{state | starting: MapSet.delete(state.starting, call_id)}
+  defp handle(%{type: :call_finished, data: data, branch: branch}, id, state) do
+    call = {branch, data.call_id}
+
+    if call in state.starting do
+      started(data, Context.idempotency_key(id, data.call_id, branch), state.service)
+      %{state | starting: MapSet.delete(state.starting, call)}
     else
       state
     end

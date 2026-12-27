@@ -2,7 +2,7 @@
 
 模型请求和工具都是调用，都在 Agent 之外异步执行，都能跨 Turn。（已定）同一 Turn 内完成有 2 条 Entry，转到后台有 3 条。（已定）
 
-`call_id` 就是 `call_requested` 在 Tape 上的位置。再试一次是新的调用，有新的 `call_id`。它只在一个 Session 内唯一，交给外部服务时要带上 Session ID。（已定，[TDR-0009](../tdr/calls/TDR-0009-tape-position-as-call-id.md)）
+`call_id` 是 `call_requested` 在它那条线上的编号，没有分支时就是它在 Tape 上的位置，见[几条线](tape.md#几条线)。再试一次是新的调用，有新的 `call_id`。它只在一个 Session 的一条线内唯一，交给外部服务时用 `Shifu.Tool.Context.idempotency_key/1`：主线是 `session_id:call_id`，分支是 `session_id:call_id@分支名`。（已定，[TDR-0009](../tdr/calls/TDR-0009-tape-position-as-call-id.md)）
 
 ## 前台和后台
 

@@ -11,6 +11,10 @@ The first version. Nothing is released yet.
 
 ### Added
 
+- **Lines on one Tape.** A new kind of entry, `:branched` (version 2), says from which
+  position a line goes on. Entries have a `branch`, `nil` for the main line, and a
+  `number` in their line, which the kernel fills in and which is not on the Tape.
+  Nothing writes a `:branched` entry yet.
 - **The list of plugins is on the Tape.** A new kind of entry, `:configured`, holds the
   plugins with their options and order, `:tools` and the new `:branches`. A Session can
   be opened again without `:plugins`. `Shifu.add_plugin/3`, `Shifu.update_plugin/3` and
@@ -32,6 +36,15 @@ The first version. Nothing is released yet.
 
 ### Changed
 
+- **Breaking: what points at an entry is its number.** `call_id`, `run.started_at`,
+  `source` and the positions that `Shifu.DefaultLoop` keeps are numbers in the line.
+  A plugin that keeps a note of an entry keeps `entry.number`, not `entry.position`.
+  Without a `:branched` entry the two are the same.
+- **Adapters.** What an adapter is given has a `branch`, which it has to give back, and
+  a `number` that is `nil`. An entry read without a `branch` is on the main line.
+  A snapshot is a map with a `:position`. An optional `load_snapshot/3` gives the
+  latest one that covers no more than a position; `Shifu.Tape.Memory` now keeps the
+  last ten. Older snapshots are not used.
 - **Breaking: options have to be storable.** Anonymous functions, pids, references and
   ports in the options of a plugin fail the start with
   `{:error, {:unstorable_option, plugin, option}}`. Use a named function such as

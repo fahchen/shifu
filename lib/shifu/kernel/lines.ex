@@ -1,0 +1,137 @@
+defmodule Shifu.Kernel.Lines do
+  @moduledoc """
+  What the lines of a Tape are to each other, computed from all of its entries in
+  order.
+
+  A line goes on from its last entry, or from the position that a `:branched` entry
+  of it names. So the path of a line is found by going back from its last entry, and
+  where it doesn't go back one position at a time, that is kept in `jumps`.
+
+  Each line counts its own numbers, which are never used twice. A `:branched` entry
+  goes on from the highest number that its line has used, and if it goes on from
+  another line, from the highest of both. A `run` is a stretch of the Tape in which
+  one line writes and its numbers go up by one, so that the number of any position
+  can be told later. A Tape of one line has one run and no jumps.
+  """
+
+  use TypedStructor
+
+  alias Shifu.Entry
+
+  typed_structor do
+    @typedoc """
+      * `position` - the last one
+      * `tips` - the last position of each line
+      * `highest` - the last number each line has used
+      * `runs` - `{first position, line, its number}`, newest first
+      * `jumps` - `{position, the one before it on its path}`, newest first
+    """
+
+    field :position, non_neg_integer(), default: 0
+    field :tips, %{optional(Entry.branch()) => Entry.position()}, default: %{}
+    field :highest, %{optional(Entry.branch()) => Entry.line_number()}, default: %{}
+    field :runs, [{Entry.position(), Entry.branch(), Entry.line_number()}], default: []
+    field :jumps, [{Entry.position(), non_neg_integer()}], default: []
+  end
+
+  @doc "Takes the entry at the next position, which comes back with its number."
+  @spec add(t(), Entry.t()) :: {Entry.t(), t()}
+  def add(%__MODULE__{} = lines, %Entry{position: position, branch: branch} = entry) do
+    number = number_after(lines, entry)
+
+    lines = %{
+      lines
+      | position: position,
+        jumps: jumps(lines, entry),
+        runs: runs(lines.runs, position, branch, number),
+        tips: Map.put(lines.tips, branch, position),
+        highest: Map.put(lines.highest, branch, number)
+    }
+
+    {%{entry | number: number}, lines}
+  end
+
+  @doc """
+  Fills in the numbers of entries in the order of the Tape, and takes those that
+  are new.
+  """
+  @spec fill(t(), [Entry.t()]) :: {[Entry.t()], t()}
+  def fill(%__MODULE__{} = lines, entries) do
+    Enum.map_reduce(entries, lines, fn
+      %Entry{position: position} = entry, %{position: last} = lines when position > last ->
+        add(lines, entry)
+
+      entry, lines ->
+        {%{entry | number: number(lines, entry.position)}, lines}
+    end)
+  end
+
+  @doc "The number the next entry of a line gets, unless it is a `:branched` one."
+  @spec next_number(t(), Entry.branch()) :: Entry.line_number()
+  def next_number(%__MODULE__{highest: highest}, branch), do: Map.get(highest, branch, 0) + 1
+
+  @doc "The last position of a line, 0 if it has none."
+  @spec tip(t(), Entry.branch()) :: non_neg_integer()
+  def tip(%__MODULE__{tips: tips}, branch), do: Map.get(tips, branch, 0)
+
+  @doc """
+  The path that ends at `tip`, as stretches `{first, last}` of positions in the
+  order of the Tape.
+  """
+  @spec path(t(), non_neg_integer()) :: [{Entry.position(), Entry.position()}]
+  def path(%__MODULE__{jumps: jumps}, tip), do: path(jumps, tip, [])
+
+  defp path(_jumps, 0, path), do: path
+
+  defp path(jumps, last, path) do
+    case Enum.drop_while(jumps, fn {position, _before} -> position > last end) do
+      [{first, before} | earlier] -> path(earlier, before, [{first, last} | path])
+      [] -> [{1, last} | path]
+    end
+  end
+
+  @doc "The last position up to `position` on the path that ends at `tip`, 0 if none."
+  @spec last_on_path(t(), non_neg_integer(), non_neg_integer()) :: non_neg_integer()
+  def last_on_path(%__MODULE__{} = lines, tip, position) do
+    lines
+    |> path(tip)
+    |> Enum.reduce(0, fn
+      {first, last}, _found when first <= position -> min(last, position)
+      _later, found -> found
+    end)
+  end
+
+  defp number_after(lines, %Entry{type: :branched, branch: branch, data: %{from: from}}) do
+    other = if from > 0, do: Map.get(lines.highest, line(lines, from), 0), else: 0
+    max(next_number(lines, branch), other + 1)
+  end
+
+  defp number_after(lines, %Entry{branch: branch}), do: next_number(lines, branch)
+
+  # A `:branched` entry is always kept, also where it goes on from the position before.
+  defp jumps(lines, %Entry{type: :branched, position: position, data: %{from: from}}),
+    do: [{position, from} | lines.jumps]
+
+  defp jumps(lines, %Entry{position: position, branch: branch}) do
+    case tip(lines, branch) do
+      before when before == position - 1 -> lines.jumps
+      before -> [{position, before} | lines.jumps]
+    end
+  end
+
+  defp runs([{first, branch, start} | _rest] = runs, position, branch, number)
+       when number - start == position - first,
+       do: runs
+
+  defp runs(runs, position, branch, number), do: [{position, branch, number} | runs]
+
+  # The line and the number of a position that was taken.
+  defp run(lines, position), do: Enum.find(lines.runs, &(elem(&1, 0) <= position))
+
+  defp line(lines, position), do: elem(run(lines, position), 1)
+
+  defp number(lines, position) do
+    {first, _branch, number} = run(lines, position)
+    number + position - first
+  end
+end

@@ -21,7 +21,6 @@ defmodule Shifu.Kernel.TapeWriter do
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.State
   alias Shifu.Kernel.Storage
-  alias Shifu.Session
   alias Shifu.Tape
 
   typed_structor do
@@ -87,14 +86,8 @@ defmodule Shifu.Kernel.TapeWriter do
   defp perform(:configured, tape, at_work), do: Storage.configured(tape, at_work)
 
   defp perform({:index, initial}, tape, at_work) do
-    with {:ok, state, entries} <- Storage.load(tape, initial, at_work) do
-      session =
-        Enum.reduce(entries, state.session, fn entry, session ->
-          session |> Session.record(entry) |> Session.prune(entry)
-        end)
-
-      {:ok, Index.of(session)}
-    end
+    with {:ok, state, steps} <- Storage.load(tape, initial, at_work),
+         do: {:ok, Index.of(Enum.reduce(steps, state, &State.record(&2, &1)))}
   end
 
   defp perform({:append, expected, entries}, tape, _at_work),

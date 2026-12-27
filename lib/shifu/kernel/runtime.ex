@@ -47,6 +47,7 @@ defmodule Shifu.Kernel.Runtime do
   alias Shifu.Entry
   alias Shifu.Kernel.Calls
   alias Shifu.Kernel.Draft
+  alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.PluginList
@@ -456,6 +457,8 @@ defmodule Shifu.Kernel.Runtime do
       |> Enum.with_index(position(runtime) + 1)
       |> Enum.map(fn {entry, position} -> Entry.put_position(entry, position, now) end)
 
+    {entries, _lines} = Lines.fill(runtime.kernel.lines, entries)
+
     keep = fn runtime -> runtime |> lag(entries) |> written(entries, %{}) |> advance() end
     append(runtime, entries, keep, then)
   end
@@ -468,7 +471,7 @@ defmodule Shifu.Kernel.Runtime do
 
   defp lag(%{kernel: kernel} = runtime, entries) do
     {seen, earlier} = runtime.behind || {kernel, []}
-    kernel = %{kernel | session: record(kernel.session, entries)}
+    kernel = Enum.reduce(entries, kernel, &State.record(&2, &1))
     %{runtime | kernel: kernel, behind: {seen, earlier ++ entries}}
   end
 

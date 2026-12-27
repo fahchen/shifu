@@ -79,7 +79,7 @@ defmodule Shifu.Tape.Jsonl.Format do
   @commit_size 120
 
   # In the order of a line.
-  @fields [:position, :type, :written_at, :version, :data]
+  @fields [:position, :branch, :type, :written_at, :version, :data]
 
   @typedoc """
   What the end of a group or of a snapshot says about it.
@@ -283,7 +283,12 @@ defmodule Shifu.Tape.Jsonl.Format do
     checked <> checksum(checked) <> @closing
   end
 
+  # What the entry has nothing to say with is left out, so that a Tape without
+  # branches is written as before there were any.
   defp line(entry) do
+    entry =
+      Map.reject(entry, fn {field, value} -> field in [:number, :branch] and value == nil end)
+
     fields =
       for {field, value} <- fields(entry), do: [JSON.encode_to_iodata!(field), ":", value, ","]
 

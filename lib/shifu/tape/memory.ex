@@ -13,7 +13,10 @@ defmodule Shifu.Tape.Memory do
 
   use Agent
 
-  @empty %{entries: [], position: 0, snapshot: nil}
+  @empty %{entries: [], position: 0, snapshots: []}
+
+  # A rewind goes back to an earlier one. The older ones are dropped.
+  @kept 10
 
   @doc "Starts a process that holds any number of Tapes. Takes the options of `GenServer`."
   @spec start_link(GenServer.options()) :: Agent.on_start()
@@ -51,12 +54,19 @@ defmodule Shifu.Tape.Memory do
   def save_snapshot(session_id, snapshot, opts) do
     Agent.update(server(opts), fn tapes ->
       tape = Map.get(tapes, session_id, @empty)
-      Map.put(tapes, session_id, %{tape | snapshot: snapshot})
+      snapshots = Enum.take([snapshot | tape.snapshots], @kept)
+      Map.put(tapes, session_id, %{tape | snapshots: snapshots})
     end)
   end
 
   @impl Shifu.Tape
-  def load_snapshot(session_id, opts), do: {:ok, fetch(session_id, opts).snapshot}
+  def load_snapshot(session_id, opts), do: {:ok, List.first(fetch(session_id, opts).snapshots)}
+
+  @impl Shifu.Tape
+  def load_snapshot(session_id, at_most, opts) do
+    early = &match?(%{position: position} when position <= at_most, &1)
+    {:ok, Enum.find(fetch(session_id, opts).snapshots, early)}
+  end
 
   defp fetch(session_id, opts), do: Agent.get(server(opts), &Map.get(&1, session_id, @empty))
 
