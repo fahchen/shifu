@@ -426,6 +426,117 @@ defmodule Shifu.RewindTest do
     end
   end
 
+  describe "a rewind of which a part is killed" do
+    for step <- [:asked_manager, :init, :handed_back, :handed_to_agent, :written, :rebuilding],
+        part <- [:agent, :branch, :plugin_manager, :tape_writer] do
+      test "goes through or not at all: #{part} at #{step}", context do
+        %{agent: agent, position: position, answer: answer} = with_fragile(context)
+        rewind = fn -> Shifu.rewind(agent, "r1", position) end
+        {task, release} = hold(unquote(step), context, answer, rewind)
+
+        pid = Names.whereis({unquote(part), context.id})
+        monitor = Process.monitor(pid)
+        Process.exit(pid, :kill)
+        assert_receive {:DOWN, ^monitor, :process, ^pid, _reason}
+        release.()
+
+        # Whatever it is told, it is told something.
+        _reply = Task.await(task)
+        Agent.update(answer, fn _was -> fn -> %{} end end)
+        await(fn -> match?(%{state: :ready, run: nil}, Shifu.status(agent)) end)
+        await(fn -> rewind.() == :ok end)
+        assert Enum.count(tape(context), &(&1.type == :branched)) == 1
+        :ok = say(context, agent, "m2", "after")
+        assert messages(context) == ["one", "after"]
+      end
+    end
+
+    # Starts the rewind and stops it at the step. The function lets it go on.
+    defp hold(:asked_manager, context, _answer, rewind) do
+      manager = suspend(context, :plugin_manager)
+      task = Task.async(rewind)
+      queued(manager)
+      {task, fn -> resume(manager) end}
+    end
+
+    defp hold(:init, _context, answer, rewind) do
+      Agent.update(answer, fn _was ->
+        fn ->
+          receive do
+            :go -> %{}
+          end
+        end
+      end)
+
+      task = Task.async(rewind)
+      assert_receive {:init, pipeline}
+      {task, fn -> send(pipeline, :go) end}
+    end
+
+    defp hold(:handed_back, context, answer, rewind) do
+      {task, release} = hold(:asked_manager, context, answer, rewind)
+      branch = suspend(context, :branch)
+      release.()
+      queued(branch)
+      {task, fn -> resume(branch) end}
+    end
+
+    defp hold(:handed_to_agent, context, answer, rewind) do
+      {task, release} = hold(:handed_back, context, answer, rewind)
+      agent = suspend(context, :agent)
+      release.()
+      queued(agent)
+      {task, fn -> resume(agent) end}
+    end
+
+    defp hold(:written, context, _answer, rewind) do
+      FaultyTape.break(context.faults, :append, {:after, waiting()})
+      hold_at_fault(rewind)
+    end
+
+    defp hold(:rebuilding, context, _answer, rewind) do
+      wait = waiting()
+
+      read = fn ->
+        FaultyTape.break(context.faults, :read, fn _id, _from, _opts -> wait.() end)
+      end
+
+      FaultyTape.break(context.faults, :append, {:after, read})
+      hold_at_fault(rewind)
+    end
+
+    defp waiting do
+      test = self()
+
+      fn ->
+        send(test, {:held, self()})
+
+        receive do
+          :go -> :ok
+        end
+      end
+    end
+
+    defp hold_at_fault(rewind) do
+      task = Task.async(rewind)
+      assert_receive {:held, held}
+      {task, fn -> send(held, :go) end}
+    end
+
+    defp suspend(context, part) do
+      pid = Names.whereis({part, context.id})
+      :ok = :sys.suspend(pid)
+      pid
+    end
+
+    # It may be the one that was killed.
+    defp resume(pid), do: if(Process.alive?(pid), do: :sys.resume(pid))
+
+    defp queued(pid) do
+      await(fn -> Process.info(pid, :message_queue_len) != {:message_queue_len, 0} end)
+    end
+  end
+
   describe "a rewind that can't be done for now" do
     setup context do
       agent = open_session(context)
