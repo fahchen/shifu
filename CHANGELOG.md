@@ -11,6 +11,10 @@ The first version. Nothing is released yet.
 
 ### Added
 
+- **References in the options of the model.** The `:api_key` and header values of a
+  provider under `Shifu.Model`, and `:model_params`, may hold `Shifu.secret/1` and
+  `Shifu.variable/1`. They are read for each request. `Shifu.Examples.Vault` is a
+  source with a cache.
 - **Named secrets and variables.** `Shifu.Secrets` gives them names, `Shifu.secret/1`
   and `Shifu.variable/1` refer to them in the options of other plugins, and
   `Shifu.Secrets.fetch/2` reads them when they are used. A source is an environment
@@ -24,6 +28,9 @@ The first version. Nothing is released yet.
 
 ### Changed
 
+- **Breaking: a key may not be written into `:headers`.** The providers of Shifu
+  refuse a value in `authorization`, `x-api-key`, `api-key`, `x-goog-api-key`,
+  `proxy-authorization` and `cookie`. Use a reference, or a function for all headers.
 - **Breaking: `send_input` returns first.** It returns `{:ok, ref}` as soon as the input
   is sent, and the answer comes later, exactly one for each `ref`. Keep the input until
   the answer is `:ok`.

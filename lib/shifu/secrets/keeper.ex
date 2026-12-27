@@ -16,7 +16,7 @@ defmodule Shifu.Secrets.Keeper do
   alias Shifu.Secrets.Scope
 
   @typedoc "What a read got."
-  @type answer :: {:ok, (-> term())} | {:error, :not_found | :unavailable | :unknown}
+  @type answer :: {:ok, (-> term())} | {:error, :not_found | :absent | :unavailable | :unknown}
 
   # What is said to who never said that it waits, or did to another keeper.
   @nobody :gone

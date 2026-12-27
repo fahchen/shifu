@@ -65,7 +65,11 @@ defmodule Shifu.ReadmeTest do
     assert File.exists?(Path.join(binding[:dir], "s_1.jsonl"))
 
     # The options for a service with a key are fine, too.
-    {{provider, opts}, _binding} = Code.eval_string(key)
-    assert %{base_url: "https://api.openai.com/v1"} = provider.init(opts)
+    {[{Shifu.Secrets, _secrets}, {Shifu.Model, opts}], _binding} = Code.eval_string(key)
+
+    assert {Shifu.Model.OpenAI, [base_url: "https://api.openai.com/v1"] ++ _rest} =
+             opts[:provider]
+
+    assert %{required_tools: ["read_secret"]} = Shifu.Model.init(Shifu.agent("readme"), opts)
   end
 end

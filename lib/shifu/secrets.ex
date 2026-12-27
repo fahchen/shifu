@@ -231,10 +231,19 @@ defmodule Shifu.Secrets do
   their Session.
   """
   @spec fetch(Context.t() | Shifu.agent(), Ref.t()) :: {:ok, term()} | {:error, error()}
-  def fetch(%Context{agent: agent, call_id: call_id}, %Ref{} = ref),
+  def fetch(context_or_agent, %Ref{kind: kind, name: name} = ref) do
+    with :absent <- fetch_or_absent(context_or_agent, ref),
+         do: {:error, {error(kind, :not_found), name}}
+  end
+
+  @doc false
+  # For `Shifu.Model`, which goes without what is declared `optional` and not there.
+  @spec fetch_or_absent(Context.t() | Shifu.agent(), Ref.t()) ::
+          {:ok, term()} | :absent | {:error, error()}
+  def fetch_or_absent(%Context{agent: agent, call_id: call_id}, %Ref{} = ref),
     do: fetch(agent, call_id, ref)
 
-  def fetch(agent, %Ref{} = ref), do: fetch(agent, nil, ref)
+  def fetch_or_absent(agent, %Ref{} = ref), do: fetch(agent, nil, ref)
 
   defp fetch(agent, holder, %Ref{kind: kind, name: name}) do
     keeper = keeper(agent)
@@ -291,6 +300,7 @@ defmodule Shifu.Secrets do
   defp answered({:ok, value}, _read), do: {:ok, value.()}
   defp answered(:none, _read), do: {:error, :cancelled}
   defp answered(:gone, read), do: answered({:error, :unavailable}, read)
+  defp answered({:error, :absent}, _read), do: :absent
   defp answered({:error, why}, read), do: {:error, {error(read.kind, why), read.name}}
 
   defp error(:secret, :not_found), do: :secret_not_found
@@ -331,7 +341,7 @@ defmodule Shifu.Secrets do
   defp read(kind, named, name, context, redact?, holder) do
     answer =
       case named do
-        %{^name => {source, _optional?}} -> source(kind, name, source)
+        %{^name => {source, optional?}} -> absent(source(kind, name, source), optional?)
         _not_named -> {:error, :unknown}
       end
 
@@ -375,12 +385,17 @@ defmodule Shifu.Secrets do
     end
   end
 
+  # Recorded as not found, and told apart only for whoever can go without.
+  defp absent({:error, :not_found}, true), do: {:error, :absent}
+  defp absent(answer, _optional?), do: answer
+
   defp hidden({:ok, value}), do: {:ok, fn -> value end}
   defp hidden(error), do: error
 
   defp result(:secret, name, {:ok, _value}), do: {:ok, "[secret:#{name}]"}
   defp result(:variable, _name, {:ok, value}), do: {:ok, value.()}
   defp result(kind, _name, {:error, :unknown}), do: {:error, error(kind, :unknown)}
+  defp result(_kind, _name, {:error, :absent}), do: {:error, :not_found}
   defp result(_kind, _name, error), do: error
 
   # The options and the check at the start

@@ -1,6 +1,6 @@
 # 密钥和变量
 
-应用给密钥和变量各起一个名字，别的插件只写名字，用到时才取值。取值和遮掉密钥，都由一个自带的插件 `Shifu.Secrets` 做，内核不认识密钥。**第 1 步（读）和第 2 步（遮）已经实现，模型那一步还没有，见[实现的顺序](#实现的顺序)。** 现在的做法见[工具](tools.md)和[模型](model.md#请求)，会改掉的列在[改掉的现有规则](#改掉的现有规则)。
+应用给密钥和变量各起一个名字，别的插件只写名字，用到时才取值。取值和遮掉密钥，都由一个自带的插件 `Shifu.Secrets` 做，内核不认识密钥。**已经实现，见[实现的顺序](#实现的顺序)。** 工具和模型里怎样用，见[工具](tools.md)和[模型](model.md#请求)。
 
 - **密钥。** 保密的值，比如 token。Tape 上只有它的名字。
 - **变量。** 不保密的配置，比如用哪个模型。它的值照样写进 Tape。
@@ -166,7 +166,13 @@ end
 | 用了没起过的名字 | `{:error, {:unknown_secret, "githbu"}}`。变量是 `:unknown_variable`。启动时查不出来，因为插件看不到别的插件的选项 |
 | 没配 `Shifu.Secrets` | 有 `required_tools` 就启动失败，没有就在用时返回 `{:error, :not_configured}` |
 
-模型的 key 取不到时：来源说没有，回答 `{:no_retry, reason}`，不重发；暂时连不上，由 Loop 照常重发；声明了 `optional` 的，不带 key 发。（提案）
+模型要的值取不到时，`model` 调用的回答按下表。`reason` 是上表里的错误。（提案）
+
+| 发生什么 | 回答 |
+| --- | --- |
+| 来源说没有、名字没起过、没配 `Shifu.Secrets`、插件拒绝或要求等读取 | `{:no_retry, reason}`，不重发 |
+| 暂时连不上 | `reason`，由 Loop 照常重发 |
+| 声明了 `optional`，来源说没有 | 不带它发：key、那个请求头，或 `model_params` 里的那一项 |
 
 ## 存进 Tape 的插件列表
 
@@ -174,7 +180,7 @@ end
 
 - **运行时加名字。** `Shifu.update_plugin` 会问 `init`，所以新名字当场就查，缺了就报错，什么都不变。
 - **去掉 `Shifu.Secrets`。** 还有插件在 `required_tools` 里要它的工具，就不能去掉。没有的话，去掉以后没有人遮，先等 Run 结束。
-- **直接写进选项的密钥，Shifu 认不出来。** `Shifu.Model` 现在会拒绝直接写的 `api_key`，但收直接写的 `headers`。以后 `authorization`、`x-api-key` 这类请求头也只收引用或函数。（提案）
+- **直接写进选项的密钥，Shifu 认不出来。** `Shifu.Model` 拒绝直接写的 `api_key`，也拒绝直接写在 `authorization`、`x-api-key` 这类请求头里的值，见[请求](model.md#请求)。别的地方认不出来。
 - **rewind 退列表，不退值。** 名字和来源跟着退，加回来的先问 `init`。值仍然用时现取。
 
 ## 和 `assigns` 怎么分
@@ -189,24 +195,15 @@ end
 
 变量和密钥这样配对，和 GitHub Actions 的 `vars` 与 `secrets` 一样。不一样的是没有字符串模板，要拼就在代码里拼。
 
-## 改掉的现有规则
-
-| 现在 | 以后 |
-| --- | --- |
-| 密钥只能是函数（[model.md](model.md#请求)） | 也可以是引用。函数照样能用，但它的值不遮 |
-| `:model_params` 整个 Session 都不变（[model.md](model.md#请求)） | 参数不变，里面的引用在每次请求时取值。Tape 上的参数写引用，值在读取的结果里 |
-| `headers` 可以直接写密钥 | `authorization`、`x-api-key` 这类只收引用或函数 |
-| 配置里放一个取密钥的函数（[tools.md](tools.md)） | 放引用 |
-
-自己写的 Provider 不用改：`Shifu.Model` 先把引用换成函数，再交给它。[`Redactor`](../../examples/plugins/redactor.ex) 留着，给自己有一份密钥清单、或要按规则去掉内容的应用。
-
 ## 实现的顺序
 
 等[新的进程结构](processes.md#实现的顺序)第 1 步合并后再开始，因为工具取值时，插件的进程要已经起来。它不靠分支，也不靠存进 Tape 的插件列表。但列表会拒绝匿名函数，先有引用，应用换起来更容易。每一步一个 PR：
 
 1. **读。**（已实现）`Shifu.Secrets`、两个内部工具、`fetch`、引用、来源的接口和启动检查。
 2. **遮。**（已实现）`redact` 选项、两遍修改、`redact/2` 和 `hidden_env/1`。
-3. **模型和例子。** `api_key`、`headers` 和 `model_params` 收引用，README 换成新写法，加一个带缓存的 vault 例子。
+3. **模型和例子。**（已实现）`api_key`、`headers` 和 `model_params` 收引用，README 换成新写法，加一个带缓存的 [vault 例子](../../examples/plugins/vault.ex)。
+
+[`Redactor`](../../examples/plugins/redactor.ex) 留着，给自己有一份密钥清单、或要按规则去掉内容的应用。
 
 第一版不做：一个密钥带几个值，比如一对 AWS key；现成的“哪个插件能取哪些”的设置，要限制就写插件在 `check_entry` 里拒绝；fork 时只换几个变量，要换就给分支一份改过的插件列表。
 

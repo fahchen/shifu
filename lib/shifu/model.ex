@@ -31,6 +31,35 @@ defmodule Shifu.Model do
 
   None of these options is written to the Tape or to a snapshot.
 
+  ## Secrets and variables
+
+  The `:api_key` of a provider and a value in its `:headers` may be a reference, see
+  `Shifu.secret/1`, `Shifu.variable/1` and `Shifu.Secrets`:
+
+      {Shifu.Model,
+       provider:
+         {Shifu.Model.OpenAI,
+          base_url: "https://api.deepseek.com/v1",
+          api_key: Shifu.secret("deepseek"),
+          headers: [{"x-org", Shifu.variable("org")}]}}
+
+  A header value is sent as it is. So the secret behind
+  `{"authorization", Shifu.secret("x")}` has to include `"Bearer "`.
+
+  The `:model_params` of the loop may hold references too, at any depth of maps and
+  lists. The Tape keeps the reference.
+
+  The values are read for each request, by calls that are on the Tape, and the
+  provider gets them as functions. Its `c:Shifu.Model.Provider.init/1` runs when the
+  Session starts, without the references, and again for each request if its options
+  have some.
+
+  What a source doesn't have is no use to ask for again, so the answer of the call is
+  `{:no_retry, reason}`, as it is for a name nobody gave, a read a plugin denied or
+  holds, and a Session without `Shifu.Secrets`. A source that can't be reached is
+  tried again by the loop. What is declared `optional` and not there is left out: the
+  key, the header or the parameter.
+
   ## Streaming
 
   Subscribers get the answer in pieces, as `{:output, call_id, output}` notices
@@ -70,6 +99,7 @@ defmodule Shifu.Model do
   alias Shifu.DefaultLoop
   alias Shifu.Model.Conversation
   alias Shifu.Model.Native
+  alias Shifu.Model.References
   alias Shifu.Tool
 
   @defaults [provider: nil, system: nil, request_timeout: :infinity]
@@ -80,7 +110,18 @@ defmodule Shifu.Model do
           | {:request_timeout, timeout()}
 
   @impl Shifu.Plugin
-  def init(_agent, opts), do: %{tools: [tool(opts)]}
+  def init(_agent, opts) do
+    parts = %{tools: [tool(opts)]}
+
+    # Only with references, which need the plugin that reads them.
+    case opts[:provider] do
+      {_provider, provider_opts} -> requiring(parts, References.reads(provider_opts))
+      _provider -> parts
+    end
+  end
+
+  defp requiring(parts, []), do: parts
+  defp requiring(parts, reads), do: Map.put(parts, :required_tools, reads)
 
   # Another plugin may have taken something out that is in there as well.
   @impl Shifu.Plugin
@@ -111,7 +152,9 @@ defmodule Shifu.Model do
     {provider, provider_opts} =
       with module when is_atom(module) <- opts.provider, do: {module, []}
 
-    config = provider.init(provider_opts)
+    # This checks the options when the Session starts. With references, the provider
+    # gets them again for each request, then with the values.
+    config = provider.init(References.without(provider_opts))
 
     %Tool{
       name: "model",
@@ -120,11 +163,22 @@ defmodule Shifu.Model do
       input_schema: %{},
       output_schema: DefaultLoop.answer_schema(),
       run: fn params, context ->
-        provider.request(request(params, context.session, opts.system), context.emit, config)
+        with {:ok, params} <- References.params(params, context),
+             {:ok, config} <- config(provider, provider_opts, config, context) do
+          provider.request(request(params, context.session, opts.system), context.emit, config)
+        end
       end,
       timeout: opts.request_timeout,
       internal: true
     }
+  end
+
+  defp config(provider, provider_opts, config, context) do
+    case References.options(provider_opts, context) do
+      :none -> {:ok, config}
+      {:ok, resolved} -> {:ok, provider.init(resolved)}
+      error -> error
+    end
   end
 
   # Only names go into the message. The values may be secret.

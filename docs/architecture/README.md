@@ -19,7 +19,7 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 | [processes.md](processes.md) | 监督树、每个进程做什么、启动和关闭。第 1、2 步已实现，其余还没有 |
 | [branches.md](branches.md) | rewind、fork 和 merge。设计已定，还没有实现 |
 | [plugin-list.md](plugin-list.md) | 插件列表存进 Tape，运行时能改。设计已定，还没有实现 |
-| [secrets.md](secrets.md) | 给密钥和变量起名字，用时才取，写入前遮掉。取值和遮掉已经实现，模型还不收引用 |
+| [secrets.md](secrets.md) | 给密钥和变量起名字，用时才取，写入前遮掉。模型也收引用 |
 
 ## 标记
 
@@ -73,7 +73,6 @@ Run 和 Turn 的说法沿用 [Pi](../research/pi-state-hooks-lifecycle.md)。
 
 - **[进程](processes.md)。** 主线的进程结构和先返回的 `send_input` 已经写好，`Branches` 还没有。
 - **[rewind 和分支](branches.md)，以及[存进 Tape 的插件列表](plugin-list.md)。** 设计已定，代码还没有写。其他文件写的都是现在的代码，会改掉哪些规则，写在这两份的末尾。
-- **[密钥和变量](secrets.md)。** 读和遮已经实现，模型那一步还没有写。会改掉的规则也写在那里。
 - **读取旧格式的 Entry 时转换数据。** 先不做，等格式第一次要变时再定，读到不认识的版本会报错，见 [TDR-0027](../tdr/tape/TDR-0027-refuse-unknown-versions.md)。旧 Entry 缺少后来加的 `meta` 或 `background` 时，仍可重放。
 
 其余的都在当前代码里。内核放松和收严了哪些，逐条见 [TDR-0002](../tdr/architecture/TDR-0002-strict-only-where-data-would-be-wrong.md)。
@@ -85,7 +84,7 @@ Run 和 Turn 的说法沿用 [Pi](../research/pi-state-hooks-lifecycle.md)。
 - **[processes.md](processes.md)。** 过期的一组重算，停止排在哪里，恢复时怎样读，起不来的插件怎样处理，`PluginManager` 和 `Plugins` 重启时怎么办，关闭时怎样分清是不是坏了、哪些不再写，存储的时限，`check_reply` 和 `await_reply` 的名字，别的函数仍然等，分几步实现。
 - **[branches.md](branches.md)。** 用过的编号不再用，交代的话和留的话写成普通的输入，各条线共用一份 `ids`，合并时不带回插件的状态，看整条 Tape 的插件怎样收到别的线的 Entry，工具怎样要求 fork 和 rewind。
 - **[plugin-list.md](plugin-list.md)。** 重开时又写了 `plugins` 怎么办，匿名函数在启动时就拒绝，运行时改一次的步骤，继承的插件怎样共用进程。
-- **[secrets.md](secrets.md)。** 遮哪些字段和转义后的样子，后台调用和各条线读过的留多久，改了 `Shifu.Secrets` 的选项时怎样交接，来源连不上、抛异常或给出空字符串怎么办，`optional` 的写法，`hidden_env/1`，直接写的请求头要拒绝。
+- **[secrets.md](secrets.md)。** 遮哪些字段和转义后的样子，后台调用和各条线读过的留多久，改了 `Shifu.Secrets` 的选项时怎样交接，来源连不上、抛异常或给出空字符串怎么办，`optional` 的写法，`hidden_env/1`，直接写的请求头要拒绝，模型要的值取不到时怎么办。
 
 ## 讨论来源
 
