@@ -461,6 +461,26 @@ defmodule Shifu.StartAndCloseTest do
       assert Task.await(closing) == :ok
     end
 
+    test "a supervisor of the application waits for it too", context do
+      plugins = [{First, propose: once(Shifu.Plugin.call("wait", %{}))}]
+      start(context, plugins: plugins, toolbox: tool(stubborn_tool(self())))
+      assert_receive {:running, tool}
+      old = session(context)
+      closing = Task.async(fn -> Shifu.close_session(context.id) end)
+      assert_receive {:ending, ^tool}
+
+      again =
+        Task.async(fn ->
+          Supervisor.start_link([{Shifu, options(context, [])}], strategy: :one_for_one)
+        end)
+
+      assert Task.yield(again, 50) == nil
+      send(tool, :go_on)
+      assert Task.await(closing) == :ok
+      assert {:ok, _supervisor} = Task.await(again)
+      refute Process.alive?(old)
+    end
+
     test "is only for the Sessions of Shifu", context do
       start_supervised!({Shifu, options(context, [])})
       assert Shifu.close_session(context.id) == {:error, :not_found}

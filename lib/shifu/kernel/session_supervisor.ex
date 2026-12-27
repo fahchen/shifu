@@ -73,15 +73,18 @@ defmodule Shifu.Kernel.SessionSupervisor do
   they bring. See `Shifu.start_session/1`.
   """
   @spec start(prepared()) :: {:ok, pid()} | {:error, term()}
-  def start({:prepared, config, opts}) do
-    waiter = Process.alias()
-    prepared = {:prepared, config, Keyword.put(opts, :waiter, waiter)}
+  def start(prepared),
+    do: start(prepared, &DynamicSupervisor.start_child(Shifu.Sessions, {__MODULE__, &1}))
 
-    case DynamicSupervisor.start_child(Shifu.Sessions, {__MODULE__, prepared}) do
+  # Waits for a Session of the same ID that is closing, and then for init.
+  defp start({:prepared, config, opts} = prepared, start_tree) do
+    waiter = Process.alias()
+
+    case start_tree.({:prepared, config, Keyword.put(opts, :waiter, waiter)}) do
       {:error, {:already_started, pid}} = error ->
         if running?(pid),
           do: await(error, waiter),
-          else: start({:prepared, config, opts})
+          else: start(prepared, start_tree)
 
       result ->
         await(result, waiter)
@@ -127,10 +130,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
     do: Supervisor.start_link(__MODULE__, prepared, name: Names.via({:session, opts[:id]}))
 
   def start_link(opts) do
-    with {:ok, {:prepared, config, opts}} <- prepare(opts) do
-      waiter = Process.alias()
-      await(start_link({:prepared, config, Keyword.put(opts, :waiter, waiter)}), waiter)
-    end
+    with {:ok, prepared} <- prepare(opts), do: start(prepared, &start_link/1)
   end
 
   # The agent answers through the alias, also one that started again. A Session that
