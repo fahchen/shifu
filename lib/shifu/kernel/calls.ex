@@ -104,6 +104,11 @@ defmodule Shifu.Kernel.Calls do
     :exit, _not_there -> :unavailable
   end
 
+  # A rewind is a success of its own kind, see `Shifu.Kernel.ModelRewind`.
+  defp added({:rewind, to, text}, _tool)
+       when ((is_integer(to) and to >= 0) or to == :last_input) and is_binary(text),
+       do: {:ok, nil, {:rewind, to, text}}
+
   defp added(:ok, _tool), do: {:ok, nil, []}
   defp added({kind, value}, _tool), do: {kind, value, []}
   defp added({kind, value, assigns: assigns}, _tool) when assigns == %{}, do: {kind, value, []}
@@ -114,6 +119,8 @@ defmodule Shifu.Kernel.Calls do
   defp added(other, _tool), do: {:invalid, other}
 
   # In the worker, because it may take a while.
+  defp result({:ok, _none, {:rewind, _to, _text}} = result, _output), do: result
+
   defp result({:ok, value, _added} = result, output) do
     case Schema.check_output(output, value) do
       :ok -> result

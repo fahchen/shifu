@@ -11,6 +11,7 @@ defmodule Shifu.Kernel.Storage do
   alias Shifu.Entry
   alias Shifu.Kernel.Crash
   alias Shifu.Kernel.Lines
+  alias Shifu.Kernel.ModelRewind
   alias Shifu.Kernel.PluginList
   alias Shifu.Kernel.Snapshot
   alias Shifu.Kernel.State
@@ -117,6 +118,29 @@ defmodule Shifu.Kernel.Storage do
   defp latest(tape, before) do
     with {:error, reason} <- guard(fn -> Tape.load_snapshot(tape, before) end),
          do: {:none, reason}
+  end
+
+  @doc """
+  The position of the last input on the path of a line, without the texts that
+  rewinds have left.
+  """
+  @spec last_input(Tape.t(), Entry.branch(), (-> term())) ::
+          {:ok, Entry.position()} | {:error, term()}
+  def last_input(%Tape{} = tape, branch, further) do
+    with {:ok, entries} <- read(tape, 1, further) do
+      {entries, lines} = Lines.fill(%Lines{}, entries)
+
+      inputs =
+        for %Entry{type: :input_received} = entry <-
+              steps(lines, Lines.tip(lines, branch), entries),
+            not ModelRewind.input?(entry.data.input_id),
+            do: entry.position
+
+      case List.last(inputs) do
+        nil -> {:error, :no_input}
+        position -> {:ok, position}
+      end
+    end
   end
 
   @doc """

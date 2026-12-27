@@ -390,6 +390,11 @@ defmodule Shifu.DefaultLoop do
     end
   end
 
+  # The model has gone back, maybe to where calls of an answer were still to be
+  # created. Those are not wanted any more.
+  def apply_entry(session, %{type: :branched, data: %{meta: %{rewound_to: _to}}} = entry),
+    do: cancel_todo(session, entry)
+
   # What came before it on the path is not of this line.
   def apply_entry(%{branch: branch} = session, %{type: :branched, number: number})
       when branch != nil,
@@ -555,8 +560,9 @@ defmodule Shifu.DefaultLoop do
       data.outcome == :ok and answer?(data.value) ->
         answered(session, call, entry)
 
-      # Stopping a request is not a failure of the model.
-      call.stopping ->
+      # Stopping a request is not a failure of the model, and nor is going back to
+      # where one was open.
+      call.stopping or data.value == :branched ->
         session
 
       true ->

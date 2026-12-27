@@ -16,6 +16,7 @@ defmodule Shifu.Kernel.CallFlow do
   alias Shifu.Entry
   alias Shifu.Kernel.Calls
   alias Shifu.Kernel.Lines
+  alias Shifu.Kernel.ModelRewind
   alias Shifu.Kernel.Runtime
   alias Shifu.Kernel.ToolRunner
   alias Shifu.Session
@@ -259,6 +260,9 @@ defmodule Shifu.Kernel.CallFlow do
   # A plugin that breaks on a result holds it up: it is a fact that the call was
   # made. A stop doesn't wait for that. Nobody is asked about a branch that was
   # stopped, as about any other call that was.
+  defp write_result(runtime, %{result: {_entry, {:rewind, _to, _text}}} = open, then),
+    do: ModelRewind.due(runtime, open, then)
+
   defp write_result(runtime, %{result: {entry, added}} = open, then) do
     if open.branch != nil and entry.data.outcome == :cancelled and
          call(runtime, open.id).stopping,

@@ -54,6 +54,7 @@ defmodule Shifu.Kernel.Runtime do
   alias Shifu.Kernel.Calls
   alias Shifu.Kernel.Draft
   alias Shifu.Kernel.Lines
+  alias Shifu.Kernel.ModelRewind
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.PluginList
@@ -89,6 +90,7 @@ defmodule Shifu.Kernel.Runtime do
         `Shifu.Kernel.Setup`
       * `change` - of the list of plugins, or a rewind, see `change/3`
       * `asking` - a rewind that the manager of plugins has yet to be asked for
+      * `rewinding` - the call whose rewind goes on, `nil` if none
       * `kernel` - the state now, `nil` as long as the Tape can't be read
       * `behind` - `nil`, or the state plugins have last seen and the entries since
       * `crash` - how a plugin broke in the last round, `nil` if none did
@@ -121,6 +123,7 @@ defmodule Shifu.Kernel.Runtime do
     field :list, {PluginList.t(), PluginList.t() | nil}
     field :change, change()
     field :asking, {from(), PluginList.t() | nil}
+    field :rewinding, Entry.call_id()
     field :calls, Calls.t(), enforce: true
     field :snapshot_every, pos_integer(), enforce: true
     field :max_proposals, pos_integer() | :infinity, enforce: true
@@ -145,17 +148,20 @@ defmodule Shifu.Kernel.Runtime do
   end
 
   @typedoc """
-  Who waits for an answer of the agent: its reference for that. With a rewind it
-  also says what that is about, so the manager of plugins hands it back.
+  Who waits for an answer of the agent: its reference for that, or the call that
+  asked for a rewind. With a rewind it also says what that is about, so the
+  manager of plugins hands it back.
   """
-  @type from :: reference() | {reference(), rewind()}
+  @type from :: reference() | {reference() | {:call, Entry.call_id()}, rewind()}
 
   @typedoc """
-  A rewind: the entry that writes it, what is open at the position it goes back to,
-  and the branch that was asked.
+  A rewind: the entry that writes it, the one on the Tape that shows it is written,
+  what is open at the position it goes back to, and the branch that was asked.
   """
   @type rewind :: %{
           entry: Entry.t(),
+          proof: Entry.t(),
+          from: non_neg_integer(),
           run?: boolean(),
           calls: [Entry.call_id()],
           list: PluginList.t() | nil,
@@ -204,6 +210,21 @@ defmodule Shifu.Kernel.Runtime do
 
   # What the kernel does of its own accord has nobody to answer.
   def reply(%__MODULE__{}, nil, _reply), do: :ok
+
+  # The one who waits is a call, which goes on by itself once the rewind is written.
+  def reply(%__MODULE__{}, {:call, _id}, :ok), do: :ok
+
+  # Whatever kept it from being written has the state computed again, and the call
+  # still has its result to try once more with.
+  def reply(%__MODULE__{}, {:call, _id}, {:error, reason})
+      when reason in [:not_written, :interrupted, :rebuilding],
+      do: :ok
+
+  def reply(%__MODULE__{}, {:call, id}, {:error, reason}) do
+    send(self(), {:rewind_failed, id, reason})
+    :ok
+  end
+
   def reply(%__MODULE__{} = runtime, {from, _rewind}, reply), do: reply(runtime, from, reply)
 
   def reply(%__MODULE__{agent: agent}, from, reply),
@@ -258,9 +279,9 @@ defmodule Shifu.Kernel.Runtime do
         then.({{:error, {:no_such_position, position}}, runtime})
 
       true ->
-        store(runtime, {:target, runtime.initial, position}, [], fn
+        target(runtime, position, fn
           {:ok, target}, runtime ->
-            rewind = Map.merge(target, %{entry: entry, branch: self()})
+            rewind = Map.merge(target, %{entry: entry, proof: entry, branch: self()})
             %{runtime | asking: {{from, rewind}, target.list}}
 
           {:error, reason}, runtime ->
@@ -278,6 +299,11 @@ defmodule Shifu.Kernel.Runtime do
       end)
   end
 
+  @doc "Finds out what a rewind needs to know of the line where it goes back to."
+  @spec target(t(), non_neg_integer() | :last_input, (term(), t() -> t())) :: t()
+  def target(%__MODULE__{} = runtime, to, then),
+    do: store(runtime, {:target, runtime.initial, to}, [], then)
+
   defp open?(%Session{run: run, calls: calls}),
     do: run != nil or Enum.any?(calls, fn {_id, call} -> call.outcome == nil end)
 
@@ -288,7 +314,10 @@ defmodule Shifu.Kernel.Runtime do
   `change` stays until the branch has seen what the Tape has: a write that failed may
   be there all the same.
   """
-  @spec change(t(), from(), Setup.t()) :: t()
+  @spec change(t(), from(), Setup.t() | :kept) :: t()
+  def change(%__MODULE__{} = runtime, {{:call, _id}, _rewind} = from, setup),
+    do: ModelRewind.write(runtime, from, setup)
+
   def change(%__MODULE__{} = runtime, from, %Setup{} = setup) do
     runtime = %{runtime | change: %{from: from, setup: setup, refused: nil}}
     job = fn state, at -> {may_change(state, from, setup), Draft.new(state, at)} end
@@ -323,7 +352,7 @@ defmodule Shifu.Kernel.Runtime do
     # Another with the same ID may have been first.
     if Session.find_duplicate(runtime.kernel.session, rewind.entry),
       do: runtime,
-      else: put_rewind(runtime, rewind_group(rewind, setup.data))
+      else: go_back(runtime, rewind_group(rewind, setup.data))
   end
 
   defp put_change(runtime, _from, setup),
@@ -345,9 +374,14 @@ defmodule Shifu.Kernel.Runtime do
     Enum.concat([[rewind.entry], stop, cancelled, finished, configured])
   end
 
-  # Nothing of the state at hand is of the new path, so none of the group is recorded
-  # on it: the state is computed again, written or not.
-  defp put_rewind(runtime, group) do
+  @doc """
+  Writes a group that has a line go on from elsewhere.
+
+  Nothing of the state at hand is of the new path, so none of the group is recorded
+  on it: the state is computed again, written or not.
+  """
+  @spec go_back(t(), [Entry.t(), ...]) :: t()
+  def go_back(%__MODULE__{} = runtime, group) do
     request = {:write, tip(runtime), place(runtime, group)}
 
     again = fn runtime, _first ->
@@ -367,18 +401,20 @@ defmodule Shifu.Kernel.Runtime do
   def open_line(%__MODULE__{} = runtime, from, parent) do
     from = from || Lines.tip(runtime.kernel.lines, parent)
 
-    store(runtime, {:target, runtime.initial, from}, [], fn
+    target(runtime, from, fn
       {:ok, target}, runtime ->
         list = with {data, _base} <- runtime.list, do: data
         opening = Map.put(target, :entry, Entry.branched(from, nil))
-        put_rewind(runtime, rewind_group(opening, list || target.list))
+        go_back(runtime, rewind_group(opening, list || target.list))
 
       {:error, reason}, runtime ->
         storage_failed(runtime, "read the Tape", reason)
     end)
   end
 
-  defp refuse(runtime, reason),
+  @doc "Notes why a change of the plugins or a rewind can't be written."
+  @spec refuse(t(), term()) :: t()
+  def refuse(%__MODULE__{} = runtime, reason),
     do: %{runtime | change: runtime.change && %{runtime.change | refused: reason}}
 
   # Without `Shifu.Secrets` nothing takes out what the Run has read, so that waits
@@ -952,6 +988,7 @@ defmodule Shifu.Kernel.Runtime do
       | kernel: nil,
         last: if(runtime.kernel, do: runtime.kernel.session, else: runtime.last),
         behind: nil,
+        rewinding: nil,
         calls: Calls.forget(runtime.calls)
     }
   end
