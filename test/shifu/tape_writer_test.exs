@@ -321,6 +321,36 @@ defmodule Shifu.TapeWriterTest do
     assert Task.await(input) == :ok
   end
 
+  describe "a stop while the Tape is being read" do
+    setup context do
+      {_agent, tool} = running(context)
+      test = self()
+      FaultyTape.break(context.faults, :read, fn _id, _from, _opts -> held(test) end)
+      Process.exit(pid(context), :kill)
+      reader = held()
+      monitor = Process.monitor(tool)
+      stop = Task.async(fn -> Shifu.stop(Shifu.agent(context.id), "s1", 2) end)
+      assert_receive {:DOWN, ^monitor, :process, ^tool, :killed}, 2_000
+      assert Task.yield(stop, 20) == nil
+      %{reader: reader, stop: stop}
+    end
+
+    test "is answered once it is written", %{reader: reader, stop: stop} = context do
+      send(reader, :go_on)
+      assert Task.await(stop) == :ok
+      await(fn -> :call_finished in types(context) end)
+      assert [_input, _call, %{type: :stop_requested}, %{data: data} | _end] = entries(context)
+      assert data.outcome == :cancelled
+    end
+
+    test "is not written if that fails, and written later", context do
+      send(context.reader, :fail)
+      assert Task.await(context.stop) == {:error, :rebuilding}
+      await(fn -> :call_finished in types(context) end)
+      assert [_input, _call, %{type: :stop_requested} | _end] = entries(context)
+    end
+  end
+
   describe "what waits for a group that is being written" do
     test "comes after the stops, which keep their order", context do
       {agent, _tool} = running(context)

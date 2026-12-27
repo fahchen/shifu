@@ -232,16 +232,25 @@ defmodule Shifu.Kernel.Runtime do
   something: that goes on as it would, and writes the stop next.
   """
   @spec stop(t(), Entry.t(), GenServer.from(), (t() -> t())) :: t()
-  def stop(%__MODULE__{kernel: nil} = runtime, entry, from, then) do
-    ids = covered(runtime.last, entry.data.target)
-    calls = Enum.reduce(ids, runtime.calls, &Calls.kill(&2, &1))
+  def stop(%__MODULE__{kernel: nil, storing: nil} = runtime, entry, from, then) do
+    runtime = kill_covered(runtime, entry)
     GenServer.reply(from, {:error, :rebuilding})
-    then.(queue_stop(%{runtime | calls: calls}, entry, []))
+    then.(queue_stop(runtime, entry, []))
   end
+
+  # The Tape is being read, so the answer can wait for that.
+  def stop(%__MODULE__{kernel: nil} = runtime, entry, from, _then),
+    do: runtime |> kill_covered(entry) |> queue_stop(entry, [from])
 
   def stop(%__MODULE__{} = runtime, entry, from, then) do
     runtime = runtime |> cancel_covered(entry) |> queue_stop(entry, [from])
     if runtime.storing, do: runtime, else: write_stops(runtime, then)
+  end
+
+  # Without the state, going by the Session before the Tape failed.
+  defp kill_covered(runtime, entry) do
+    ids = covered(runtime.last, entry.data.target)
+    %{runtime | calls: Enum.reduce(ids, runtime.calls, &Calls.kill(&2, &1))}
   end
 
   # As it will be once what is being written is.
@@ -502,6 +511,9 @@ defmodule Shifu.Kernel.Runtime do
   # The state is computed again from the Tape. Nobody knows when the stops are written,
   # so whoever waits for one hears that now.
   defp forget(runtime, reason) do
+    # The same answer as for a stop that comes while the Tape can't be read.
+    reason = if runtime.kernel, do: reason, else: :rebuilding
+
     for {_entry, froms} <- runtime.stops,
         from <- froms,
         do: GenServer.reply(from, {:error, reason})
