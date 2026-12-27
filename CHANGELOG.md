@@ -41,9 +41,9 @@ The first version. Nothing is released yet.
   end
   ```
 
-- **Breaking: a storage over its time limit** answers `{:error, :storage_timeout}`, no
-  longer `{:error, :timeout}`, which `Shifu.await_reply/2` uses for an answer that
-  hasn't come yet.
+- **A storage that hangs has a time limit**, `:storage_timeout`, 5 seconds by default. Over
+  it, senders get `{:error, :storage_timeout}`. That is final, unlike the
+  `{:error, :timeout}` of `Shifu.await_reply/2`, whose answer still comes.
 
 ### Added
 
