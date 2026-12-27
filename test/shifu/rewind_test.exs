@@ -82,9 +82,15 @@ defmodule Shifu.RewindTest do
   defp open_session(context, plugins \\ [Counter, DefaultLoop], opts \\ []),
     do: start(context, [plugins: plugins, toolbox: context.toolbox] ++ opts)
 
-  # Sends an input and waits until the Run it opens is over.
+  # Sends an input and waits until the Run it opens is over. The answer to the input
+  # comes as soon as that is written.
   defp say(context, agent, id, text) do
     :ok = send_and_wait(agent, id, text)
+    over(context, agent)
+  end
+
+  defp over(context, agent) do
+    await(fn -> Shifu.status(agent).run == nil end)
     _state = rest(context)
     :ok
   end
@@ -192,12 +198,11 @@ defmodule Shifu.RewindTest do
       assert tape(context) == before
       send(worker, :go)
       :ok = Shifu.await_reply(ref)
+      over(context, agent)
 
       # A call in the background goes on after the Run.
       :ok = say(context, agent, "m2", "use later")
       assert_receive {:running, worker}
-      await(fn -> Shifu.status(agent).run == nil end)
-      _state = rest(context)
       before = tape(context)
       assert Shifu.rewind(agent, "r2", 0) == {:error, :busy}
       assert tape(context) == before
@@ -208,8 +213,8 @@ defmodule Shifu.RewindTest do
       # Position 3 is on a branch that the main line never took.
       lines =
         LinesTape.new()
-        |> LinesTape.add(nil, Entry.input_received("m0", "zero"))
-        |> LinesTape.add(nil, Entry.run_finished(:done))
+        |> LinesTape.add(nil, Entry.custom("note", 1))
+        |> LinesTape.add(nil, Entry.custom("note", 2))
         |> LinesTape.branch("2", 2)
         |> LinesTape.add(nil, Entry.custom("note", nil))
 
@@ -232,7 +237,7 @@ defmodule Shifu.RewindTest do
       assert_receive {:running, worker}
       send(worker, :go)
       :ok = Shifu.await_reply(ref)
-      _state = rest(context)
+      over(context, agent)
       call = requested(context, "wait")
       last = at(agent)
       ran = ran(context)
@@ -273,11 +278,11 @@ defmodule Shifu.RewindTest do
       agent = open_session(context)
       :ok = say(context, agent, "m1", "use later")
       assert_receive {:running, worker}
-      await(fn -> Shifu.status(agent).run == nil end)
       position = at(agent)
       send(worker, :go)
-      await(fn -> Shifu.status(agent).calls == %{} and Shifu.status(agent).run == nil end)
-      _state = rest(context)
+      # Its result wakes the model once more.
+      await(fn -> ran(context) == 4 end)
+      over(context, agent)
       last = at(agent)
 
       assert Shifu.rewind(agent, "r1", position) == :ok
