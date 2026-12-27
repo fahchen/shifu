@@ -268,8 +268,9 @@ defmodule Shifu.Kernel.Calls do
   defp emit(agent, id, chunk) do
     GenServer.call(agent, {:output, id, chunk}, :infinity)
   catch
-    # The agent is restarting. Such a piece is lost, and the tool goes on.
-    :exit, _reason -> :ok
+    # The agent is restarting, or even its names are gone, because Shifu has stopped.
+    # Such a piece is lost, and what sends it goes on.
+    _kind, _reason -> :ok
   end
 
   defp name(calls, id), do: {:call, calls.session_id, id}

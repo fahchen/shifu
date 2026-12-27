@@ -52,6 +52,18 @@ defmodule Shifu.Kernel.StorageTest do
     {length(entries), draft.state}
   end
 
+  # As if a process with the storage didn't answer in time.
+  defp too_late(id, expected, entries, _opts),
+    do: exit({:timeout, {GenServer, :call, [:storage, {:append, id, expected, entries}, 5000]}})
+
+  test "an error doesn't tell what was to be written", %{tape: tape, faults: faults} do
+    draft = force(initial(), Entry.input_received("m1", "secret"))
+    FaultyTape.break(faults, :append, &too_late/4)
+
+    assert Storage.append(tape, 0, Draft.entries(draft)) ==
+             {:error, {:exit, {:timeout, {GenServer, :call, 3}}}}
+  end
+
   test "an empty Tape gives the initial state", %{tape: tape} do
     assert replayed(tape, initial()) == {0, initial()}
   end

@@ -211,6 +211,15 @@ defmodule Shifu.Kernel.RoundTest do
         assert draft.entries == []
       end
     end
+
+    test "crashes without the arguments of a call that got no answer" do
+      ask = fn _session, entry ->
+        exit({:timeout, {GenServer, :call, [:somebody, {:may_i, entry}, 5000]}})
+      end
+
+      assert {{:crash, crash}, _draft} = Round.take(state([{First, prepare(ask)}]), @input, @at)
+      assert crash.reason == {:exit, {:timeout, {GenServer, :call, 3}}}
+    end
   end
 
   describe "preparing what a plugin adds" do

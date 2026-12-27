@@ -39,7 +39,9 @@ defmodule Shifu.Kernel.Crash do
     do: {without_args(reason), {module, function, length(args)}}
 
   def without_args({reason, [_call | _callers] = stacktrace}),
-    do: {reason, without_args(stacktrace)}
+    do: {without_args(reason), without_args(stacktrace)}
+
+  def without_args({:shutdown, reason}), do: {:shutdown, without_args(reason)}
 
   def without_args(other), do: other
 
