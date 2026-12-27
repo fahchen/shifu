@@ -35,7 +35,9 @@ defmodule Shifu.Kernel.Agent do
   alias Shifu.Kernel.Calls
   alias Shifu.Kernel.Crash
   alias Shifu.Kernel.Names
+  alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.PluginStarter
+  alias Shifu.Kernel.PluginState
   alias Shifu.Kernel.Round
   alias Shifu.Kernel.Rounds
   alias Shifu.Kernel.Rules
@@ -49,13 +51,13 @@ defmodule Shifu.Kernel.Agent do
   typed_structor do
     @typedoc """
       * `put_off` - what arrived while plugins were being asked
-      * `processes` - how those of each plugin that has any are doing
+      * `plugins` - how the processes of each are doing
       * `monitors` - of the supervisors of those that run
     """
 
     field :runtime, Runtime.t(), enforce: true
     field :put_off, :queue.queue(message()), default: :queue.new()
-    field :processes, %{optional(Plugin.id()) => :starting | :running | :stopped}, default: %{}
+    field :plugins, %{optional(Plugin.id()) => PluginState.t()}, enforce: true
     field :monitors, %{optional(reference()) => Plugin.id()}, default: %{}
   end
 
@@ -92,17 +94,27 @@ defmodule Shifu.Kernel.Agent do
       max_proposals: Keyword.fetch!(opts, :max_proposals)
     }
 
-    processes = Map.from_keys(Keyword.get(opts, :with_processes, []), :starting)
-    agent = %__MODULE__{runtime: runtime, processes: processes}
-    # What an agent before this one has seen.
-    agent = Enum.reduce(PluginStarter.done(session_id), agent, &done/2)
-    {:ok, agent, {:continue, :rebuild}}
+    ids = Enum.map(state.config.plugins, &PluginConfig.id/1)
+    with_processes = Keyword.get(opts, :with_processes, [])
+    plugins = Map.new(ids, &{&1, PluginState.new(&1 in with_processes)})
+    agent = %__MODULE__{runtime: runtime, plugins: plugins}
+    {:ok, Enum.reduce(PluginStarter.done(session_id), agent, &before/2), {:continue, :rebuild}}
   end
 
-  defp done({plugin, supervisor}, agent) do
-    if supervisor != :stopped and Process.alive?(supervisor),
-      do: running(agent, plugin, supervisor),
-      else: put_in(agent.processes[plugin], :stopped)
+  # What happened before this process started, and an agent before this one was told.
+  defp before({plugin, :failed}, agent), do: move!(agent, plugin, :failed)
+
+  defp before({plugin, {:started, supervisor}}, agent) do
+    agent = move!(agent, plugin, :started)
+
+    if Process.alive?(supervisor),
+      do: watch(agent, plugin, supervisor),
+      else: move!(agent, plugin, :ended)
+  end
+
+  defp move!(agent, plugin, event) do
+    {:ok, state} = PluginState.next(agent.plugins[plugin], event)
+    put_in(agent.plugins[plugin], state)
   end
 
   @impl GenServer
@@ -110,7 +122,7 @@ defmodule Shifu.Kernel.Agent do
 
   @impl GenServer
   def handle_call(:status, _from, agent),
-    do: {:reply, Status.of(agent.runtime, agent.processes), agent}
+    do: {:reply, Status.of(agent.runtime, agent.plugins), agent}
 
   def handle_call({:output, call_id, chunk}, _from, agent),
     do: {:reply, :ok, update(agent, &CallFlow.output(&1, call_id, chunk))}
@@ -196,16 +208,12 @@ defmodule Shifu.Kernel.Agent do
     end)
   end
 
-  # Not if this process has found out when it started.
-  defp handle(%{processes: processes} = agent, {:cast, {:plugin_started, plugin, supervisor}})
-       when :erlang.map_get(plugin, processes) == :starting,
-       do: agent |> running(plugin, supervisor) |> update(&Runtime.advance/1)
-
-  defp handle(%{processes: processes} = agent, {:cast, {:plugin_failed, plugin, reason}})
-       when :erlang.map_get(plugin, processes) == :starting do
-    agent = put_in(agent.processes[plugin], :stopped)
-    notice = {:plugin_processes_failed, plugin, reason}
-    update(agent, &(&1 |> Runtime.notify(notice) |> Runtime.advance()))
+  # Not if this process has found that out when it started.
+  defp handle(agent, {:cast, {:plugin, plugin, event, detail}}) do
+    case PluginState.next(agent.plugins[plugin], event) do
+      {:ok, state} -> happened(put_in(agent.plugins[plugin], state), plugin, event, detail)
+      :error -> agent
+    end
   end
 
   # If the Session is being computed again, workers report once more after that.
@@ -217,7 +225,7 @@ defmodule Shifu.Kernel.Agent do
   defp handle(agent, {:info, :ask_later}), do: message(agent, &Runtime.ask_again/1)
 
   defp handle(agent, {:info, :advance}) do
-    ready? = :starting not in Map.values(agent.processes)
+    ready? = :starting not in Map.values(agent.plugins)
     update(agent, &step(%{&1 | advancing?: false}, ready?))
   end
 
@@ -230,7 +238,7 @@ defmodule Shifu.Kernel.Agent do
         message(agent, &gone(&1, pid, reason))
 
       {plugin, monitors} ->
-        agent = put_in(%{agent | monitors: monitors}.processes[plugin], :stopped)
+        agent = move!(%{agent | monitors: monitors}, plugin, :ended)
         update(agent, &Runtime.notify(&1, {:plugin_processes_stopped, plugin}))
     end
   end
@@ -238,6 +246,16 @@ defmodule Shifu.Kernel.Agent do
   # From a round that was ended, or an adapter that ran into a timeout and got its
   # answer after that.
   defp handle(agent, _late), do: agent
+
+  defp happened(agent, plugin, :started, supervisor),
+    do: agent |> watch(plugin, supervisor) |> tell({:plugin_processes_started, plugin})
+
+  defp happened(agent, plugin, :failed, reason),
+    do: tell(agent, {:plugin_processes_failed, plugin, reason})
+
+  # It may have been the last one that the others wait for.
+  defp tell(agent, notice),
+    do: update(agent, &(&1 |> Runtime.notify(notice) |> Runtime.advance()))
 
   defp gone(runtime, pid, reason) do
     if Subscribers.member?(runtime.subscribers, pid),
@@ -337,10 +355,8 @@ defmodule Shifu.Kernel.Agent do
   end
 
   # The supervisor of a plugin's own processes gives up after too many crashes.
-  defp running(agent, plugin, supervisor) do
-    agent = put_in(agent.monitors[Process.monitor(supervisor)], plugin)
-    put_in(agent.processes[plugin], :running)
-  end
+  defp watch(agent, plugin, supervisor),
+    do: put_in(agent.monitors[Process.monitor(supervisor)], plugin)
 
   # Something happened, so plugins may propose again as often as before.
   defp message(agent, fun), do: update(agent, &fun.(%{&1 | steps: 0}))

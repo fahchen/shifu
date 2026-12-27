@@ -135,7 +135,7 @@ defmodule Shifu.SessionProcessTest do
       assert Task.await(second) == {:ok, agent}
       assert_receive {:starting, two}
       send(two, :go_on)
-      await(fn -> match?(%{processes: %{Starting => :running}}, Shifu.status(agent)) end)
+      await(fn -> match?(%{plugins: %{Starting => :running}}, Shifu.status(agent)) end)
     end
 
     test "to end holds up no other, and one that is started again waits for it", context do
@@ -266,7 +266,7 @@ defmodule Shifu.SessionProcessTest do
       assert_receive {:starting, one}
       assert Shifu.stop(agent, "s1", :run) == :ok
       await(fn -> List.last(types(context)) == :run_finished end)
-      assert %{processes: %{Starting => :starting}} = Shifu.status(agent)
+      assert %{plugins: %{Starting => :starting}} = Shifu.status(agent)
       send(one, :go_on)
     end
 
@@ -285,14 +285,17 @@ defmodule Shifu.SessionProcessTest do
       start_supervised!({Shifu, id: context.id, tape: context.storage, plugins: plugins})
       agent = Shifu.agent(context.id)
       assert Shifu.send_input(agent, "m1", "hi") == :ok
-      assert %{processes: processes} = Shifu.status(agent)
-      assert processes == %{Starting => :starting, Echo => :starting}
+      assert %{plugins: plugins} = Shifu.status(agent)
+      assert plugins == %{Starting => :starting, Echo => :starting, Finisher => :no_processes}
 
+      assert Shifu.subscribe(agent) == :ok
       assert_receive {:starting, one}
       send(one, :go_on)
+      assert_receive {:shifu, _id, {:notice, {:plugin_processes_started, Starting}}}
+      assert_receive {:shifu, _id, {:notice, {:plugin_processes_started, Echo}}}
       await(fn -> types(context) == [:input_received, :run_finished] end)
-      assert %{processes: processes} = Shifu.status(agent)
-      assert processes == %{Starting => :running, Echo => :running}
+      assert %{plugins: plugins} = Shifu.status(agent)
+      assert plugins == %{Starting => :running, Echo => :running, Finisher => :no_processes}
     end
 
     test "goes on without them if one doesn't start, and says so", context do
@@ -306,13 +309,14 @@ defmodule Shifu.SessionProcessTest do
       assert_receive {:shifu, _id, {:notice, notice}}
       assert notice == {:plugin_processes_failed, Starting, :no_network}
       await(fn -> types(context) == [:input_received, :run_finished] end)
-      assert %{processes: processes} = Shifu.status(agent)
-      assert processes == %{Starting => :stopped, Echo => :running}
+      assert %{plugins: plugins} = Shifu.status(agent)
+      assert %{Starting => :stopped, Echo => :running, Finisher => :no_processes} = plugins
       assert Names.whereis({:plugin, context.id, Starting}) == nil
 
       # The next agent knows as well.
       crash(context)
-      await(fn -> match?(%{processes: ^processes}, Shifu.status(agent)) end)
+      await(fn -> match?(%{plugins: ^plugins}, Shifu.status(agent)) end)
+      assert_received {:shifu, _id, {:notice, {:plugin_processes_started, Echo}}}
       refute_received {:shifu, _id, {:notice, _notice}}
     end
 
@@ -323,7 +327,7 @@ defmodule Shifu.SessionProcessTest do
       for plugin <- [Echo, Starting], do: kill({:plugin, context.id, plugin})
 
       stopped = %{Starting => :stopped, Echo => :stopped}
-      await(fn -> match?(%{processes: ^stopped}, Shifu.status(agent)) end)
+      await(fn -> same?(stopped, Shifu.status(agent).plugins) end)
     end
 
     test "gets the missing ones if what starts them breaks", context do
@@ -335,10 +339,13 @@ defmodule Shifu.SessionProcessTest do
 
       send(one, :go_on)
       running = %{Starting => :running, Echo => :running}
-      await(fn -> match?(%{processes: ^running}, Shifu.status(agent)) end)
+      await(fn -> same?(running, Shifu.status(agent).plugins) end)
       assert Names.whereis({:plugin, context.id, Echo}) == echo
       refute_received {:starting, _again}
     end
+
+    # Besides those of the test there is the one that `start/2` adds.
+    defp same?(some, plugins), do: Map.take(plugins, Map.keys(some)) == some
 
     defp kill(name) do
       pid = Names.whereis(name)
@@ -914,7 +921,7 @@ defmodule Shifu.SessionProcessTest do
     test "are there for each of several with the same module", context do
       agent = start(context, plugins: [Echo, {Echo, as: :docs, channel: "#docs"}])
       running = %{Echo => :running, {Echo, :docs} => :running}
-      await(fn -> match?(%{processes: ^running}, Shifu.status(agent)) end)
+      await(fn -> same?(running, Shifu.status(agent).plugins) end)
 
       for {plugin, opts} <- [{Echo, []}, {{Echo, :docs}, channel: "#docs"}] do
         supervisor = Names.whereis({:plugin, context.id, plugin})
@@ -930,7 +937,7 @@ defmodule Shifu.SessionProcessTest do
 
     test "are given up after too many crashes, and the Session goes on", context do
       agent = start(context, plugins: [Echo])
-      await(fn -> match?(%{processes: %{Echo => :running}}, Shifu.status(agent)) end)
+      await(fn -> match?(%{plugins: %{Echo => :running}}, Shifu.status(agent)) end)
       # The one that is running now also looks for them after a restart.
       crash(context)
       assert Shifu.subscribe(agent) == :ok
@@ -946,9 +953,13 @@ defmodule Shifu.SessionProcessTest do
       end
 
       assert_receive {:shifu, _id, {:notice, {:plugin_processes_stopped, Echo}}}
-      assert %{processes: %{Echo => :stopped}} = Shifu.status(agent)
+      assert %{plugins: %{Echo => :stopped}} = Shifu.status(agent)
       assert pid(context) == pid
       assert Shifu.send_input(agent, "m1", "hi") == :ok
+
+      # The next agent knows as well.
+      crash(context)
+      await(fn -> match?(%{plugins: %{Echo => :stopped}}, Shifu.status(agent)) end)
     end
   end
 

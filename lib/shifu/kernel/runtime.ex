@@ -391,6 +391,7 @@ defmodule Shifu.Kernel.Runtime do
 
   # Output is for whoever listens, and too much for a log.
   defp log(_runtime, {:output, _call_id, _chunk}), do: :ok
+  defp log(_runtime, {:plugin_processes_started, _plugin}), do: :ok
 
   defp log(runtime, {:plugin_crashed, %PluginCrash{} = crash}) do
     Logger.error(fn ->

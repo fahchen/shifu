@@ -16,8 +16,8 @@ defmodule Shifu.Kernel.PluginStarter do
   alias Shifu.Kernel.Names
   alias Shifu.Plugin
 
-  @typedoc "The supervisor of the processes, or `:stopped` if one of them didn't start."
-  @type outcome :: pid() | :stopped
+  @typedoc "With the supervisor of the processes, or `:failed` if one of them didn't start."
+  @type outcome :: {:started, pid()} | :failed
 
   @doc """
   Starts the process.
@@ -50,10 +50,10 @@ defmodule Shifu.Kernel.PluginStarter do
   def handle_continue([{plugin, children} | later], id) do
     case start(Names.whereis({:plugin, id, plugin}), children) do
       {:ok, supervisor} ->
-        tell(id, plugin, supervisor, {:plugin_started, plugin, supervisor})
+        tell(id, plugin, {:started, supervisor}, {:plugin, plugin, :started, supervisor})
 
       {:error, reason} ->
-        tell(id, plugin, :stopped, {:plugin_failed, plugin, Crash.without_args(reason)})
+        tell(id, plugin, :failed, {:plugin, plugin, :failed, Crash.without_args(reason)})
     end
 
     {:noreply, id, {:continue, later}}

@@ -50,7 +50,8 @@ defmodule Shifu.Chat do
   end
 
   def handle_call({:say, message}, _from, state) do
-    send(state.listener, {:slack, message})
+    # Otherwise it gets that once it listens.
+    if state.listener, do: send(state.listener, {:slack, message})
     {:reply, :ok, %{state | open: Enum.concat(state.open, [message])}}
   end
 

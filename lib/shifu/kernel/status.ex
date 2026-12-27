@@ -3,14 +3,15 @@ defmodule Shifu.Kernel.Status do
   What `Shifu.status/1` answers.
   """
 
+  alias Shifu.Kernel.PluginState
   alias Shifu.Kernel.Runtime
   alias Shifu.Plugin
 
   @doc "The status, also while a round is going on."
-  @spec of(Runtime.t(), %{optional(Plugin.id()) => :starting | :running | :stopped}) :: map()
-  def of(%Runtime{kernel: nil}, _processes), do: %{state: :rebuilding}
+  @spec of(Runtime.t(), %{optional(Plugin.id()) => PluginState.t()}) :: map()
+  def of(%Runtime{kernel: nil}, _plugins), do: %{state: :rebuilding}
 
-  def of(%Runtime{kernel: %{session: session} = kernel} = runtime, processes) do
+  def of(%Runtime{kernel: %{session: session} = kernel} = runtime, plugins) do
     %{
       state: :ready,
       position: session.position,
@@ -20,7 +21,7 @@ defmodule Shifu.Kernel.Status do
       held: runtime.idle.held,
       wait: runtime.idle.wait,
       broken: broken(runtime) ++ Map.values(kernel.skipped),
-      processes: processes,
+      plugins: plugins,
       assigns: session.assigns
     }
   end

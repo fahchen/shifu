@@ -76,8 +76,10 @@ defmodule Shifu do
   started again by itself, add `{Shifu, options}` to a supervisor of your own instead.
 
   Doesn't wait for the processes that plugins bring along. They start after that, and
-  `status/1` says how they are doing. If a Session of the same ID is just being closed,
-  this waits until it is gone.
+  `status/1` says how they are doing. An application that talks to one of them itself
+  has to wait until it is there: subscribe first, then look at the status.
+
+  If a Session of the same ID is just being closed, this waits until it is gone.
   """
   @spec start_session([option()]) :: {:ok, agent()} | {:error, term()}
   def start_session(opts) do
@@ -278,10 +280,11 @@ defmodule Shifu do
     * `wait` - what the plugins wait for
     * `broken` - the plugins that broke and hold something up, such as the result of a
       call, and the ones that are skipped, as `t:Shifu.PluginCrash.t/0`
-    * `processes` - of each plugin that brings some: `:starting`, `:running`, or
-      `:stopped` if one didn't start or they crashed too often. They don't start again
-      before the Session does. As long as one is `:starting`, no tool runs and no plugin
-      is asked what to do next.
+    * `plugins` - how the processes of each are doing: `:starting`, `:running`, or
+      `:stopped` if one didn't start or they crashed too often, and `:no_processes` if
+      it brings none. What is `:stopped` starts again only with the Session. As long as
+      one is `:starting`, no tool runs and no plugin is asked what to do next. Whether
+      its callbacks work is in `broken`.
     * `assigns` - what the application, the plugins and the tools share
   """
   @spec status(agent()) :: map() | {:error, term()}
@@ -316,6 +319,7 @@ defmodule Shifu do
       tool wanted in `assigns` is dropped.
     * `{:output, call_id, chunk}` - what a tool streams while it runs. None comes
       after the entry with the outcome.
+    * `{:plugin_processes_started, plugin}` - all of them have, see `plugins` in `status/1`
     * `{:plugin_processes_failed, plugin, reason}` - one didn't start, so none of that
       plugin run
     * `{:plugin_processes_stopped, plugin}` - they crashed too often

@@ -186,7 +186,7 @@ defmodule Shifu.Plugin do
       no `propose/1` is asked until those of all plugins have started or failed to. So
       one may send something to the agent in its `init`, but must not wait there for a
       tool or a proposal. If one doesn't start, those of the plugin stay away and the
-      Session goes on, see `processes` in `Shifu.status/1`.
+      Session goes on, see `plugins` in `Shifu.status/1`.
     * `:required_tools` - names of tools that it calls and that another plugin
       brings. If one is missing, the Session doesn't start.
   """
