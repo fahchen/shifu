@@ -305,6 +305,8 @@ defmodule Shifu.StartAndCloseTest do
       assert_receive {:starting, child}
       input = Task.async(fn -> Shifu.send_input(agent, "m2", "hi") end)
       await(fn -> put_off(agent) == 1 end)
+      # Before the Tape is being read, the stop would be answered with an error.
+      _state = rest(context)
 
       assert Shifu.stop(agent, "s1", :run) == :ok
       await(fn -> types(context) == [:input_received, :stop_requested, :run_finished] end)
