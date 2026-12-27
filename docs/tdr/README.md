@@ -41,6 +41,7 @@
 | [TDR-0029](calls/TDR-0029-calls-of-the-application.md) | 应用启动工具也走 shifu，被要求等就不写，由应用再发 | 2026-12-26 |
 | [TDR-0030](calls/TDR-0030-background-of-a-single-call.md) | 单个调用用自己的 background 指定后台，内核在写入前补全 | 2026-12-27 |
 | [TDR-0033](calls/TDR-0033-number-in-the-line-as-call-id.md) | 用线上的编号作调用 ID | 2026-12-27 |
+| [TDR-0037](calls/TDR-0037-a-read-is-a-recorded-call.md) | 每次读密钥和变量都是一次记在 Tape 上的调用，密钥的值不放进结果 | 2026-12-27 |
 
 ## 插件
 
@@ -53,6 +54,7 @@
 | [TDR-0018](plugins/TDR-0018-assign-through-the-tape.md) | 工具、插件和应用都能改 assigns，但要经过 Tape | 2026-12-25 |
 | [TDR-0028](plugins/TDR-0028-plugin-and-alias.md) | 同一个插件配多次时用别名区分，Tape 上插件和别名都记 | 2026-12-26 |
 | [TDR-0031](plugins/TDR-0031-plugin-list-on-the-tape.md) | 插件列表写进 Tape，运行时能加、改、去掉 | 2026-12-27 |
+| [TDR-0036](plugins/TDR-0036-a-plugin-reads-and-redacts-secrets.md) | 密钥和变量统一起名字，由一个插件用时读取，只遮当前 Run 读过的 | 2026-12-27 |
 
 ## 工具
 
