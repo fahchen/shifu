@@ -247,11 +247,12 @@ defmodule Shifu.Kernel.Branch do
     end
   end
 
-  defp start_over(%{current: current} = branch) do
+  defp start_over(%{current: current, runtime: %{replied: replied}} = branch) do
     put_off =
-      if match?({:call, _request, _from}, current),
-        do: :queue.in_r(current, branch.put_off),
-        else: branch.put_off
+      case current do
+        {:call, _request, from} when from != replied -> :queue.in_r(current, branch.put_off)
+        _answered_or_nobody_s -> branch.put_off
+      end
 
     branch = put_in(branch.runtime.stale?, false)
     rebuild(%{branch | put_off: put_off, current: nil})
@@ -399,7 +400,7 @@ defmodule Shifu.Kernel.Branch do
     message(branch, fn runtime ->
       request(request, runtime, fn {reply, runtime} ->
         Runtime.reply(runtime, from, reply)
-        runtime
+        %{runtime | replied: from}
       end)
     end)
   end

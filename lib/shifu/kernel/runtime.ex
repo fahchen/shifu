@@ -88,6 +88,7 @@ defmodule Shifu.Kernel.Runtime do
       * `requests` - to the `Shifu.Kernel.TapeWriter`
       * `storing` - the one that everything waits for, `nil` if none does
       * `stale?` - a group wasn't written because the Tape had more
+      * `replied` - the request that was answered last
     """
 
     field :agent, pid()
@@ -115,6 +116,7 @@ defmodule Shifu.Kernel.Runtime do
     field :requests, Requests.t()
     field :storing, storing()
     field :stale?, boolean(), default: false
+    field :replied, from()
   end
 
   @typedoc "Who waits for an answer of the agent: its reference for that."
