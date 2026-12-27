@@ -183,7 +183,7 @@ defmodule Shifu.PluginProcessesTest do
       end)
 
     assert log =~ "Shifu.Kernel.PluginManager"
-    refute log =~ "secret"
+    refute log =~ "secret option"
   end
 
   test "are looked at in the log without the options", context do

@@ -40,5 +40,11 @@ defmodule Shifu.Kernel.CrashTest do
 
     assert Crash.without_args({{:badarg, @stacktrace}, {Task, :await, ["secret", 5_000]}}) ==
              {{:badarg, trace}, {Task, :await, 2}}
+
+    late = {:timeout, {GenServer, :call, [self(), "secret", 5_000]}}
+    assert Crash.without_args({:shutdown, late}) == {:shutdown, {:timeout, {GenServer, :call, 3}}}
+
+    assert Crash.without_args({late, @stacktrace}) ==
+             {{:timeout, {GenServer, :call, 3}}, trace}
   end
 end
