@@ -139,11 +139,46 @@ defmodule Shifu.RandomKillTest do
   end
 
   defp settle(context, agent, seed) do
-    await(fn -> match?(%{state: :ready, run: nil}, Shifu.status(agent)) end, 2_000)
+    settled =
+      Enum.find_value(1..2_000, fn _try ->
+        match?(%{state: :ready, run: nil}, Shifu.status(agent)) || Process.sleep(5) != :ok
+      end)
+
+    settled ||
+      flunk("seed #{seed}: never ready without a Run\n#{diagnosis(context, agent)}")
+
     _state = rest(context)
     status = Shifu.status(agent)
     assert status.run == nil, "seed #{seed}"
     status
+  end
+
+  # What a Session that is stuck has to say for itself, so that one failure is
+  # enough to find out why.
+  defp diagnosis(context, agent) do
+    {:ok, entries} = Shifu.Tape.Memory.read(context.id, 1, elem(context.storage, 1))
+
+    parts =
+      for part <- [:agent, :branch, :plugin_manager, :tape_writer], into: %{} do
+        pid = Names.whereis({part, context.id})
+        {part, pid && {Process.info(pid, [:message_queue_len, :current_stacktrace]), look(pid)}}
+      end
+
+    inspect(
+      %{
+        status: Shifu.status(agent),
+        tape: Enum.map(entries, &{&1.position, &1.branch, &1.type, &1.data}),
+        parts: parts
+      },
+      limit: :infinity,
+      pretty: true
+    )
+  end
+
+  defp look(pid) do
+    :sys.get_state(pid, 100)
+  catch
+    :exit, _reason -> :no_answer
   end
 
   defp check(context, status, runs, seed) do
