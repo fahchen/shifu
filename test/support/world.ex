@@ -391,8 +391,12 @@ defmodule Shifu.World do
 
   defp sets(result, _id, _world), do: result
 
+  @doc false
   # The stop is first in the queue of the branch, and the answer is right behind.
-  defp answer_after(world, stop) do
+  # Public, so that a test can ask for it in a Session that is gone: only a kill in
+  # time would get there otherwise.
+  @spec answer_after(map(), (-> term())) :: term()
+  def answer_after(world, stop) do
     branch = Names.whereis({:branch, world.id})
     %{calls: calls} = Shifu.status(world.agent)
     entries = entries(world)
