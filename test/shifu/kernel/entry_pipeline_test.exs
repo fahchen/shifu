@@ -164,4 +164,39 @@ defmodule Shifu.Kernel.EntryPipelineTest do
     assert_receive {:DOWN, ^monitor, :process, ^orphan, :killed}
     assert Process.alive?(mine.pid)
   end
+
+  test "waits for a task that doesn't say yet who owns it" do
+    supervisor = start_supervised!(Task.Supervisor)
+    {gone, monitor} = spawn_monitor(fn -> :ok end)
+    assert_receive {:DOWN, ^monitor, :process, ^gone, _reason}
+
+    # Children like a task that has not got its function: without `$callers`.
+    silent =
+      Supervisor.child_spec({Agent, fn -> Process.delete(:"$callers") end}, restart: :temporary)
+
+    {:ok, orphan} = DynamicSupervisor.start_child(supervisor, silent)
+    {:ok, leaving} = DynamicSupervisor.start_child(supervisor, silent)
+
+    sweeper =
+      Task.async(fn ->
+        receive do: (:go -> EntryPipeline.end_orphans(supervisor))
+      end)
+
+    session = :trace.session_create(:end_orphans, self(), [])
+    on_exit(fn -> :trace.session_destroy(session) end)
+    1 = :trace.process(session, sweeper.pid, true, [:call])
+    1 = :trace.function(session, {Process, :sleep, 1}, true, [])
+    send(sweeper.pid, :go)
+    # It waits, so it has looked at both.
+    assert_receive {:trace, _sweeper, :call, {Process, :sleep, [1]}}
+
+    monitor = Process.monitor(orphan)
+    :ok = Agent.stop(leaving)
+
+    :ok =
+      Agent.update(orphan, fn state -> with nil <- Process.put(:"$callers", [gone]), do: state end)
+
+    assert Task.await(sweeper) == :ok
+    assert_receive {:DOWN, ^monitor, :process, ^orphan, :killed}
+  end
 end
