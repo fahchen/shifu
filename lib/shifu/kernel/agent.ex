@@ -52,13 +52,13 @@ defmodule Shifu.Kernel.Agent do
     @typedoc """
       * `put_off` - what arrived while plugins were being asked
       * `plugins` - how the processes of each are doing
-      * `monitors` - of the supervisors of those that run
+      * `monitors` - the supervisor of each whose processes run
     """
 
     field :runtime, Runtime.t(), enforce: true
     field :put_off, :queue.queue(message()), default: :queue.new()
     field :plugins, %{optional(Plugin.id()) => PluginState.t()}, enforce: true
-    field :monitors, %{optional(reference()) => Plugin.id()}, default: %{}
+    field :monitors, %{optional(reference()) => {Plugin.id(), pid()}}, default: %{}
   end
 
   @doc """
@@ -204,13 +204,12 @@ defmodule Shifu.Kernel.Agent do
     end)
   end
 
-  # Not if this process has found that out when it started.
-  defp handle(agent, {:cast, {:plugin, plugin, event, detail}}) do
-    case PluginState.next(agent.plugins[plugin], event) do
-      {:ok, state} -> happened(put_in(agent.plugins[plugin], state), plugin, event, detail)
-      :error -> agent
-    end
-  end
+  defp handle(agent, {:cast, {:plugin, plugin, event, supervisor}})
+       when event in [:started, :restarted],
+       do: agent |> replaced(plugin, supervisor) |> plugin(plugin, event, supervisor)
+
+  defp handle(agent, {:cast, {:plugin, plugin, :failed, reason}}),
+    do: plugin(agent, plugin, :failed, reason)
 
   # If the Session is being computed again, workers report once more after that.
   defp handle(%{runtime: %{kernel: %{}}} = agent, {:cast, {:result, pid, result}}),
@@ -229,19 +228,37 @@ defmodule Shifu.Kernel.Agent do
     do: message(agent, &CallFlow.run_timeout(&1, pid))
 
   defp handle(agent, {:info, {:DOWN, monitor, :process, pid, reason}}) do
-    case Map.pop(agent.monitors, monitor) do
-      {nil, _monitors} ->
-        message(agent, &gone(&1, pid, reason))
-
-      {plugin, monitors} ->
-        agent = move!(%{agent | monitors: monitors}, plugin, :ended)
-        update(agent, &Runtime.notify(&1, {:plugin_processes_stopped, plugin}))
-    end
+    if is_map_key(agent.monitors, monitor),
+      do: ended(agent, monitor),
+      else: message(agent, &gone(&1, pid, reason))
   end
 
   # From a round that was ended, or an adapter that ran into a timeout and got its
   # answer after that.
   defp handle(agent, _late), do: agent
+
+  # Not if this process has found that out when it started.
+  defp plugin(agent, plugin, event, detail) do
+    case PluginState.next(agent.plugins[plugin], event) do
+      {:ok, state} -> happened(put_in(agent.plugins[plugin], state), plugin, event, detail)
+      :error -> agent
+    end
+  end
+
+  # That the one before it is gone may still be on its way.
+  defp replaced(agent, plugin, supervisor) do
+    before = for {monitor, {^plugin, pid}} <- agent.monitors, pid != supervisor, do: monitor
+    Enum.reduce(before, agent, &ended(&2, &1))
+  end
+
+  defp ended(agent, monitor) do
+    Process.demonitor(monitor, [:flush])
+    {{plugin, _supervisor}, monitors} = Map.pop!(agent.monitors, monitor)
+    agent = move!(%{agent | monitors: monitors}, plugin, :ended)
+    update(agent, &Runtime.notify(&1, {:plugin_processes_stopped, plugin}))
+  end
+
+  defp happened(agent, _plugin, :restarted, _supervisor), do: agent
 
   defp happened(agent, plugin, :started, supervisor),
     do: agent |> watch(plugin, supervisor) |> tell({:plugin_processes_started, plugin})
@@ -352,7 +369,7 @@ defmodule Shifu.Kernel.Agent do
 
   # The supervisor of a plugin's own processes gives up after too many crashes.
   defp watch(agent, plugin, supervisor),
-    do: put_in(agent.monitors[Process.monitor(supervisor)], plugin)
+    do: put_in(agent.monitors[Process.monitor(supervisor)], {plugin, supervisor})
 
   # Something happened, so plugins may propose again as often as before.
   defp message(agent, fun), do: update(agent, &fun.(%{&1 | steps: 0}))

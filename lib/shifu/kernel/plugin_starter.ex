@@ -43,9 +43,18 @@ defmodule Shifu.Kernel.PluginStarter do
   end
 
   @impl GenServer
-  def init({id, plugins}), do: {:ok, id, {:continue, plugins}}
+  def init({id, plugins}), do: {:ok, id, {:continue, {:all, plugins}}}
 
   @impl GenServer
+  def handle_continue({:all, plugins}, id) do
+    # News for the agent if they aren't those that it knows.
+    for {plugin, _children} <- plugins,
+        supervisor = Names.whereis({:plugin, id, plugin}),
+        do: cast(id, {:plugin, plugin, :restarted, supervisor})
+
+    {:noreply, id, {:continue, plugins}}
+  end
+
   def handle_continue([], id), do: {:noreply, id, :hibernate}
 
   def handle_continue([{plugin, children} | later], id) do
@@ -93,6 +102,8 @@ defmodule Shifu.Kernel.PluginStarter do
   # First beside the name, then the message: an agent that starts in between finds it.
   defp tell(id, plugin, outcome, message) do
     _values = Registry.update_value(Shifu.Registry, {:plugins, id}, &Map.put(&1, plugin, outcome))
-    GenServer.cast(Names.via({:agent, id}), message)
+    cast(id, message)
   end
+
+  defp cast(id, message), do: GenServer.cast(Names.via({:agent, id}), message)
 end

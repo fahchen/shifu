@@ -394,6 +394,47 @@ defmodule Shifu.SessionProcessTest do
       refute_received {:starting, _again}
     end
 
+    test "gets all of them again if the supervisor of all breaks", context do
+      agent = start(context, plugins: [Echo, {Starting, fun: slow(self())}])
+      assert_receive {:starting, one}
+      send(one, {:fail, :no_network})
+      await(fn -> same?(%{Starting => :stopped}, Shifu.status(agent).plugins) end)
+      assert Shifu.subscribe(agent) == :ok
+
+      session = Names.whereis({:session, context.id})
+      [{_id, plugins, _type, _modules} | _core] = Supervisor.which_children(session)
+      Supervisor.stop(plugins, :shutdown)
+
+      # No tool runs until they are there again.
+      assert_receive {:starting, two}
+      assert same?(%{Starting => :starting, Echo => :running}, Shifu.status(agent).plugins)
+      send(two, :go_on)
+      await(fn -> same?(%{Starting => :running}, Shifu.status(agent).plugins) end)
+
+      notices = [:plugin_processes_stopped, :plugin_processes_started]
+      for what <- notices, do: assert_received({:shifu, _id, {:notice, {^what, Echo}}})
+    end
+
+    test "hears of a new supervisor before the end of the one before it", context do
+      agent = start(context, plugins: [Echo])
+      await(fn -> same?(%{Echo => :running}, Shifu.status(agent).plugins) end)
+      assert Shifu.subscribe(agent) == :ok
+      supervisor = Names.whereis({:plugin, context.id, Echo})
+
+      # From a starter that was started again alone. Nothing has changed.
+      GenServer.cast(agent, {:plugin, Echo, :restarted, supervisor})
+      GenServer.cast(agent, {:plugin, Echo, :started, supervisor})
+      assert same?(%{Echo => :running}, Shifu.status(agent).plugins)
+      refute_received {:shifu, _id, {:notice, _notice}}
+
+      GenServer.cast(agent, {:plugin, Echo, :restarted, self()})
+      assert same?(%{Echo => :starting}, Shifu.status(agent).plugins)
+      assert_received {:shifu, _id, {:notice, {:plugin_processes_stopped, Echo}}}
+      GenServer.cast(agent, {:plugin, Echo, :started, self()})
+      assert same?(%{Echo => :running}, Shifu.status(agent).plugins)
+      assert_received {:shifu, _id, {:notice, {:plugin_processes_started, Echo}}}
+    end
+
     # Besides those of the test there is the one that `start/2` adds.
     defp same?(some, plugins), do: Map.take(plugins, Map.keys(some)) == some
 

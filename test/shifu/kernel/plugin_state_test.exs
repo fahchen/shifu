@@ -3,14 +3,14 @@ defmodule Shifu.Kernel.PluginStateTest do
 
   alias Shifu.Kernel.PluginState
 
-  @events [:started, :failed, :ended]
+  @events [:started, :failed, :ended, :restarted]
 
   # Every state with what each event makes of it, `nil` if it can't happen.
   @moves %{
-    no_processes: [nil, nil, nil],
-    starting: [:running, :stopped, nil],
-    running: [nil, nil, :stopped],
-    stopped: [nil, nil, nil]
+    no_processes: [nil, nil, nil, nil],
+    starting: [:running, :stopped, nil, nil],
+    running: [nil, nil, :stopped, nil],
+    stopped: [nil, nil, nil, :starting]
   }
 
   test "begins with whether there are processes" do

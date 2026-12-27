@@ -153,9 +153,10 @@ Tape 上有意图就代表已经放行，没有意图就肯定没启动过。等
 :starting → :running    进程都起来了
 :starting → :stopped    有一个起不来
 :running  → :stopped    反复崩溃，它们的 Supervisor 放弃了
+:stopped  → :starting   管所有插件的 Supervisor 重启了，进程重新启动
 ```
 
-- **有一个起不来，这个插件的进程就都停掉。** 内核通知应用，带上原因，Session 继续。反复崩溃也是这样。停了的不会自己再启动，要重开 Session。`children` 写得不对，`start_session` 直接返回错误。
+- **有一个起不来，这个插件的进程就都停掉。** 内核通知应用，带上原因，Session 继续。反复崩溃也是这样。停了的不会自己再启动，一般要重开 Session。`children` 写得不对，`start_session` 直接返回错误。
 - **关闭要等它们退出。** 正在启动的也要等，没有时限。别的 Session 不受影响，同一个 ID 的启动和关闭排队。
 
 ## 插件出错时

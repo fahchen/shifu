@@ -7,8 +7,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
       │   ├─ DynamicSupervisor     runs calls
       │   ├─ Task.Supervisor       runs rounds of plugins
       │   └─ Agent
-      ├─ PluginSupervisor      temporary, one for each plugin that has processes
-      └─ PluginStarter         starts the processes of plugins
+      └─ PluginsSupervisor     if plugins have processes, those are under it
 
   Workers come before the agent, so they go on when it restarts.
 
@@ -16,8 +15,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
   keep crashing can't take the Session down, and they live on when the agent
   restarts.
 
-  Their supervisors start empty, and the starter adds the processes once the Session is
-  there. So starting a Session never waits for them. Until all of them have started, or
+  Their processes start once the Session is there. Until all of them have started, or
   failed to, the agent only takes what it is sent and ends what is stopped: no plugin is
   asked what to do next, and no tool runs that may need one of them.
 
@@ -32,8 +30,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
   alias Shifu.Kernel.Agent
   alias Shifu.Kernel.Names
-  alias Shifu.Kernel.PluginStarter
-  alias Shifu.Kernel.PluginSupervisor
+  alias Shifu.Kernel.PluginsSupervisor
   alias Shifu.Kernel.Setup
   alias Shifu.Kernel.Turns
   alias Shifu.Tape
@@ -151,13 +148,6 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
   defp plugins(%Setup{children: []}), do: []
 
-  defp plugins(%Setup{id: id, children: plugins}) do
-    supervisors =
-      for {plugin, _children} <- plugins do
-        spec = {PluginSupervisor, session_id: id, plugin: plugin}
-        Supervisor.child_spec(spec, id: plugin)
-      end
-
-    Enum.concat(supervisors, [{PluginStarter, session_id: id, plugins: plugins}])
-  end
+  defp plugins(%Setup{id: id, children: plugins}),
+    do: [{PluginsSupervisor, session_id: id, plugins: plugins}]
 end

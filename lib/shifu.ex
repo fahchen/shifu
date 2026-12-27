@@ -282,7 +282,7 @@ defmodule Shifu do
       call, and the ones that are skipped, as `t:Shifu.PluginCrash.t/0`
     * `plugins` - how the processes of each are doing: `:starting`, `:running`, or
       `:stopped` if one didn't start or they crashed too often, and `:no_processes` if
-      it brings none. What is `:stopped` starts again only with the Session. As long as
+      it brings none. What is `:stopped` usually starts again only with the Session. As long as
       one is `:starting`, no tool runs and no plugin is asked what to do next. Whether
       its callbacks work is in `broken`.
     * `assigns` - what the application, the plugins and the tools share
