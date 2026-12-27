@@ -7,6 +7,7 @@ defmodule Shifu.SessionCase do
 
   alias Shifu.DefaultLoop
   alias Shifu.FaultyTape
+  alias Shifu.Held
   alias Shifu.Kernel.Names
   alias Shifu.Tape
   alias Shifu.Toolbox
@@ -49,7 +50,7 @@ defmodule Shifu.SessionCase do
     {toolbox, opts} = Keyword.pop(opts, :toolbox, %{})
     {plugins, opts} = Keyword.pop(opts, :plugins, [])
     plugins = Enum.concat(plugins, [{Toolbox, tools: toolbox}])
-    [id: context.id, tape: context.storage, plugins: without_delay(plugins)] ++ opts
+    [id: context.id, tape: context.storage, plugins: Held.name(without_delay(plugins))] ++ opts
   end
 
   @doc "Sends an input and waits for its answer."

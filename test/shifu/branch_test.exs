@@ -357,7 +357,11 @@ defmodule Shifu.BranchTest do
     hang(context, :read)
 
     {:ok, agent} =
-      Shifu.start_session(id: context.id, tape: context.storage, plugins: plugins)
+      Shifu.start_session(
+        id: context.id,
+        tape: context.storage,
+        plugins: Shifu.Held.name(plugins)
+      )
 
     assert_receive {:starting, child}
     assert_receive {:held, reader}
@@ -385,7 +389,11 @@ defmodule Shifu.BranchTest do
 
     starting =
       Task.async(fn ->
-        Shifu.start_session(id: context.id, tape: context.storage, plugins: plugins)
+        Shifu.start_session(
+          id: context.id,
+          tape: context.storage,
+          plugins: Shifu.Held.name(plugins)
+        )
       end)
 
     assert_receive {:init, asking}
@@ -457,7 +465,12 @@ defmodule Shifu.BranchTest do
       receive(do: (:go_on -> %{}))
     end
 
-    options = [id: context.id, tape: context.storage, plugins: [{Gate, init: init}]]
+    options = [
+      id: context.id,
+      tape: context.storage,
+      plugins: Shifu.Held.name([{Gate, init: init}])
+    ]
+
     starting = Task.async(fn -> Shifu.start_session(options) end)
     assert_receive {:init, asking}
     manager = named(:plugin_manager, context)

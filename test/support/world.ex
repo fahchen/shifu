@@ -39,6 +39,7 @@ defmodule Shifu.World do
   alias Shifu.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Examples.Compaction
+  alias Shifu.Held
   alias Shifu.Kernel.Names
   alias Shifu.Session.Call
   alias Shifu.Tape
@@ -104,7 +105,9 @@ defmodule Shifu.World do
     names = tools |> Map.delete("model") |> Map.keys()
 
     session
-    |> Keyword.update!(:plugins, &Enum.concat(without_delay(&1), [{Toolbox, tools: tools}]))
+    |> Keyword.update!(:plugins, fn plugins ->
+      plugins |> without_delay() |> Enum.concat([{Toolbox, tools: tools}]) |> Held.name()
+    end)
     |> Keyword.put(:tools, Map.new(names, &{&1, Toolbox}))
   end
 

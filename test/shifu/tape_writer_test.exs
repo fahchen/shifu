@@ -297,7 +297,11 @@ defmodule Shifu.TapeWriterTest do
     plugins = [{Starting, fun: Starting.waits(self())}]
 
     {:ok, agent} =
-      Shifu.start_session(id: context.id, tape: context.storage, plugins: plugins)
+      Shifu.start_session(
+        id: context.id,
+        tape: context.storage,
+        plugins: Shifu.Held.name(plugins)
+      )
 
     assert_receive {:starting, child}
     await(fn -> :sys.get_state(branch(context)).runtime.kernel end)

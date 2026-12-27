@@ -39,7 +39,11 @@ defmodule Shifu.PluginProcessesTest do
     plugins = [Finisher, Echo, {Starting, fun: [first, Starting.waits(self())]}]
 
     {:ok, agent} =
-      Shifu.start_session(id: context.id, tape: context.storage, plugins: plugins)
+      Shifu.start_session(
+        id: context.id,
+        tape: context.storage,
+        plugins: Shifu.Held.name(plugins)
+      )
 
     assert_receive {:starting, one}
     assert %{state: :starting, plugins: during} = Shifu.status(agent)
@@ -69,7 +73,14 @@ defmodule Shifu.PluginProcessesTest do
 
   test "are told to subscribers once they are there", context do
     plugins = [{Starting, fun: Starting.waits(self())}, Echo]
-    {:ok, agent} = Shifu.start_session(id: context.id, tape: context.storage, plugins: plugins)
+
+    {:ok, agent} =
+      Shifu.start_session(
+        id: context.id,
+        tape: context.storage,
+        plugins: Shifu.Held.name(plugins)
+      )
+
     assert_receive {:starting, one}
     assert Shifu.subscribe(agent) == :ok
     send(one, :go_on)
@@ -110,7 +121,14 @@ defmodule Shifu.PluginProcessesTest do
 
   test "that give up while others still start are stopped", context do
     plugins = [{Starting, fun: quiet()}, {Starting, as: :slow, fun: Starting.waits(self())}]
-    {:ok, agent} = Shifu.start_session(id: context.id, tape: context.storage, plugins: plugins)
+
+    {:ok, agent} =
+      Shifu.start_session(
+        id: context.id,
+        tape: context.storage,
+        plugins: Shifu.Held.name(plugins)
+      )
+
     assert_receive {:starting, one}
     supervisor = Names.whereis({:plugin, context.id, Starting})
     Process.exit(supervisor, :kill)

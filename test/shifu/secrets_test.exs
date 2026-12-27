@@ -258,13 +258,10 @@ defmodule Shifu.SecretsTest do
   end
 
   describe "at the start" do
-    defp starts(context, opts),
-      do:
-        Shifu.start_session(
-          id: context.id,
-          tape: context.storage,
-          plugins: [{Secrets, opts}]
-        )
+    defp starts(context, opts), do: starts_as_written(context, Shifu.Held.name(opts))
+
+    defp starts_as_written(context, opts),
+      do: Shifu.start_session(id: context.id, tape: context.storage, plugins: [{Secrets, opts}])
 
     test "a missing one fails it, with the names and no value", context do
       opts = [
@@ -331,7 +328,7 @@ defmodule Shifu.SecretsTest do
             {[secret: made_up], "unknown options"}
           ] do
         assert {:error, %Shifu.PluginCrash{reason: %ArgumentError{message: message}}} =
-                 starts(context, opts)
+                 starts_as_written(context, opts)
 
         assert message =~ what
         refute message =~ made_up

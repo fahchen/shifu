@@ -219,7 +219,14 @@ defmodule Shifu.SendInputTest do
 
   test "before the Session is ready it returns, and is answered once it is", context do
     plugins = [{Starting, fun: Starting.waits(self())}]
-    {:ok, agent} = Shifu.start_session(id: context.id, tape: context.storage, plugins: plugins)
+
+    {:ok, agent} =
+      Shifu.start_session(
+        id: context.id,
+        tape: context.storage,
+        plugins: Shifu.Held.name(plugins)
+      )
+
     assert_receive {:starting, child}
     {:ok, ref} = Shifu.send_input(agent, "m1", "hi")
     assert %{state: :starting} = Shifu.status(agent)

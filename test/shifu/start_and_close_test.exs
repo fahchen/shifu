@@ -33,7 +33,8 @@ defmodule Shifu.StartAndCloseTest do
     pid
   end
 
-  defp options(context, plugins), do: [id: context.id, tape: context.storage, plugins: plugins]
+  defp options(context, plugins),
+    do: [id: context.id, tape: context.storage, plugins: Shifu.Held.name(plugins)]
 
   defp session(context), do: Names.whereis({:session, context.id})
 

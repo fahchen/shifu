@@ -33,7 +33,7 @@ defmodule Shifu.ModelInSessionTest do
       }
 
       slow = fn _args, _context ->
-        send(opts[:test], {:job, self()})
+        send(Shifu.Held.pid(opts[:test]), {:job, self()})
         receive do: (:done -> {:ok, "all green"})
       end
 

@@ -41,13 +41,13 @@ defmodule Shifu.SecretsModelTest do
 
     @impl Shifu.Model.Provider
     def init(opts) do
-      send(opts[:test], {:init, opts})
+      send(Shifu.Held.pid(opts[:test]), {:init, opts})
       opts
     end
 
     @impl Shifu.Model.Provider
     def request(_request, _emit, opts) do
-      send(opts[:test], {:key, opts[:api_key] && opts[:api_key].()})
+      send(Shifu.Held.pid(opts[:test]), {:key, opts[:api_key] && opts[:api_key].()})
       {:ok, %{text: "hi", tools: []}}
     end
   end
@@ -321,7 +321,11 @@ defmodule Shifu.SecretsModelTest do
     plugins = [model(FakeService.start([]), api_key: Shifu.secret("key"))]
 
     assert {:error, {:missing_tool, "read_secret", _who}} =
-             Shifu.start_session(id: context.id, tape: context.storage, plugins: plugins)
+             Shifu.start_session(
+               id: context.id,
+               tape: context.storage,
+               plugins: Shifu.Held.name(plugins)
+             )
   end
 
   test "refuses a key that is written into the headers, without saying it", context do
@@ -332,7 +336,11 @@ defmodule Shifu.SecretsModelTest do
       plugins = [{Secrets, []}, model(FakeService.start([]), [headers: headers], provider)]
 
       assert {:error, reason} =
-               Shifu.start_session(id: context.id, tape: context.storage, plugins: plugins)
+               Shifu.start_session(
+                 id: context.id,
+                 tape: context.storage,
+                 plugins: Shifu.Held.name(plugins)
+               )
 
       assert %Shifu.PluginCrash{reason: %ArgumentError{message: text}} = reason
       assert text =~ inspect(name)
