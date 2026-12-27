@@ -92,6 +92,10 @@ The last line is the answer. If `receive` returns something else than `:ok`, the
 none, and that is what the Session waits for. After `:model_failed`, which means that
 Shifu gave up on the model, `flush()` shows why.
 
+`start_session` waits for what `init` of each plugin answers, not for the processes a
+plugin brings along. Until they have started, `Shifu.status/1` says `:starting`, and
+what you send waits.
+
 Everything that happened is in `tapes/s_1.jsonl`. So the Session can be closed, or its
 node can go down, and the same `Shifu.start_session/1` goes on where it was.
 

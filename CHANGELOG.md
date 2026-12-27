@@ -15,6 +15,11 @@ The first version. Nothing is released yet.
   Tape. Inputs, stops, calls and appended entries carry an ID, so that sending one again
   is safe. A stop always works, also when a plugin hangs or the storage is down. A
   Session under a supervisor of your own is started again when it keeps crashing.
+- **One tree of processes per Session.** `start_session` waits for the `init` of the
+  plugins, not for their processes. Until those have started the Session is
+  `:starting`, and what is sent to it waits. `Shifu.status/1` says how the processes of
+  each plugin are doing. Closing a Session ends its calls first, then the processes of
+  plugins, and holds up no other Session.
 - **Tapes.** `Shifu.Tape.Jsonl` keeps a Tape in a file of JSON lines, and
   `Shifu.Tape.Memory` in memory. A group of entries is written as a whole or not at
   all. A Tape with an entry in a version that Shifu doesn't know is refused, and

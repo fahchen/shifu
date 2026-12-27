@@ -3,8 +3,8 @@
 应用能从外部写入自定义 Entry、改 `assigns`，也能启动工具、停止、转后台和查询。（已定）
 
 ```elixir
-Shifu.start_session(options)               # 启动，或接着 Tape 上的继续。只列插件，不登记工具
-Shifu.close_session(id)                    # 结束进程，不是停止，Run 下次接着跑
+Shifu.start_session(options)               # 启动，或接着 Tape 上的继续。只列插件，不登记工具。问完 init 就返回
+Shifu.close_session(id)                    # 结束进程，不是停止，Run 下次接着跑。调用的进程自己关，等关完
 Shifu.send_input(agent, input_id, content) # 发送输入
 Shifu.append(agent, entry_id, entry)       # 写入自定义 Entry，或 assigns 的新值
 Shifu.assign(agent, key, value)            # 改 assigns 里的一个值，不带 ID
@@ -12,7 +12,7 @@ Shifu.call(agent, tool, args, id: id)      # 启动一个工具，照样问插�
 Shifu.stop(agent, stop_id, :run | call_id) # 停当前 Run，或只停一个调用
 Shifu.background(agent, call_id, meta)     # 把一个前台调用转到后台
 Shifu.ask_again(agent)                     # 让 Agent 再问一次插件
-Shifu.status(agent)                        # 在等什么，为什么，哪个插件坏了，有哪些没结束的调用
+Shifu.status(agent)                        # 在等什么，为什么，哪个插件坏了，有哪些没结束的调用，插件的进程怎样了
 Shifu.subscribe(agent, from_position)      # 接收新 Entry 和临时通知
 ```
 
@@ -30,6 +30,7 @@ Shifu.subscribe(agent, from_position)      # 接收新 Entry 和临时通知
 
 - **批准应用启动的工具。** 插件看到的来源是 `{:app, id}`，参数的键已经转成字符串，批准时要照这个写。内核不留着被要求等的调用，`status` 的 `held` 里也没有，所以批准后应用要自己再发一次。（已定）
 - **订阅。** Entry 带位置，断开后从上次的位置接着读，不会漏。插件坏了、没检查过的结果和流式输出是临时通知，会漏。坏了的插件可以用 `status` 再查。Agent 重启后要重新订阅。（已定）
+- **就绪以前。** `status` 只有 `%{state: :starting, plugins: ...}`。发来的输入、Entry 和调用先排队，停止马上处理，见[进程](processes.md#就绪以后才开始服务)。读不了 Tape 时 `state` 是 `:rebuilding`。`plugins` 里每个插件是 `:no_processes`、`:starting`、`:running` 或 `:stopped`。订阅的人收到 `{:plugin_processes_started, plugin}`、`{:plugin_processes_failed, plugin, reason}` 和 `{:plugin_processes_stopped, plugin}`。（提案）
 - **`agent` 是注册名，不是 pid。** Agent 重启后仍然有效。（已定）
 
 ## 用它们做什么

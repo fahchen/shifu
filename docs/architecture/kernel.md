@@ -1,6 +1,6 @@
 # 内核
 
-内核是一个 Session 一个的 GenServer，叫 Agent。它一次处理一条消息，自己不跑模型、工具和插件的代码。
+内核是一个 Session 一个的 GenServer，叫 Agent。它一次处理一条消息，自己不跑模型、工具和插件的代码。插件问完 `init`、进程都启动过之后它才开始处理，之前要问插件的消息先放着，见[进程](processes.md#就绪以后才开始服务)。
 
 ## 一轮处理
 
@@ -63,27 +63,34 @@ Mailbox 里的一条消息（输入、应用的 Entry 和调用、调用结果�
 3. 没有进程的，写下结局：`unknown`，内容是 `:lost`。正在停止的记 `cancelled`。（已定）
 4. 之后和正常运行走同一套规则，由 Loop 决定下一步。
 
+关闭 Session 时被结束的调用当时不写结局，重开后走第 3 步。（提案）
+
 写下意图之后、启动之前，Agent 恰好崩溃的话，分不清这个调用启动过没有，也记 `:lost`，不自动启动。（已定）
 
 ## 进程结构
 
 ```text
 SessionSupervisor            one_for_one
-├─ CoreSupervisor            rest_for_one
-│   ├─ DynamicSupervisor     本地调用
-│   ├─ Task.Supervisor       问插件的 Task
-│   └─ Agent
-├─ PluginSupervisor A        temporary
-│   └─ 插件 A 的进程
-└─ PluginSupervisor B        temporary
-    └─ 插件 B 的进程
+├─ Agent                     协调整个 Session
+├─ EntryPipelines            问插件的 Task，问 init 的也在这里
+├─ Plugins                   one_for_one
+│   ├─ PluginManager         问 init，启动和停止插件的进程
+│   ├─ PluginChildren A      temporary
+│   │   └─ 插件 A 的进程
+│   └─ PluginChildren B      temporary
+│       └─ 插件 B 的进程
+└─ ToolRunners
+    └─ ToolRunner            temporary，一个调用一个
 ```
+
+每个进程做什么、怎样就绪、怎样关闭，见[进程](processes.md)。
 
 - **Agent 崩溃时本地任务接着跑。** 重启后按调用 ID 找回，不会有两份同时跑。任务先留着结果，等 Agent 写进 Tape 才退出。（已定）调用活不过它的节点，见[外面的工作](tools.md#外面的工作)。
 - **一个本地调用是一个 GenServer。** 工具的 `run` 就在它里面跑，不另开 Task，所以停止时只有一个进程要结束，工具捕获退出信号也拦不住。`run` 可以自己收消息，这期间内核不给它发。（已定，[TDR-0013](../tdr/calls/TDR-0013-local-tasks-survive-the-agent.md)）
 - **插件自带的进程放在单独的 Supervisor 下。** 反复崩溃也不影响 Session，内核通知应用。（已定，[TDR-0014](../tdr/plugins/TDR-0014-no-lifecycle-hooks.md)）
-- **为什么要多一层。** 插件的 Supervisor 直接排在 Agent 后面会有两种问题：普通重启时，插件反复崩溃最后会停掉整个 Session，连本地任务一起停；设成 `temporary` 时，Agent 崩溃一次，插件的进程就停了，不会再启动。分成两层后都没有。
 - **Agent 重启时，插件的进程继续活着。** 所以它要监视 Agent，等 Agent 回来后从上次的位置重新订阅。
-- **空闲的 Session 少占内存。** Agent 和本地调用的 Supervisor 15 秒没有消息就休眠，清掉之前的消息留下的垃圾。1,000 条输入后，两个进程的堆从 3.1 MB 降到 0.14 MB。
+- **旁边的进程也可能单独重启。** `ToolRunners` 不在时，什么都不写，新的调用等它回来；`EntryPipelines` 不在时，这一轮等它回来。`Agent` 不因此崩溃。（提案）
+- **工具和插件的进程没了，先问再写。** 退出原因分不清关闭和放弃，`Agent` 发消息问 `SessionSupervisor`，它正在关闭就不会回答。（提案）
+- **空闲的 Session 少占内存。** Agent 和 `ToolRunners` 15 秒没有消息就休眠，清掉之前的消息留下的垃圾。1,000 条输入后，两个进程的堆从 3.1 MB 降到 0.14 MB。
 - **所有 Session 共用一个 `Registry`。** 它的名字必须是 atom，每个 Session 建一个，这些 atom 永远不会释放。代价是它一崩溃，这个节点上的 Session 和本地任务全停，要由应用重新启动。（已定）
 - **反复崩溃的 Session 会被放弃。** 免得拖垮别的 Session。应用想让它自动重启，就放在自己的 Supervisor 下。（已定）这时每放弃一次，都算那个 Supervisor 重启了一次。启动时要问插件的 `init`，那个 Supervisor 也会等它答完，才启动排在后面的进程。

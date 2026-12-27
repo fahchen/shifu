@@ -1,6 +1,6 @@
 # 进程
 
-每个 Session 有自己的一棵监督树。协调的进程和干活的进程分开，主线和分支用同一套结构。**设计已定，还没有实现。** 现在的代码见[内核](kernel.md#进程结构)，会被这里改掉的，列在[改掉的现有规则](#改掉的现有规则)。
+每个 Session 有自己的一棵监督树。协调的进程和干活的进程分开，主线和分支用同一套结构。**第 1 步已经实现**：`Agent` 还管着主线，`TapeWriter`、`BranchSupervisor` 和 `Branch` 还没有，现在的结构见[内核](kernel.md#进程结构)。下面说 `Branch` 做的事，现在由 `Agent` 做。还会改掉的规则，列在[改掉的现有规则](#改掉的现有规则)。
 
 ## 监督树
 
@@ -27,7 +27,7 @@ Shifu.Supervisor                rest_for_one
 
 没有写重启方式的都是 `permanent`。（提案）
 
-- **按 Session 组织。** 外面只放所有 Session 共用的：`Registry`，和装 Session 的 `Shifu.Sessions`。`Shifu.Setups` 去掉，插件的 `init` 在 Session 里问。（已定，[TDR-0038](../tdr/architecture/TDR-0038-coordinate-or-work.md)）
+- **按 Session 组织。** 外面只放所有 Session 共用的：`Registry`，和装 Session 的 `Shifu.Sessions`。插件的 `init` 在 Session 里问。（已定，[TDR-0038](../tdr/architecture/TDR-0038-coordinate-or-work.md)）
 - **主线也是一条分支。** 每条线自带一整套，分支里的 `Branches` 装它再开的分支。（已定，[TDR-0039](../tdr/architecture/TDR-0039-a-supervisor-per-line.md)）
 - **名字。** 只装一堆同类进程的，用复数，和 `Shifu.Sessions` 一样。管一套不同的进程，才叫 Supervisor。干活的进程按“对象加动作”取名。（已定）
 
@@ -173,11 +173,6 @@ end
 | --- | --- |
 | 内核是一个 Session 一个的 GenServer（[kernel.md](kernel.md)） | `Agent` 管整个 Session，`Branch` 管一条线 |
 | `Agent` 自己读写存储，存储慢时它也停下 | `TapeWriter` 读写，`Agent` 有时限 |
-| `CoreSupervisor`，本地调用排在 `Agent` 前面，`rest_for_one`（[kernel.md](kernel.md#进程结构)） | 一层，`Agent` 最先启动，`one_for_one` |
-| `Agent` 5 秒内崩溃几次，先重启里面一层，再放弃 Session | `Agent` 崩溃超过 3 次就放弃 Session，和 `TapeWriter`、主线合在一起算 |
-| 关闭时先停插件的进程，再停 `Agent`，最后停工具 | 先停工具，再停插件的进程，`Agent` 最后停 |
-| `init` 由启动 Session 的进程来问（[plugins.md](plugins.md#在-task-里跑)，[TDR-0017](../tdr/plugins/TDR-0017-plugins-run-in-tasks.md)） | 由 `PluginManager` 来问，启动的人等结果 |
-| 插件的进程紧跟在 `Agent` 后面启动，慢了会拖住 `start_session` | 在 `start_session` 返回之后启动，都启动过才就绪 |
 | 跳过的插件一直不调用，直到 `Agent` 重启（[plugins.md](plugins.md#插件出错时)） | 直到那条线的 `Branch` 重启 |
 | 只有 `Agent` 能写 Tape，`Agent` 持有 Session（[概念](README.md#概念)） | 只有 `Agent` 排写入的顺序，`TapeWriter` 来写，每条线的 `Branch` 持有自己的 Session |
 | `send_input` 写进 Tape 才返回 `:ok`（[application.md](application.md)） | 先返回 `{:ok, ref}`，写进 Tape 再告诉发送的人 |
@@ -186,7 +181,7 @@ end
 
 每一步一个 PR，都能单独合并。前一步合并了，再开始下一步：（提案）
 
-1. **换成新的树和名字，`Agent` 还管着主线。** 去掉 `Shifu.Setups` 和 `CoreSupervisor`，加 `PluginManager`、`Plugins`、`EntryPipelines` 和 `ToolRunners`，先就绪再处理，关闭按反序。
+1. **换成新的树和名字，`Agent` 还管着主线。**（已实现）去掉共用的 `init` 监督者和里面那一层，加 `PluginManager`、`Plugins`、`EntryPipelines` 和 `ToolRunners`，先就绪再处理，关闭按反序。
 2. **`TapeWriter`。** 读写存储搬出 `Agent`，加时限。
 3. **`Branch`。** 一条线的状态和决定搬出 `Agent`，加主线的 `BranchSupervisor`。从外面看，行为不变。
 4. **`send_input` 先返回。** 连同 README 和例子。
@@ -196,4 +191,4 @@ rewind 和 fork 接在第 3 步后面，见[那里的顺序](branches.md#实现�
 开着的两个 PR：（提案）
 
 - **#54** 只改三处小错，和这棵树无关，先合并。
-- **#49** 是按旧的树写的，不合并。里面还能用的搬进第 1 步：插件进程的状态、启动和通知，和它们的测试。
+- **#49** 是按旧的树写的，不合并。里面还能用的已经搬进第 1 步：插件进程的状态、启动和通知，和它们的测试。

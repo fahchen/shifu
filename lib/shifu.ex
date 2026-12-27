@@ -71,6 +71,13 @@ defmodule Shifu do
       next message, and subscribers get a notice: usually a plugin forgot when to stop.
       With `:infinity` such a plugin fills the Tape, until somebody notices.
 
+  This returns once `init` of each plugin has answered, or with what one of them did
+  wrong. The processes that plugins bring start after that. Until they have, `status/1`
+  says `:starting`: no plugin is asked, no tool starts, and what is sent waits. A stop
+  and `status/1` don't.
+
+  If a Session of the same ID is just being closed, this waits until it is gone.
+
   The Session runs under a supervisor of Shifu and isn't linked to the caller.
   If it keeps crashing it is given up, and has to be started again. To have it
   started again by itself, add `{Shifu, options}` to a supervisor of your own instead.
@@ -266,8 +273,11 @@ defmodule Shifu do
   @doc """
   What the Session is doing.
 
-    * `state` - `:ready`, or `:rebuilding` as long as the Tape can't be read. The
-      other keys are only there when it is `:ready`.
+    * `state` - `:starting` until plugins are ready, then `:ready`, or `:rebuilding`
+      as long as the Tape can't be read. Besides `plugins`, the other keys are only
+      there when it is `:ready`.
+    * `plugins` - how the processes of each are doing: `:no_processes`, `:starting`,
+      `:running` or `:stopped`
     * `position` - of the last entry
     * `behind` - how many entries the plugins have not seen yet, for instance after
       a restart. Their `assigns` are older by that.
@@ -312,6 +322,9 @@ defmodule Shifu do
       tool wanted in `assigns` is dropped.
     * `{:output, call_id, chunk}` - what a tool streams while it runs. None comes
       after the entry with the outcome.
+    * `{:plugin_processes_started, plugin}` - all of them run
+    * `{:plugin_processes_failed, plugin, reason}` - one of them didn't start, so none
+      runs
     * `{:plugin_processes_stopped, plugin}` - they crashed too often
     * `{:too_many_steps, number}` - plugins keep proposing entries without
       anything else happening. They are asked again after the next message.

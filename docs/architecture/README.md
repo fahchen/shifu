@@ -16,7 +16,7 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 | [model.md](model.md) | 请求模型的工具和 OpenAI 兼容接口 |
 | [application.md](application.md) | 应用的接口，以及怎样做暂停、审批和排队 |
 | [timelines.md](timelines.md) | 几种情况下 Tape 上依次写了什么，在哪里崩溃会怎样 |
-| [processes.md](processes.md) | 监督树、每个进程做什么、启动和关闭。设计已定，还没有实现 |
+| [processes.md](processes.md) | 监督树、每个进程做什么、启动和关闭。第 1 步已实现，其余还没有 |
 | [branches.md](branches.md) | rewind、fork 和 merge。设计已定，还没有实现 |
 | [plugin-list.md](plugin-list.md) | 插件列表存进 Tape，运行时能改。设计已定，还没有实现 |
 | [secrets.md](secrets.md) | 给密钥和变量起名字，用时才取，写入前遮掉。设计已定，还没有实现 |
