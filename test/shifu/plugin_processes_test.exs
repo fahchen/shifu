@@ -57,6 +57,33 @@ defmodule Shifu.PluginProcessesTest do
       now(agent, %{Shifu.SlowToEnd => :running})
       assert Names.whereis({:plugin_manager, context.id}) == manager
     end
+
+    test "is waited for before the line is started again", context do
+      %{agent: agent, old: old} = slow(context)
+      session = Names.whereis({:session, context.id})
+      end_it(old, :branch_supervisor, context)
+      refute_received {:started, _new}
+
+      send(old, :end)
+      assert_receive {:started, _new}
+      now(agent, %{Shifu.SlowToEnd => :running})
+      assert Names.whereis({:session, context.id}) == session
+    end
+
+    # Takes the 5 seconds that are waited.
+    test "holds up the line only for so long", context do
+      %{agent: agent, old: old} = slow(context)
+      session = Names.whereis({:session, context.id})
+      plugins = Names.whereis({:plugins, context.id})
+      monitor = Process.monitor(plugins)
+      end_it(old, :branch_supervisor, context)
+      assert_receive {:DOWN, ^monitor, :process, ^plugins, :killed}, 6_000
+
+      send(old, :end)
+      assert_receive {:started, _new}
+      now(agent, %{Shifu.SlowToEnd => :running})
+      assert Names.whereis({:session, context.id}) == session
+    end
   end
 
   test "each plugin is listed, and one that doesn't start holds up nothing", context do
