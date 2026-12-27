@@ -14,7 +14,7 @@ defmodule Shifu.Kernel.CallFlow do
   alias Shifu.Entry
   alias Shifu.Kernel.Calls
   alias Shifu.Kernel.Runtime
-  alias Shifu.Kernel.Worker
+  alias Shifu.Kernel.ToolRunner
 
   @doc """
   Takes up the calls that are open after the Tape was read.
@@ -123,7 +123,7 @@ defmodule Shifu.Kernel.CallFlow do
   end
 
   @doc "Handles what a worker reports."
-  @spec reported(Runtime.t(), pid(), Worker.result()) :: Runtime.t()
+  @spec reported(Runtime.t(), pid(), ToolRunner.result()) :: Runtime.t()
   def reported(%Runtime{} = runtime, pid, result) do
     case Calls.find(runtime.calls, pid) do
       %{status: :running} = open -> take_result(runtime, open, result)
@@ -146,7 +146,7 @@ defmodule Shifu.Kernel.CallFlow do
         lose(%{runtime | calls: Calls.put(runtime.calls, %{open | worker: nil})}, [open.id])
 
       open ->
-        take_result(runtime, %{open | worker: nil}, Worker.crashed(reason))
+        take_result(runtime, %{open | worker: nil}, ToolRunner.crashed(reason))
     end
   end
 

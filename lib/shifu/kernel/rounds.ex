@@ -2,7 +2,7 @@ defmodule Shifu.Kernel.Rounds do
   @moduledoc """
   Runs rounds for the agent, one at a time.
 
-  A round asks plugins, so it runs in a `Shifu.Kernel.PluginTask`. The agent doesn't
+  A round asks plugins, so it runs in a `Shifu.Kernel.EntryPipeline`. The agent doesn't
   wait inside a function: `run/4` leaves the round in the runtime, along with what to
   do `then`, and `news/2` goes on with that once the task is done. Until then the
   agent puts every other message off, which keeps them in order. Three things don't
@@ -20,8 +20,8 @@ defmodule Shifu.Kernel.Rounds do
   alias Shifu.Entry
   alias Shifu.Kernel.CallFlow
   alias Shifu.Kernel.Draft
+  alias Shifu.Kernel.EntryPipeline
   alias Shifu.Kernel.Names
-  alias Shifu.Kernel.PluginTask
   alias Shifu.Kernel.Runtime
   alias Shifu.Kernel.State
 
@@ -33,9 +33,9 @@ defmodule Shifu.Kernel.Rounds do
       * `again` - starts it over after a stop
     """
 
-    field :task, PluginTask.t()
+    field :task, EntryPipeline.t()
     field :job, job(), enforce: true
-    field :known, PluginTask.known(), default: %{}
+    field :known, EntryPipeline.known(), default: %{}
     field :then, then(), enforce: true
     field :again, (Runtime.t() -> Runtime.t()), enforce: true
   end
@@ -96,15 +96,15 @@ defmodule Shifu.Kernel.Rounds do
   # The task gets a copy of what its function refers to, so not the whole round.
   defp attempt(%{kernel: state} = runtime, %{job: job} = round) do
     now = Runtime.now()
-    supervisor = Names.via({:rounds, Runtime.session_id(runtime)})
-    task = PluginTask.start(supervisor, fn -> job.(state, now) end, round.known)
+    supervisor = Names.via({:entry_pipelines, Runtime.session_id(runtime)})
+    task = EntryPipeline.start(supervisor, fn -> job.(state, now) end, round.known)
     %{runtime | round: %{round | task: task}}
   end
 
   @doc "Goes on with the round if the message is about it."
   @spec news(Runtime.t(), message :: term()) :: {:ok, Runtime.t()} | :none
   def news(%Runtime{round: %__MODULE__{} = round} = runtime, message) do
-    case PluginTask.news(round.task, message) do
+    case EntryPipeline.news(round.task, message) do
       {:done, result, notices} ->
         {:ok, %{runtime | round: nil} |> tell(result, notices) |> finish(round, result)}
 
@@ -129,7 +129,7 @@ defmodule Shifu.Kernel.Rounds do
   @doc "Stops while a round goes on. Whoever asked for that gets the answer from here."
   @spec stop(Runtime.t(), Entry.t(), GenServer.from()) :: Runtime.t()
   def stop(%Runtime{round: %__MODULE__{} = round} = runtime, entry, from) do
-    :ok = PluginTask.kill(round.task)
+    :ok = EntryPipeline.kill(round.task)
     {reply, runtime} = Runtime.stop(%{runtime | round: nil}, entry)
     GenServer.reply(from, reply)
 

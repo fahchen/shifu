@@ -11,9 +11,9 @@ defmodule Shifu.Kernel.Setup do
   require Logger
 
   alias Shifu.Kernel.Config
+  alias Shifu.Kernel.EntryPipeline
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginConfig
-  alias Shifu.Kernel.PluginTask
   alias Shifu.Kernel.State
   alias Shifu.Plugin
 
@@ -94,7 +94,7 @@ defmodule Shifu.Kernel.Setup do
     # It may fetch what it needs. Only whoever starts the Session waits for it.
     patient = %{plugin | timeout: plugin.init_timeout}
 
-    {answer, notices} = PluginTask.call(Shifu.Setups, patient, :init, [agent, plugin.opts])
+    {answer, notices} = EntryPipeline.call(Shifu.Setups, patient, :init, [agent, plugin.opts])
     warn(notices)
 
     with {:ok, brought} <- answer,

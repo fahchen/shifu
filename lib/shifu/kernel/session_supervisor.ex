@@ -87,8 +87,9 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
     children = [
       # The function of each call goes through it, with the Session as of the request.
-      {DynamicSupervisor, name: Names.via({:workers, id}), hibernate_after: @hibernate_after},
-      {Task.Supervisor, name: Names.via({:rounds, id})},
+      {DynamicSupervisor,
+       name: Names.via({:tool_runners, id}), hibernate_after: @hibernate_after},
+      {Task.Supervisor, name: Names.via({:entry_pipelines, id})},
       {Agent, agent}
     ]
 

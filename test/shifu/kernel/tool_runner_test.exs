@@ -1,10 +1,10 @@
-defmodule Shifu.Kernel.WorkerTest do
+defmodule Shifu.Kernel.ToolRunnerTest do
   use ExUnit.Case, async: true
 
   import ExUnit.CaptureLog
 
   alias Shifu.Kernel.Names
-  alias Shifu.Kernel.Worker
+  alias Shifu.Kernel.ToolRunner
 
   @moduletag :capture_log
 
@@ -14,7 +14,7 @@ defmodule Shifu.Kernel.WorkerTest do
 
   defp start(name, run, deadline \\ :infinity) do
     job = %{agent: self(), name: name, run: run, deadline: deadline}
-    {:ok, pid} = start_supervised({Worker, job})
+    {:ok, pid} = start_supervised({ToolRunner, job})
     pid
   end
 
@@ -35,38 +35,38 @@ defmodule Shifu.Kernel.WorkerTest do
         {:ok, 1, []}
       end)
 
-    assert Worker.begin(pid) == :ok
+    assert ToolRunner.begin(pid) == :ok
     assert_receive {:found, ^pid}
     assert report(pid) == {:ok, 1, []}
 
-    assert Worker.find(name) == {pid, {:infinity, :done}}
-    assert Worker.attach(pid, :done) == :ok
+    assert ToolRunner.find(name) == {pid, {:infinity, :done}}
+    assert ToolRunner.attach(pid, :done) == :ok
     assert report(pid) == {:ok, 1, []}
 
     monitor = Process.monitor(pid)
-    assert Worker.release(pid) == :ok
+    assert ToolRunner.release(pid) == :ok
     assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
-    assert Worker.find(name) == nil
+    assert ToolRunner.find(name) == nil
   end
 
   test "begins once, for whichever agent comes first", %{name: name} do
     test = self()
 
     run = fn ->
-      send(test, {:ran, Worker.find(name)})
+      send(test, {:ran, ToolRunner.find(name)})
       receive(do: (message -> message))
     end
 
     pid = start(name, run, 7)
     refute_received {:ran, _found}
-    assert Worker.find(name) == {pid, {7, :waiting}}
+    assert ToolRunner.find(name) == {pid, {7, :waiting}}
 
     # The agent that started it is gone, the next one finds it.
-    assert Worker.attach(pid, :waiting) == :ok
+    assert ToolRunner.attach(pid, :waiting) == :ok
     assert_receive {:ran, {^pid, {7, :running}}}
 
     # So does one after that. The tool doesn't notice.
-    assert Worker.attach(pid, :running) == :ok
+    assert ToolRunner.attach(pid, :running) == :ok
     send(pid, :result)
     assert report(pid) == :result
     refute_received {:ran, _found}
@@ -74,7 +74,7 @@ defmodule Shifu.Kernel.WorkerTest do
 
   test "reports that the work broke, without a stacktrace", %{name: name} do
     pid = start(name, fn -> raise "oops" end)
-    assert Worker.begin(pid) == :ok
+    assert ToolRunner.begin(pid) == :ok
     assert report(pid) == {:error, {:exit, "** (RuntimeError) oops"}, []}
     assert Process.alive?(pid)
   end
@@ -82,8 +82,8 @@ defmodule Shifu.Kernel.WorkerTest do
   test "runs the work once, even if two agents have it begin", %{name: name} do
     test = self()
     pid = start(name, fn -> {:ok, send(test, :ran), []} end)
-    assert Worker.begin(pid) == :ok
-    assert Worker.attach(pid, :waiting) == :ok
+    assert ToolRunner.begin(pid) == :ok
+    assert ToolRunner.attach(pid, :waiting) == :ok
     assert report(pid) == {:ok, :ran, []}
     assert :sys.get_state(pid) == {:done, self(), {:ok, :ran, []}}
     assert_received :ran
@@ -104,7 +104,7 @@ defmodule Shifu.Kernel.WorkerTest do
     end
 
     pid = start(name, run)
-    assert Worker.begin(pid) == :ok
+    assert ToolRunner.begin(pid) == :ok
     assert_receive {:ready, ^pid, ref}
     send(pid, :stray)
     GenServer.cast(pid, :stray)
@@ -112,9 +112,9 @@ defmodule Shifu.Kernel.WorkerTest do
     for chunk <- 1..3, do: send(pid, {ref, chunk})
     assert report(pid) == {:ok, [1, 2], []}
 
-    assert Worker.attach(pid, :done) == :ok
+    assert ToolRunner.attach(pid, :done) == :ok
     assert report(pid) == {:ok, [1, 2], []}
-    assert Worker.find(name) == {pid, {:infinity, :done}}
+    assert ToolRunner.find(name) == {pid, {:infinity, :done}}
     refute_received _anything
   end
 
@@ -123,7 +123,7 @@ defmodule Shifu.Kernel.WorkerTest do
       pid = start(name, fn -> :never end)
       monitor = Process.monitor(pid)
       Process.exit(pid, :oops)
-      assert Worker.begin(pid) == :ok
+      assert ToolRunner.begin(pid) == :ok
       assert_receive {:DOWN, ^monitor, :process, ^pid, :oops}
       refute_received _anything
     end
@@ -136,7 +136,7 @@ defmodule Shifu.Kernel.WorkerTest do
         end)
 
       monitor = Process.monitor(pid)
-      assert Worker.begin(pid) == :ok
+      assert ToolRunner.begin(pid) == :ok
       assert_receive {:DOWN, ^monitor, :process, ^pid, :oops}
       refute_received _anything
     end
@@ -144,9 +144,9 @@ defmodule Shifu.Kernel.WorkerTest do
 
   test "keeps what it works on out of the log if it breaks", %{name: name} do
     job = %{agent: self(), name: name, run: fn -> {:ok, "secret", []} end, deadline: :infinity}
-    {:ok, pid} = Worker.start_link(job)
+    {:ok, pid} = ToolRunner.start_link(job)
     Process.unlink(pid)
-    assert Worker.begin(pid) == :ok
+    assert ToolRunner.begin(pid) == :ok
     assert report(pid) == {:ok, "secret", []}
     monitor = Process.monitor(pid)
 
@@ -167,7 +167,7 @@ defmodule Shifu.Kernel.WorkerTest do
 
       start = fn run ->
         job = %{agent: self(), name: name, run: run, deadline: :infinity}
-        {:ok, pid} = DynamicSupervisor.start_child(supervisor, {Worker, job})
+        {:ok, pid} = DynamicSupervisor.start_child(supervisor, {ToolRunner, job})
         pid
       end
 
@@ -184,37 +184,37 @@ defmodule Shifu.Kernel.WorkerTest do
           Process.sleep(:infinity)
         end)
 
-      assert Worker.begin(pid) == :ok
+      assert ToolRunner.begin(pid) == :ok
       assert_receive :trapping
-      assert Worker.halt(supervisor, name) == :ended
+      assert ToolRunner.halt(supervisor, name) == :ended
       refute Process.alive?(pid)
       refute_received _anything
     end
 
     test "ends one that didn't begin", %{name: name, supervisor: supervisor, start: start} do
       pid = start.(fn -> :never end)
-      assert Worker.halt(supervisor, name) == :ended
+      assert ToolRunner.halt(supervisor, name) == :ended
       refute Process.alive?(pid)
     end
 
     test "returns a result that was there first, and leaves the worker to it", context do
       pid = context.start.(fn -> {:ok, 1, []} end)
-      assert Worker.begin(pid) == :ok
+      assert ToolRunner.begin(pid) == :ok
       assert report(pid) == {:ok, 1, []}
-      assert Worker.halt(context.supervisor, context.name) == {:ok, {:ok, 1, []}}
+      assert ToolRunner.halt(context.supervisor, context.name) == {:ok, {:ok, 1, []}}
       assert Process.alive?(pid)
       refute_received _anything
     end
 
     test "says so if there is none", %{name: name, supervisor: supervisor, start: start} do
-      assert Worker.halt(supervisor, name) == :gone
+      assert ToolRunner.halt(supervisor, name) == :gone
 
       # It dies while it is asked.
       pid = start.(fn -> {:ok, 1, []} end)
-      assert Worker.begin(pid) == :ok
+      assert ToolRunner.begin(pid) == :ok
       assert report(pid) == {:ok, 1, []}
       :ok = :sys.suspend(pid)
-      halt = Task.async(fn -> Worker.halt(supervisor, name) end)
+      halt = Task.async(fn -> ToolRunner.halt(supervisor, name) end)
       wait_until(fn -> Process.info(pid, :message_queue_len) == {:message_queue_len, 1} end)
       Process.exit(pid, :kill)
       assert Task.await(halt) == :gone
@@ -222,8 +222,8 @@ defmodule Shifu.Kernel.WorkerTest do
   end
 
   test "tells why a process ended" do
-    assert Worker.crashed(:killed) == {:error, {:exit, "killed"}, []}
+    assert ToolRunner.crashed(:killed) == {:error, {:exit, "killed"}, []}
     crash = {%RuntimeError{message: "oops"}, []}
-    assert Worker.crashed(crash) == {:error, {:exit, "** (RuntimeError) oops"}, []}
+    assert ToolRunner.crashed(crash) == {:error, {:exit, "** (RuntimeError) oops"}, []}
   end
 end

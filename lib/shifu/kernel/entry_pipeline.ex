@@ -1,4 +1,4 @@
-defmodule Shifu.Kernel.PluginTask do
+defmodule Shifu.Kernel.EntryPipeline do
   @moduledoc """
   Runs code of plugins in a `Task`.
 
@@ -87,8 +87,8 @@ defmodule Shifu.Kernel.PluginTask do
 
   @doc "Ends the task. Nothing it did counts."
   @spec kill(t()) :: :ok
-  def kill(%__MODULE__{task: task} = plugin_task) do
-    stop_timer(plugin_task)
+  def kill(%__MODULE__{task: task} = pipeline) do
+    stop_timer(pipeline)
     _too_late = Task.shutdown(task, :brutal_kill)
     :ok
   end

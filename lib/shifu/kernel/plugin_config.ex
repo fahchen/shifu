@@ -6,7 +6,7 @@ defmodule Shifu.Kernel.PluginConfig do
   use TypedStructor
 
   alias Shifu.Kernel.Crash
-  alias Shifu.Kernel.PluginTask
+  alias Shifu.Kernel.EntryPipeline
   alias Shifu.Plugin
   alias Shifu.PluginCrash
 
@@ -30,11 +30,11 @@ defmodule Shifu.Kernel.PluginConfig do
   Processes that it leaves linked are ended.
 
   A callback that takes too long, or its process with it, is dealt with in
-  `Shifu.Kernel.PluginTask`.
+  `Shifu.Kernel.EntryPipeline`.
   """
   @spec call(t(), atom(), [term()]) :: {:ok, term()} | {:crash, PluginCrash.t()}
   def call(%__MODULE__{} = plugin, callback, args) do
-    with :ok <- PluginTask.enter(plugin, callback) do
+    with :ok <- EntryPipeline.enter(plugin, callback) do
       links = links()
       result = run(plugin, callback, args)
 
@@ -67,7 +67,7 @@ defmodule Shifu.Kernel.PluginConfig do
       Process.exit(link, :kill)
     end
 
-    PluginTask.tell({:left_processes, id(plugin), callback})
+    EntryPipeline.tell({:left_processes, id(plugin), callback})
   end
 
   defp links, do: self() |> Process.info(:links) |> elem(1) |> Enum.filter(&is_pid/1)

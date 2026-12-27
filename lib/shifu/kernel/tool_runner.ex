@@ -1,4 +1,4 @@
-defmodule Shifu.Kernel.Worker do
+defmodule Shifu.Kernel.ToolRunner do
   @moduledoc """
   A process that runs a call and reports its result.
 

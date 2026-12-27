@@ -1,8 +1,8 @@
-defmodule Shifu.Kernel.PluginTaskTest do
+defmodule Shifu.Kernel.EntryPipelineTest do
   use ExUnit.Case, async: true
 
+  alias Shifu.Kernel.EntryPipeline
   alias Shifu.Kernel.PluginConfig
-  alias Shifu.Kernel.PluginTask
   alias Shifu.PluginCrash
 
   # Not a real plugin, but one the kernel would call the same way.
@@ -14,11 +14,11 @@ defmodule Shifu.Kernel.PluginTaskTest do
   end
 
   defp enter(timeout, callback \\ :map),
-    do: PluginTask.enter(%PluginConfig{module: Enum, timeout: timeout}, callback)
+    do: EntryPipeline.enter(%PluginConfig{module: Enum, timeout: timeout}, callback)
 
   defp start(fun, known \\ %{}) do
     supervisor = start_supervised!(Task.Supervisor, id: make_ref())
-    PluginTask.start(supervisor, fun, known)
+    EntryPipeline.start(supervisor, fun, known)
   end
 
   # What a GenServer does with its messages.
@@ -29,7 +29,7 @@ defmodule Shifu.Kernel.PluginTaskTest do
         message -> message
       end
 
-    case PluginTask.news(task, message) do
+    case EntryPipeline.news(task, message) do
       {:goes_on, task} -> await(task)
       news -> news
     end
@@ -39,10 +39,10 @@ defmodule Shifu.Kernel.PluginTaskTest do
     task =
       start(fn ->
         :ok = enter(20)
-        :ok = PluginTask.tell(:first)
+        :ok = EntryPipeline.tell(:first)
         :ok = enter(:infinity)
         Process.sleep(30)
-        :ok = PluginTask.tell(:second)
+        :ok = EntryPipeline.tell(:second)
         :done
       end)
 
@@ -102,10 +102,10 @@ defmodule Shifu.Kernel.PluginTaskTest do
 
   test "has nothing to say about other messages" do
     task = start(fn -> receive do: (:go -> :done) end)
-    late = {PluginTask, make_ref(), {%PluginConfig{module: Enum}, :map}}
+    late = {EntryPipeline, make_ref(), {%PluginConfig{module: Enum}, :map}}
 
-    for message <- [:wake, late, {make_ref(), {:done, []}}, {:timeout, make_ref(), PluginTask}],
-        do: assert(PluginTask.news(task, message) == :none)
+    for message <- [:wake, late, {make_ref(), {:done, []}}, {:timeout, make_ref(), EntryPipeline}],
+        do: assert(EntryPipeline.news(task, message) == :none)
 
     send(task.task.pid, :go)
     assert await(task) == {:done, :done, []}
@@ -123,8 +123,8 @@ defmodule Shifu.Kernel.PluginTaskTest do
 
     assert_receive {:"$gen_cast", entered}
     assert_receive :there
-    assert {:goes_on, task} = PluginTask.news(task, entered)
-    assert PluginTask.kill(task) == :ok
+    assert {:goes_on, task} = EntryPipeline.news(task, entered)
+    assert EntryPipeline.kill(task) == :ok
     refute Process.alive?(task.task.pid)
     refute_receive _anything, 40
 
@@ -132,16 +132,16 @@ defmodule Shifu.Kernel.PluginTaskTest do
     task = start(fn -> :done end)
     monitor = Process.monitor(task.task.pid)
     assert_receive {:DOWN, ^monitor, :process, _pid, _reason}
-    assert PluginTask.kill(task) == :ok
+    assert EntryPipeline.kill(task) == :ok
     assert Process.info(self(), :messages) == {:messages, []}
   end
 
   test "knows whether it is inside a task" do
-    refute PluginTask.inside?()
+    refute EntryPipeline.inside?()
     # Outside of one there is nobody to tell.
     assert enter(20) == :ok
-    assert PluginTask.tell(:nothing) == :ok
-    assert await(start(&PluginTask.inside?/0)) == {:done, true, []}
+    assert EntryPipeline.tell(:nothing) == :ok
+    assert await(start(&EntryPipeline.inside?/0)) == {:done, true, []}
   end
 
   describe "a single callback" do
@@ -151,14 +151,14 @@ defmodule Shifu.Kernel.PluginTaskTest do
 
     defp call(fun, timeout \\ 5_000) do
       supervisor = start_supervised!(Task.Supervisor, id: make_ref())
-      PluginTask.call(supervisor, %PluginConfig{module: Single, timeout: timeout}, :run, [fun])
+      EntryPipeline.call(supervisor, %PluginConfig{module: Single, timeout: timeout}, :run, [fun])
     end
 
     defp crash(reason), do: %PluginCrash{plugin: Single, callback: :run, reason: reason}
 
     test "is waited for, and is inside a task" do
-      assert call(&PluginTask.inside?/0) == {{:ok, true}, []}
-      assert call(fn -> PluginTask.tell(:notice) end) == {{:ok, :ok}, [:notice]}
+      assert call(&EntryPipeline.inside?/0) == {{:ok, true}, []}
+      assert call(fn -> EntryPipeline.tell(:notice) end) == {{:ok, :ok}, [:notice]}
     end
 
     test "that breaks or takes too long is a crash, and leaves nothing behind" do

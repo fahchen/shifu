@@ -31,8 +31,8 @@ defmodule Shifu do
   """
 
   alias Shifu.Entry
+  alias Shifu.Kernel.EntryPipeline
   alias Shifu.Kernel.Names
-  alias Shifu.Kernel.PluginTask
   alias Shifu.Kernel.SessionSupervisor
 
   @typedoc """
@@ -323,7 +323,7 @@ defmodule Shifu do
 
   # Without an answer nobody knows what happened, which is not the caller's crash.
   defp call(agent, request) do
-    if PluginTask.inside?(),
+    if EntryPipeline.inside?(),
       do: raise("a plugin can't call a Session from a callback: the Session waits for it")
 
     GenServer.call(agent, request)

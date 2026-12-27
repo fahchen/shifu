@@ -3,7 +3,7 @@ defmodule Shifu.Kernel.Round do
   One round: from a message, or a look at what to do next, to a group of
   entries.
 
-  It asks plugins, so it runs in a `Shifu.Kernel.PluginTask` and returns what is
+  It asks plugins, so it runs in a `Shifu.Kernel.EntryPipeline` and returns what is
   needed after that. A round ends with a `Shifu.Kernel.Draft`.
   The caller writes its entries to the Tape as one group and only then takes
   over its state. A draft without entries still carries notices, and says which

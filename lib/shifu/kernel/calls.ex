@@ -13,7 +13,7 @@ defmodule Shifu.Kernel.Calls do
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.OpenCall
   alias Shifu.Kernel.Schema
-  alias Shifu.Kernel.Worker
+  alias Shifu.Kernel.ToolRunner
   alias Shifu.Session
   alias Shifu.Session.Call
   alias Shifu.Tool
@@ -76,9 +76,9 @@ defmodule Shifu.Kernel.Calls do
       deadline: deadline(timeout)
     }
 
-    {:ok, pid} = DynamicSupervisor.start_child(supervisor(calls), {Worker, job})
+    {:ok, pid} = DynamicSupervisor.start_child(supervisor(calls), {ToolRunner, job})
     calls = running(calls, open, pid, job.deadline)
-    :ok = Worker.begin(pid)
+    :ok = ToolRunner.begin(pid)
     calls
   end
 
@@ -145,7 +145,7 @@ defmodule Shifu.Kernel.Calls do
         not Enum.any?(Registry.keys(Shifu.Registry, pid), &(&1 in names)),
         do: Process.exit(pid, :kill)
 
-    rounds = Names.via({:rounds, calls.session_id})
+    rounds = Names.via({:entry_pipelines, calls.session_id})
     for pid <- Task.Supervisor.children(rounds), do: Process.exit(pid, :kill)
     :ok
   end
@@ -156,7 +156,7 @@ defmodule Shifu.Kernel.Calls do
   """
   @spec take_back(t(), Entry.call_id()) :: {:ok, t()} | :lost
   def take_back(%__MODULE__{} = calls, id) do
-    case {calls.kept, Worker.find(name(calls, id))} do
+    case {calls.kept, ToolRunner.find(name(calls, id))} do
       {%{^id => result}, found} ->
         worker = with {pid, _stage} <- found, do: {pid, Process.monitor(pid)}
         open = %OpenCall{id: id, status: :finished, result: result, worker: worker}
@@ -164,7 +164,7 @@ defmodule Shifu.Kernel.Calls do
 
       {_kept, {pid, {deadline, stage}}} ->
         calls = running(calls, %OpenCall{id: id, status: :requested}, pid, deadline)
-        :ok = Worker.attach(pid, stage)
+        :ok = ToolRunner.attach(pid, stage)
         {:ok, calls}
 
       {_kept, nil} ->
@@ -178,9 +178,9 @@ defmodule Shifu.Kernel.Calls do
   With `:gone` its worker is, and nobody knows yet what became of the call: the
   last messages of that worker are still on their way to this process.
   """
-  @spec halt(t(), OpenCall.t()) :: {{:ok, Worker.result()} | :ended | :gone, t()}
+  @spec halt(t(), OpenCall.t()) :: {{:ok, ToolRunner.result()} | :ended | :gone, t()}
   def halt(%__MODULE__{} = calls, %OpenCall{worker: {_pid, monitor}} = open) do
-    case Worker.halt(supervisor(calls), name(calls, open.id)) do
+    case ToolRunner.halt(supervisor(calls), name(calls, open.id)) do
       :ended ->
         Process.demonitor(monitor, [:flush])
         stop_timer(open)
@@ -197,7 +197,7 @@ defmodule Shifu.Kernel.Calls do
   """
   @spec kill(t(), Entry.call_id()) :: t()
   def kill(%__MODULE__{} = calls, id) do
-    case Worker.halt(supervisor(calls), name(calls, id)) do
+    case ToolRunner.halt(supervisor(calls), name(calls, id)) do
       {:ok, {outcome, value, added}} ->
         result = {Entry.call_finished(id, outcome, value), added}
         %{calls | kept: Map.put_new(calls.kept, id, result)}
@@ -238,7 +238,7 @@ defmodule Shifu.Kernel.Calls do
       %{^id => %{worker: worker}} ->
         with {pid, monitor} <- worker do
           Process.demonitor(monitor, [:flush])
-          Worker.release(pid)
+          ToolRunner.release(pid)
         end
 
         %{calls | open: Map.delete(calls.open, id), kept: Map.delete(calls.kept, id)}
@@ -274,5 +274,5 @@ defmodule Shifu.Kernel.Calls do
   end
 
   defp name(calls, id), do: {:call, calls.session_id, id}
-  defp supervisor(calls), do: Names.via({:workers, calls.session_id})
+  defp supervisor(calls), do: Names.via({:tool_runners, calls.session_id})
 end

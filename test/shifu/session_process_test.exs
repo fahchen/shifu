@@ -631,8 +631,8 @@ defmodule Shifu.SessionProcessTest do
       setup = [id: context.id, plugins: [{First, propose: fn _session -> :pass end}], tools: %{}]
       {:ok, %{state: state}} = Setup.new(setup)
       options = [state: state, tape: context.tape, snapshot_every: 100, max_proposals: 100]
-      start_supervised!({Task.Supervisor, name: Names.via({:rounds, context.id})})
-      start_supervised!({DynamicSupervisor, name: Names.via({:workers, context.id})})
+      start_supervised!({Task.Supervisor, name: Names.via({:entry_pipelines, context.id})})
+      start_supervised!({DynamicSupervisor, name: Names.via({:tool_runners, context.id})})
       pid = start_supervised!({Shifu.Kernel.Agent, [hibernate_after: 50] ++ options})
       agent = Shifu.agent(context.id)
 

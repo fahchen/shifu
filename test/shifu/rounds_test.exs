@@ -154,7 +154,7 @@ defmodule Shifu.RoundsTest do
         assert seen(context) == ["m1"]
         await(fn -> Shifu.status(agent).broken == [] end)
         assert pid(context) == pid
-        rounds = Names.via({:rounds, context.id})
+        rounds = Names.via({:entry_pipelines, context.id})
         await(fn -> Task.Supervisor.children(rounds) == [] end)
       end
     end
@@ -301,7 +301,7 @@ defmodule Shifu.RoundsTest do
       :ok = Shifu.subscribe(agent)
       _state = rest(context)
 
-      rounds = Names.whereis({:rounds, id})
+      rounds = Names.whereis({:entry_pipelines, id})
       1 = :erlang.trace(rounds, true, [:procs])
       :ok = Shifu.send_input(agent, "m1", "hi")
       assert_receive {:shifu, ^id, {:entry, %Entry{position: 1}}}, 2_000
@@ -338,7 +338,7 @@ defmodule Shifu.RoundsTest do
       check = fn _session, _entry -> raise "oops" end
       agent = start(context, plugins: [{Checker, on_crash: :skip, check_entry: check}])
       :ok = Shifu.send_input(agent, "m1", "hi")
-      rounds = Names.whereis({:rounds, context.id})
+      rounds = Names.whereis({:entry_pipelines, context.id})
       1 = :erlang.trace(rounds, true, [:procs])
       :ok = Shifu.send_input(agent, "m2", "hi")
       _delivered = :erlang.trace_delivered(rounds)
