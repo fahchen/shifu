@@ -44,7 +44,9 @@ defmodule Shifu.Model do
           headers: [{"x-org", Shifu.variable("org")}]}}
 
   A header value is sent as it is. So the secret behind
-  `{"authorization", Shifu.secret("x")}` has to include `"Bearer "`.
+  `{"authorization", Shifu.secret("x")}` has to include `"Bearer "`. Then only the whole
+  value is taken out of what is written, not the token alone, should a service repeat
+  it in an error. So use `:api_key` where you can.
 
   The `:model_params` of the loop may hold references too, at any depth of maps and
   lists. The Tape keeps the reference.
