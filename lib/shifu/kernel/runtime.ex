@@ -254,7 +254,7 @@ defmodule Shifu.Kernel.Runtime do
       open?(kernel.session) ->
         then.({{:error, :busy}, runtime})
 
-      not Lines.been_at?(kernel.lines, kernel.session.branch, position) ->
+      not goes_back_to?(kernel, position) ->
         then.({{:error, {:no_such_position, position}}, runtime})
 
       true ->
@@ -267,6 +267,15 @@ defmodule Shifu.Kernel.Runtime do
             then.({{:error, reason}, runtime})
         end)
     end
+  end
+
+  # Where the line has been, and where a finished branch ended: to go there takes over
+  # what that one has.
+  defp goes_back_to?(%{lines: lines, session: session}, position) do
+    Lines.been_at?(lines, session.branch, position) or
+      Enum.any?(lines.branches, fn {name, how} ->
+        how == :finished and Lines.tip(lines, name) == position
+      end)
   end
 
   defp open?(%Session{run: run, calls: calls}),

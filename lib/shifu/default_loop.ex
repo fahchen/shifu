@@ -302,6 +302,8 @@ defmodule Shifu.DefaultLoop do
   #   :retracted  numbers of inputs to remove once no request is running
   #   :failures   how many requests failed in a row
   #   :failed_at  when the last one did
+  #   :error      what it ended as
+  #   :since      number of the entry that opened the line
   #   :delay      how many milliseconds to wait from then on
   #   :repeats    how often the model's calls failed, by tool and arguments, since
   #               one succeeded
@@ -316,6 +318,8 @@ defmodule Shifu.DefaultLoop do
       retracted: [],
       failures: 0,
       failed_at: nil,
+      error: nil,
+      since: 0,
       delay: 0,
       repeats: %{}
     }
@@ -350,7 +354,7 @@ defmodule Shifu.DefaultLoop do
   def apply_entry(session, %{type: :call_deferred, data: data} = entry) do
     call = session.calls[data.call_id]
 
-    if hidden?(call) do
+    if hidden?(call) or forked_by_others?(call) do
       session
     else
       session = reply(session, entry, call, {:running, data.meta[:note]})
@@ -365,7 +369,7 @@ defmodule Shifu.DefaultLoop do
       model_request?(session, call) ->
         session |> finish_request(call, entry) |> remove_retracted()
 
-      hidden?(call) ->
+      hidden?(call) or opened_this_line?(data) ->
         session
 
       true ->
@@ -385,6 +389,15 @@ defmodule Shifu.DefaultLoop do
       session
     end
   end
+
+  # What came before it on the path is not of this line.
+  def apply_entry(%{branch: branch} = session, %{type: :branched, number: number})
+      when branch != nil,
+      do: put_private(session, :since, number)
+
+  # A branch that gives up has nothing left to ask.
+  def apply_entry(session, %{type: :run_finished, data: %{reason: :model_failed}}),
+    do: session |> put_private(:news, []) |> put_private(:failures, 0)
 
   def apply_entry(session, %{type: :run_finished}), do: put_private(session, :failures, 0)
 
@@ -427,7 +440,7 @@ defmodule Shifu.DefaultLoop do
       private.todo != [] -> {:ok, private.todo}
       busy?(session) -> {:wait, :calls}
       private.news != [] -> ask_model(session)
-      session.run != nil -> {:ok, [run_finished()]}
+      session.run != nil -> {:ok, [run_finished(:done, concluded(session))]}
       true -> :pass
     end
   end
@@ -487,15 +500,36 @@ defmodule Shifu.DefaultLoop do
     end
   end
 
-  defp ask_model(%{plugin: me, private: %{failures: failures, opts: opts} = private}) do
+  defp ask_model(%{plugin: me, private: private} = session) do
+    %{failures: failures, opts: opts} = private
+
     if failures > opts.max_retries do
-      {:wait, :model_failed}
+      give_up(session)
     else
       case remaining_delay(private) do
         delay when delay > 0 -> {:wait, :retry_delay, after: delay}
         _over -> {:ok, [call(@model, opts.model_params, source: me)]}
       end
     end
+  end
+
+  # Nobody can have a branch try again once nothing else goes on in it, so it ends.
+  defp give_up(%{branch: nil}), do: {:wait, :model_failed}
+
+  defp give_up(session),
+    do: {:ok, [run_finished(:model_failed, %{error: session.private.error})]}
+
+  # What a branch says to the line that opened it: its last answer.
+  defp concluded(%{branch: nil}), do: %{}
+
+  defp concluded(%{private: %{since: since}} = session) do
+    answer =
+      session
+      |> messages()
+      |> Enum.filter(&(&1.role == :assistant and &1.position > since))
+      |> List.last()
+
+    if answer, do: %{conclusion: answer.content.text}, else: %{}
   end
 
   defp remaining_delay(%{failures: 0}), do: 0
@@ -526,7 +560,9 @@ defmodule Shifu.DefaultLoop do
         session
 
       true ->
-        count_failure(session, wait(data, session.private.opts), entry)
+        session
+        |> put_private(:error, data.value)
+        |> count_failure(wait(data, session.private.opts), entry)
     end
   end
 
@@ -621,6 +657,13 @@ defmodule Shifu.DefaultLoop do
 
   defp input_at?(message, positions),
     do: message[:role] == :user and message[:position] in positions
+
+  # The model hasn't asked for it, so it only hears how it ended.
+  defp forked_by_others?(call), do: call.fork and not asked_by_model?(call)
+
+  # A branch cancels what is open where it goes on from, the call that opened it too.
+  # To the model that says nothing.
+  defp opened_this_line?(data), do: data.outcome == :cancelled and data.value == :branched
 
   # A tool the model asked for needs its result, whatever a plugin did to its
   # metadata.

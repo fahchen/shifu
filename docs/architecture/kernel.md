@@ -109,8 +109,9 @@ SessionSupervisor            one_for_one
     │   │   └─ 插件 A 的进程
     │   └─ PluginChildren B  temporary
     │       └─ 插件 B 的进程
-    └─ ToolRunners
-        └─ ToolRunner        temporary，一个调用一个
+    ├─ ToolRunners
+    │   └─ ToolRunner        temporary，一个调用一个
+    └─ Branches              装分支，每条里面和主线一样，但没有插件的那一支
 ```
 
 每个进程做什么、怎样就绪、怎样关闭，见[进程](processes.md)。

@@ -62,7 +62,7 @@ Tape 只记录发生过的事实，没有消费进度，也没有 Ack。（已�
 
 ## 几条线
 
-所有线写在同一份 Tape 上，见 [branches.md](branches.md)。这里是读写 Tape 的部分。`Shifu.rewind/3` 在主线上写 `branched`，见 [branches.md](branches.md#rewind)；fork 还没有接口。
+所有线写在同一份 Tape 上，见 [branches.md](branches.md)。这里是读写 Tape 的部分。`Shifu.rewind` 在主线上写 `branched`，见 [branches.md](branches.md#rewind)；`Shifu.fork` 开的分支自己写第一条，见 [branches.md](branches.md#fork)。
 
 - **`branched`。** `data` 是 `%{from: from, branch_id: id, meta: meta}`。`from` 是接着写的位置，0 是空白。`branch_id` 是应用发 rewind 时用的 ID，否则 `nil`。它所在的线由 Entry 的 `branch` 说明。插件提议它和 `configured` 一样被拒绝。
 - **路径。** 从一条线的最后一条往回走：普通的 Entry 接在同一条线的上一条后面，`branched` 接在 `from` 后面。

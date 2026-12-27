@@ -1,6 +1,6 @@
 # 进程
 
-每个 Session 有自己的一棵监督树。协调的进程和干活的进程分开，主线和分支用同一套结构。**第 1 到 4 步已经实现**：只有主线，`Branches` 还没有，现在的结构见[内核](kernel.md#进程结构)。
+每个 Session 有自己的一棵监督树。协调的进程和干活的进程分开，主线和分支用同一套结构。**已经实现，** `Branches` 和分支见 [branches.md](branches.md#进程)。
 
 ## 监督树
 
@@ -21,7 +21,7 @@ Shifu.Supervisor                rest_for_one
             │       └─ 插件自带的进程
             ├─ ToolRunners
             │   └─ ToolRunner           temporary，一个调用一个
-            └─ Branches                 有了 fork 才加
+            └─ Branches                 装分支
                 └─ BranchSupervisor     temporary，每条分支一个，里面和主线一样
 ```
 
@@ -40,7 +40,7 @@ Shifu.Supervisor                rest_for_one
 
 | 进程 | 怎样处理 | 负责 |
 | --- | --- | --- |
-| `Agent` | 协调整个 Session | 对外的接口，分派给各条线，排写入的顺序，通知订阅的人，开、停和合并分支 |
+| `Agent` | 协调整个 Session | 对外的接口，分派给各条线，排写入的顺序，通知订阅的人 |
 | `Branch` | 协调一条线 | 这条线的 Session 和插件的状态，什么时候问插件，启动和停止工具，执行停止，插件是否就绪 |
 | `TapeWriter` | 一直活着 | 追加一组 Entries，读 Tape，存取 Snapshot |
 | `EntryPipeline` | 问完一轮就结束 | 让 Entry 依次经过每个插件，提出下一条，恢复时补看旧的。只算出要写什么，自己不写 |
@@ -64,6 +64,7 @@ Shifu.Supervisor                rest_for_one
 规则：
 
 - **一次只写一组。** 前一组有了结果，才交下一组。（已定）
+- **别的线写的不算。** `Branch` 交一组时带上它那条线最后的位置，`Agent` 只核对这个，位置由它在 Tape 末尾编。写成了，再告诉别的线。（提案）
 - **算好之后那条线又写了别的，就重算。** 比如中间来了停止。`Agent` 拒绝过期的那组，`Branch` 从头处理那条消息。（提案）
 - **停止不排队。** `Agent` 直接交给 `Branch`，正在问的那一轮马上结束，不问插件。它排在其他还没写的组前面，正在写的那一组先写完。（提案）
 - **`Agent` 自己只留四样：** 最后的位置、收过的 ID、还没有结局的调用、订阅的人。前三样由 `TapeWriter` 从 Tape 算出来，写入出错后忘掉，下次要用时重读。调用有了结果但还没写下时，`Branch` 告诉它，之后的流式输出就丢掉。（提案）

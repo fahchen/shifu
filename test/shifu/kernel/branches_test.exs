@@ -700,7 +700,8 @@ defmodule Shifu.Kernel.BranchesTest do
     :sys.replace_state(pid(context), &%{&1 | index: nil})
 
     _refused = on(agent, first, {:take, Entry.assigned(%{a: 1})})
-    _other = on(agent, second, {:take, Entry.assigned(%{b: 1})})
+    # One of them may still be reading.
+    await(fn -> on(agent, second, {:take, Entry.assigned(%{b: 1})}) == :ok end)
     await(fn -> match?(%{assigns: %{b: 1}}, status(agent, second)) end)
   end
 

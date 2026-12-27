@@ -138,6 +138,19 @@ These are in Chinese:
 - [Decisions and their reasons](https://github.com/fahchen/shifu/blob/main/docs/tdr/README.md) (TDRs)
 - [Pi research on state, hooks, and lifecycle](https://github.com/fahchen/shifu/blob/main/docs/research/pi-state-hooks-lifecycle.md)
 
+## Branches
+
+`Shifu.fork/3` sends a task off on a line of its own, which goes on from the
+conversation so far while yours stays free:
+
+```elixir
+:ok = Shifu.fork(agent, "Find out why the tests are slow", id: "f_1")
+```
+
+It is a call like any other: plugins are asked, a stop ends it, and what the branch
+concludes with comes back as its result. See
+[`examples/fork.exs`](examples/fork.exs).
+
 ## Examples
 
 Runnable examples live in [`examples/`](https://github.com/fahchen/shifu/tree/main/examples),
@@ -151,6 +164,7 @@ mix deps.get
 mix run examples/approval.exs
 mix run examples/pause_and_resume.exs
 mix run examples/compaction.exs
+mix run examples/fork.exs
 ```
 
 Run the example scenarios and recovery tests with `mix test test/shifu/examples`.

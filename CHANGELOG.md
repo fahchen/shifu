@@ -17,6 +17,14 @@ The first version. Nothing is released yet.
 - **`Shifu.rewind/3`.** A Session goes back to an earlier position of its Tape: the
   conversation, the plugins' state, `assigns` and the list of plugins. It writes a
   `:branched` entry, and what was open there as `:cancelled` with `:branched`.
+- **Branches.** `Shifu.fork/3` opens a line that works beside the one it forks from,
+  with its own Run, calls, stops and approvals. It is a call: its value is what the
+  loop concluded with, for `Shifu.DefaultLoop` the last answer of the model. A branch
+  uses the plugins of the main line, which can't change while one runs.
+  `send_input`, `stop`, `background`, `append`, `assign`, `call`, `rewind` and
+  `status` take `branch:`, `status/1` has `:branches` while some run, and notices of a
+  branch come as `{:branch, name, notice}`. A rewind to the end of a finished branch
+  takes over what it has.
 - **Plugins that look at the whole Tape.** `init` may return `whole_tape: true`, and a
   rewind doesn't take that plugin's state back. `Shifu.Examples.Budget` and
   `Shifu.Examples.AutoLint` do.

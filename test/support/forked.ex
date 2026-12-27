@@ -91,6 +91,7 @@ defmodule Shifu.Forked do
 
     receive do
       {:say, text} -> {:ok, %{text: text, tools: []}}
+      {:return, result} -> result
     end
   end
 end

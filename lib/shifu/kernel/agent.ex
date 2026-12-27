@@ -139,6 +139,11 @@ defmodule Shifu.Kernel.Agent do
   @impl GenServer
   def handle_info(message, agent), do: Crash.private(fn -> info(message, agent) end)
 
+  defp call(:branches, _from, %{index: index} = agent) do
+    open = if index, do: for({name, :open} <- index.lines.branches, do: name), else: []
+    {:reply, Enum.sort(open), agent}
+  end
+
   defp call({:subscribe, pid, position}, from, agent),
     do: {:noreply, job(agent, {:subscribe, pid, position, from})}
 
@@ -344,7 +349,7 @@ defmodule Shifu.Kernel.Agent do
   end
 
   # What was written before it finished needn't be refused when it is sent again.
-  defp finished(index, {:take, entry}) do
+  defp finished(index, {op, entry}) when op in [:take, :start] do
     if is_map_key(index.ids, Session.id_key(entry)),
       do: :ok,
       else: {:rejected, :branch_finished}

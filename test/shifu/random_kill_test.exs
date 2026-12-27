@@ -81,6 +81,99 @@ defmodule Shifu.RandomKillTest do
     end
   end
 
+  @forks 4
+
+  for round <- 1..@seeds do
+    test "branches lose nothing and do nothing twice, round #{round}", context do
+      seed = :erlang.phash2({ExUnit.configuration()[:seed], :branches, unquote(round)})
+      :rand.seed(:exsss, seed)
+      # A failure has to be reproducible also if it ends the test run.
+      # credo:disable-for-next-line Credo.Check.Refactor.IoPuts
+      IO.puts("random kills with branches, round #{unquote(round)}: seed #{seed}")
+
+      agent =
+        start(context,
+          plugins: [Shifu.DefaultLoop],
+          toolbox: Shifu.Forked.toolbox(self())
+        )
+
+      killer = spawn_link(fn -> kill_at_random(context, 6) end)
+      monitor = Process.monitor(killer)
+
+      for id <- 1..@forks do
+        Process.sleep(:rand.uniform(8) - 1)
+        retry(seed, "fork #{id}", fn -> Shifu.fork(agent, "task #{id}", id: id) end)
+        if :rand.uniform(2) == 1, do: kill_a_branch(context)
+        send_until(context, agent, id, seed)
+      end
+
+      assert_receive {:DOWN, ^monitor, :process, ^killer, _reason}, 30_000
+      await(fn -> Enum.all?(1..@forks, &Shifu.Forked.outcome(context, &1)) end, 2_000)
+      _status = settle(context, agent, seed)
+      check_branches(context, seed)
+    end
+  end
+
+  # One line at most once, so that its supervisor doesn't give up on it.
+  defp kill_a_branch(context) do
+    with [_first | _rest] = names <- open_branches(context),
+         name = Enum.random(names),
+         false <- Process.get({:killed, name}, false),
+         pid when pid != nil <- Names.whereis({:branch, {context.id, name}}) do
+      Process.put({:killed, name}, true)
+      Process.exit(pid, :kill)
+    end
+  end
+
+  defp open_branches(context) do
+    GenServer.call(Shifu.agent(context.id), :branches)
+  catch
+    :exit, _restarting -> []
+  end
+
+  defp retry(seed, what, fun, left \\ 400) do
+    assert left > 0, "seed #{seed}: #{what} is never written"
+
+    case fun.() do
+      :ok ->
+        :ok
+
+      {:error, _reason} ->
+        Process.sleep(5)
+        retry(seed, what, fun, left - 1)
+    end
+  end
+
+  defp check_branches(context, seed) do
+    entries = Shifu.Forked.tape(context)
+    message = "seed #{seed}: #{inspect(Enum.map(entries, &{&1.position, &1.branch, &1.type}))}"
+
+    assert Enum.map(entries, & &1.position) == Enum.to_list(1..length(entries)), message
+
+    for id <- 1..@forks do
+      name = Shifu.Forked.name(context, id)
+      assert {:ok, "done: " <> _text} = Shifu.Forked.outcome(context, id), message
+
+      told =
+        for %{type: :input_received, data: %{input_id: {:shifu_fork, ^name}}} <- entries, do: id
+
+      assert told == [id], message
+    end
+
+    # Each call of each line ends once.
+    for {_branch, line} <- Enum.group_by(entries, & &1.branch) do
+      requested = for %{type: :call_requested} = entry <- line, do: entry.number
+      finished = for %{type: :call_finished, data: data} <- line, do: data.call_id
+      assert finished == Enum.uniq(finished), message
+      assert requested -- finished == [], message
+    end
+
+    inputs =
+      for %{type: :input_received, branch: nil, data: data} <- entries, do: data.input_id
+
+    assert Enum.sort(inputs) == Enum.to_list(1..@forks), message
+  end
+
   # The supervisors give up after more than 3 restarts in 5 seconds: those of the
   # Session count the agent and the writer together, those of the line the branch.
   defp kill_at_random(context, kills) do

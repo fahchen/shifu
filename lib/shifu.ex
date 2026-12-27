@@ -266,9 +266,9 @@ defmodule Shifu do
 
   Entries of plugins with `whole_tape: true` don't go back, see `Shifu.Plugin`.
   """
-  @spec rewind(agent(), term(), non_neg_integer()) :: :ok | {:error, term()}
-  def rewind(agent, id, position) when id != nil and is_integer(position),
-    do: call(agent, {:rewind, Entry.branched(position, id)}, :infinity)
+  @spec rewind(agent(), term(), non_neg_integer(), branch: String.t()) :: :ok | {:error, term()}
+  def rewind(agent, id, position, opts \\ []) when id != nil and is_integer(position),
+    do: call(agent, on(opts, {:rewind, Entry.branched(position, id)}), :infinity)
 
   @doc """
   Sends an input. It opens a Run if there is none.
@@ -282,10 +282,12 @@ defmodule Shifu do
 
       Shifu.send_input(agent, "m1", "deploy it", %{channel: "C1", user: "U7"})
   """
-  @spec send_input(agent(), input_id :: term(), content :: term(), meta :: map()) :: {:ok, ref()}
-  def send_input(agent, input_id, content, meta \\ %{}) do
+  @spec send_input(agent(), input_id :: term(), content :: term(), meta :: map(),
+          branch: String.t()
+        ) :: {:ok, ref()}
+  def send_input(agent, input_id, content, meta \\ %{}, opts \\ []) do
     refuse_inside_a_callback()
-    request = {:take, Entry.input_received(input_id, content, meta)}
+    request = on(opts, {:take, Entry.input_received(input_id, content, meta)})
     {:ok, :gen_server.send_request(agent, request)}
   end
 
@@ -346,13 +348,14 @@ defmodule Shifu do
   A custom entry may have any `:version`. Values for `assigns` have the one that
   `Shifu.Entry.assigned/2` gives them, and another one raises.
   """
-  @spec append(agent(), entry_id :: term(), Entry.t()) :: reply()
-  def append(agent, entry_id, %Entry{type: type} = entry) when type in [:custom, :assigned] do
+  @spec append(agent(), entry_id :: term(), Entry.t(), branch: String.t()) :: reply()
+  def append(agent, entry_id, %Entry{type: type} = entry, opts \\ [])
+      when type in [:custom, :assigned] do
     if not Entry.known_version?(entry) do
       raise ArgumentError, "an entry of the type #{inspect(type)} can't have another version"
     end
 
-    call(agent, {:take, put_in(entry.data.entry_id, entry_id)})
+    call(agent, on(opts, {:take, put_in(entry.data.entry_id, entry_id)}))
   end
 
   @doc """
@@ -368,8 +371,9 @@ defmodule Shifu do
 
       Shifu.append(agent, "a_2", Shifu.Entry.assigned(%{mode: :plan, title: "Fix it"}))
   """
-  @spec assign(agent(), term(), term()) :: reply()
-  def assign(agent, key, value), do: call(agent, {:take, Entry.assigned(%{key => value})})
+  @spec assign(agent(), term(), term(), branch: String.t()) :: reply()
+  def assign(agent, key, value, opts \\ []),
+    do: call(agent, on(opts, {:take, Entry.assigned(%{key => value})}))
 
   @doc """
   Starts a tool. It goes the way of any other call: plugins are asked, and it is on
@@ -417,11 +421,14 @@ defmodule Shifu do
       :ok = Shifu.call(agent, "deploy", %{env: "prod"}, id: "d_1")
   """
   @spec call(agent(), tool :: String.t(), args :: term(), [
-          {:id, term()} | {:meta, map()} | {:background, boolean() | nil}
+          {:id, term()}
+          | {:meta, map()}
+          | {:background, boolean() | nil}
+          | {:branch, String.t() | nil}
         ]) :: reply()
   def call(agent, tool, args, opts) when is_binary(tool) do
-    opts = Keyword.validate!(opts, id: nil, meta: %{}, background: nil)
-    %{id: id, meta: %{} = meta, background: background} = Map.new(opts)
+    opts = Keyword.validate!(opts, id: nil, meta: %{}, background: nil, branch: nil)
+    %{id: id, meta: %{} = meta, background: background, branch: branch} = Map.new(opts)
     if id == nil, do: raise(ArgumentError, "a call needs an :id, to be sent again safely")
 
     if background not in [nil, true, false] do
@@ -429,7 +436,74 @@ defmodule Shifu do
     end
 
     entry = Entry.call_requested(tool, args, source: {:app, id}, background: background)
-    call(agent, {:start, put_in(entry.data.meta, meta)})
+    call(agent, on([branch: branch], {:start, put_in(entry.data.meta, meta)}))
+  end
+
+  @doc """
+  Opens a branch: a line of its own that goes on from a position of this one, is told
+  `text`, and works while this one does.
+
+      :ok = Shifu.fork(agent, "Find out why the tests are slow", id: "f_1")
+
+  It is a call, with `"fork"` as its tool. So plugins are asked, a stop ends it, and
+  it ends in a `:call_finished` entry: the value is what the loop concluded with, for
+  `Shifu.DefaultLoop` the last answer of the model. Nothing else of the branch comes
+  back. `Shifu.rewind/4` to the last position of a branch that has ended takes over
+  what it has.
+
+  The entries of a branch have its name as their `branch`, which other functions
+  here take as an option. `status/2` names those that work.
+
+  ## Options
+
+    * `:id` - as that of `call/4`. Required.
+    * `:from` - the position of the Tape that the branch goes on from. It has to be one
+      of the line that is forked. 0 is a blank start, and without it the branch goes on
+      from the end.
+    * `:branch` - the branch to fork, the main line without it
+    * `:background` - `false` to have the Run wait for the branch. `true` by default.
+    * `:timeout` - milliseconds after which the branch is stopped, and the call ends as
+      `{:error, :timeout}`. None by default.
+    * `:meta` - as that of `call/4`
+
+  It answers as `call/4` does, and `{:error, {:no_such_position, from}}` for a
+  `:from` that the line has never been at.
+  """
+  @spec fork(agent(), text :: term(), [
+          {:id, term()}
+          | {:from, non_neg_integer() | nil}
+          | {:branch, String.t() | nil}
+          | {:background, boolean()}
+          | {:timeout, pos_integer() | nil}
+          | {:meta, map()}
+        ]) :: reply()
+  def fork(agent, text, opts) do
+    defaults = [id: nil, from: nil, branch: nil, background: true, timeout: nil, meta: %{}]
+    opts = opts |> Keyword.validate!(defaults) |> Map.new()
+    check_fork!(opts)
+
+    args = %{text: text, from: opts.from}
+    args = if opts.timeout, do: Map.put(args, :timeout, opts.timeout), else: args
+    call_opts = [source: {:app, opts.id}, background: opts.background]
+    entry = Entry.fork_requested(args, call_opts)
+
+    call(agent, on([branch: opts.branch], {:start, put_in(entry.data.meta, opts.meta)}))
+  end
+
+  defp check_fork!(%{id: nil}),
+    do: raise(ArgumentError, "a fork needs an :id, to be sent again safely")
+
+  defp check_fork!(%{from: from, timeout: timeout, background: background, meta: meta}) do
+    if not (is_nil(from) or (is_integer(from) and from >= 0)),
+      do: raise(ArgumentError, ":from has to be a position, got: #{inspect(from)}")
+
+    if not (is_nil(timeout) or (is_integer(timeout) and timeout > 0)),
+      do: raise(ArgumentError, ":timeout has to be milliseconds, got: #{inspect(timeout)}")
+
+    if not is_boolean(background),
+      do: raise(ArgumentError, ":background has to be true or false")
+
+    if not is_map(meta), do: raise(ArgumentError, ":meta has to be a map")
   end
 
   @doc """
@@ -449,9 +523,10 @@ defmodule Shifu do
 
   `meta` is written with the stop, for instance who pressed the button.
   """
-  @spec stop(agent(), stop_id :: term(), Entry.target(), meta :: map()) :: reply()
-  def stop(agent, stop_id, target, meta \\ %{}),
-    do: call(agent, {:stop, Entry.stop_requested(target, stop_id, meta)})
+  @spec stop(agent(), stop_id :: term(), Entry.target(), meta :: map(), branch: String.t()) ::
+          reply()
+  def stop(agent, stop_id, target, meta \\ %{}, opts \\ []),
+    do: call(agent, on(opts, {:stop, Entry.stop_requested(target, stop_id, meta)}))
 
   @doc """
   Moves a foreground call to the background. The call itself just goes on, and the
@@ -460,9 +535,9 @@ defmodule Shifu do
   The metadata is merged with that of the call. One that belongs there from the start
   has `background: true`, see `call/4` and `Shifu.Tool`.
   """
-  @spec background(agent(), Entry.call_id(), map()) :: reply()
-  def background(agent, call_id, meta \\ %{}) when is_map(meta),
-    do: call(agent, {:background, call_id, meta})
+  @spec background(agent(), Entry.call_id(), map(), branch: String.t()) :: reply()
+  def background(agent, call_id, meta \\ %{}, opts \\ []) when is_map(meta),
+    do: call(agent, on(opts, {:background, call_id, meta}))
 
   @doc "Has the plugins asked again what to do next."
   @spec ask_again(agent()) :: :ok | {:error, term()}
@@ -487,9 +562,48 @@ defmodule Shifu do
     * `broken` - the plugins that broke and hold something up, such as the result of a
       call, and the ones that are skipped, as `t:Shifu.PluginCrash.t/0`
     * `assigns` - what the application, the plugins and the tools share
+    * `branches` - the status of each branch that runs, by name. Only there while
+      some do. One that doesn't answer in a second is `%{state: :starting}`.
+
+  With `branch: name` it is that of one branch, or `{:rejected, :branch_finished}`.
   """
-  @spec status(agent()) :: map() | {:error, term()}
-  def status(agent), do: call(agent, :status)
+  @spec status(agent(), branch: String.t()) :: map() | {:error, term()} | {:rejected, term()}
+  def status(agent, opts \\ []) do
+    case Keyword.validate!(opts, branch: nil)[:branch] do
+      nil -> with_branches(agent, call(agent, :status))
+      branch -> call(agent, {:on, branch, :status})
+    end
+  end
+
+  # In milliseconds, for all branches together: one that doesn't answer holds up the
+  # status of the others no longer than that.
+  @branch_status_timeout 1_000
+
+  defp with_branches(agent, %{} = status) do
+    case call(agent, :branches) do
+      [_first | _rest] = names -> Map.put(status, :branches, branch_statuses(agent, names))
+      _none -> status
+    end
+  end
+
+  defp with_branches(_agent, error), do: error
+
+  # One that has ended meanwhile is left out.
+  defp branch_statuses(agent, names) do
+    requests =
+      for name <- names, do: {name, :gen_server.send_request(agent, {:on, name, :status})}
+
+    until = System.monotonic_time(:millisecond) + @branch_status_timeout
+
+    for {name, request} <- requests,
+        status = branch_status(:gen_server.receive_response(request, {:abs, until})),
+        into: %{},
+        do: {name, status}
+  end
+
+  defp branch_status({:reply, %{} = status}), do: status
+  defp branch_status({:reply, {:rejected, :branch_finished}}), do: nil
+  defp branch_status(_no_answer), do: %{state: :starting}
 
   @doc """
   Sends what happens in the Session to the calling process.
@@ -504,6 +618,8 @@ defmodule Shifu do
   got.
 
   ## Notices
+
+  What a branch has to say comes as `{:shifu, id, {:branch, name, notice}}`.
 
   A `plugin` in here is its module, or `{module, alias}`, see `t:Shifu.Plugin.id/0`.
 
@@ -530,6 +646,14 @@ defmodule Shifu do
   @spec subscribe(agent(), Entry.position()) :: :ok | {:error, term()}
   def subscribe(agent, from \\ 1) when is_integer(from) and from > 0,
     do: call(agent, {:subscribe, self(), from})
+
+  # The request as one for the line of `:branch`.
+  defp on(opts, request) do
+    case Keyword.validate!(opts, branch: nil)[:branch] do
+      nil -> request
+      branch -> {:on, branch, request}
+    end
+  end
 
   # Without an answer nobody knows what happened, which is not the caller's crash.
   defp call(agent, request, timeout \\ 5_000) do

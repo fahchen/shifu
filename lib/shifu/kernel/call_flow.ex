@@ -15,8 +15,10 @@ defmodule Shifu.Kernel.CallFlow do
 
   alias Shifu.Entry
   alias Shifu.Kernel.Calls
+  alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Runtime
   alias Shifu.Kernel.ToolRunner
+  alias Shifu.Session
 
   @doc """
   Takes up the calls that are open after the Tape was read.
@@ -323,6 +325,26 @@ defmodule Shifu.Kernel.CallFlow do
   @spec request(Runtime.t(), Entry.t(), ({Shifu.reply(), Runtime.t()} -> Runtime.t())) ::
           Runtime.t()
   def request(%Runtime{} = runtime, %Entry{type: :call_requested} = entry, then) do
+    case from_elsewhere(runtime, entry) do
+      nil -> take_request(runtime, entry, then)
+      from -> then.({{:error, {:no_such_position, from}}, runtime})
+    end
+  end
+
+  # The position that a new branch is to go on from, if the line has never been there.
+  defp from_elsewhere(%{kernel: kernel} = runtime, %{data: data} = entry) do
+    with %{fork: true, args: %{from: from}} when is_integer(from) and from > 0 <- data,
+         %{lines: lines, session: session} <- kernel,
+         nil <- Session.find_duplicate(session, entry),
+         tip = Lines.tip(lines, runtime.branch),
+         true <- Lines.last_on_path(lines, tip, from) != from do
+      from
+    else
+      _fine -> nil
+    end
+  end
+
+  defp take_request(runtime, entry, then) do
     Runtime.take(runtime, entry, fn
       # The next Run can have it.
       {{:refused, :stopping}, runtime} -> then.({{:error, :stopping}, runtime})
