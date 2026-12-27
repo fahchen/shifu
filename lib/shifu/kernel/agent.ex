@@ -269,8 +269,6 @@ defmodule Shifu.Kernel.Agent do
   defp needs_plugins?(_agent, {:call, {:subscribe, _pid, _position}, _from}), do: false
   defp needs_plugins?(_agent, {:call, _request, _from}), do: true
   defp needs_plugins?(_agent, {:cast, {:result, _pid, _result}}), do: true
-  defp needs_plugins?(_agent, {:info, {:run_timeout, _pid}}), do: true
-
   defp needs_plugins?(_agent, {:info, {:gone, _pid, _reason}}), do: true
   defp needs_plugins?(_agent, _other), do: false
 

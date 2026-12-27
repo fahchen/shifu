@@ -808,13 +808,16 @@ defmodule Shifu.StartAndCloseTest do
       send(one, :go_on)
       assert_receive {:finishes, finishes}
       assert_receive {:breaks, breaks}
-      assert_receive {:late, _late}
+      assert_receive {:late, late}
+      late = Process.monitor(late)
 
       Process.exit(Names.whereis({:plugins, context.id}), :kill)
       assert_receive {:starting, two}
       send(finishes, :go_on)
       Process.exit(breaks, :kill)
-      await(fn -> put_off(agent) >= 3 end)
+      # Its time limit holds while the Session starts.
+      assert_receive {:DOWN, ^late, :process, _pid, :killed}, 1_000
+      await(fn -> put_off(agent) >= 2 end)
       assert Enum.all?(entries(context), &(&1.type == :call_requested))
 
       send(two, :go_on)

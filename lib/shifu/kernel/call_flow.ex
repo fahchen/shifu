@@ -153,7 +153,10 @@ defmodule Shifu.Kernel.CallFlow do
     end
   end
 
-  @doc "Handles that a worker has taken longer than its tool allows."
+  @doc """
+  Handles that a worker has taken longer than its tool allows. It is ended at once,
+  also while the outcome has to wait for plugins.
+  """
   @spec run_timeout(Runtime.t(), pid()) :: Runtime.t()
   def run_timeout(%Runtime{} = runtime, pid) do
     case Calls.find(runtime.calls, pid) do
@@ -174,9 +177,14 @@ defmodule Shifu.Kernel.CallFlow do
     end
   end
 
+  # While the Session isn't ready it stays finished, and is written when its turn
+  # comes.
   defp take_result(runtime, open, result) do
     runtime = finished(runtime, open, result)
-    write_result(runtime, runtime.calls.open[open.id], & &1)
+
+    if runtime.starting?,
+      do: runtime,
+      else: write_result(runtime, runtime.calls.open[open.id], & &1)
   end
 
   defp finished(runtime, open, {outcome, value, added}) do
