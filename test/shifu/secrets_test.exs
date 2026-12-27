@@ -36,6 +36,11 @@ defmodule Shifu.SecretsTest do
     def fetch(agent), do: Elixir.Agent.get(agent, & &1).()
   end
 
+  # Inside this module, so it is there before the first test runs.
+  defmodule Guard do
+    use Shifu.Scripted, only: [:propose, :check_entry]
+  end
+
   # Brings a process of its own, which reads for whoever asks it.
   defmodule Bridge do
     use Shifu.Plugin
@@ -439,7 +444,7 @@ defmodule Shifu.SecretsTest do
 
       opts = [secrets: %{"a" => {:env, @env}, "b" => {:env, @env}}]
       refs = [Shifu.secret("a"), Shifu.secret("b")]
-      agent = session(context, opts, refs, [{Shifu.SecretsTest.Guard, check_entry: check}])
+      agent = session(context, opts, refs, [{Guard, check_entry: check}])
       open_issue(agent)
 
       assert_receive {:fetched, answers}, 1_000
@@ -518,7 +523,7 @@ defmodule Shifu.SecretsTest do
   describe "in the background" do
     test "a call reads there as well, and the Run doesn't wait", context do
       vault = vault(gives("made-up-slow"))
-      loop = {Shifu.SecretsTest.Guard, propose: &finish/1}
+      loop = {Guard, propose: &finish/1}
       agent = session(context, [secrets: %{"a" => {Vault, vault}}], [Shifu.secret("a")], [loop])
       change(vault, hangs(self()))
 
@@ -689,8 +694,4 @@ defmodule Shifu.SecretsTest do
       refute_on_tape(context, @token)
     end
   end
-end
-
-defmodule Shifu.SecretsTest.Guard do
-  use Shifu.Scripted, only: [:propose, :check_entry]
 end
