@@ -122,8 +122,14 @@ defmodule Shifu.Kernel.Rounds do
 
   def park(%Runtime{} = runtime), do: runtime
 
-  @doc "Starts a round over that waits without a task."
+  @doc """
+  Starts a round over that waits without a task. It comes to nothing if the Tape
+  failed meanwhile.
+  """
   @spec resume(Runtime.t()) :: Runtime.t()
+  def resume(%Runtime{kernel: nil, round: %__MODULE__{task: nil} = round} = runtime),
+    do: round.then.({:stuck, :rebuilding, %{runtime | round: nil}})
+
   def resume(%Runtime{round: %__MODULE__{task: nil, again: again}} = runtime),
     do: again.(%{runtime | round: nil})
 

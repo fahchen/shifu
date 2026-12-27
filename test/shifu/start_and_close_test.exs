@@ -826,6 +826,55 @@ defmodule Shifu.StartAndCloseTest do
       assert %{state: :ready, plugins: %{First => :no_processes}} = Shifu.status(agent)
     end
 
+    test "the Tape, while a round waits: the round comes to nothing", context do
+      test = self()
+      asked_once = :counters.new(1, [])
+
+      check = fn _session, entry ->
+        if entry.data.input_id == "m1" and :counters.get(asked_once, 1) == 0 do
+          :counters.add(asked_once, 1, 1)
+          send(test, :asking)
+          receive(do: (:never -> :ok))
+        end
+
+        :ok
+      end
+
+      agent = start(context, plugins: [{First, init: gated_once(test), check_entry: check}])
+      pid = pid(context)
+      :ok = Shifu.send_input(agent, "m0", "hi")
+      input = Task.async(fn -> Shifu.send_input(agent, "m1", "hi") end)
+      assert_receive :asking
+      Process.exit(Names.whereis({:plugin_manager, context.id}), :kill)
+      init = asked()
+
+      # The Tape stays broken until the test says otherwise.
+      up = :atomics.new(1, [])
+      FaultyTape.break(context.faults, :read, down(context.faults, up))
+      # A subscriber that is behind has the Tape read.
+      assert Shifu.subscribe(agent) == :ok
+
+      answer(init)
+      assert Task.await(input) == {:error, :rebuilding}
+      assert %{state: :rebuilding} = Shifu.status(agent)
+      assert pid(context) == pid
+
+      :atomics.put(up, 1, 1)
+      await(fn -> match?(%{state: :ready}, Shifu.status(agent)) end)
+      assert Shifu.send_input(agent, "m1", "hi") == :ok
+      assert pid(context) == pid
+    end
+
+    # A fault that stays until `up` is set.
+    defp down(faults, up) do
+      fn _id, _from, _opts ->
+        if :atomics.get(up, 1) == 0 do
+          FaultyTape.break(faults, :read, down(faults, up))
+          raise "the Tape is down"
+        end
+      end
+    end
+
     test "the Tape, while the manager starts again: it is read without it", context do
       agent = start(context, plugins: [{First, init: gated_once(self())}])
       :ok = Shifu.send_input(agent, "m1", "hi")
