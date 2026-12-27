@@ -3,10 +3,14 @@ defmodule Shifu.Kernel.PluginManager do
   Asks the plugins of a Session what they bring, and starts their processes.
 
   It asks `init` one plugin after the other, each in a `Shifu.Kernel.EntryPipeline`,
-  and keeps what came of it, for an agent that starts again. Then it starts the
-  processes, plugin by plugin. They may take their time, and may call the agent while
-  they start. So it and the agent only send messages to each other, and neither
-  waits for the other.
+  and keeps what came of it, for a branch or an agent that starts again. Then it
+  starts the processes, plugin by plugin. They may take their time, and may call the
+  agent while they start. So it, the agent and the branch only send messages to each
+  other, and none waits for another.
+
+  The agent has the list of plugins, and hears how asking them went, because it
+  knows who waits for that. The branch gets what they brought and how their
+  processes are doing.
 
   A manager that starts again ends what the one before it left, and asks anew.
   """
@@ -64,10 +68,11 @@ defmodule Shifu.Kernel.PluginManager do
   @impl GenServer
   def init(session_id), do: {:ok, %__MODULE__{id: session_id}, {:continue, :hello}}
 
-  # The agent first, so it has stopped watching what is ended then.
+  # The branch first, so it has stopped watching what is ended then.
   @impl GenServer
   def handle_continue(:hello, state) do
-    tell(state, {:plugin_manager, self()})
+    tell_branch(state, {:plugin_manager, self()})
+    tell_agent(state, {:plugin_manager, self()})
 
     for {id, _pid, _type, _modules} <- Supervisor.which_children(plugins(state)),
         id != __MODULE__,
@@ -86,13 +91,22 @@ defmodule Shifu.Kernel.PluginManager do
   # From an agent that started again.
   def handle_cast({:config, _config, _choice}, %{result: result, retrying?: false} = state)
       when result != nil do
-    tell(state, {:setup, self(), result, false})
-    for {plugin, outcome} <- state.outcomes, do: tell(state, {:plugin, plugin, outcome})
+    tell_agent(state, {:setup, self(), result, false})
     {:noreply, state}
   end
 
   # The answer is on its way.
   def handle_cast({:config, _config, _choice}, state), do: {:noreply, state}
+
+  # From a branch that started again.
+  def handle_cast(:tell_branch, %{result: result, retrying?: false} = state)
+      when result != nil do
+    tell_branch(state, {:setup, self(), result, false})
+    for {plugin, outcome} <- state.outcomes, do: tell_branch(state, {:plugin, plugin, outcome})
+    {:noreply, state}
+  end
+
+  def handle_cast(:tell_branch, state), do: {:noreply, state}
 
   def handle_cast(:retry, state) do
     Process.send_after(self(), :retry, state.delay)
@@ -108,7 +122,7 @@ defmodule Shifu.Kernel.PluginManager do
 
   def handle_info(:start, %{left: [{plugin, children} | left]} = state) do
     outcome = start(state, plugin, children)
-    tell(state, {:plugin, plugin, outcome})
+    tell_branch(state, {:plugin, plugin, outcome})
     state = %{state | left: left, outcomes: Map.put(state.outcomes, plugin, outcome)}
     {:noreply, start_next(state)}
   end
@@ -162,7 +176,10 @@ defmodule Shifu.Kernel.PluginManager do
   end
 
   defp answer(state, result) do
-    tell(state, {:setup, self(), result, state.retrying?})
+    setup = {:setup, self(), result, state.retrying?}
+    # The branch first: whoever the agent answers may ask it at once.
+    tell_branch(state, setup)
+    tell_agent(state, setup)
     state = %{state | asking: nil, result: result}
 
     case result do
@@ -218,7 +235,8 @@ defmodule Shifu.Kernel.PluginManager do
     :exit, {reason, _call} -> {:error, reason}
   end
 
-  defp tell(state, message), do: GenServer.cast(Names.via({:agent, state.id}), message)
+  defp tell_agent(state, message), do: GenServer.cast(Names.via({:agent, state.id}), message)
+  defp tell_branch(state, message), do: GenServer.cast(Names.via({:branch, state.id}), message)
 
   defp plugins(state), do: Names.via({:plugins, state.id})
   defp pipelines(state), do: Names.via({:entry_pipelines, state.id})

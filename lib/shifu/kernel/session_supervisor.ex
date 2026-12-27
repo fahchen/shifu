@@ -5,13 +5,12 @@ defmodule Shifu.Kernel.SessionSupervisor do
       SessionSupervisor        one_for_one
       ├─ Agent                 coordinates the Session
       ├─ TapeWriter            reads and writes the Tape
-      ├─ EntryPipelines        ask plugins about entries, and `init`
-      ├─ Plugins               the processes that plugins bring along
-      └─ ToolRunners           run calls
+      └─ BranchSupervisor      the line of the Session
 
   They start in that order and end in the reverse one, so what is ended first is
   never needed by what is left. A process that breaks is started again alone, so
-  calls and the processes of plugins go on when the agent does.
+  calls and the processes of plugins go on when the agent does. What the line
+  has is under `Shifu.Kernel.BranchSupervisor`.
 
   All of them start at once. What takes a while, asking plugins above all, comes
   after that. So nobody who starts another Session waits for it, only who started
@@ -23,9 +22,9 @@ defmodule Shifu.Kernel.SessionSupervisor do
   require Logger
 
   alias Shifu.Kernel.Agent
+  alias Shifu.Kernel.BranchSupervisor
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.Names
-  alias Shifu.Kernel.Plugins
   alias Shifu.Kernel.TapeWriter
   alias Shifu.Tape
 
@@ -178,25 +177,22 @@ defmodule Shifu.Kernel.SessionSupervisor do
       config: config,
       tools: opts[:tools],
       storage_timeout: opts[:storage_timeout],
-      snapshot_every: opts[:snapshot_every],
-      max_proposals: opts[:max_proposals],
       waiter: opts[:waiter],
       hibernate_after: @hibernate_after
     ]
 
     writer = [id: id, tape: Tape.new(id, opts[:tape]), hibernate_after: @hibernate_after]
-    tool_runners = [name: Names.via({:tool_runners, id}), hibernate_after: @hibernate_after]
 
-    children = [
-      {Agent, agent},
-      {TapeWriter, writer},
-      Supervisor.child_spec({Task.Supervisor, name: Names.via({:entry_pipelines, id})},
-        id: :entry_pipelines
-      ),
-      {Plugins, id},
-      # The function of each call goes through it, with the Session as of the request.
-      Supervisor.child_spec({DynamicSupervisor, tool_runners}, id: :tool_runners)
+    # A function, so that no log of a supervisor shows the options of the plugins.
+    branch = [
+      id: id,
+      config: fn -> config end,
+      snapshot_every: opts[:snapshot_every],
+      max_proposals: opts[:max_proposals],
+      hibernate_after: @hibernate_after
     ]
+
+    children = [{Agent, agent}, {TapeWriter, writer}, {BranchSupervisor, branch}]
 
     Supervisor.init(children, strategy: :one_for_one)
   end

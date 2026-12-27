@@ -8,7 +8,6 @@ defmodule Shifu.SessionProcessTest do
   alias Shifu.FaultyTape
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.Names
-  alias Shifu.Kernel.Runtime
   alias Shifu.Kernel.Subscribers
   alias Shifu.PluginCrash
   alias Shifu.SetupHelper
@@ -155,14 +154,14 @@ defmodule Shifu.SessionProcessTest do
       log =
         capture_log(fn ->
           # No clause takes that, and the stacktrace shows the arguments.
-          {{:function_clause, stacktrace}, _call} =
-            catch_exit(GenServer.call(agent, {:unknown, "whisper result"}))
+          {:error, {:function_clause, stacktrace}} =
+            GenServer.call(agent, {:unknown, "whisper result"})
 
           refute inspect(stacktrace, limit: :infinity) =~ "whisper"
           await(fn -> match?(%{state: :ready}, Shifu.status(agent)) end)
         end)
 
-      assert log =~ "Shifu.Kernel.Agent.request/3"
+      assert log =~ "Shifu.Kernel.Branch.request/3"
       assert log =~ "Last message"
       assert log =~ "position: 1"
       refute log =~ "whisper"
@@ -204,11 +203,11 @@ defmodule Shifu.SessionProcessTest do
       await(fn ->
         match?(
           {:messages, [_first, _second, _third | _rest]},
-          Process.info(pid(context), :messages)
+          Process.info(branch(context), :messages)
         )
       end)
 
-      :sys.resume(agent)
+      :sys.resume(branch(context))
 
       assert Task.await_many(tasks) == [:ok, :ok, :ok]
       await(fn -> length(types(context)) == 4 end)
@@ -380,8 +379,8 @@ defmodule Shifu.SessionProcessTest do
       assert Task.await(task) == :ok
 
       await(fn ->
-        %Shifu.Kernel.Agent{runtime: %Runtime{subscribers: %Subscribers{next: next}}} =
-          :sys.get_state(agent)
+        %Shifu.Kernel.Agent{subscribers: %Subscribers{next: next}} =
+          :sys.get_state(pid(context))
 
         next == %{}
       end)
@@ -530,7 +529,7 @@ defmodule Shifu.SessionProcessTest do
       await(fn -> match?(%{state: :rebuilding}, Shifu.status(agent)) end)
       assert Shifu.send_input(agent, "m1", "hi") == {:error, :rebuilding}
       # Left over from before the storage failed.
-      send(pid, :advance)
+      send(branch(context), :advance)
 
       await(fn -> Shifu.send_input(agent, "m1", "hi") == :ok end)
       assert pid(context) == pid
@@ -650,8 +649,10 @@ defmodule Shifu.SessionProcessTest do
 
       start_supervised!({Task.Supervisor, name: Names.via({:entry_pipelines, context.id})})
       start_supervised!({DynamicSupervisor, name: Names.via({:tool_runners, context.id})})
-      pid = start_supervised!({Shifu.Kernel.Agent, [hibernate_after: 50] ++ options})
+      start_supervised!({Shifu.Kernel.Agent, [hibernate_after: 50] ++ options})
       start_supervised!({Shifu.Kernel.TapeWriter, options})
+      branch = [hibernate_after: 50, config: fn -> config end] ++ Keyword.delete(options, :config)
+      pid = start_supervised!({Shifu.Kernel.Branch, branch})
       agent = Shifu.agent(context.id)
       # What the manager of plugins would tell it.
       GenServer.cast(pid, {:setup, self(), SetupHelper.new(setup), false})

@@ -56,6 +56,8 @@ defmodule Shifu.PluginProcessesTest do
     assert Names.whereis({:plugin, context.id, Starting}) == nil
 
     stopped = %{Finisher => :no_processes, Echo => :running, Starting => :stopped}
+    # The notice may come before the Tape is read.
+    await(fn -> match?(%{state: :ready}, Shifu.status(agent)) end)
     assert %{state: :ready, plugins: ^stopped} = Shifu.status(agent)
     assert Shifu.send_input(agent, "m1", "hi") == :ok
     await(fn -> types(context) == [:input_received, :run_finished] end)

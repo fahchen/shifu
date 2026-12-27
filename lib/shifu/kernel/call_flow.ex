@@ -20,7 +20,7 @@ defmodule Shifu.Kernel.CallFlow do
   Takes up the calls that are open after the Tape was read.
 
   One that a worker on this node still runs goes on. Any other may have been
-  running, and nobody can tell what it did. Whatever else an earlier agent left
+  running, and nobody can tell what it did. Whatever else an earlier branch left
   behind is ended.
   """
   @spec resume(Runtime.t(), (Runtime.t() -> Runtime.t())) :: Runtime.t()
@@ -31,7 +31,7 @@ defmodule Shifu.Kernel.CallFlow do
     {runtime, lost} =
       Enum.reduce(ids, {runtime, []}, fn id, {runtime, lost} ->
         case Calls.take_back(runtime.calls, id) do
-          {:ok, calls} -> {%{runtime | calls: calls}, lost}
+          {:ok, calls} -> {taken_back(%{runtime | calls: calls}, id), lost}
           :lost -> {runtime, [id | lost]}
         end
       end)
@@ -40,6 +40,14 @@ defmodule Shifu.Kernel.CallFlow do
       %{kernel: nil} = runtime -> then.(runtime)
       runtime -> end_stopped(runtime, then)
     end)
+  end
+
+  # One with its result streams nothing more, which the agent has to hear again.
+  defp taken_back(runtime, id) do
+    case runtime.calls.open[id] do
+      %{status: :finished} -> Runtime.close_output(runtime, id)
+      _running -> runtime
+    end
   end
 
   @doc """
@@ -115,19 +123,6 @@ defmodule Shifu.Kernel.CallFlow do
 
   # Results
 
-  @doc """
-  Shows a piece of output to whoever follows the Session.
-
-  Unless the call doesn't run any more: that has to be the last one hears of it.
-  """
-  @spec output(Runtime.t(), Entry.call_id(), term()) :: Runtime.t()
-  def output(%Runtime{} = runtime, call_id, chunk) do
-    case runtime.calls.open do
-      %{^call_id => %{status: :running}} -> Runtime.notify(runtime, {:output, call_id, chunk})
-      _over_or_unknown -> runtime
-    end
-  end
-
   @doc "Handles what a worker reports."
   @spec reported(Runtime.t(), pid(), ToolRunner.result()) :: Runtime.t()
   def reported(%Runtime{} = runtime, pid, result) do
@@ -159,7 +154,7 @@ defmodule Shifu.Kernel.CallFlow do
 
   @doc """
   Handles that a worker has taken longer than its tool allows. It is ended at once,
-  also while the outcome has to wait for plugins.
+  also while the outcome has to wait for plugins or the storage.
   """
   @spec run_timeout(Runtime.t(), pid()) :: Runtime.t()
   def run_timeout(%Runtime{} = runtime, pid) do
@@ -181,20 +176,23 @@ defmodule Shifu.Kernel.CallFlow do
     end
   end
 
-  # While the Session isn't ready it stays finished, and is written when its turn
-  # comes.
+  # While the Session isn't ready, or something else is being done, it stays
+  # finished and is written when its turn comes.
   defp take_result(runtime, open, result) do
     runtime = finished(runtime, open, result)
 
-    if runtime.starting?,
-      do: runtime,
-      else: write_result(runtime, runtime.calls.open[open.id], & &1)
+    cond do
+      runtime.starting? -> runtime
+      Runtime.busy?(runtime) -> Runtime.advance(runtime)
+      true -> write_result(runtime, runtime.calls.open[open.id], & &1)
+    end
   end
 
   defp finished(runtime, open, {outcome, value, added}) do
     open = Map.get(runtime.calls.open, open.id, open)
     result = {Entry.call_finished(open.id, outcome, value), added}
-    %{runtime | calls: Calls.finished(runtime.calls, open, result)}
+    runtime = %{runtime | calls: Calls.finished(runtime.calls, open, result)}
+    Runtime.close_output(runtime, open.id)
   end
 
   # A plugin that breaks on a result holds it up: it is a fact that the call was

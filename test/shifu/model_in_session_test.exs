@@ -425,7 +425,7 @@ defmodule Shifu.ModelInSessionTest do
         await(fn -> :run_finished in types(context) end)
         # What the log shows of a process that crashes with its state
         require Logger
-        state = :sys.get_state(pid(context))
+        state = :sys.get_state(branch(context))
         Logger.error(inspect(state, limit: :infinity, structs: false))
       end)
 

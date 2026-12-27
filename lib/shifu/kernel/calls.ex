@@ -62,7 +62,7 @@ defmodule Shifu.Kernel.Calls do
   Runs a call in a worker. It is `:unavailable` while the supervisor of the workers
   is being restarted, and nothing has happened then.
 
-  If the tool has a time limit, the agent gets `{:run_timeout, pid}` when it is
+  If the tool has a time limit, the branch gets `{:run_timeout, pid}` when it is
   over.
   """
   @spec run(t(), OpenCall.t(), Call.t()) :: {:ok, t()} | :unavailable
@@ -72,7 +72,7 @@ defmodule Shifu.Kernel.Calls do
     args = call.args
 
     job = %{
-      agent: context.agent,
+      branch: Names.via({:branch, calls.session_id}),
       name: name(calls, open.id),
       run: fn -> args |> run.(context) |> added(call.tool) |> result(output) end,
       deadline: deadline(timeout)
@@ -141,10 +141,10 @@ defmodule Shifu.Kernel.Calls do
     do: Process.send_after(self(), {:run_timeout, pid}, deadline, abs: true)
 
   @doc """
-  Ends what an agent before this one left behind: a round, and workers of calls
+  Ends what a branch before this one left behind: a round, and workers of calls
   that have their outcome by now.
 
-  It also waits for whatever that agent may have asked the supervisors to start.
+  It also waits for whatever that branch may have asked the supervisors to start.
   """
   @spec sweep(t(), [Entry.call_id()]) :: :ok
   def sweep(%__MODULE__{} = calls, open_ids) do

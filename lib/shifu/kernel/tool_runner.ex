@@ -3,10 +3,10 @@ defmodule Shifu.Kernel.ToolRunner do
   A process that runs a call and reports its result.
 
   It is registered under the ID of the call before anything happens, so that the
-  agent finds it again after a restart. It keeps the result until the agent says
+  branch finds it again after a restart. It keeps the result until the branch says
   that it is on the Tape.
 
-  A worker does nothing until `begin/1`. The agent monitors it first, so it
+  A worker does nothing until `begin/1`. The branch monitors it first, so it
   learns why a worker dies, however soon that is.
 
   The function of the tool runs in this process and not in a task of its own, so
@@ -24,13 +24,13 @@ defmodule Shifu.Kernel.ToolRunner do
   alias Shifu.Kernel.Names
 
   @typedoc """
-    * `agent` - gets `{:result, pid, result}` as a cast
+    * `branch` - gets `{:result, pid, result}` as a cast
     * `name` - of the call
     * `run` - does the work
     * `deadline` - when it has taken too long, in monotonic milliseconds
   """
   @type job :: %{
-          agent: Shifu.agent(),
+          branch: GenServer.server(),
           name: Names.key(),
           run: (-> result()),
           deadline: integer() | :infinity
@@ -54,9 +54,9 @@ defmodule Shifu.Kernel.ToolRunner do
   def begin(pid), do: GenServer.cast(pid, {__MODULE__, :begin})
 
   @doc """
-  Has a worker go on for another agent.
+  Has a worker go on for another branch.
 
-  It begins now if the agent before this one didn't get to that, and reports again
+  It begins now if the branch before this one didn't get to that, and reports again
   if that one may have missed it. A worker that is still running will report by
   itself.
   """
@@ -114,24 +114,24 @@ defmodule Shifu.Kernel.ToolRunner do
   def init(job), do: {:ok, {:waiting, job}}
 
   # Tagged, because others send to this process as well, for the tool. Each may come
-  # twice: from an agent, and from the one after it.
+  # twice: from a branch, and from the one after it.
 
   @impl GenServer
   def handle_cast({__MODULE__, :begin}, {:waiting, job}) do
     at(job, :running)
     result = run(job)
-    # First this, then the report: an agent that still finds it running gets that.
+    # First this, then the report: a branch that still finds it running gets that.
     at(job, :done)
-    report(job.agent, result)
-    {:noreply, {:done, job.agent, result}}
+    report(job.branch, result)
+    {:noreply, {:done, job.branch, result}}
   end
 
-  def handle_cast({__MODULE__, :report}, {:done, agent, result} = state) do
-    report(agent, result)
+  def handle_cast({__MODULE__, :report}, {:done, branch, result} = state) do
+    report(branch, result)
     {:noreply, state}
   end
 
-  def handle_cast({__MODULE__, :written}, {:done, _agent, _result} = state),
+  def handle_cast({__MODULE__, :written}, {:done, _branch, _result} = state),
     do: {:stop, :normal, state}
 
   def handle_cast(_other, state), do: {:noreply, state}
@@ -140,7 +140,7 @@ defmodule Shifu.Kernel.ToolRunner do
   # which has a result to keep.
 
   @impl GenServer
-  def handle_call({__MODULE__, :result}, _from, {:done, _agent, result} = state),
+  def handle_call({__MODULE__, :result}, _from, {:done, _branch, result} = state),
     do: {:reply, result, state}
 
   def handle_call(_request, _from, state), do: {:noreply, state}
@@ -158,8 +158,8 @@ defmodule Shifu.Kernel.ToolRunner do
     end)
   end
 
-  # A cast doesn't mind that the agent is restarting.
-  defp report(agent, result), do: GenServer.cast(agent, {:result, self(), result})
+  # A cast doesn't mind that the branch is restarting.
+  defp report(branch, result), do: GenServer.cast(branch, {:result, self(), result})
 
   defp at(job, stage) do
     {_new, _old} =
@@ -171,7 +171,7 @@ defmodule Shifu.Kernel.ToolRunner do
   end
 
   # Caught here and not left to the monitor, so that the reason isn't lost if the
-  # agent is restarting.
+  # branch is restarting.
   defp run(job) do
     job.run.()
   catch

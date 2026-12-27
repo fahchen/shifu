@@ -8,8 +8,8 @@ defmodule Shifu.TapeWriterTest do
   alias Shifu.Caller
   alias Shifu.Entry
   alias Shifu.FaultyTape
+  alias Shifu.Kernel.Limits
   alias Shifu.Kernel.Names
-  alias Shifu.Kernel.Requests
   alias Shifu.Starting
   alias Shifu.Tape
 
@@ -101,8 +101,8 @@ defmodule Shifu.TapeWriterTest do
   defp writer(context), do: Names.whereis({:tape_writer, context.id})
   defp note(id), do: Entry.custom("note", id)
 
-  defp put_off(context), do: :queue.len(:sys.get_state(pid(context)).put_off)
-  defp stops(context), do: length(:sys.get_state(pid(context)).runtime.stops)
+  defp put_off(context), do: :queue.len(:sys.get_state(branch(context)).put_off)
+  defp stops(context), do: length(:sys.get_state(branch(context)).runtime.stops)
 
   defp new_writer(context, old),
     do: await(fn -> writer(context) not in [nil, old] && writer(context) end, 2_000)
@@ -276,8 +276,8 @@ defmodule Shifu.TapeWriterTest do
       assert_receive {:kill, second}, 2_000
 
       # A rebuild that is asked for during the pause waits as well.
-      await(fn -> Requests.pause(:sys.get_state(pid(context)).runtime.requests) > 0 end)
-      send(pid(context), :rebuild)
+      await(fn -> Limits.pause(:sys.get_state(pid(context)).limits) > 0 end)
+      send(branch(context), :rebuild)
 
       assert_receive {:kill, third}, 10_000
       assert_receive {:kill, fourth}, 10_000
@@ -300,7 +300,7 @@ defmodule Shifu.TapeWriterTest do
       Shifu.start_session(id: context.id, tape: context.storage, plugins: plugins)
 
     assert_receive {:starting, child}
-    await(fn -> :sys.get_state(pid(context)).runtime.kernel end)
+    await(fn -> :sys.get_state(branch(context)).runtime.kernel end)
 
     test = self()
 
@@ -311,7 +311,7 @@ defmodule Shifu.TapeWriterTest do
     input = Task.async(fn -> Shifu.send_input(agent, "m2", "hi") end)
     await(fn -> put_off(context) == 1 end)
     another = Task.async(fn -> Shifu.subscribe(agent, 2) end)
-    await(fn -> put_off(context) == 2 end)
+    await(fn -> :queue.len(:sys.get_state(pid(context)).jobs) == 1 end)
     send(reader, :go_on)
 
     assert Task.await_many([subscribed, another]) == [:ok, :ok]
@@ -367,15 +367,15 @@ defmodule Shifu.TapeWriterTest do
       again = Task.async(fn -> Shifu.stop(agent, "s2", :run) end)
 
       await(fn ->
-        match?([_one, {_entry, [_first, _second]}], :sys.get_state(pid(context)).runtime.stops)
+        match?([_one, {_entry, [_first, _second]}], :sys.get_state(branch(context)).runtime.stops)
       end)
 
       # Neither has to wait for anything, and no call with that ID is open.
       missing = Task.async(fn -> Shifu.stop(agent, "s3", 99) end)
       await(fn -> stops(context) == 3 end)
       # What a round would wait for is put off as well.
-      send(pid(context), :resume_round)
-      send(pid(context), {:timeout, make_ref(), Requests})
+      send(branch(context), :resume_round)
+      send(pid(context), {:timeout, make_ref(), Limits})
 
       send(writer, :go_on)
       assert Task.await_many([append, call, run, again, input]) == [:ok, :ok, :ok, :ok, :ok]

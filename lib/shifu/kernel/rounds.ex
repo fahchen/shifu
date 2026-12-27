@@ -1,12 +1,12 @@
 defmodule Shifu.Kernel.Rounds do
   @moduledoc """
-  Runs rounds for the agent, one at a time.
+  Runs rounds for the branch, one at a time.
 
-  A round asks plugins, so it runs in a `Shifu.Kernel.EntryPipeline`. The agent doesn't
+  A round asks plugins, so it runs in a `Shifu.Kernel.EntryPipeline`. The branch doesn't
   wait inside a function: `run/4` leaves the round in the runtime, along with what to
   do `then`, and `news/2` goes on with that once the task is done. Until then the
-  agent puts every other message off, which keeps them in order. Three things don't
-  wait: a question for the status, the output of a tool, and a stop. A stop is written at once and the
+  branch puts every other message off, which keeps them in order. Three things don't
+  wait: a question for the status, a tool over its time limit, and a stop. A stop is written at once and the
   round starts over after it, with whatever it was about.
 
   A round that has no plugin to ask needs no process, and is over right away.
@@ -174,7 +174,7 @@ defmodule Shifu.Kernel.Rounds do
     do: Enum.reduce(notices, runtime, &Runtime.notify_once(&2, &1))
 
   @doc "Stops while a round goes on. Whoever asked for that gets the answer from here."
-  @spec stop(Runtime.t(), Entry.t(), GenServer.from()) :: Runtime.t()
+  @spec stop(Runtime.t(), Entry.t(), Runtime.from()) :: Runtime.t()
   def stop(%Runtime{round: %__MODULE__{} = round} = runtime, entry, from) do
     go_on = fn
       %{kernel: nil} = runtime -> round.then.({:stuck, :rebuilding, runtime})

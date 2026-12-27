@@ -1,16 +1,21 @@
 defmodule Shifu.Kernel.Runtime do
   @moduledoc """
-  What the agent of a Session holds, and the steps every message has in common.
+  What the branch holds of its line, and the steps every message has in common.
 
-  Entries go to the Tape first and to the state, the calls and the subscribers
-  after that.
+  Entries go to the Tape first and to the state and the calls after that. Only the
+  `Shifu.Kernel.Agent` writes, and it sends them to the subscribers.
 
-  Reading and writing is a message to the `Shifu.Kernel.TapeWriter` and one back. So
-  what comes after it is a function, `then`, which is kept with the request and gets
-  the runtime of that later time. One such request goes on at a time, `storing`,
-  and the agent puts everything off meanwhile but a stop, a question for the status and
-  the output of a tool. A stop ends what it covers at once and is written next,
-  before anything that was put off. A snapshot is saved without waiting.
+  Reading and writing is a message and one back: a write and the last position
+  are asked of the agent, the entries of the `Shifu.Kernel.TapeWriter`. So what
+  comes after it is a function, `then`, which is kept with the request and gets the
+  runtime of that later time. One such request goes on at a time, `storing`, and
+  the branch puts everything off meanwhile but a stop and a question for the status.
+  A stop ends what it covers at once and is written next, before anything that was
+  put off. A snapshot is saved without waiting.
+
+  A group is computed from the last entry of the line. If the Tape has more by the
+  time it gets to the agent, it isn't written: the state is computed again, and the
+  message the group came from is handled again.
 
   Nothing is appended while the supervisor of the tool runners isn't there. A
   Session that is closed ends it first, before any process of a plugin. So plugins
@@ -18,7 +23,8 @@ defmodule Shifu.Kernel.Runtime do
   is dropped, and this computes the Session again once it is back, which it never is
   if the Session is closing. When the Tape can't be written, whether the group is there is
   unknown, or somebody else is writing. Either way everything here is forgotten
-  and computed again from the Tape.
+  and computed again from the Tape. The same goes for an agent that is gone, which
+  also takes along what was handed over by it.
 
   ## Plugins may lag behind
 
@@ -48,7 +54,6 @@ defmodule Shifu.Kernel.Runtime do
   alias Shifu.Kernel.Rules
   alias Shifu.Kernel.Setup
   alias Shifu.Kernel.State
-  alias Shifu.Kernel.Subscribers
   alias Shifu.PluginCrash
   alias Shifu.Session
 
@@ -62,6 +67,7 @@ defmodule Shifu.Kernel.Runtime do
 
   typed_structor do
     @typedoc """
+      * `agent` - the one this has said hello to, `nil` if none
       * `initial` - the state for an empty Tape, without what plugins bring until
         they have said that
       * `starting?` - plugins aren't ready, so none is asked
@@ -81,12 +87,14 @@ defmodule Shifu.Kernel.Runtime do
       * `stops` - what to write first, with who waits for each to be written
       * `requests` - to the `Shifu.Kernel.TapeWriter`
       * `storing` - the one that everything waits for, `nil` if none does
+      * `stale?` - a group wasn't written because the Tape had more
     """
+
+    field :agent, pid()
 
     field :initial, State.t(), enforce: true
     field :kernel, State.t()
     field :starting?, boolean(), default: true
-    field :subscribers, Subscribers.t(), enforce: true
     field :calls, Calls.t(), enforce: true
     field :snapshot_every, pos_integer(), enforce: true
     field :max_proposals, pos_integer() | :infinity, enforce: true
@@ -103,16 +111,20 @@ defmodule Shifu.Kernel.Runtime do
     field :advancing?, boolean(), default: false
     field :told, MapSet.t(), default: MapSet.new()
     field :last, Session.t()
-    field :stops, [{Entry.t(), [GenServer.from()]}], default: []
+    field :stops, [{Entry.t(), [from()]}], default: []
     field :requests, Requests.t()
     field :storing, storing()
+    field :stale?, boolean(), default: false
   end
+
+  @typedoc "Who waits for an answer of the agent: its reference for that."
+  @type from :: reference()
 
   @typedoc """
   `entries` are those that are being written, `then` gets the answer and the
   runtime.
   """
-  @type storing :: %{entries: [Entry.t()], then: (term(), t() -> t())}
+  @type storing :: %{ref: reference(), entries: [Entry.t()], then: (term(), t() -> t())}
 
   @typedoc "What comes of writing."
   @type written :: ({:ok | {:error, term()}, t()} -> t())
@@ -137,6 +149,23 @@ defmodule Shifu.Kernel.Runtime do
     send(self(), :advance)
     %{runtime | advancing?: true}
   end
+
+  @doc "Answers what the agent has handed over."
+  @spec reply(t(), from(), term()) :: :ok
+
+  def reply(%__MODULE__{agent: agent}, from, reply),
+    do: GenServer.cast(agent, {:reply, from, reply})
+
+  @doc "Has the agent show no more output of a call."
+  @spec close_output(t(), Entry.call_id()) :: t()
+  def close_output(%__MODULE__{agent: agent} = runtime, call_id) do
+    :ok = GenServer.cast(agent, {:close_output, call_id})
+    runtime
+  end
+
+  @doc "Whether something goes on that others wait for."
+  @spec busy?(t()) :: boolean()
+  def busy?(%__MODULE__{} = runtime), do: runtime.storing != nil or runtime.round != nil
 
   @doc """
   Takes over what plugins brought.
@@ -164,12 +193,32 @@ defmodule Shifu.Kernel.Runtime do
   @doc """
   Reads the Tape, and writes the stops that came while that wasn't possible.
   Plugins catch up in the next round.
+
+  The agent says up to where. What was read has to end there, or the agent is
+  told and asked once more.
   """
   @spec rebuild(t(), ({:ok | :error, t()} -> t())) :: t()
   def rebuild(%__MODULE__{} = runtime, then) do
+    store(runtime, :position, [], fn
+      {:position, position}, runtime ->
+        load(runtime, position, then)
+
+      {:error, reason}, runtime ->
+        then.({:error, storage_failed(runtime, "read the Tape", reason)})
+    end)
+  end
+
+  defp load(runtime, position, then) do
     store(runtime, {:load, runtime.initial}, [], fn
       {:ok, state, entries}, runtime ->
-        loaded(runtime, state, entries, then)
+        case state.session.position + length(entries) do
+          ^position ->
+            loaded(runtime, state, entries, then)
+
+          other ->
+            :ok = GenServer.cast(runtime.agent, {:not_the_end, other})
+            then.({:error, storage_failed(runtime, "read the Tape", {:ends_at, other})})
+        end
 
       {:error, reason}, runtime ->
         then.({:error, storage_failed(runtime, "read the Tape", reason)})
@@ -181,12 +230,10 @@ defmodule Shifu.Kernel.Runtime do
     runtime = %{runtime | kernel: state, last: nil, behind: nil, idle: @idle, steps: 0}
     runtime = runtime |> lag(entries) |> Map.put(:snapshot_position, state.session.position)
 
-    done = fn
+    write_stops(runtime, fn
       %{kernel: nil} = runtime -> then.({:error, runtime})
       runtime -> then.({:ok, advance(runtime)})
-    end
-
-    catch_up(runtime, &write_stops(&1, done))
+    end)
   end
 
   # What plugins brought may be newer than what a request was sent with.
@@ -231,10 +278,10 @@ defmodule Shifu.Kernel.Runtime do
   once the Tape works again. `then` runs after that, unless the runtime is storing
   something: that goes on as it would, and writes the stop next.
   """
-  @spec stop(t(), Entry.t(), GenServer.from(), (t() -> t())) :: t()
+  @spec stop(t(), Entry.t(), from(), (t() -> t())) :: t()
   def stop(%__MODULE__{kernel: nil, storing: nil} = runtime, entry, from, then) do
     runtime = kill_covered(runtime, entry)
-    GenServer.reply(from, {:error, :rebuilding})
+    reply(runtime, from, {:error, :rebuilding})
     then.(queue_stop(runtime, entry, []))
   end
 
@@ -248,9 +295,12 @@ defmodule Shifu.Kernel.Runtime do
   end
 
   # Without the state, going by the Session before the Tape failed.
-  defp kill_covered(runtime, entry) do
-    ids = covered(runtime.last, entry.data.target)
-    %{runtime | calls: Enum.reduce(ids, runtime.calls, &Calls.kill(&2, &1))}
+  defp kill_covered(runtime, entry), do: end_calls(runtime, runtime.last, entry, &Calls.kill/2)
+
+  defp end_calls(runtime, session, entry, fun) do
+    Enum.reduce(covered(session, entry.data.target), runtime, fn id, runtime ->
+      close_output(%{runtime | calls: fun.(runtime.calls, id)}, id)
+    end)
   end
 
   # As it will be once what is being written is.
@@ -260,8 +310,7 @@ defmodule Shifu.Kernel.Runtime do
 
     case Rules.check(session, entry) do
       :ok ->
-        ids = covered(session, entry.data.target)
-        %{runtime | calls: Enum.reduce(ids, runtime.calls, &Calls.cancel(&2, &1))}
+        end_calls(runtime, session, entry, &Calls.cancel/2)
 
       _nothing_new ->
         runtime
@@ -312,7 +361,7 @@ defmodule Shifu.Kernel.Runtime do
   end
 
   defp stopped(%{stops: [{_entry, froms} | later]} = runtime, reply) do
-    Enum.each(froms, &GenServer.reply(&1, reply))
+    Enum.each(froms, &reply(runtime, &1, reply))
     %{runtime | stops: later}
   end
 
@@ -370,9 +419,12 @@ defmodule Shifu.Kernel.Runtime do
 
   defp append(runtime, entries, keep, then) do
     if Names.whereis({:tool_runners, session_id(runtime)}) do
-      store(runtime, {:append, position(runtime), entries}, entries, fn
+      store(runtime, {:write, position(runtime)}, entries, fn
         :ok, runtime ->
           then.({:ok, keep.(%{runtime | failures: 0, crashes: 0})})
+
+        {:stale, _position}, runtime ->
+          %{lose_state(runtime) | stale?: true}
 
         {:error, reason}, runtime ->
           then.({{:error, reason}, not_written(runtime, entries, reason)})
@@ -384,28 +436,71 @@ defmodule Shifu.Kernel.Runtime do
   end
 
   defp store(%{storing: nil} = runtime, request, entries, then) do
-    requests = Requests.ask(runtime.requests, request, :storing)
-    %{runtime | requests: requests, storing: %{entries: entries, then: then}}
+    ref = make_ref()
+
+    runtime =
+      case request do
+        :position -> cast_agent(runtime, {:position, ref})
+        {:write, base} -> cast_agent(runtime, {:write, ref, base, entries})
+        {:load, _initial} -> ask_writer(runtime, request, {:storing, ref})
+      end
+
+    %{runtime | storing: %{ref: ref, entries: entries, then: then}}
   end
 
-  @doc "Goes on with what the writer has answered."
-  @spec answered(t(), :storing | :snapshot, answer :: term()) :: t()
-  def answered(%__MODULE__{storing: %{then: then}} = runtime, :storing, answer),
-    do: then.(answer, %{runtime | storing: nil})
+  defp cast_agent(runtime, message) do
+    :ok = GenServer.cast(runtime.agent, message)
+    runtime
+  end
 
+  defp ask_writer(runtime, request, label),
+    do: %{runtime | requests: Requests.ask(runtime.requests, request, label)}
+
+  @doc """
+  Goes on with what the agent or the writer has answered. An answer for
+  something that was given up meanwhile changes nothing.
+  """
+  @spec answered(t(), {:storing, reference()} | :snapshot, answer :: term()) :: t()
+  def answered(
+        %__MODULE__{storing: %{ref: ref, then: then}} = runtime,
+        {:storing, ref},
+        answer
+      ),
+      do: then.(answer, %{runtime | storing: nil})
+
+  def answered(%__MODULE__{} = runtime, {:storing, _given_up}, _answer), do: runtime
   def answered(%__MODULE__{} = runtime, :snapshot, :ok), do: runtime
 
   # Storage that hangs, with nothing that would find out.
-  def answered(%__MODULE__{storing: nil, kernel: %{}} = runtime, :snapshot, {:error, :timeout}) do
-    runtime
-    |> storage_failed("save a snapshot", :timeout)
-    |> Rounds.park()
-    |> Rounds.resume()
-  end
+  def answered(%__MODULE__{storing: nil, kernel: %{}} = runtime, :snapshot, {:error, :timeout}),
+    do: give_up_state(runtime, "save a snapshot", :timeout)
 
   def answered(%__MODULE__{} = runtime, :snapshot, {:error, reason}) do
     warn(runtime, "can't save a snapshot", reason)
     runtime
+  end
+
+  @doc """
+  Forgets the state as after a failure of the storage, when nothing was waiting
+  for one. A round that goes on comes to nothing.
+  """
+  @spec give_up_state(t(), String.t(), term()) :: t()
+  def give_up_state(%__MODULE__{} = runtime, what, reason) do
+    runtime = runtime |> storage_failed(what, reason) |> Rounds.park()
+    # One that waits for plugins to be ready goes on then.
+    if runtime.starting?, do: runtime, else: Rounds.resume(runtime)
+  end
+
+  @doc """
+  Takes note that the agent is gone. What it handed over has failed for whoever
+  sent it, so the stops and the round go with it, and the state is computed again.
+  """
+  @spec agent_gone(t()) :: t()
+  def agent_gone(%__MODULE__{} = runtime) do
+    if runtime.later, do: Process.cancel_timer(runtime.later)
+    runtime = Rounds.park(%{runtime | agent: nil, stops: []})
+    # As after a restart, nothing is known of the Session before.
+    %{lose_state(runtime) | round: nil, storing: nil, last: nil, later: nil, crash: nil}
   end
 
   # They may be on the Tape in spite of the error. So a call that was to move to the
@@ -415,13 +510,8 @@ defmodule Shifu.Kernel.Runtime do
     %{storage_failed(runtime, "write to the Tape", reason) | last: last}
   end
 
-  defp written(runtime, entries, requests) do
-    %{
-      runtime
-      | calls: Calls.written(runtime.calls, entries, requests),
-        subscribers: Subscribers.send_entries(runtime.subscribers, entries)
-    }
-  end
+  defp written(runtime, entries, requests),
+    do: %{runtime | calls: Calls.written(runtime.calls, entries, requests)}
 
   @doc """
   Takes over the state of a draft. Its entries are written, or there are none.
@@ -467,9 +557,9 @@ defmodule Shifu.Kernel.Runtime do
 
   @doc "Tells the subscribers something that is not on the Tape."
   @spec notify(t(), term()) :: t()
-  def notify(%__MODULE__{} = runtime, notice) do
+  def notify(%__MODULE__{agent: agent} = runtime, notice) do
     log(runtime, notice)
-    :ok = Subscribers.send_notice(runtime.subscribers, notice)
+    if agent, do: GenServer.cast(agent, {:notice, notice})
     runtime
   end
 
@@ -487,13 +577,6 @@ defmodule Shifu.Kernel.Runtime do
   defp key({:ignored_change, plugin, _fields}), do: {:ignored_change, plugin}
   defp key(notice), do: notice
 
-  @doc "Adds a subscriber and sends it what is there already, and `then` answers."
-  @spec subscribe(t(), pid(), Entry.position(), (t() -> t())) :: t()
-  def subscribe(%__MODULE__{} = runtime, pid, from, then) do
-    runtime = %{runtime | subscribers: Subscribers.add(runtime.subscribers, pid, from)}
-    catch_up(runtime, &write_stops(&1, then))
-  end
-
   @doc """
   Forgets the state and has it computed again.
 
@@ -503,8 +586,7 @@ defmodule Shifu.Kernel.Runtime do
   @spec storage_failed(t(), String.t(), term()) :: t()
   def storage_failed(%__MODULE__{} = runtime, what, reason) do
     warn(runtime, "can't #{what}", reason)
-    wait = max(delay(runtime.failures), Requests.pause(runtime.requests))
-    Process.send_after(self(), :rebuild, wait)
+    Process.send_after(self(), :rebuild, delay(runtime.failures))
     %{forget(runtime, reason) | failures: runtime.failures + 1}
   end
 
@@ -516,12 +598,16 @@ defmodule Shifu.Kernel.Runtime do
 
     for {_entry, froms} <- runtime.stops,
         from <- froms,
-        do: GenServer.reply(from, {:error, reason})
+        do: reply(runtime, from, {:error, reason})
 
+    stops = Enum.map(runtime.stops, fn {entry, _froms} -> {entry, []} end)
+    lose_state(%{runtime | stops: stops})
+  end
+
+  defp lose_state(runtime) do
     %{
       runtime
       | kernel: nil,
-        stops: Enum.map(runtime.stops, fn {entry, _froms} -> {entry, []} end),
         last: if(runtime.kernel, do: runtime.kernel.session, else: runtime.last),
         behind: nil,
         calls: Calls.forget(runtime.calls)
@@ -539,30 +625,6 @@ defmodule Shifu.Kernel.Runtime do
       runtime
     end
   end
-
-  # Reads what somebody doesn't have yet. If that fails they get it after the
-  # Session has been computed again.
-  defp catch_up(%{kernel: nil} = runtime, then), do: then.(runtime)
-
-  defp catch_up(runtime, then) do
-    case Subscribers.behind(runtime.subscribers, position(runtime)) do
-      nil ->
-        then.(runtime)
-
-      from ->
-        store(runtime, {:read, from}, [], fn
-          {:ok, entries}, runtime ->
-            subscribers = Subscribers.send_entries(runtime.subscribers, entries)
-            then.(%{runtime | subscribers: subscribers})
-
-          {:error, reason}, runtime ->
-            then.(storage_failed(runtime, "read the Tape", reason))
-        end)
-    end
-  end
-
-  # Output is for whoever listens, and too much for a log.
-  defp log(_runtime, {:output, _call_id, _chunk}), do: :ok
 
   defp log(runtime, {:plugin_crashed, %PluginCrash{} = crash}) do
     Logger.error(fn ->

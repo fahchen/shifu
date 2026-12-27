@@ -74,30 +74,36 @@ defmodule Shifu.SessionCase do
   @spec pid(map()) :: pid() | nil
   def pid(context), do: Names.whereis({:agent, context.id})
 
+  @doc "The process that holds the line of the Session of the test."
+  @spec branch(map()) :: pid() | nil
+  def branch(context), do: Names.whereis({:branch, context.id})
+
   @doc """
-  Waits until the agent has nothing left to do, and returns its state.
+  Waits until the Session has nothing left to do, and returns the state of its
+  branch.
 
   By then it has gone through everything that was sent before.
   """
-  @spec rest(map()) :: Shifu.Kernel.Agent.t()
+  @spec rest(map()) :: Shifu.Kernel.Branch.t()
   def rest(context) do
     await(fn ->
-      state = :sys.get_state(pid(context))
-      if at_rest?(state.runtime), do: state
+      %{busy: busy, jobs: jobs} = :sys.get_state(pid(context))
+      state = :sys.get_state(branch(context))
+      if busy == nil and :queue.is_empty(jobs) and at_rest?(state.runtime), do: state
     end)
   end
 
-  # A snapshot is saved without the agent waiting for it, so that is looked at, too.
+  # A snapshot is saved without the branch waiting for it, so that is looked at, too.
   defp at_rest?(%{round: nil, storing: nil, advancing?: false, requests: requests}),
     do: :gen_server.reqids_size(requests.asked) == 0
 
   defp at_rest?(_runtime), do: false
 
-  @doc "Suspends the agent once it rests, so what comes after that stays in its mailbox."
+  @doc "Suspends the branch once it rests, so what comes after that stays in its mailbox."
   @spec suspend(map()) :: pid()
   def suspend(context) do
     _state = rest(context)
-    pid = pid(context)
+    pid = branch(context)
     :ok = :sys.suspend(pid)
     pid
   end
@@ -109,7 +115,26 @@ defmodule Shifu.SessionCase do
     Process.exit(pid, :kill)
     await(fn -> pid(context) not in [nil, pid] end)
     _agent = started(Shifu.agent(context.id))
+    # The branch has read the Tape for the new agent, or found that it can't.
+    await(fn ->
+      %{runtime: runtime} = :sys.get_state(branch(context))
+      runtime.kernel != nil or runtime.failures > 0
+    end)
+
     :ok
+  end
+
+  @doc "Kills the branch and waits until the next one has read the Tape."
+  @spec crash_branch(map()) :: :ok
+  def crash_branch(context) do
+    pid = branch(context)
+    Process.exit(pid, :kill)
+    await(fn -> branch(context) not in [nil, pid] end)
+
+    await(fn ->
+      %{runtime: runtime} = :sys.get_state(branch(context))
+      runtime.kernel != nil and not runtime.starting?
+    end)
   end
 
   @doc """

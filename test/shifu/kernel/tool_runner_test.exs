@@ -13,7 +13,7 @@ defmodule Shifu.Kernel.ToolRunnerTest do
   end
 
   defp start(name, run, deadline \\ :infinity) do
-    job = %{agent: self(), name: name, run: run, deadline: deadline}
+    job = %{branch: self(), name: name, run: run, deadline: deadline}
     {:ok, pid} = start_supervised({ToolRunner, job})
     pid
   end
@@ -144,7 +144,7 @@ defmodule Shifu.Kernel.ToolRunnerTest do
 
   test "keeps what it works on out of the log if it breaks", %{name: name} do
     job = %{
-      agent: self(),
+      branch: self(),
       name: name,
       run: fn -> {:ok, "whisper of the runner", []} end,
       deadline: :infinity
@@ -172,7 +172,7 @@ defmodule Shifu.Kernel.ToolRunnerTest do
       supervisor = start_supervised!(DynamicSupervisor)
 
       start = fn run ->
-        job = %{agent: self(), name: name, run: run, deadline: :infinity}
+        job = %{branch: self(), name: name, run: run, deadline: :infinity}
         {:ok, pid} = DynamicSupervisor.start_child(supervisor, {ToolRunner, job})
         pid
       end
@@ -198,7 +198,7 @@ defmodule Shifu.Kernel.ToolRunnerTest do
     end
 
     test "ends the work without a supervisor to tell", %{name: name} do
-      job = %{agent: self(), name: name, run: fn -> :never end, deadline: :infinity}
+      job = %{branch: self(), name: name, run: fn -> :never end, deadline: :infinity}
       {:ok, pid} = ToolRunner.start_link(job)
       Process.unlink(pid)
       monitor = Process.monitor(pid)

@@ -29,7 +29,7 @@ defmodule Shifu.Kernel.PluginState do
   @doc """
   The state after the event, or `:error` if it can't happen in this one.
 
-  That is one the agent has heard of already.
+  That is one the branch has heard of already.
   """
   @spec next(t(), event()) :: {:ok, t()} | :error
   def next(:starting, :started), do: {:ok, :running}

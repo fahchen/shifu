@@ -5,7 +5,6 @@ defmodule Shifu.Kernel.RoundsNewsTest do
   alias Shifu.Kernel.EntryPipeline
   alias Shifu.Kernel.Rounds
   alias Shifu.Kernel.Runtime
-  alias Shifu.Kernel.Subscribers
   alias Shifu.SetupHelper
 
   # A supervisor of tasks can be killed before a task of a round gets to a plugin. No
@@ -24,7 +23,6 @@ defmodule Shifu.Kernel.RoundsNewsTest do
       initial: setup.state,
       kernel: setup.state,
       starting?: false,
-      subscribers: Subscribers.new(id),
       calls: %Calls{session_id: id, tools: %{}},
       snapshot_every: 100,
       max_proposals: 100,

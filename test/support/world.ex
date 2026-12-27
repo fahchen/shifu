@@ -388,28 +388,28 @@ defmodule Shifu.World do
 
   defp sets(result, _id, _world), do: result
 
-  # The stop is first in the queue of the agent, and the answer is right behind.
+  # The stop is first in the queue of the branch, and the answer is right behind.
   defp answer_after(world, stop) do
-    agent = Names.whereis({:agent, world.id})
+    branch = Names.whereis({:branch, world.id})
     %{calls: calls} = Shifu.status(world.agent)
     entries = entries(world)
-    :ok = :sys.suspend(agent)
+    :ok = :sys.suspend(branch)
     task = Task.async(stop)
-    queued(agent, 1)
+    queued(branch, 1)
 
     for {id, %{tool: "model"}} <- calls,
         worker = Names.whereis({:call, world.id, id}),
         do: send(worker, {:world, answer(world.scenario, entries), false})
 
-    :ok = :sys.resume(agent)
+    :ok = :sys.resume(branch)
     Task.await(task)
   catch
     _kind, _broken -> :ok
   end
 
-  defp queued(agent, count) do
-    {:message_queue_len, waiting} = Process.info(agent, :message_queue_len)
-    if waiting < count, do: queued(agent, count)
+  defp queued(branch, count) do
+    {:message_queue_len, waiting} = Process.info(branch, :message_queue_len)
+    if waiting < count, do: queued(branch, count)
   end
 
   defp tell(agent, {:input, number}),
@@ -470,8 +470,8 @@ defmodule Shifu.World do
     end
   end
 
-  defp quiet?(%{agent: agent}) do
-    %{runtime: runtime} = :sys.get_state(agent)
+  defp quiet?(%{id: id}) do
+    %{runtime: runtime} = :sys.get_state(Names.whereis({:branch, id}))
 
     not runtime.advancing? and runtime.round == nil and runtime.storing == nil and
       runtime.kernel != nil and

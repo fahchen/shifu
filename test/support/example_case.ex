@@ -8,6 +8,7 @@ defmodule Shifu.ExampleCase do
   alias Shifu.FaultyTape
   alias Shifu.Flaky
   alias Shifu.Invariants
+  alias Shifu.Kernel.Names
   alias Shifu.SessionCase
   alias Shifu.Tape
   alias Shifu.World
@@ -87,10 +88,10 @@ defmodule Shifu.ExampleCase do
   # answered before that, so this doesn't wait for the answer.
   defp strike(:stop, id) do
     spawn(fn -> Shifu.stop(Shifu.agent(id), "right now", :run) end)
-    arrived(Shifu.agent(id))
+    arrived(Names.whereis({:branch, id}))
   end
 
-  defp arrived(agent) do
-    if :sys.get_state(agent).runtime.stops == [], do: arrived(agent)
+  defp arrived(branch) do
+    if :sys.get_state(branch).runtime.stops == [], do: arrived(branch)
   end
 end

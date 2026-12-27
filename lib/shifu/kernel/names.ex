@@ -12,6 +12,8 @@ defmodule Shifu.Kernel.Names do
           {:session, String.t()}
           | {:agent, String.t()}
           | {:tape_writer, String.t()}
+          | {:branch_supervisor, String.t()}
+          | {:branch, String.t()}
           | {:plugins, String.t()}
           | {:plugin_manager, String.t()}
           | {:plugin, String.t(), Plugin.id()}

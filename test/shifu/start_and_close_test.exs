@@ -38,7 +38,10 @@ defmodule Shifu.StartAndCloseTest do
   defp session(context), do: Names.whereis({:session, context.id})
 
   # How many messages the agent has put off.
-  defp put_off(agent), do: :queue.len(:sys.get_state(agent).put_off)
+  defp put_off(agent) do
+    {:via, Registry, {_registry, {:agent, id}}} = agent
+    :queue.len(:sys.get_state(Names.whereis({:branch, id})).put_off)
+  end
 
   defp other(context) do
     other = %{context | id: context.id <> " 2"}
@@ -88,10 +91,26 @@ defmodule Shifu.StartAndCloseTest do
     assert Enum.reverse(started) == [
              {Shifu.Kernel.Agent, pid(context), :permanent},
              {Shifu.Kernel.TapeWriter, Names.whereis({:tape_writer, context.id}), :permanent},
+             {Shifu.Kernel.BranchSupervisor, Names.whereis({:branch_supervisor, context.id}),
+              :permanent}
+           ]
+
+    line = Names.whereis({:branch_supervisor, context.id})
+
+    in_line =
+      for {id, pid, _type, _modules} <- Supervisor.which_children(line) do
+        {:ok, %{restart: restart}} = :supervisor.get_childspec(line, id)
+        {id, pid, restart}
+      end
+
+    assert Enum.reverse(in_line) == [
+             {Shifu.Kernel.Branch, branch(context), :permanent},
              {:entry_pipelines, Names.whereis({:entry_pipelines, context.id}), :permanent},
              {Shifu.Kernel.Plugins, Names.whereis({:plugins, context.id}), :permanent},
              {:tool_runners, Names.whereis({:tool_runners, context.id}), :permanent}
            ]
+
+    assert elem(:sys.get_state(line), 2) == :one_for_one
 
     # There is no other way to ask a supervisor.
     assert elem(:sys.get_state(session), 2) == :one_for_one
@@ -707,10 +726,10 @@ defmodule Shifu.StartAndCloseTest do
       test = self()
       run = ran(test)
       agent = start(context, toolbox: tool(run))
-      session = session(context)
+      supervisor = Names.whereis({:branch_supervisor, context.id})
 
       FaultyTape.after_group(context.faults, 1, fn ->
-        hold(session, context, :tool_runners)
+        hold(supervisor, context, :tool_runners)
       end)
 
       assert Shifu.call(agent, "wait", %{}, id: "c1") == :ok
@@ -718,7 +737,7 @@ defmodule Shifu.StartAndCloseTest do
       assert %{state: :rebuilding} = Shifu.status(agent)
       refute_received :ran
 
-      :ok = :sys.resume(session)
+      :ok = :sys.resume(supervisor)
       await(fn -> length(entries(context)) == 2 end)
       assert Process.alive?(GenServer.whereis(agent))
     end
@@ -728,47 +747,47 @@ defmodule Shifu.StartAndCloseTest do
       run = ran(test)
       agent = start(context, toolbox: tool(run))
       pid = pid(context)
-      session = session(context)
-      suspend(context)
+      supervisor = Names.whereis({:branch_supervisor, context.id})
+      branch = suspend(context)
 
       call = Task.async(fn -> Shifu.call(agent, "wait", %{}, id: "c1") end)
-      await(fn -> Process.info(pid, :message_queue_len) == {:message_queue_len, 1} end)
+      await(fn -> Process.info(branch, :message_queue_len) == {:message_queue_len, 1} end)
 
       FaultyTape.after_group(context.faults, 1, fn ->
-        hold(session, context, :tool_runners)
+        hold(supervisor, context, :tool_runners)
       end)
 
-      :sys.resume(agent)
+      :sys.resume(branch)
       assert Task.await(call) == :ok
       assert %{state: :ready, calls: calls} = Shifu.status(agent)
       assert map_size(calls) == 1
       refute_received :ran
 
-      :ok = :sys.resume(session)
+      :ok = :sys.resume(supervisor)
       assert_receive :ran
       assert pid(context) == pid
     end
 
     test "a round waits while the supervisor of rounds is gone", context do
-      check = fn _session, _entry -> :ok end
+      check = fn _supervisor, _entry -> :ok end
       agent = start(context, plugins: [{First, check_entry: check}])
       pid = pid(context)
-      session = session(context)
+      supervisor = Names.whereis({:branch_supervisor, context.id})
       _state = rest(context)
-      hold(session, context, :entry_pipelines)
+      hold(supervisor, context, :entry_pipelines)
 
       input = Task.async(fn -> Shifu.send_input(agent, "m1", "hi") end)
       assert Task.yield(input, 30) == nil
-      :ok = :sys.resume(session)
+      :ok = :sys.resume(supervisor)
       assert Task.await(input) == :ok
       assert pid(context) == pid
     end
 
     # Kills a part of the Session and keeps its supervisor from starting it again.
-    defp hold(session, context, part) do
+    defp hold(supervisor, context, part) do
       pid = Names.whereis({part, context.id})
       monitor = Process.monitor(pid)
-      :ok = :sys.suspend(session)
+      :ok = :sys.suspend(supervisor)
       Process.exit(pid, :kill)
 
       receive do
@@ -848,7 +867,7 @@ defmodule Shifu.StartAndCloseTest do
       send(manager, :stray)
       _state = :sys.get_state(manager)
       GenServer.cast(agent, {:setup, manager, {:error, :late}, false})
-      GenServer.cast(agent, {:plugin, First, {:failed, :late}})
+      GenServer.cast(branch(context), {:plugin, First, {:failed, :late}})
       _state = rest(context)
       assert %{state: :ready, plugins: %{First => :no_processes}} = Shifu.status(agent)
     end
