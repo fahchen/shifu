@@ -1,6 +1,6 @@
 # rewind 和分支
 
-一个 Session 只有一个 Agent 和一份 Tape，但能从更早的地方接着写，也能同时跑几条分支。**写好了一部分：** `branched` 这种 Entry、路径、位置和编号、按路径找 Snapshot，见 [tape.md](tape.md#几条线)。rewind、fork、merge 和看整条 Tape 的插件还没有。其他文件写的是现在的代码，会被这里改掉的，列在[改掉的现有规则](#改掉的现有规则)。
+一个 Session 只有一个 Agent 和一份 Tape，但能从更早的地方接着写，也能同时跑几条分支。**写好了一部分：** `branched` 这种 Entry、路径、位置和编号、按路径找 Snapshot，见 [tape.md](tape.md#几条线)；主线的 `Shifu.rewind/3` 和看整条 Tape 的插件。fork、merge、分支的进程、`rewind` 的 `branch:` 选项和给模型用的工具还没有。其他文件写的是现在的代码，会被这里改掉的，列在[改掉的现有规则](#改掉的现有规则)。
 
 - **rewind。** 一条线从更早的位置接着写，整个状态都退。
 - **fork。** 开一条分支去做一件事。对开它的那条线来说，它就是一个调用。
@@ -68,6 +68,15 @@ rewind 退整个状态：对话、每个插件的状态、[插件列表](plugin-
 - **采用一条分支。** 把主线 rewind 到那条分支最后的位置，对话、状态和插件列表就都是它的。主线在分开之后写的不算了。（已定）
 
 `Shifu.Tape` 的 `load_snapshot` 多一个参数，返回某个位置之前最近的一份。JSONL 已经把旧的留在文件里，内存适配器要改成留几份。第一版只给主线存 Snapshot。
+
+写好的主线 rewind 是这样：
+
+- **回答。** `:ok`、`{:error, :busy}`、`{:error, {:no_such_position, position}}`，或插件起不来等原因。出错时什么都不写。同一个 ID 再发是 `:ok`，只写一次。
+- **能退到哪里。** 0，或主线到过的位置，包括 rewind 丢开的。
+- **同一组。** `branched`；有 Run 或没结束的调用时接着 `stop_requested`、各个调用的 `cancelled`（内容 `:branched`）；有 Run 时再写 `run_finished`；路径上的插件列表和要用的不一样时，最后写一条 `configured`。
+- **这个停止怎么认。** 它的 `data` 里有 `all: true`，连后台调用也算停止，所以默认 Loop 不会因为它们的结果去问模型。只有内核这样写。（提案）
+- **插件列表。** 经过 [PluginManager 的队列](plugin-list.md#运行时改)，加回来的先问 `init`。问的时候 Session 照常工作，到写的时候又有东西在跑，就回 `:busy`。
+- **路径上没有列表。** 用现在的，并写进新的路径，重开时才找得到。（提案）
 
 ## fork
 

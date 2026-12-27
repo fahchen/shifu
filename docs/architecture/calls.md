@@ -4,6 +4,8 @@
 
 `call_id` 是 `call_requested` 在它那条线上的编号，没有分支时就是它在 Tape 上的位置，见[几条线](tape.md#几条线)。再试一次是新的调用，有新的 `call_id`。它只在一个 Session 的一条线内唯一，交给外部服务时用 `Shifu.Tool.Context.idempotency_key/1`：主线是 `session_id:call_id`，分支是 `session_id:call_id@分支名`。（已定，[TDR-0009](../tdr/calls/TDR-0009-tape-position-as-call-id.md)）
 
+rewind 回到调用还没结束的地方，这条路径上记 `cancelled`，内容是 `:branched`：只是这条线不要它了，不是要停掉它在外面做的事。同一个调用在原来那段路径上的结局不变。见 [rewind](branches.md#rewind)。
+
 ## 前台和后台
 
 调用默认在前台，属于当前 Run。写入 `call_deferred` 后转到后台，属于 Session，任务本身不重启。（已定，[TDR-0011](../tdr/calls/TDR-0011-foreground-and-background.md)）

@@ -17,7 +17,7 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 | [application.md](application.md) | 应用的接口，以及怎样做暂停、审批和排队 |
 | [timelines.md](timelines.md) | 几种情况下 Tape 上依次写了什么，在哪里崩溃会怎样 |
 | [processes.md](processes.md) | 监督树、每个进程做什么、启动和关闭。第 1、2 步已实现，其余还没有 |
-| [branches.md](branches.md) | rewind、fork 和 merge。设计已定，写好了一部分 |
+| [branches.md](branches.md) | rewind、fork 和 merge。设计已定，写好了主线的 rewind |
 | [plugin-list.md](plugin-list.md) | 插件列表存进 Tape，运行时能改 |
 | [secrets.md](secrets.md) | 给密钥和变量起名字，用时才取，写入前遮掉。模型也收引用 |
 
@@ -72,7 +72,7 @@ Run 和 Turn 的说法沿用 [Pi](../research/pi-state-hooks-lifecycle.md)。
 ## 还没完成的实现和文档
 
 - **[进程](processes.md)。** 主线的进程结构和先返回的 `send_input` 已经写好，`Branches` 还没有。
-- **[rewind 和分支](branches.md)，以及[每条线各有一份插件列表](plugin-list.md#每条线各有一份)。** 设计已定，只写好了 Tape 上几条线的读法。其他文件写的都是现在的代码，会改掉哪些规则，写在这两份的末尾。
+- **[rewind 和分支](branches.md)，以及[每条线各有一份插件列表](plugin-list.md#每条线各有一份)。** 设计已定，写好了 Tape 上几条线的读法和主线的 rewind。其他文件写的都是现在的代码，会改掉哪些规则，写在这两份的末尾。
 - **读取旧格式的 Entry 时转换数据。** 先不做，等格式第一次要变时再定，读到不认识的版本会报错，见 [TDR-0027](../tdr/tape/TDR-0027-refuse-unknown-versions.md)。旧 Entry 缺少后来加的 `meta` 或 `background` 时，仍可重放。
 
 其余的都在当前代码里。内核放松和收严了哪些，逐条见 [TDR-0002](../tdr/architecture/TDR-0002-strict-only-where-data-would-be-wrong.md)。

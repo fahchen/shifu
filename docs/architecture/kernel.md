@@ -61,6 +61,19 @@ Mailbox 里的一条消息（输入、应用的 Entry 和调用、调用结果�
 
 只有 Branch 崩溃时，交给它还没回答的请求由 Agent 马上回 `{:error, reason}`。（提案）
 
+## rewind 怎样处理
+
+```text
+Branch 收到 rewind
+  → ID 在 Tape 上就回 :ok；有 Run 或调用没结束回 :busy；位置没到过回 :no_such_position
+  → TapeWriter 读出那个位置上没结束的调用、有没有 Run、插件列表
+  → PluginManager 把要用的列表排进改动的队列，问加回来的插件的 init
+  → Branch 再看一次能不能写，整组写入
+  → 丢掉内存里的状态，从 Tape 重建，换上新的插件列表，回 :ok
+```
+
+写成没写成都从 Tape 重建，以 Tape 上有没有这个 ID 为准。Branch 中途重启的话，发送方收到错误，这次 rewind 不会再写。
+
 ## 写入失败
 
 - **原地重建。** Branch 不退出，丢掉内存里的状态，从 Tape 重建，间隔越来越长。Agent 忘掉它记的位置和 ID，下次被问时从 Tape 重读。如果每次都退出，存储停几秒就会用完 Supervisor 的重启次数，连正在跑的后台任务一起停掉。（已定，[TDR-0026](../tdr/tape/TDR-0026-rebuild-when-the-tape-cannot-be-written.md)）

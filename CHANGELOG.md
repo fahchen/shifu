@@ -14,7 +14,12 @@ The first version. Nothing is released yet.
 - **Lines on one Tape.** A new kind of entry, `:branched` (version 2), says from which
   position a line goes on. Entries have a `branch`, `nil` for the main line, and a
   `number` in their line, which the kernel fills in and which is not on the Tape.
-  Nothing writes a `:branched` entry yet.
+- **`Shifu.rewind/3`.** A Session goes back to an earlier position of its Tape: the
+  conversation, the plugins' state, `assigns` and the list of plugins. It writes a
+  `:branched` entry, and what was open there as `:cancelled` with `:branched`.
+- **Plugins that look at the whole Tape.** `init` may return `whole_tape: true`, and a
+  rewind doesn't take that plugin's state back. `Shifu.Examples.Budget` and
+  `Shifu.Examples.AutoLint` do.
 - **The list of plugins is on the Tape.** A new kind of entry, `:configured`, holds the
   plugins with their options and order, `:tools` and the new `:branches`. A Session can
   be opened again without `:plugins`. `Shifu.add_plugin/3`, `Shifu.update_plugin/3` and

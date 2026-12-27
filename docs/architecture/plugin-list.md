@@ -22,7 +22,7 @@ Shifu.start_session(id: "s_1", tape: tape)
 - **重开时又写了 `plugins`。** 和上次启动时写的一样，就用 Tape 上的，运行时改过的都还在。不一样，说明应用改了配置，就换成新写的，再记一条 `configured`。（提案）
 - **只有内核写它，不问别的插件。** 插件在 `apply_entry` 里看得到，插件提议它会被当成坏了的提议。新 Tape 的第一条就是它，所以第一个输入在位置 2。（提案）
 - **写着什么。** `plugins` 是按顺序的 `{模块, 选项}`，还有 `tools`、`branches`，和 `given`：应用最近一次给的这三样。`given` 单独存，因为列表在运行时会变，要靠它看出应用有没有改配置。它的 `version` 是 2，旧版本的 Shifu 读到会报错。
-- **旧的 Tape 上没有。** 重开时要写 `plugins`，从那里起记下来。不写就是 `{:error, :no_plugin_list}`。空的 Tape 不写 `plugins`，就是没有插件。rewind 到更早的位置，路径上没有列表，就用现在的。（提案）
+- **旧的 Tape 上没有。** 重开时要写 `plugins`，从那里起记下来。不写就是 `{:error, :no_plugin_list}`。空的 Tape 不写 `plugins`，就是没有插件。rewind 到更早的位置，路径上没有列表，就用现在的，并写进新的路径。（提案）
 - **启动时要读得到 Tape。** 读不到就不知道列表，`start_session` 返回 `{:error, reason}`，最晚等到 `:storage_timeout`，不留下 Session。
 - **`tools` 和 `branches` 跟着 `plugins`。** 只写它们不写 `plugins` 是 `{:error, {:needs_plugins, option}}`。三样里有一样和上次不同，就算改了配置。`branches` 现在只检查、存下来。
 - **Agent 重启后，** 以 Tape 上的为准，不用启动时的参数。（提案）

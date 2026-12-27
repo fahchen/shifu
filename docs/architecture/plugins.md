@@ -13,7 +13,8 @@
               optional(:tools) => [Shifu.Tool.t()],
               optional(:private) => map(),
               optional(:children) => [Supervisor.child_spec()],
-              optional(:required_tools) => [tool_name :: String.t()]
+              optional(:required_tools) => [tool_name :: String.t()],
+              optional(:whole_tape) => boolean()
             }
 
 # 下一步做什么：只提议，不改状态。带 after 时，到时会再问
@@ -58,6 +59,7 @@
 - **一个回调都没写的插件，启动失败。** 原因是 `{:no_callbacks, module}`。（已定）
 - **没有插件写 `propose`，在日志里警告一次。** 这样的 Session 只记录收到的内容，自己不做事。（已定）
 - **`required_tools`。** 插件离不开的工具，由别的插件带来。缺了就启动失败，原因是 `{:missing_tool, name, module}`。内核只查有没有，不管名字的含义。（已定）
+- **`whole_tape`。** `true` 的插件看整条 Tape，rewind 不退它的状态，见[看整条 Tape 的插件](state.md#看整条-tape-的插件)。
 - **同一个插件能配多次。** 用 `as:` 各起一个别名，比如 `{Files, as: :docs, root: "docs"}`。其中一个可以不写。插件和别名都一样，启动失败，因为两份 `private` 会互相覆盖。（已定，[TDR-0028](../tdr/plugins/TDR-0028-plugin-and-alias.md)）
 - **插件叫什么。** 没有别名就是模块名 `Files`，有别名就是 `{Files, :docs}`。Tape 上的 `source` 和 `by`、`:tools` 选项、通知和 `status` 里都这样写。（已定）
 - **插件怎么认出自己写的。** 看 `session.plugin`，有没有别名都对，比如 `def prepare_entry(%{plugin: me}, %{data: %{by: me}} = entry), do: entry`。只写 `__MODULE__`，配了别名就认不出来。（已定）
