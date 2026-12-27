@@ -13,7 +13,9 @@
 | [TDR-0001](architecture/TDR-0001-kernel-loop-application.md) | Shifu 只做基础框架，分内核、默认 Loop 和应用三层 | 2026-12-23 |
 | [TDR-0002](architecture/TDR-0002-strict-only-where-data-would-be-wrong.md) | 内核只在数据会出错的地方严格，其余给默认 | 2026-12-25 |
 | [TDR-0005](architecture/TDR-0005-typed-structor.md) | 用 typed_structor 定义结构 | 2026-12-25 |
-| [TDR-0034](architecture/TDR-0034-a-process-per-branch.md) | 每条分支一个独立的进程，挂在 Agent 下面 | 2026-12-27 |
+| [TDR-0034](architecture/TDR-0034-a-process-per-branch.md) | 每条分支一个独立的进程，挂在 Agent 下面（被 [TDR-0039](architecture/TDR-0039-a-supervisor-per-line.md) 取代） | 2026-12-27 |
+| [TDR-0038](architecture/TDR-0038-coordinate-or-work.md) | 按 Session 组织进程，协调和干活分开 | 2026-12-27 |
+| [TDR-0039](architecture/TDR-0039-a-supervisor-per-line.md) | 主线也是一条分支，每条线自带一整套进程 | 2026-12-27 |
 
 ## Tape
 
@@ -42,6 +44,7 @@
 | [TDR-0030](calls/TDR-0030-background-of-a-single-call.md) | 单个调用用自己的 background 指定后台，内核在写入前补全 | 2026-12-27 |
 | [TDR-0033](calls/TDR-0033-number-in-the-line-as-call-id.md) | 用线上的编号作调用 ID | 2026-12-27 |
 | [TDR-0037](calls/TDR-0037-a-read-is-a-recorded-call.md) | 每次读密钥和变量都是一次记在 Tape 上的调用，密钥的值不放进结果 | 2026-12-27 |
+| [TDR-0040](calls/TDR-0040-send-first-learn-later.md) | 发输入先返回，写进 Tape 再告诉发送的人 | 2026-12-27 |
 
 ## 插件
 

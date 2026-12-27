@@ -19,7 +19,7 @@
 - **调用 ID 是线上的编号。** Session 里原来放位置的地方，比如 `run.started_at` 和 `source` 的 `{3, 1}`，也都是编号。没有开过分支时，两个数一样。（已定）
 - **用过的编号不再用。** rewind 之后，从这条线用过的最大编号接着往上数。采用了别的分支，就从两边最大的接着数。（提案）
 - **分支的名字。** 用开它的调用 ID：主线上 21 号调用开的是 `"21"`，它里面 25 号调用开的是 `"21/25"`。（已定）
-- **对外要带上分支。** Worker 的名字和幂等键用 Session、分支和编号合成，主线的和现在一样。（已定）
+- **对外要带上分支。** 跑调用的进程的名字和幂等键用 Session、分支和编号合成，主线的和现在一样。（已定）
 
 主线同时开两条分支，并且写明要等它们：
 
@@ -146,35 +146,44 @@ rewind 退整个状态：对话、每个插件的状态、[插件列表](plugin-
 
 ## 进程
 
-每条分支一个独立的进程，挂在 Agent 下面，由 Agent 调度。只有 Agent 写 Tape。（已定，[TDR-0034](../tdr/architecture/TDR-0034-a-process-per-branch.md)）
+每条分支一个独立的进程，由 Agent 调度。只有 Agent 排写入的顺序。（已定）主线也是一条分支，每条线自带一整套进程。（已定，[TDR-0039](../tdr/architecture/TDR-0039-a-supervisor-per-line.md)）整棵树和每个进程做什么，见[进程](processes.md)。
 
 ```text
-SessionSupervisor            one_for_one
-├─ CoreSupervisor            rest_for_one
-│   ├─ DynamicSupervisor     所有线的本地调用
-│   ├─ Task.Supervisor       问插件，每条线一次一轮，几条线可以同时问
-│   ├─ Agent                 主线，调度分支
-│   └─ BranchSupervisor      新加的 DynamicSupervisor
-│       ├─ Branch 21         temporary
-│       └─ Branch 21/25      temporary，分支 21 开的，也在这一层
-└─ 插件自带的进程              所有线的都在这里
+SessionSupervisor
+├─ Agent
+├─ TapeWriter
+└─ BranchSupervisor             主线
+    ├─ Branch
+    ├─ EntryPipelines           问插件，每条线一次一轮，几条线可以同时问
+    ├─ Plugins                  主线的插件，继承的分支也用这一份
+    ├─ ToolRunners              主线的调用
+    └─ Branches
+        ├─ BranchSupervisor 21
+        │   ├─ Branch
+        │   ├─ EntryPipelines
+        │   ├─ Plugins          只有分支 21 自己换的插件
+        │   ├─ ToolRunners
+        │   └─ Branches
+        │       └─ BranchSupervisor 21/25
+        └─ BranchSupervisor 22
 ```
 
-- **开。** 轮到开分支的调用时，Agent 写 `branched`，启动 Branch。分支里再开分支，也由 Agent 来做。
-- **写。** 分支算好一组，交给 Agent 追加，写成了才生效。Agent 正在为主线问插件时也马上写。
-- **停和合并。** 对开它的那条线来说，Branch 像一个 Worker：做完报告结论，等结论写进那条线才退出。没有反应时，由 Agent 停掉它和它的 Worker。
+- **开。** 轮到开分支的调用时，Agent 写 `branched`，在开它的那条线的 `Branches` 下面启动一个 `BranchSupervisor`。分支里再开分支，也由 Agent 来做。
+- **写。** 分支算好一组，交给 Agent，写成了才生效。主线正在问插件时也马上写。
+- **停和合并。** 对开它的那条线来说，分支像一个 `ToolRunner`：做完报告结论，等结论写进那条线，才结束它。停掉它时，先写停止，等它自己写完没结束的调用和 Run，没有反应才直接结束。结束的是整个 `BranchSupervisor`，它的工具、插件和再开的分支一起停，由一个临时的 Task 来做，Agent 不等。（提案）
+- **插件的进程。** 继承的插件用开它的那条线的，分支的 `Plugins` 只放它自己换的。（提案）
 - **对外。** 应用仍然只和 Agent 打交道。`status` 注明是哪条分支，订阅收到的 Entry 同时带位置、分支和编号。
 
 | 什么坏了 | 影响到 | 怎样恢复 |
 | --- | --- | --- |
 | 问插件时崩溃或超时 | 那条线 | 过一会儿再问，和现在一样 |
-| Branch | 那条分支。它开的分支和它的 Worker 照跑 | Agent 从 Tape 把它开回来。连续坏几次就放弃，记 `error` |
-| Agent | 所有线停一下，Worker 照跑 | 重建主线，再把没做完的分支开回来 |
-| 写不进 Tape | 所有线停一下，Worker 照跑 | 各自重建 |
+| `Branch` | 那条线。它的工具和它开的分支照跑 | 自己重启，从 Tape 恢复。连续坏几次就放弃这条分支，它开的分支一起停，开它的调用记 `error` |
+| Agent | 所有线停一下，工具照跑 | 分支不用停，等 Agent 回来，各自从 Tape 重建 |
+| 写不进 Tape | 所有线停一下，工具照跑 | 各自重建 |
 
-`BranchSupervisor` 排在 Agent 后面，Agent 重启时它还没起来。所以由它起来后通知 Agent，Agent 再开分支。
+节点重启后，每条线恢复时看到没做完的分支，就请 Agent 开回来。（提案）
 
-代价：每条分支有自己的一份对话，多占内存。插件会被几条线同时问，回调里用到共用的进程或文件，要自己处理好。
+代价：每条分支有自己的一份对话和几个空闲的进程，多占内存。插件会被几条线同时问，回调里用到共用的进程或文件，要自己处理好。
 
 ## 改掉的现有规则
 
@@ -192,12 +201,12 @@ SessionSupervisor            one_for_one
 
 ## 实现的顺序
 
-等现在开着的 PR 合并后再开始，每一步一个 PR：
+等[新的进程结构](processes.md#实现的顺序)第 3 步合并后再开始，每一步一个 PR：
 
 1. [插件列表](plugin-list.md)存进 Tape，运行时能改。它不靠分支。
 2. `branch`、`branched`、线上的编号、按路径重建、按位置找 Snapshot。
 3. `Shifu.rewind`，连同看整条 Tape 的插件。
-4. 分支进程。没有分支时，行为不变。
+4. `Branches`，和 Agent 开、停、合并分支。没有分支时，行为不变。
 5. `Shifu.fork` 和 merge，继承插件，能再开分支。
 6. 每条分支换一套插件。
 7. 给模型用的 `fork`、`mark` 和 `rewind`，连同一个同时查几件事的例子。
