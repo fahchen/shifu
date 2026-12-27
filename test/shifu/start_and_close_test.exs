@@ -239,6 +239,13 @@ defmodule Shifu.StartAndCloseTest do
       options = options(context, [{First, init: gated(self())}])
       starting = Task.async(fn -> Shifu.start_session(options) end)
       _init = asked()
+      # Closed before the caller watches it, the reason would be lost.
+      session = Names.whereis({:session, context.id})
+
+      await(fn ->
+        {:process, session} in elem(Process.info(starting.pid, :monitors), 1)
+      end)
+
       assert Shifu.close_session(context.id) == :ok
       assert Task.await(starting) == {:error, :shutdown}
     end
