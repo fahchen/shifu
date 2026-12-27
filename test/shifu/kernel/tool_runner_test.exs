@@ -143,11 +143,17 @@ defmodule Shifu.Kernel.ToolRunnerTest do
   end
 
   test "keeps what it works on out of the log if it breaks", %{name: name} do
-    job = %{agent: self(), name: name, run: fn -> {:ok, "secret", []} end, deadline: :infinity}
+    job = %{
+      agent: self(),
+      name: name,
+      run: fn -> {:ok, "whisper of the runner", []} end,
+      deadline: :infinity
+    }
+
     {:ok, pid} = ToolRunner.start_link(job)
     Process.unlink(pid)
     assert ToolRunner.begin(pid) == :ok
-    assert report(pid) == {:ok, "secret", []}
+    assert report(pid) == {:ok, "whisper of the runner", []}
     monitor = Process.monitor(pid)
 
     log =
@@ -158,7 +164,7 @@ defmodule Shifu.Kernel.ToolRunnerTest do
       end)
 
     assert log =~ inspect(name)
-    refute log =~ "secret"
+    refute log =~ "whisper of the runner"
   end
 
   describe "halt" do

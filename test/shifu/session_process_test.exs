@@ -145,25 +145,25 @@ defmodule Shifu.SessionProcessTest do
   describe "a mistake in the kernel" do
     test "is logged without the Session, the options of plugins and the message", context do
       keep = &Shifu.Plugin.assign(&1, :last, &2.data.content)
-      plugins = [{First, apply_entry: keep, key: "secret option"}]
+      plugins = [{First, apply_entry: keep, key: "whisper option"}]
       agent = start(context, plugins: plugins)
-      assert Shifu.send_input(agent, "m1", "secret input") == :ok
+      assert Shifu.send_input(agent, "m1", "whisper input") == :ok
       _state = rest(context)
 
       log =
         capture_log(fn ->
           # No clause takes that, and the stacktrace shows the arguments.
           {{:function_clause, stacktrace}, _call} =
-            catch_exit(GenServer.call(agent, {:unknown, "secret result"}))
+            catch_exit(GenServer.call(agent, {:unknown, "whisper result"}))
 
-          refute inspect(stacktrace, limit: :infinity) =~ "secret"
+          refute inspect(stacktrace, limit: :infinity) =~ "whisper"
           await(fn -> match?(%{state: :ready}, Shifu.status(agent)) end)
         end)
 
       assert log =~ "Shifu.Kernel.Agent.request/3"
       assert log =~ "Last message"
       assert log =~ "position: 1"
-      refute log =~ "secret"
+      refute log =~ "whisper"
     end
 
     test "can be looked for without them, also while the Tape can't be read", context do

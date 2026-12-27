@@ -72,7 +72,7 @@ defmodule Shifu.PluginTest do
 
   test "a misspelled callback is no plugin's, and @impl true says so" do
     code = """
-    defmodule Shifu.PluginTest.Misspelled do
+    defmodule Shifu.PluginTest.Misspelled#{System.unique_integer([:positive])} do
       use Shifu.Plugin
 
       @impl true
@@ -118,7 +118,7 @@ defmodule Shifu.PluginTest do
   test "clauses for everything, functions in between and no @impl are no reason to warn" do
     for {name, impl} <- [{"WithImpl", "@impl Shifu.Plugin"}, {"WithoutImpl", ""}] do
       code = """
-      defmodule Shifu.PluginTest.#{name} do
+      defmodule Shifu.PluginTest.#{name}#{System.unique_integer([:positive])} do
         use Shifu.Plugin
 
         #{impl}

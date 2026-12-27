@@ -146,7 +146,7 @@ defmodule Shifu.PluginProcessesTest do
 
   test "that don't start say why, but no options", context do
     # No clause takes that, and the stacktrace shows the arguments.
-    wrong = fn -> :lists.nth(0, ["secret option"]) end
+    wrong = fn -> :lists.nth(0, ["whisper of a child"]) end
 
     log =
       capture_log(fn ->
@@ -156,7 +156,7 @@ defmodule Shifu.PluginProcessesTest do
 
     assert log =~ "plugin_processes_failed"
     assert log =~ ":function_clause"
-    refute log =~ "secret"
+    refute log =~ "whisper of a child"
   end
 
   test "are ended and started anew by a manager that starts again", context do
@@ -170,7 +170,7 @@ defmodule Shifu.PluginProcessesTest do
   end
 
   test "are kept out of the log if the manager breaks", context do
-    start(context, plugins: [{Echo, key: "secret option"}])
+    start(context, plugins: [{Echo, key: "whisper to the manager"}])
     manager = Names.whereis({:plugin_manager, context.id})
     monitor = Process.monitor(manager)
 
@@ -183,7 +183,7 @@ defmodule Shifu.PluginProcessesTest do
       end)
 
     assert log =~ "Shifu.Kernel.PluginManager"
-    refute log =~ "secret option"
+    refute log =~ "whisper to the manager"
   end
 
   test "are looked at in the log without the options", context do
