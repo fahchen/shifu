@@ -166,7 +166,8 @@ rewind 退整个状态：对话、每个插件的状态、[插件列表](plugin-
 - **一组里写什么。** 这个调用的 `call_finished`（`ok`，值是 `%{rewound_to: 位置}`）、`branched`、那个位置没结束的调用的 `cancelled`（`:branched`）、路径上的插件列表和要用的不一样时的 `configured`，最后是留的话。没有 `stop_requested`，Run 接着跑。
 - **留的话。** 一条 `input_received`，`input_id` 是 `{:rewind, 分支, 调用 ID}`，`meta` 是 `%{rewound_to: 位置}`。`branched` 的 `meta` 一样，`branch_id` 是 `nil`。
 - **问插件。** 问这个结局和这句话，看到的是退之前的 Session，这样读过的密钥还能遮掉。
-- **不做的时候。** 什么都不退，这个调用记 `error`：`:busy`（有后台调用），`:in_background`（它自己在后台），`{:no_such_position, 位置}`，`:no_input`，`:stopped`，插件拒绝这句话的原因，或插件起不来的原因。插件拒绝结果时记 `result_denied`，也不退。
+- **不做的时候。** 什么都不退，这个调用记 `error`：`:busy`（有后台调用），`:in_background`（它自己在后台），`{:no_such_position, 位置}`，`:no_input`，`:stopped`，`:new_input`，插件拒绝这句话的原因，或插件起不来的原因。插件拒绝结果时记 `result_denied`，也不退。
+- **没看过的输入不丢。** 模型被问到带这个 rewind 的回答之后，又来了输入（rewind 留下的话不算），这个调用记 `error`，`:new_input`，什么都不退。模型下一次就能看到它，可以再退。开始时查 Tape，问插件期间写下的也算。写这一组时还在排队的输入收到 `{:error, :rebuilding}`。
 - **默认 Loop。** 看到带 `rewound_to` 的 `branched`，还没创建的调用不再创建。内容是 `:branched` 的 `cancelled` 不算模型请求失败。
 
 ## 进程

@@ -137,7 +137,8 @@ defmodule Shifu.Tool do
       can't be done, nothing goes back and the call is an `:error`: `:busy` with a
       call in the background, or with another such call before it,
       `:in_background` if this one is, `{:no_such_position, to}`, `:no_input`,
-      `:stopped`, the reason of a plugin that denies the text, or what kept a
+      `:stopped`, `:new_input` if an input has come that whoever asked for the call
+      hasn't seen, the reason of a plugin that denies the text, or what kept a
       plugin from starting. See `Shifu.Branching`.
   """
   @type run :: (args :: term(), Context.t() -> result())

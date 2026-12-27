@@ -91,6 +91,7 @@ defmodule Shifu.Kernel.Runtime do
       * `change` - of the list of plugins, or a rewind, see `change/3`
       * `asking` - a rewind that the manager of plugins has yet to be asked for
       * `rewinding` - the call whose rewind goes on, `nil` if none
+      * `new_input?` - an input was written since that rewind began
       * `kernel` - the state now, `nil` as long as the Tape can't be read
       * `behind` - `nil`, or the state plugins have last seen and the entries since
       * `crash` - how a plugin broke in the last round, `nil` if none did
@@ -124,6 +125,7 @@ defmodule Shifu.Kernel.Runtime do
     field :change, change()
     field :asking, {from(), PluginList.t() | nil}
     field :rewinding, Entry.call_id()
+    field :new_input?, boolean(), default: false
     field :calls, Calls.t(), enforce: true
     field :snapshot_every, pos_integer(), enforce: true
     field :max_proposals, pos_integer() | :infinity, enforce: true
@@ -300,9 +302,14 @@ defmodule Shifu.Kernel.Runtime do
   end
 
   @doc "Finds out what a rewind needs to know of the line where it goes back to."
-  @spec target(t(), non_neg_integer() | :last_input, (term(), t() -> t())) :: t()
+  @spec target(t(), non_neg_integer(), (term(), t() -> t())) :: t()
   def target(%__MODULE__{} = runtime, to, then),
     do: store(runtime, {:target, runtime.initial, to}, [], then)
+
+  @doc "Finds out about the inputs of the line, see `Shifu.Kernel.Storage.inputs/4`."
+  @spec inputs(t(), Entry.call_id(), (term(), t() -> t())) :: t()
+  def inputs(%__MODULE__{} = runtime, call_id, then),
+    do: store(runtime, {:inputs, runtime.kernel.session.branch, call_id}, [], then)
 
   defp open?(%Session{run: run, calls: calls}),
     do: run != nil or Enum.any?(calls, fn {_id, call} -> call.outcome == nil end)
@@ -814,6 +821,7 @@ defmodule Shifu.Kernel.Runtime do
         {:write, tip, group} -> cast_agent(runtime, {:write, runtime.branch, ref, tip, group})
         {:load, _initial} -> ask_writer(runtime, request, {:storing, ref})
         {:target, _initial, _position} -> ask_writer(runtime, request, {:storing, ref})
+        {:inputs, _branch, _call_id} -> ask_writer(runtime, request, {:storing, ref})
       end
 
     %{runtime | storing: %{ref: ref, entries: entries, then: then}}
@@ -888,8 +896,10 @@ defmodule Shifu.Kernel.Runtime do
     %{storage_failed(runtime, "write to the Tape", reason) | last: last}
   end
 
-  defp written(runtime, entries, requests),
-    do: %{runtime | calls: Calls.written(runtime.calls, entries, requests)}
+  defp written(runtime, entries, requests) do
+    new? = runtime.new_input? or Enum.any?(entries, &ModelRewind.from_outside?/1)
+    %{runtime | new_input?: new?, calls: Calls.written(runtime.calls, entries, requests)}
+  end
 
   @doc """
   Takes over the state of a draft. Its entries are written, or there are none.

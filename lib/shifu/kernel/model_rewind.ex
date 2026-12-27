@@ -14,6 +14,10 @@ defmodule Shifu.Kernel.ModelRewind do
   knows what was read, so secrets are taken out of the text.
 
   If it can't be done, nothing goes back, and the call fails with the reason.
+
+  An input that the model hasn't seen is never left behind: with one, the reason
+  is `:new_input`. Those on the Tape are found when the rewind begins, and
+  `new_input?` of the runtime says whether one was written since.
   """
 
   alias Shifu.Entry
@@ -39,6 +43,11 @@ defmodule Shifu.Kernel.ModelRewind do
   @spec input?(term()) :: boolean()
   def input?({:rewind, _branch, _call_id}), do: true
   def input?(_input_id), do: false
+
+  @doc "Whether an entry is an input that no rewind has left."
+  @spec from_outside?(Entry.t()) :: boolean()
+  def from_outside?(%Entry{type: :input_received, data: %{input_id: id}}), do: not input?(id)
+  def from_outside?(%Entry{}), do: false
 
   @doc """
   Takes the result of a call that wants to go back, and `then` what comes after it.
@@ -92,14 +101,17 @@ defmodule Shifu.Kernel.ModelRewind do
   rewind is written without asking for any: `:kept`.
   """
   @spec write(Runtime.t(), Runtime.from(), Setup.t() | :kept) :: Runtime.t()
-  def write(%Runtime{} = runtime, {{:call, id}, rewind} = from, :kept) do
-    refused = fn runtime, reason ->
-      :ok = Runtime.reply(runtime, from, {:error, reason})
-      runtime
-    end
+  def write(%Runtime{new_input?: true} = runtime, from, :kept),
+    do: answer(runtime, from, :new_input)
 
+  def write(%Runtime{new_input?: true} = runtime, from, %Setup{} = setup),
+    do: %{runtime | change: %{from: from, setup: setup, refused: :new_input}}
+
+  def write(%Runtime{} = runtime, {{:call, id}, rewind} = from, :kept) do
+    refused = &answer(&1, from, &2)
     ask(runtime, id, rewind, rewind.list, refused, fn _runtime -> true end)
   end
+
 
   def write(%Runtime{} = runtime, {{:call, id}, rewind} = from, %Setup{} = setup) do
     runtime = %{runtime | change: %{from: from, setup: setup, refused: nil}}
@@ -108,6 +120,12 @@ defmodule Shifu.Kernel.ModelRewind do
     ask(runtime, id, rewind, setup.data, &Runtime.refuse/2, fn runtime ->
       runtime.change != nil and runtime.kernel.session.configured == setup.base
     end)
+  end
+
+  # A branch has asked nobody, so there is no change to note this on.
+  defp answer(runtime, from, reason) do
+    :ok = Runtime.reply(runtime, from, {:error, reason})
+    runtime
   end
 
   # Asks the plugins about the two entries, and writes what came of that if it still
@@ -134,7 +152,24 @@ defmodule Shifu.Kernel.ModelRewind do
     do: Runtime.write(%{runtime | rewinding: nil}, draft, &elem(&1, 1))
 
   defp look(runtime, id, {:rewind, to, text}, then) do
-    Runtime.target(runtime, to, fn
+    Runtime.inputs(%{runtime | new_input?: false}, id, fn
+      {:ok, _last, true}, runtime ->
+        then.(fail(runtime, id, :new_input))
+
+      {:ok, nil, _new?}, runtime when to == :last_input ->
+        then.(fail(runtime, id, :no_input))
+
+      {:ok, last, _new?}, runtime ->
+        position = if to == :last_input, do: last, else: to
+        look_at(runtime, id, position, text, then)
+
+      {:error, reason}, runtime ->
+        then.(fail(runtime, id, reason))
+    end)
+  end
+
+  defp look_at(runtime, id, position, text, then) do
+    Runtime.target(runtime, position, fn
       {:ok, target}, runtime ->
         branched = Entry.branched(target.from, nil, %{rewound_to: target.from})
         input_id = {:rewind, runtime.kernel.session.branch, id}

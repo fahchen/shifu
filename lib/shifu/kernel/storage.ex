@@ -121,25 +121,39 @@ defmodule Shifu.Kernel.Storage do
   end
 
   @doc """
-  The position of the last input on the path of a line, without the texts that
-  rewinds have left.
+  What a rewind that the call `call_id` of a line asks for needs to know of its
+  inputs, without the texts that rewinds have left: the position of the last one,
+  `nil` if there is none, and whether one has come that whoever asked for the call
+  hasn't seen.
+
+  That is one after the request of the call, or, if the call comes from the answer
+  of another one, such as of a model, after the request of that one.
   """
-  @spec last_input(Tape.t(), Entry.branch(), (-> term())) ::
-          {:ok, Entry.position()} | {:error, term()}
-  def last_input(%Tape{} = tape, branch, further) do
+  @spec inputs(Tape.t(), Entry.branch(), Entry.call_id(), (-> term())) ::
+          {:ok, Entry.position() | nil, boolean()} | {:error, term()}
+  def inputs(%Tape{} = tape, branch, call_id, further) do
     with {:ok, entries} <- read(tape, 1, further) do
       {entries, lines} = Lines.fill(%Lines{}, entries)
+      path = for %Entry{} = entry <- steps(lines, Lines.tip(lines, branch), entries), do: entry
 
       inputs =
-        for %Entry{type: :input_received} = entry <-
-              steps(lines, Lines.tip(lines, branch), entries),
-            not ModelRewind.input?(entry.data.input_id),
-            do: entry.position
+        for %{type: :input_received, data: data} = entry <- path,
+            not ModelRewind.input?(data.input_id),
+            do: entry
 
-      case List.last(inputs) do
-        nil -> {:error, :no_input}
-        position -> {:ok, position}
-      end
+      last = List.last(inputs)
+      new? = last != nil and last.number > asked_at(path, call_id)
+      {:ok, last && last.position, new?}
+    end
+  end
+
+  # A source of `{number, index}` names the outcome that asked for the call.
+  defp asked_at(path, call_id) do
+    with %{data: %{source: {answer, _index}}} <- Enum.find(path, &(&1.number == call_id)),
+         %{type: :call_finished, data: data} <- Enum.find(path, &(&1.number == answer)) do
+      data.call_id
+    else
+      _not_from_an_answer -> call_id
     end
   end
 

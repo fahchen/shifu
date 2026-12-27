@@ -29,11 +29,25 @@ defmodule Shifu.BranchingTest do
     model = fn _args, %{session: %{assigns: %{messages: messages}}} ->
       send(test, {:asked, messages})
 
-      tools =
+      next =
         Agent.get_and_update(script, fn
           [] -> {[], []}
           [next | rest] -> {next, rest}
         end)
+
+      # A held answer is not there before the test says so.
+      tools =
+        case next do
+          {:held, tools} ->
+            send(test, {:answering, self()})
+
+            receive do
+              :go -> tools
+            end
+
+          tools ->
+            tools
+        end
 
       {:ok, %{text: "ok", tools: for({name, args} <- tools, do: %{name: name, args: args})}}
     end
@@ -232,6 +246,21 @@ defmodule Shifu.BranchingTest do
       assert outcomes(context, "wait") == [{:ok, "waited"}]
     end
 
+    test "leaves no input behind that came while the model was answering", context do
+      agent = open_session(context)
+      script(context, [{:held, [rewind("back")]}])
+      {:ok, ref} = Shifu.send_input(agent, "m1", "look")
+      assert_receive {:answering, model}
+      :ok = send_and_wait(agent, "m2", "stop that")
+      send(model, :go)
+      :ok = Shifu.await_reply(ref)
+      over(context, agent)
+
+      assert outcomes(context, "rewind") == [{:error, :new_input}]
+      assert went_back(context) == 0
+      assert users(context) == ["look", "stop that"]
+    end
+
     test "is refused with a call in the background", context do
       agent = open_session(context)
       script(context, [[{"later", %{}}], [rewind("back")]])
@@ -261,6 +290,16 @@ defmodule Shifu.BranchingTest do
       await(fn -> outcomes(context, "rewind") != [] end)
 
       assert {:error, :in_background} in outcomes(context, "rewind")
+    end
+
+    test "of a call of the application goes back, too", context do
+      agent = open_session(context)
+      :ok = say(context, agent, "m1", "look")
+      :ok = Shifu.call(agent, "rewind", %{"summary" => "back"}, id: "c1")
+      over(context, agent)
+
+      assert went_back(context) == 1
+      assert users(context) == ["look", "back"]
     end
 
     test "without any input is refused", context do
@@ -545,6 +584,28 @@ defmodule Shifu.BranchingTest do
       assert went_back(context) == 0
     end
 
+    test "takes so long that an input comes, which is not left behind", context do
+      %{agent: agent, answer: answer} = removed(context)
+
+      Agent.update(answer, fn _was ->
+        fn ->
+          receive do
+            :go -> %{}
+          end
+        end
+      end)
+
+      :ok = send_and_wait(agent, "m2", "go on")
+      assert_receive {:init, pipeline}
+      :ok = send_and_wait(agent, "m3", "stop that")
+      send(pipeline, :go)
+      over(context, agent)
+
+      assert outcomes(context, "rewind") == [{:error, :new_input}]
+      assert went_back(context) == 0
+      assert users(context) == ["look", "go on", "stop that"]
+    end
+
     test "is not waited for by what starts meanwhile, which keeps the line", context do
       %{agent: agent, answer: answer} = removed(context)
 
@@ -623,6 +684,22 @@ defmodule Shifu.BranchingTest do
       FaultyTape.break(context.faults, :read, :error)
       send(worker, :go)
       over(context, agent)
+      assert outcomes(context, "rewind") == [{:error, :broken}]
+      assert went_back(context) == 0
+    end
+
+    test "when the place to go back to can't be read the call fails", context do
+      agent = open_session(context)
+      script(context, [[{"wait", %{}}, rewind("back")]])
+      :ok = send_and_wait(agent, "m1", "look")
+      assert_receive {:running, worker}
+      _state = rest(context)
+      # The inputs are read first, then the line where they were.
+      FaultyTape.break(context.faults, :read, fn _id, _from, _opts -> :ok end)
+      FaultyTape.break(context.faults, :read, :error)
+      send(worker, :go)
+      over(context, agent)
+
       assert outcomes(context, "rewind") == [{:error, :broken}]
       assert went_back(context) == 0
     end

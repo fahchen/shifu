@@ -11,11 +11,19 @@ defmodule Shifu.Branching do
   tools that ran in the part that was left, because what they changed outside of
   the Session, such as files, stays.
 
+  An input that the model hasn't seen is never left behind. If one has come since
+  the model was asked for the answer with the `rewind`, the call fails with
+  `:new_input`: the model sees the input next, and can ask again.
+
   A mark is right after the answer that made it, once all of its calls have ended.
 
   Nothing limits how far back the model may go, so it can leave behind what the
   user has said, or a plugin that was added later. An application that doesn't want
   that denies the call of `rewind` in `c:Shifu.Plugin.check_entry/2`.
+
+  Nothing limits how often it goes back either, and each summary counts as a new
+  input, so `Shifu.DefaultLoop` starts over in counting calls that keep failing.
+  An application that wants a limit denies the call there as well.
   """
 
   use Shifu.Plugin
