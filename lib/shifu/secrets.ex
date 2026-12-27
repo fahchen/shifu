@@ -31,6 +31,8 @@ defmodule Shifu.Secrets do
     * `:variables` - the same for what isn't secret. It may be written here as it is,
       and is then stored as it is.
 
+    * `:redact` - `false` to only read, and take nothing out. `true` by default.
+
   A source is `{:env, "NAME"}`, `{module, key}` for a module with the
   `Shifu.Secrets.Source` behaviour, or a named function such as
   `&MyApp.Tokens.slack/0`. To have the Session start without it, add
@@ -49,19 +51,57 @@ defmodule Shifu.Secrets do
   of the conversation. Plugins are asked about it. The result of a secret is
   `"[secret:name]"`, that of a variable is its value. A secret goes from the source
   to whoever asked for it between processes, and is never in an entry.
+
+  ## Redaction
+
+  Before an entry is written, the secrets that the open Run has read are replaced
+  with `[secret:name]`: in inputs, arguments, results, custom entries, values for
+  `assigns` and the metadata of every entry. So a tool that puts one into its result
+  or its error doesn't bring it onto the Tape. What a call in the background read is
+  taken out until that call has its outcome. Only the arguments of the reads
+  themselves stay.
+
+  A value is also found as `inspect` prints it, as JSON encodes it and as it looks
+  in a URL, and it is looked for in the values and keys of maps, in lists, tuples
+  and the fields of structs. A secret of less than 8 bytes is taken out as well,
+  with a warning: it may hit words that have nothing to do with it.
+
+  A process keeps those values, for nothing but this. If it crashes, they are not
+  taken out any more in that Run.
+
+  Not found are:
+
+    * a value that is encoded in another way, such as base64, split up or cut off
+    * a value in pieces of iodata, or in a charlist
+    * a secret that no read of the open Run got, such as one that an earlier Run
+      wrote to a file
+    * what is not an entry: logs, messages of exceptions in them, what a tool streams
+      with `emit`, see `redact/2`, and the list of plugins with its options
+    * what a plugin can't change: IDs, names, the reason of an end and the metadata
+      of a stop by the application
+
+  A command can encode a value before it prints it. `hidden_env/1` keeps the
+  environment variables of secrets from it, which isn't enough against one that may
+  read the environment of the node: that takes a sandbox or another user.
   """
 
   use Shifu.Plugin
 
   require Logger
 
+  alias Shifu.Entry
   alias Shifu.Secrets.Keeper
+  alias Shifu.Secrets.Redaction
   alias Shifu.Secrets.Ref
+  alias Shifu.Secrets.Scope
   alias Shifu.Secrets.Source
   alias Shifu.Tool
   alias Shifu.Tool.Context
 
   @options [secrets: :secret, variables: :variable]
+  @reads ["read_secret", "read_variable"]
+  # In bytes. What is shorter may well be a word of its own.
+  @short 8
 
   @typedoc """
   Why there is no value.
@@ -80,14 +120,105 @@ defmodule Shifu.Secrets do
 
   @impl Shifu.Plugin
   def init(agent, opts) do
+    {redact?, opts} = Keyword.pop(opts, :redact, true)
+
+    if not is_boolean(redact?),
+      do: raise(ArgumentError, ":redact has to be true or false")
+
     named = parse!(opts)
-    check!(named)
+    check!(named, redact?)
+    env = for {_name, {{:env, variable}, _optional?}} <- named.secret, do: variable
 
     %{
-      tools: [tool(:secret, named.secret), tool(:variable, named.variable)],
-      children: [{Keeper, name: keeper(agent)}]
+      tools: [tool(:secret, named.secret, redact?), tool(:variable, named.variable, redact?)],
+      private: %{redact: redact?, reads: %{}},
+      children: [{Keeper, name: keeper(agent), agent: agent, env: env}]
     }
   end
+
+  @impl Shifu.Plugin
+  def prepare_entry(session, entry), do: clean(session, entry)
+
+  # Once more, for what another plugin has put in since.
+  @impl Shifu.Plugin
+  def revise_entry(session, entry), do: clean(session, entry)
+
+  @impl Shifu.Plugin
+  def apply_entry(%{private: %{redact: true, reads: reads}} = session, entry),
+    do: put_private(session, :reads, reads_after(reads, session, entry))
+
+  defp reads_after(
+         reads,
+         session,
+         %{type: :call_requested, data: %{tool: "read_secret"}} = entry
+       ),
+       do: Map.put(reads, entry.position, Scope.read(session.calls, entry.data.args[:for]))
+
+  defp reads_after(reads, _session, entry), do: Scope.written(reads, entry)
+
+  # The call that asked for a read, if it was one of a call.
+  defp holder(%{for: call_id}), do: call_id
+  defp holder(_args), do: nil
+
+  # A Run without a read of a secret asks nobody.
+  defp clean(%{private: %{reads: reads}} = session, entry) when map_size(reads) > 0 do
+    keeper = session.id |> Shifu.agent() |> keeper()
+
+    case kept(keeper, Map.keys(reads)) do
+      [] -> entry
+      secrets -> %{entry | data: clean_data(entry, secrets)}
+    end
+  end
+
+  defp clean(_session, entry), do: entry
+
+  defp clean_data(%Entry{data: data} = entry, secrets) do
+    contents = Redaction.redact(Map.take(data, contents(entry)), secrets)
+    Map.merge(data, contents)
+  end
+
+  # What a plugin may change. The reads keep their arguments, or a short secret in a
+  # name would keep its value from being read.
+  defp contents(%{type: :call_requested, data: %{tool: tool}}) when tool in @reads, do: [:meta]
+  defp contents(%{type: :call_requested}), do: [:args, :meta]
+  defp contents(%{type: :input_received}), do: [:content, :meta]
+  defp contents(%{type: :call_finished}), do: [:value, :meta]
+  defp contents(%{type: :custom}), do: [:data, :meta]
+  defp contents(%{type: :assigned}), do: [:assigns, :meta]
+  defp contents(_entry), do: [:meta]
+
+  # Without the process, before it has started or once the Session closes, there is
+  # nothing to take out. Any other exit is a crash, so that nothing is written.
+  defp kept(keeper, ids) do
+    for {name, value} <- Keeper.values(keeper, ids), do: {name, value.()}
+  catch
+    :exit, {:noproc, _call} -> []
+  end
+
+  @doc """
+  `term` without the secrets that are kept right now, for what doesn't go through the
+  plugin, such as a piece for `emit`:
+
+      context.emit.(Shifu.Secrets.redact(context, line))
+
+  A value that is split over two pieces isn't found.
+  """
+  @spec redact(Context.t(), term()) :: term()
+  def redact(%Context{agent: agent}, term),
+    do: Redaction.redact(term, kept(keeper(agent), :all))
+
+  @doc """
+  What to add to the environment of a command, so that it doesn't get the variables
+  that secrets come from:
+
+      System.cmd("bash", ["-c", command], env: Shifu.Secrets.hidden_env(context))
+
+  It exits if the processes of the plugin are gone, rather than letting the command
+  have them.
+  """
+  @spec hidden_env(Context.t()) :: [{String.t(), nil}]
+  def hidden_env(%Context{agent: agent}),
+    do: for(variable <- Keeper.env(keeper(agent)), do: {variable, nil})
 
   @doc """
   The value a reference stands for, right now.
@@ -186,16 +317,18 @@ defmodule Shifu.Secrets do
 
   # The read
 
-  defp tool(kind, named) do
+  defp tool(kind, named, redact?) do
     %Tool{
       name: "read_#{kind}",
       description: "Reads a #{kind}.",
-      run: fn %{name: name}, context -> read(kind, named, name, context) end,
+      run: fn %{name: name} = args, context ->
+        read(kind, named, name, context, redact? and kind == :secret, holder(args))
+      end,
       internal: true
     }
   end
 
-  defp read(kind, named, name, context) do
+  defp read(kind, named, name, context, redact?, holder) do
     answer =
       case named do
         %{^name => {source, _optional?}} -> source(kind, name, source)
@@ -204,9 +337,30 @@ defmodule Shifu.Secrets do
 
     %{source: key} = context.session.calls[context.call_id]
 
-    case with_keeper(fn -> Keeper.deliver(keeper(context.agent), key, hidden(answer)) end) do
+    answer = hidden(answer)
+    kept = if redact?, do: to_keep(answer, name, context, holder)
+
+    case with_keeper(fn -> Keeper.deliver(keeper(context.agent), key, answer, kept) end) do
       :ok -> result(kind, name, answer)
       :gone -> {:error, :unavailable}
+    end
+  end
+
+  # Before the value goes to whoever asked, so it is taken out from the start.
+  defp to_keep({:ok, value}, name, context, holder) do
+    warn_short(name, value.())
+    kept = %{id: context.call_id, name: name, value: value}
+    Map.merge(kept, Scope.read(context.session.calls, holder))
+  end
+
+  defp to_keep({:error, _why}, _name, _context, _holder), do: nil
+
+  defp warn_short(name, value) do
+    if byte_size(value) < @short do
+      Logger.warning(
+        "the secret #{inspect(name)} is shorter than #{@short} bytes: " <>
+          "taking it out may hit other text"
+      )
     end
   end
 
@@ -225,7 +379,7 @@ defmodule Shifu.Secrets do
   defp hidden(error), do: error
 
   defp result(:secret, name, {:ok, _value}), do: {:ok, "[secret:#{name}]"}
-  defp result(:variable, _name, {:ok, value}), do: {:ok, value}
+  defp result(:variable, _name, {:ok, value}), do: {:ok, value.()}
   defp result(kind, _name, {:error, :unknown}), do: {:error, error(kind, :unknown)}
   defp result(_kind, _name, error), do: error
 
@@ -248,12 +402,15 @@ defmodule Shifu.Secrets do
   defp named!(kind, {_name, _source}),
     do: raise(ArgumentError, "the name of a #{kind} has to be a string")
 
-  defp check!(named) do
+  defp check!(named, redact?) do
     all = for {kind, entries} <- named, {name, entry} <- entries, do: {kind, name, entry}
 
     missing =
       all
-      |> Task.async_stream(&check/1, max_concurrency: max(length(all), 1), timeout: :infinity)
+      |> Task.async_stream(&check(&1, redact?),
+        max_concurrency: max(length(all), 1),
+        timeout: :infinity
+      )
       |> Enum.flat_map(fn {:ok, missing} -> missing end)
 
     if missing != [],
@@ -261,8 +418,12 @@ defmodule Shifu.Secrets do
   end
 
   # Only the name comes back, never what the source has.
-  defp check({kind, name, {source, optional?}}) do
+  defp check({kind, name, {source, optional?}}, redact?) do
     case Source.read(kind, source) do
+      {:ok, value} when kind == :secret and redact? ->
+        warn_short(name, value)
+        []
+
       {:error, :not_found} when not optional? ->
         ["the #{kind} #{inspect(name)}"]
 

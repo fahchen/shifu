@@ -40,6 +40,8 @@ defmodule Shifu.Secrets.Source do
 
   # In milliseconds, as for the check at the start.
   @limit 5_000
+  # How often it is looked at whether whoever asked is still there.
+  @tick 50
 
   @doc false
   # How a source is written in the options, and whether it may be missing. Only a
@@ -89,22 +91,42 @@ defmodule Shifu.Secrets.Source do
     do: raise(ArgumentError, "the source of the #{kind} #{inspect(name)} #{what}")
 
   @doc false
-  # In a task, so that it can be given up. Exits are trapped meanwhile: whatever the
-  # source links to would take the caller down with a reason that may hold the value.
+  # The source runs in a task of its own, so that it can be given up. Whatever it
+  # links to would take its caller down with a reason that may hold the value, so a
+  # process in between traps that. It ends soon after its caller does, so it holds up
+  # neither a stop nor the close of a Session.
   @spec read(:secret | :variable, t()) :: answer()
   def read(kind, source) do
-    trapped = Process.flag(:trap_exit, true)
-    task = Task.async(fn -> ask(kind, source) end)
+    caller = self()
+    Task.await(Task.async(fn -> guard(kind, source, caller) end), :infinity)
+  end
 
-    answer =
-      case Task.yield(task, @limit) || Task.shutdown(task, :brutal_kill) do
-        {:ok, answer} -> answer
-        nil -> {:error, :unavailable}
-        {:exit, _reason} -> {:error, :broken}
-      end
+  defp guard(kind, source, caller) do
+    Process.flag(:trap_exit, true)
+    wait(Task.async(fn -> ask(kind, source) end), caller, @limit)
+  end
 
-    Process.flag(:trap_exit, trapped)
-    answer
+  defp wait(task, caller, left) do
+    case Task.yield(task, @tick) do
+      {:ok, answer} ->
+        answer
+
+      {:exit, _reason} ->
+        {:error, :broken}
+
+      nil when left > @tick ->
+        if Process.alive?(caller),
+          do: wait(task, caller, left - @tick),
+          else: give_up(task)
+
+      nil ->
+        give_up(task)
+    end
+  end
+
+  defp give_up(task) do
+    _too_late = Task.shutdown(task, :brutal_kill)
+    {:error, :unavailable}
   end
 
   defp ask(kind, source) do

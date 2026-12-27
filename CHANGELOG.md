@@ -16,6 +16,11 @@ The first version. Nothing is released yet.
   `Shifu.Secrets.fetch/2` reads them when they are used. A source is an environment
   variable, a module with the `Shifu.Secrets.Source` behaviour or a named function.
   Each read is a call on the Tape; the value of a secret is not in it.
+- **Secrets are taken out of the Tape.** Before an entry is written, `Shifu.Secrets`
+  replaces the secrets that the open Run has read with `[secret:name]`, unless
+  `redact: false`. `Shifu.Secrets.redact/2` does the same for output that doesn't go
+  through plugins, and `Shifu.Secrets.hidden_env/1` keeps the variables of secrets
+  from a command.
 
 ### Changed
 

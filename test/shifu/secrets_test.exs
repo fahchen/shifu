@@ -565,6 +565,12 @@ defmodule Shifu.SecretsTest do
       else: {:ok, [Shifu.Plugin.run_finished()]}
   end
 
+  # One of its own, without a Session.
+  defp keeper(context) do
+    opts = [name: {:global, {__MODULE__, context.id}}, agent: Shifu.agent(context.id), env: []]
+    start_supervised!({Secrets.Keeper, opts})
+  end
+
   describe "who waits" do
     test "keeps waiting while the Session is computed again", context do
       test = self()
@@ -595,8 +601,7 @@ defmodule Shifu.SecretsTest do
     end
 
     test "is the only one who gets the value", context do
-      name = {:global, {__MODULE__, context.id}}
-      {:ok, keeper} = Secrets.Keeper.start_link(name: name)
+      keeper = keeper(context)
 
       :ok = Secrets.Keeper.expect(keeper, :mine)
       :ok = deliver_and_end(keeper, :mine, "made-up")
@@ -606,20 +611,20 @@ defmodule Shifu.SecretsTest do
           {Secrets.Keeper.await(keeper, :mine), Secrets.Keeper.take(keeper, :mine)}
         end)
 
-      assert Task.await(other) == {:pending, :none}
+      assert Task.await(other) == {:gone, :none}
       assert {:ok, value} = Secrets.Keeper.take(keeper, :mine)
       assert value.() == "made-up"
       assert Secrets.Keeper.take(keeper, :mine) == :none
     end
 
     test "hears of the value once the read is on the Tape", context do
-      {:ok, keeper} = Secrets.Keeper.start_link(name: {:global, {__MODULE__, context.id}})
+      keeper = keeper(context)
       :ok = Secrets.Keeper.expect(keeper, :mine)
       test = self()
 
       reader =
         spawn(fn ->
-          :ok = Secrets.Keeper.deliver(keeper, :mine, {:ok, fn -> "made-up" end})
+          :ok = Secrets.Keeper.deliver(keeper, :mine, {:ok, fn -> "made-up" end}, nil)
           send(test, :delivered)
 
           receive do
@@ -635,13 +640,13 @@ defmodule Shifu.SecretsTest do
     end
 
     test "gets nothing from a read that was ended on the way", context do
-      {:ok, keeper} = Secrets.Keeper.start_link(name: {:global, {__MODULE__, context.id}})
+      keeper = keeper(context)
       :ok = Secrets.Keeper.expect(keeper, :mine)
       test = self()
 
       reader =
         spawn(fn ->
-          :ok = Secrets.Keeper.deliver(keeper, :mine, {:ok, fn -> "made-up" end})
+          :ok = Secrets.Keeper.deliver(keeper, :mine, {:ok, fn -> "made-up" end}, nil)
           send(test, :delivered)
           Process.sleep(:infinity)
         end)
@@ -653,20 +658,22 @@ defmodule Shifu.SecretsTest do
     end
 
     defp deliver_and_end(keeper, key, value) do
-      task = Task.async(fn -> Secrets.Keeper.deliver(keeper, key, {:ok, fn -> value end}) end)
+      task =
+        Task.async(fn -> Secrets.Keeper.deliver(keeper, key, {:ok, fn -> value end}, nil) end)
+
       :ok = Task.await(task)
       await(fn -> :sys.get_state(keeper).waiting[key].reader == nil end)
       :ok
     end
 
     test "is forgotten when gone", context do
-      {:ok, keeper} = Secrets.Keeper.start_link(name: {:global, {__MODULE__, context.id}})
+      keeper = keeper(context)
 
       {pid, monitor} = spawn_monitor(fn -> Secrets.Keeper.expect(keeper, :mine) end)
 
       assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
       await(fn -> :sys.get_state(keeper).waiting == %{} end)
-      assert Secrets.Keeper.deliver(keeper, :mine, {:ok, fn -> "made-up" end}) == :ok
+      assert Secrets.Keeper.deliver(keeper, :mine, {:ok, fn -> "made-up" end}, nil) == :ok
       assert :sys.get_state(keeper).waiting == %{}
       # A tick for a wait that is over says nothing.
       send(keeper, {:tick, :mine, :over})

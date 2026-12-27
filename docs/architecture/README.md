@@ -19,7 +19,7 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 | [processes.md](processes.md) | 监督树、每个进程做什么、启动和关闭。第 1、2 步已实现，其余还没有 |
 | [branches.md](branches.md) | rewind、fork 和 merge。设计已定，还没有实现 |
 | [plugin-list.md](plugin-list.md) | 插件列表存进 Tape，运行时能改。设计已定，还没有实现 |
-| [secrets.md](secrets.md) | 给密钥和变量起名字，用时才取，写入前遮掉。取值已经实现，遮掉还没有 |
+| [secrets.md](secrets.md) | 给密钥和变量起名字，用时才取，写入前遮掉。取值和遮掉已经实现，模型还不收引用 |
 
 ## 标记
 
@@ -73,7 +73,7 @@ Run 和 Turn 的说法沿用 [Pi](../research/pi-state-hooks-lifecycle.md)。
 
 - **[进程](processes.md)。** 主线的进程结构和先返回的 `send_input` 已经写好，`Branches` 还没有。
 - **[rewind 和分支](branches.md)，以及[存进 Tape 的插件列表](plugin-list.md)。** 设计已定，代码还没有写。其他文件写的都是现在的代码，会改掉哪些规则，写在这两份的末尾。
-- **[密钥和变量](secrets.md)。** 读已经实现，遮和模型还没有写。会改掉的规则也写在那里。
+- **[密钥和变量](secrets.md)。** 读和遮已经实现，模型那一步还没有写。会改掉的规则也写在那里。
 - **读取旧格式的 Entry 时转换数据。** 先不做，等格式第一次要变时再定，读到不认识的版本会报错，见 [TDR-0027](../tdr/tape/TDR-0027-refuse-unknown-versions.md)。旧 Entry 缺少后来加的 `meta` 或 `background` 时，仍可重放。
 
 其余的都在当前代码里。内核放松和收严了哪些，逐条见 [TDR-0002](../tdr/architecture/TDR-0002-strict-only-where-data-would-be-wrong.md)。

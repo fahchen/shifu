@@ -1,0 +1,636 @@
+defmodule Shifu.SecretsRedactTest do
+  use Shifu.SessionCase, async: true
+
+  import ExUnit.CaptureLog
+
+  alias Shifu.Entry
+  alias Shifu.Kernel.Names
+  alias Shifu.Secrets
+  alias Shifu.Secrets.Redaction
+  alias Shifu.Tape
+
+  @moduletag :tmp_dir
+
+  # Scoped: named after this module, set once and read by these tests only.
+  @env "SHIFU_SECRETS_REDACT_TEST_TOKEN"
+  # Made up, and escaped differently by inspect, JSON and URLs.
+  @token ~s(made up "token"\\ 9f\n/a+b?)
+  @placeholder "[secret:github]"
+
+  setup_all do
+    System.put_env(@env, @token)
+  end
+
+  setup context do
+    storage =
+      {Shifu.FaultyTape, adapter: Shifu.Tape.Jsonl, dir: context.tmp_dir, faults: context.faults}
+
+    %{storage: storage, tape: Tape.new(context.id, storage)}
+  end
+
+  # A source that does what the Agent behind the key says.
+  defmodule Vault do
+    @behaviour Shifu.Secrets.Source
+
+    @impl Shifu.Secrets.Source
+    def fetch(agent), do: Elixir.Agent.get(agent, & &1).()
+  end
+
+  defmodule Scripted do
+    use Shifu.Scripted, only: [:propose, :prepare_entry, :check_entry]
+  end
+
+  # Ends a Run as soon as nothing is waited for.
+  defp finish(%{run: nil}), do: :pass
+
+  defp finish(session) do
+    if Shifu.Plugin.busy?(session),
+      do: :pass,
+      else: {:ok, [Shifu.Plugin.run_finished()]}
+  end
+
+  defp secrets(opts \\ []),
+    do: {Secrets, Keyword.merge([secrets: %{"github" => {:env, @env}}], opts)}
+
+  defp session(context, toolbox, opts \\ []) do
+    plugins = [Keyword.get(opts, :secrets, secrets()) | Keyword.get(opts, :more, [])]
+    agent = start(context, plugins: plugins, toolbox: toolbox)
+    :ok = Shifu.subscribe(agent)
+    agent
+  end
+
+  defp tool(fun), do: [run: fn args, context -> fun.(args, context) end]
+
+  # Reads, and returns what `result` makes of the value.
+  defp reading(result, name \\ "github") do
+    tool(fn _args, context ->
+      {:ok, value} = Secrets.fetch(context, Shifu.secret(name))
+      result.(value)
+    end)
+  end
+
+  # Writes the value without reading it.
+  defp saying(value), do: tool(fn _args, _context -> {:ok, value} end)
+
+  # Reads, says so, and returns the value once it is told to.
+  defp holding(test) do
+    reading(fn value ->
+      send(test, {:holding, self()})
+
+      receive do
+        :go_on -> {:ok, value}
+      end
+    end)
+  end
+
+  defp call(agent, tool, id, opts \\ []),
+    do: :ok = Shifu.call(agent, tool, %{}, [id: id] ++ opts)
+
+  defp result_of(context, id) do
+    position =
+      await(fn ->
+        Enum.find_value(on_tape(context), fn
+          %{data: %{source: {:app, ^id}}, position: position} -> position
+          _other -> nil
+        end)
+      end)
+
+    await(fn ->
+      Enum.find_value(on_tape(context), fn
+        %{type: :call_finished, data: %{call_id: ^position} = data} -> data
+        _other -> nil
+      end)
+    end)
+  end
+
+  defp on_tape(context) do
+    {:ok, entries} = Tape.read(context.tape)
+    entries
+  end
+
+  defp run_over(agent), do: await(fn -> match?(%{run: nil}, Shifu.status(agent)) end)
+
+  defp keeper(context), do: Names.whereis({:child, context.id, Secrets})
+
+  defp kept(context), do: :sys.get_state(keeper(context)).kept
+
+  # As it is, and as the entries and the lines of the file print it.
+  defp refute_on_tape(context, value) do
+    [file] = File.ls!(context.tmp_dir)
+    raw = File.read!(Path.join(context.tmp_dir, file))
+    entries = on_tape(context)
+
+    refute inspect(entries, limit: :infinity, printable_limit: :infinity) =~ value
+    refute raw =~ value
+    refute_within(entries, value)
+  end
+
+  defp refute_within(text, value) when is_binary(text), do: refute(text =~ value)
+  defp refute_within([head | tail], value), do: Enum.each([head, tail], &refute_within(&1, value))
+  defp refute_within(%_struct{} = term, value), do: refute_within(Map.from_struct(term), value)
+  defp refute_within(%{} = map, value), do: refute_within(Map.to_list(map), value)
+
+  defp refute_within(tuple, value) when is_tuple(tuple),
+    do: refute_within(Tuple.to_list(tuple), value)
+
+  defp refute_within(_other, _value), do: :ok
+
+  describe "redaction" do
+    test "takes a read secret out of results, errors, assigns, custom entries and meta",
+         context do
+      added = fn
+        _session, %{type: :call_finished, data: %{outcome: :ok}} = entry ->
+          {entry, [Shifu.Plugin.custom("seen", @token, meta: %{note: @token})]}
+
+        _session, entry ->
+          entry
+      end
+
+      toolbox = %{
+        "ok" => reading(&{:ok, %{"used" => &1}, assigns: %{token: &1}}),
+        "error" => reading(&{:error, {:refused, &1}}),
+        "raise" => reading(&raise("no " <> &1)),
+        "hold" => holding(self())
+      }
+
+      agent = session(context, toolbox, more: [{Scripted, prepare_entry: added}])
+      call(agent, "hold", "c0")
+      assert_receive {:holding, held}
+
+      for tool <- ["ok", "error", "raise"] do
+        call(agent, tool, tool, meta: %{from: @token})
+        result_of(context, tool)
+      end
+
+      :ok = send_and_wait(agent, "m1", "the token is " <> @token, %{raw: @token})
+      :ok = Shifu.append(agent, "a1", Entry.custom("note", [@token], meta: %{m: @token}))
+      :ok = Shifu.assign(agent, :pasted, {@token})
+      :ok = Shifu.call(agent, "ok", %{"token" => @token}, id: "args")
+      result_of(context, "args")
+      send(held, :go_on)
+      result_of(context, "c0")
+
+      assert result_of(context, "ok").value == %{"used" => @placeholder}
+      assert result_of(context, "error").value == {:refused, @placeholder}
+      assert {:exit, text} = result_of(context, "raise").value
+      assert text =~ "no " <> @placeholder
+      assert Shifu.status(agent).assigns.token == @placeholder
+      assert Shifu.status(agent).assigns.pasted == {@placeholder}
+      refute_on_tape(context, "made up")
+
+      entries = on_tape(context)
+      assert Enum.any?(entries, &match?(%{type: :input_received}, &1))
+
+      assert %{data: %{args: %{"token" => @placeholder}}} =
+               Enum.find(entries, &match?(%{data: %{source: {:app, "args"}}}, &1))
+
+      assert %{data: %{data: @placeholder, meta: %{note: @placeholder}}} =
+               Enum.find(entries, &match?(%{data: %{name: "seen"}}, &1))
+    end
+
+    test "also as inspect, JSON and URLs have the value", context do
+      forms = [
+        @token,
+        inspect(@token),
+        JSON.encode!(%{token: @token}),
+        URI.encode(@token),
+        URI.encode_www_form(@token)
+      ]
+
+      agent = session(context, %{"say" => reading(fn _value -> {:ok, forms} end)})
+      call(agent, "say", "c1")
+
+      assert result_of(context, "c1").value == [
+               @placeholder,
+               ~s("#{@placeholder}"),
+               ~s({"token":"#{@placeholder}"}),
+               @placeholder,
+               @placeholder
+             ]
+
+      for form <- forms, do: refute_on_tape(context, String.trim(form, ~s(")))
+    end
+
+    defmodule Echoes do
+      @behaviour Shifu.Model.Provider
+
+      @impl Shifu.Model.Provider
+      def init(opts), do: opts[:text]
+
+      @impl Shifu.Model.Provider
+      def request(_request, _emit, text) do
+        answer = %{text: "it is " <> text, tools: [], reasoning: text}
+        {:ok, Shifu.Model.Native.put(answer, :test, [%{"said" => text}])}
+      end
+    end
+
+    test "of the answer of the model, which isn't refused for it", context do
+      model = {Shifu.Model, provider: {Echoes, text: @token}}
+      agent = session(context, %{"hold" => holding(self())}, more: [model])
+      call(agent, "hold", "c1")
+      assert_receive {:holding, held}
+
+      :ok = Shifu.call(agent, "model", %{}, id: "r1")
+
+      assert %{outcome: :ok, value: value} = result_of(context, "r1")
+      assert value == %{text: "it is " <> @placeholder, tools: [], reasoning: @placeholder}
+      send(held, :go_on)
+      result_of(context, "c1")
+      refute_on_tape(context, "made up")
+    end
+
+    test "before the plugins behind it get to see an entry", context do
+      test = self()
+
+      sees = fn _session, entry ->
+        send(test, {:prepares, entry})
+        entry
+      end
+
+      toolbox = %{"use" => reading(&{:ok, &1})}
+      agent = session(context, toolbox, more: [{Scripted, prepare_entry: sees}])
+      call(agent, "use", "c1")
+      result_of(context, "c1")
+
+      assert_received {:prepares, %{type: :call_finished, data: %{value: @placeholder}}}
+      {:messages, messages} = Process.info(self(), :messages)
+      refute inspect(messages) =~ "made up"
+    end
+
+    test "takes nothing that no read of the Run got, and drops it with the Run", context do
+      loop = {Scripted, propose: &finish/1}
+      toolbox = %{"say" => saying(@token), "use" => reading(&{:ok, &1})}
+      agent = session(context, toolbox, more: [loop])
+
+      call(agent, "say", "before")
+      assert result_of(context, "before").value == @token
+      run_over(agent)
+      # Nobody asked for the value, so nothing follows the Session.
+      assert :sys.get_state(keeper(context)).follower == nil
+
+      call(agent, "use", "c1")
+      assert result_of(context, "c1").value == @placeholder
+      run_over(agent)
+      await(fn -> kept(context) == %{} end)
+      # Nothing is sent to the process any more.
+      assert :sys.get_state(keeper(context)).follower == nil
+
+      call(agent, "say", "after")
+      assert result_of(context, "after").value == @token
+    end
+
+    test "goes on for a call in the background until it has its outcome", context do
+      loop = {Scripted, propose: &finish/1}
+      toolbox = %{"hold" => holding(self()), "say" => saying(@token)}
+      agent = session(context, toolbox, more: [loop])
+      call(agent, "hold", "c1", background: true)
+      assert_receive {:holding, held}
+      run_over(agent)
+
+      call(agent, "say", "meanwhile")
+      assert result_of(context, "meanwhile").value == @placeholder
+      run_over(agent)
+      assert map_size(kept(context)) == 1
+
+      send(held, :go_on)
+      assert result_of(context, "c1").value == @placeholder
+      # No Run is open for it, so the result is the last there is.
+      await(fn -> kept(context) == %{} end)
+
+      call(agent, "say", "after")
+      assert result_of(context, "after").value == @token
+    end
+
+    test "also for a call that is moved there after it has read", context do
+      loop = {Scripted, propose: &finish/1}
+      agent = session(context, %{"hold" => holding(self())}, more: [loop])
+      call(agent, "hold", "c1")
+      assert_receive {:holding, held}
+
+      :ok = Shifu.background(agent, 1)
+      run_over(agent)
+      assert map_size(kept(context)) == 1
+
+      send(held, :go_on)
+      assert result_of(context, "c1").value == @placeholder
+    end
+
+    test "of the old and the new value of a secret that changed on the way", context do
+      {:ok, value} = Elixir.Agent.start_link(fn -> "made-up-old-value" end)
+      opts = [secrets: %{"github" => {Vault, fetcher(value)}}]
+
+      twice =
+        tool(fn _args, context ->
+          {:ok, old} = Secrets.fetch(context, Shifu.secret("github"))
+          Elixir.Agent.update(value, fn _old -> "made-up-new-value" end)
+          {:ok, new} = Secrets.fetch(context, Shifu.secret("github"))
+          {:ok, [old, new]}
+        end)
+
+      agent = session(context, %{"twice" => twice}, secrets: {Secrets, opts})
+      call(agent, "twice", "c1")
+
+      assert result_of(context, "c1").value == [@placeholder, @placeholder]
+      refute_on_tape(context, "made-up-")
+    end
+
+    # A source that gives what the Agent has right now.
+    defp fetcher(value) do
+      {:ok, source} =
+        Elixir.Agent.start_link(fn -> fn -> {:ok, Elixir.Agent.get(value, & &1)} end end)
+
+      source
+    end
+
+    test "of a short secret comes with a warning that has the name only", context do
+      short = "made7by"
+      {:ok, value} = Elixir.Agent.start_link(fn -> short end)
+
+      opts = [secrets: %{"pin" => {Vault, fetcher(value)}}]
+      toolbox = %{"use" => reading(&{:ok, "pin is " <> &1}, "pin")}
+
+      {agent, log} =
+        with_log(fn -> session(context, toolbox, secrets: {Secrets, opts}) end)
+
+      assert log =~ ~s(the secret "pin" is shorter than 8 bytes)
+      refute log =~ short
+
+      log =
+        capture_log(fn ->
+          call(agent, "use", "c1")
+          assert result_of(context, "c1").value == "pin is [secret:pin]"
+        end)
+
+      assert log =~ ~s(the secret "pin" is shorter than 8 bytes)
+      refute log =~ short
+    end
+
+    test "warns as well when a secret got short since the start", context do
+      {:ok, value} = Elixir.Agent.start_link(fn -> "long-enough-at-first" end)
+      opts = [secrets: %{"pin" => {Vault, fetcher(value)}}]
+      toolbox = %{"use" => reading(&{:ok, &1}, "pin")}
+
+      {agent, log} =
+        with_log(fn -> session(context, toolbox, secrets: {Secrets, opts}) end)
+
+      refute log =~ "shorter"
+      Elixir.Agent.update(value, fn _long -> "1234567" end)
+
+      log =
+        capture_log(fn ->
+          call(agent, "use", "c1")
+          assert result_of(context, "c1").value == "[secret:pin]"
+        end)
+
+      assert log =~ ~s(the secret "pin" is shorter than 8 bytes)
+      refute log =~ "1234567"
+    end
+
+    test "leaves the arguments of the reads, so a short secret can be read", context do
+      opts = [secrets: %{"hub" => {Vault, constant("hub")}}]
+
+      twice =
+        tool(fn _args, context ->
+          {:ok, "hub"} = Secrets.fetch(context, Shifu.secret("hub"))
+          {:ok, "hub"} = Secrets.fetch(context, Shifu.secret("hub"))
+          {:ok, "done"}
+        end)
+
+      agent = session(context, %{"twice" => twice}, secrets: {Secrets, opts})
+      call(agent, "twice", "c1")
+
+      assert result_of(context, "c1").value == "done"
+      reads = for %{data: %{tool: "read_secret", args: args}} <- on_tape(context), do: args.name
+      assert reads == ["hub", "hub"]
+    end
+
+    defp constant(value) do
+      {:ok, source} = Elixir.Agent.start_link(fn -> fn -> {:ok, value} end end)
+      source
+    end
+
+    test "can be turned off, and the read still has no value", context do
+      toolbox = %{"use" => reading(&{:ok, &1}), "say" => saying("fine")}
+      agent = session(context, toolbox, secrets: secrets(redact: false))
+      call(agent, "use", "c1")
+
+      assert result_of(context, "c1").value == @token
+      assert kept(context) == %{}
+
+      assert [_request, _read, %{data: %{value: @placeholder}} | _rest] = on_tape(context)
+    end
+
+    test "has to be true or false", context do
+      assert {:error, %Shifu.PluginCrash{reason: %ArgumentError{message: message}}} =
+               Shifu.start_session(
+                 id: context.id,
+                 tape: context.storage,
+                 plugins: [secrets(redact: :yes)]
+               )
+
+      assert message == ":redact has to be true or false"
+    end
+  end
+
+  describe "the process that keeps the values" do
+    test "shows none in its status, nor in the log when it breaks", context do
+      agent = session(context, %{"hold" => holding(self())})
+      call(agent, "hold", "c1")
+      assert_receive {:holding, _held}
+      keeper = keeper(context)
+
+      assert [{_name, value}] = Secrets.Keeper.values(keeper, :all)
+      assert value.() == @token
+
+      for shown <- [:sys.get_status(keeper), :sys.get_state(keeper)] do
+        refute inspect(shown, limit: :infinity, printable_limit: :infinity) =~ "made up"
+      end
+
+      monitor = Process.monitor(keeper)
+
+      log =
+        capture_log(fn ->
+          catch_exit(GenServer.call(keeper, :nothing_it_knows))
+          assert_receive {:DOWN, ^monitor, :process, ^keeper, _reason}
+          await(fn -> keeper(context) != nil end)
+        end)
+
+      assert log =~ "terminating"
+      refute log =~ "made up"
+    end
+
+    test "lets entries pass once it is gone", context do
+      agent = session(context, %{"hold" => holding(self()), "say" => saying("fine")})
+      call(agent, "hold", "c1")
+      assert_receive {:holding, _held}
+      :ok = Supervisor.stop(Names.whereis({:plugin, context.id, Secrets}))
+      assert_receive {:shifu, _id, {:notice, {:plugin_processes_stopped, Secrets}}}
+
+      call(agent, "say", "c2")
+
+      assert result_of(context, "c2").value == "fine"
+    end
+
+    test "stops with the Session, and nothing is written any more", context do
+      agent = session(context, %{"hold" => holding(self())})
+      call(agent, "hold", "c1")
+      assert_receive {:holding, held}
+      before = on_tape(context)
+      monitor = Process.monitor(held)
+
+      :ok = Shifu.close_session(context.id)
+
+      assert_receive {:DOWN, ^monitor, :process, ^held, _reason}
+      assert on_tape(context) == before
+      refute_on_tape(context, "made up")
+    end
+
+    test "follows the Session again after its process restarted", context do
+      loop = {Scripted, propose: &finish/1}
+      agent = session(context, %{"hold" => holding(self())}, more: [loop])
+      call(agent, "hold", "c1")
+      assert_receive {:holding, held}
+
+      crash(context)
+      crash_branch(context)
+      send(held, :go_on)
+
+      assert result_of(context, "c1").value == @placeholder
+      await(fn -> kept(context) == %{} end)
+    end
+
+    defp alone(context) do
+      name = {:global, {__MODULE__, context.id}}
+      opts = [name: name, agent: Shifu.agent(context.id), env: []]
+      start_supervised!({Secrets.Keeper, opts})
+    end
+
+    defp read_at(keeper, id) do
+      kept = %{
+        id: id,
+        name: "a",
+        value: fn -> "made-up" end,
+        holder: nil,
+        background?: false
+      }
+
+      Secrets.Keeper.deliver(keeper, :nobody, {:ok, kept.value}, kept)
+    end
+
+    test "asks again for what it has heard of before a read got to it", context do
+      keeper = alone(context)
+      # There is no Session, so the follower tries again.
+      :ok = read_at(keeper, 5)
+      %{follower: first, seen: 4} = :sys.get_state(keeper)
+      :erlang.trace(first, true, [:receive])
+      assert_receive {:trace, ^first, :receive, :subscribe}
+
+      entry = Entry.put_position(Entry.run_finished(:done), 9, DateTime.utc_now())
+      send(first, {:shifu, context.id, {:notice, :something}})
+
+      send(
+        first,
+        {:shifu, context.id, {:entry, Entry.put_position(entry, 3, DateTime.utc_now())}}
+      )
+
+      await(fn -> :sys.get_state(keeper).seen == 3 end)
+      send(first, {:shifu, context.id, {:entry, %{entry | type: :custom}}})
+      await(fn -> :sys.get_state(keeper).seen == 9 end)
+
+      :ok = read_at(keeper, 7)
+      assert %{follower: second, seen: 6} = :sys.get_state(keeper)
+      assert second != first
+      :ok = read_at(keeper, 8)
+      assert %{follower: ^second, seen: 6} = :sys.get_state(keeper)
+
+      # What a follower that was stopped has sent counts for nothing.
+      send(keeper, {:written, first, entry})
+      assert Map.keys(:sys.get_state(keeper).kept) == [5, 7, 8]
+      send(second, {:shifu, context.id, {:entry, entry}})
+      await(fn -> :sys.get_state(keeper).kept == %{} end)
+      assert %{follower: nil, seen: nil} = :sys.get_state(keeper)
+    end
+  end
+
+  describe "outside of entries" do
+    test "redact/2 takes what is kept out of a piece of output", context do
+      piece =
+        tool(fn _args, context ->
+          context.emit.(Secrets.redact(context, "nothing read"))
+          {:ok, value} = Secrets.fetch(context, Shifu.secret("github"))
+          context.emit.(Secrets.redact(context, "line with " <> value))
+          {:ok, "done"}
+        end)
+
+      agent = session(context, %{"stream" => piece})
+      call(agent, "stream", "c1")
+
+      assert_receive {:shifu, _id, {:notice, {:output, 1, "nothing read"}}}
+      assert_receive {:shifu, _id, {:notice, {:output, 1, "line with " <> @placeholder}}}
+    end
+
+    test "hidden_env/1 keeps the variables of secrets from a command", context do
+      test = self()
+
+      run =
+        tool(fn _args, context ->
+          hidden = Secrets.hidden_env(context)
+          send(test, {:hidden, hidden, System.cmd("env", [], env: hidden)})
+          {:ok, "done"}
+        end)
+
+      opts = [
+        secrets: %{"github" => {:env, @env}, "other" => {Vault, constant("x")}},
+        redact: false
+      ]
+
+      agent = session(context, %{"run" => run}, secrets: {Secrets, opts})
+      call(agent, "run", "c1")
+
+      assert_receive {:hidden, hidden, {output, 0}}
+      assert hidden == [{@env, nil}]
+      refute output =~ @env
+    end
+  end
+
+  describe "in a term" do
+    test "the longest of the values wins, and nothing is left of two that overlap" do
+      secrets = [{"short", "bcd"}, {"long", "abcdef"}, {"next", "defghi"}, {"word", "secret"}]
+
+      assert Redaction.redact("abcdef bcd", secrets) == "[secret:long] [secret:short]"
+      assert Redaction.redact("<abcdefghi>", secrets) == "<[secret:long]>"
+      assert Redaction.redact("bcdbcd", secrets) == "[secret:short][secret:short]"
+      assert Redaction.redact("aaa!", [{"a", "aa"}]) == "[secret:a]!"
+      assert Redaction.redact("bcd", secrets) == "[secret:short]"
+    end
+
+    test "keys, tuples, structs and lists that end in something else are looked into" do
+      secrets = [{"a", "made-up"}]
+      at = ~U[2026-01-01 00:00:00Z]
+
+      term = %{
+        "made-up" => {1, :ok, [~c"made-up" | "made-up"]},
+        :at => at,
+        :error => %RuntimeError{message: "made-up"},
+        :set => MapSet.new(["made-up"])
+      }
+
+      assert Redaction.redact(term, secrets) == %{
+               "[secret:a]" => {1, :ok, [~c"made-up" | "[secret:a]"]},
+               :at => at,
+               :error => %RuntimeError{message: "[secret:a]"},
+               :set => MapSet.new(["[secret:a]"])
+             }
+
+      assert Redaction.redact(<<1::3>>, secrets) == <<1::3>>
+    end
+
+    test "a value that is no text is found as it is and as it is printed" do
+      secrets = [{"key", <<0, 255, 1, 2, 3, 4, 5, 6>>}]
+      value = <<0, 255, 1, 2, 3, 4, 5, 6>>
+
+      assert Redaction.redact([value, inspect(value)], secrets) ==
+               ["[secret:key]", "[secret:key]"]
+    end
+  end
+end
