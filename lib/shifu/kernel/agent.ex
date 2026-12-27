@@ -350,6 +350,8 @@ defmodule Shifu.Kernel.Agent do
         {plugin, PluginState.new(List.keymember?(setup.children, plugin, 0))}
       end)
 
+    # Whoever waits for init doesn't wait for the Tape.
+    if agent.waiter, do: send(agent.waiter, {agent.waiter, :ok})
     agent = %{agent | answered?: true, set_up?: true, plugins: plugins}
     agent |> update(&Runtime.set_up(&1, setup)) |> rebuild()
   end
@@ -358,7 +360,7 @@ defmodule Shifu.Kernel.Agent do
   # they bring, and the processes that calls and rounds need are there.
   defp rebuild(%{set_up?: true, runtime: %{kernel: nil} = runtime} = agent) do
     if Enum.all?([:entry_pipelines, :tool_runners], &there?(runtime, &1)) do
-      settle(%{update(agent, &read_tape/1) | tried?: true})
+      ready(%{update(agent, &read_tape/1) | tried?: true})
     else
       Process.send_after(self(), :rebuild, 10)
       agent
@@ -366,7 +368,7 @@ defmodule Shifu.Kernel.Agent do
   end
 
   # The state is there already, or nothing is known yet to compute it with.
-  defp rebuild(agent), do: settle(agent)
+  defp rebuild(agent), do: ready(agent)
 
   defp read_tape(runtime) do
     case Runtime.rebuild(runtime) do
@@ -377,15 +379,7 @@ defmodule Shifu.Kernel.Agent do
 
   defp there?(runtime, part), do: Names.whereis({part, Runtime.session_id(runtime)}) != nil
 
-  # Gets ready if nothing is missing, and lets whoever waits for the plugins know.
-  defp settle(%{answered?: true, tried?: true} = agent) do
-    agent = ready(agent)
-    if agent.waiter, do: send(agent.waiter, {agent.waiter, :ok})
-    agent
-  end
-
-  defp settle(agent), do: agent
-
+  # Gets ready if nothing is missing.
   defp ready(%{runtime: %{starting?: true}, answered?: true, tried?: true} = agent) do
     if :starting in Map.values(agent.plugins) do
       agent

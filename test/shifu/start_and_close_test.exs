@@ -166,6 +166,25 @@ defmodule Shifu.StartAndCloseTest do
       assert {:ok, _supervisor} = Task.await(starting)
     end
 
+    test "is all that start_session waits for, not the Tape", context do
+      test = self()
+
+      FaultyTape.break(context.faults, :load_snapshot, fn _id, _opts ->
+        send(test, {:reading, self()})
+        receive(do: (:go_on -> :ok))
+      end)
+
+      plugins = [{Starting, fun: Starting.waits(test)}]
+      starting = Task.async(fn -> Shifu.start_session(options(context, plugins)) end)
+      assert_receive {:reading, reader}
+      assert {:ok, {:ok, agent}} = Task.yield(starting, 500)
+
+      send(reader, :go_on)
+      assert %{state: :starting} = Shifu.status(agent)
+      assert_receive {:starting, child}
+      send(child, :go_on)
+    end
+
     test "that fails ends the Session, also when nobody waits for it", context do
       options = options(context, [{First, init: gated(self())}])
       starting = spawn(fn -> Shifu.start_session(options) end)
