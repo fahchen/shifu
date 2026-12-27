@@ -1,6 +1,6 @@
 # 进程
 
-每个 Session 有自己的一棵监督树。协调的进程和干活的进程分开，主线和分支用同一套结构。**设计已定，还没有实现。** 现在的代码见[内核](kernel.md#进程结构)，会被这里改掉的，列在[改掉的现有规则](#改掉的现有规则)。
+每个 Session 有自己的一棵监督树。协调的进程和干活的进程分开，主线和分支用同一套结构。**第 1 到 4 步已经实现**：只有主线，`Branches` 还没有，现在的结构见[内核](kernel.md#进程结构)。
 
 ## 监督树
 
@@ -27,7 +27,7 @@ Shifu.Supervisor                rest_for_one
 
 没有写重启方式的都是 `permanent`。（提案）
 
-- **按 Session 组织。** 外面只放所有 Session 共用的：`Registry`，和装 Session 的 `Shifu.Sessions`。`Shifu.Setups` 去掉，插件的 `init` 在 Session 里问。（已定，[TDR-0038](../tdr/architecture/TDR-0038-coordinate-or-work.md)）
+- **按 Session 组织。** 外面只放所有 Session 共用的：`Registry`，和装 Session 的 `Shifu.Sessions`。插件的 `init` 在 Session 里问。（已定，[TDR-0038](../tdr/architecture/TDR-0038-coordinate-or-work.md)）
 - **主线也是一条分支。** 每条线自带一整套，分支里的 `Branches` 装它再开的分支。（已定，[TDR-0039](../tdr/architecture/TDR-0039-a-supervisor-per-line.md)）
 - **名字。** 只装一堆同类进程的，用复数，和 `Shifu.Sessions` 一样。管一套不同的进程，才叫 Supervisor。干活的进程按“对象加动作”取名。（已定）
 
@@ -66,7 +66,7 @@ Shifu.Supervisor                rest_for_one
 - **一次只写一组。** 前一组有了结果，才交下一组。（已定）
 - **算好之后那条线又写了别的，就重算。** 比如中间来了停止。`Agent` 拒绝过期的那组，`Branch` 从头处理那条消息。（提案）
 - **停止不排队。** `Agent` 直接交给 `Branch`，正在问的那一轮马上结束，不问插件。它排在其他还没写的组前面，正在写的那一组先写完。（提案）
-- **`Agent` 自己只留四样：** 最后的位置、收过的 ID、还没有结局的调用、订阅的人。前三样重启后从 Tape 得出。（提案）
+- **`Agent` 自己只留四样：** 最后的位置、收过的 ID、还没有结局的调用、订阅的人。前三样由 `TapeWriter` 从 Tape 算出来，写入出错后忘掉，下次要用时重读。调用有了结果但还没写下时，`Branch` 告诉它，之后的流式输出就丢掉。（提案）
 - **`Branch` 恢复时，先向 `Agent` 登记。** `Agent` 丢掉上一个 `Branch` 还没写的组，等正在写的写完，再告诉它最后的位置。它读到这个位置为止，直接向 `TapeWriter` 要。不然刚好晚一步写成的那组，它会看不到。上一个留下的 `EntryPipeline` 也先结束。（提案）
 
 ## 就绪以后才开始服务
@@ -128,7 +128,10 @@ Shifu.Supervisor                rest_for_one
 **存储卡住时，** `Agent` 到时限就结束 `TapeWriter`，和写入出错一样处理：各条线从 Tape 重建，不收新的输入，停止仍然有效，见[写入失败](kernel.md#写入失败)。（提案）
 
 - **时限从开始处理那一次算起，** 排队的时间不算，不然读一条很长的 Tape 会让后面的写入超时。读按段来，每段各算。（提案）
-- **默认 5 秒，可以在启动时改，不能太短。** 每次结束 `TapeWriter` 都算重启一次，5 秒内超过 3 次，Session 就没了。（提案）
+- **默认 5 秒，可以在启动时改，不能太短。** 选项是 `:storage_timeout`，单位毫秒，`:infinity` 是不限。每次结束 `TapeWriter` 都算重启一次，5 秒内超过 3 次，Session 就没了。（提案）
+- **两次结束挨得近就停 3 秒。** 和上一次相隔不到 5 秒的话，3 秒之内不再读写。supervisor 按整秒计数，两头都算，停 3 秒才保证第 4 次和第 1 次隔得够远。（提案）
+- **按段读是可以不写的回调** `read_part/3`，见 [Tape](tape.md#存储)。没有它的存储，整次读算一段。读 Snapshot 和读后面的 Entries 也各算各的。（提案）
+- **存 Snapshot 不让 Session 等，** 时限一样。超时了也按存储出错处理。（提案）
 - **被结束的那次写入，可能晚一点才写成。** 不会乱，因为下一次追加的位置对不上，会再重建一次。
 
 ## 发输入
@@ -165,35 +168,18 @@ end
 
 这份设计来自读代码和讨论，没有试跑过。
 
-## 改掉的现有规则
-
-实现之后，这些要跟着改：
-
-| 现在 | 以后 |
-| --- | --- |
-| 内核是一个 Session 一个的 GenServer（[kernel.md](kernel.md)） | `Agent` 管整个 Session，`Branch` 管一条线 |
-| `Agent` 自己读写存储，存储慢时它也停下 | `TapeWriter` 读写，`Agent` 有时限 |
-| `CoreSupervisor`，本地调用排在 `Agent` 前面，`rest_for_one`（[kernel.md](kernel.md#进程结构)） | 一层，`Agent` 最先启动，`one_for_one` |
-| `Agent` 5 秒内崩溃几次，先重启里面一层，再放弃 Session | `Agent` 崩溃超过 3 次就放弃 Session，和 `TapeWriter`、主线合在一起算 |
-| 关闭时先停插件的进程，再停 `Agent`，最后停工具 | 先停工具，再停插件的进程，`Agent` 最后停 |
-| `init` 由启动 Session 的进程来问（[plugins.md](plugins.md#在-task-里跑)，[TDR-0017](../tdr/plugins/TDR-0017-plugins-run-in-tasks.md)） | 由 `PluginManager` 来问，启动的人等结果 |
-| 插件的进程紧跟在 `Agent` 后面启动，慢了会拖住 `start_session` | 在 `start_session` 返回之后启动，都启动过才就绪 |
-| 跳过的插件一直不调用，直到 `Agent` 重启（[plugins.md](plugins.md#插件出错时)） | 直到那条线的 `Branch` 重启 |
-| 只有 `Agent` 能写 Tape，`Agent` 持有 Session（[概念](README.md#概念)） | 只有 `Agent` 排写入的顺序，`TapeWriter` 来写，每条线的 `Branch` 持有自己的 Session |
-| `send_input` 写进 Tape 才返回 `:ok`（[application.md](application.md)） | 先返回 `{:ok, ref}`，写进 Tape 再告诉发送的人 |
-
 ## 实现的顺序
 
 每一步一个 PR，都能单独合并。前一步合并了，再开始下一步：（提案）
 
-1. **换成新的树和名字，`Agent` 还管着主线。** 去掉 `Shifu.Setups` 和 `CoreSupervisor`，加 `PluginManager`、`Plugins`、`EntryPipelines` 和 `ToolRunners`，先就绪再处理，关闭按反序。
-2. **`TapeWriter`。** 读写存储搬出 `Agent`，加时限。
-3. **`Branch`。** 一条线的状态和决定搬出 `Agent`，加主线的 `BranchSupervisor`。从外面看，行为不变。
-4. **`send_input` 先返回。** 连同 README 和例子。
+1. **换成新的树和名字，`Agent` 还管着主线。**（已实现）去掉共用的 `init` 监督者和里面那一层，加 `PluginManager`、`Plugins`、`EntryPipelines` 和 `ToolRunners`，先就绪再处理，关闭按反序。
+2. **`TapeWriter`。**（已实现）读写存储搬出 `Agent`，加时限。
+3. **`Branch`。**（已实现）一条线的状态和决定搬出 `Agent`，加主线的 `BranchSupervisor`。从外面看，行为不变。
+4. **`send_input` 先返回。**（已实现）连同 README 和例子。
 
 rewind 和 fork 接在第 3 步后面，见[那里的顺序](branches.md#实现的顺序)。[密钥](secrets.md)接在第 1 步后面就行。
 
 开着的两个 PR：（提案）
 
 - **#54** 只改三处小错，和这棵树无关，先合并。
-- **#49** 是按旧的树写的，不合并。里面还能用的搬进第 1 步：插件进程的状态、启动和通知，和它们的测试。
+- **#49** 是按旧的树写的，不合并。里面还能用的已经搬进第 1 步：插件进程的状态、启动和通知，和它们的测试。

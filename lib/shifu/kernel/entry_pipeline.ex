@@ -1,4 +1,4 @@
-defmodule Shifu.Kernel.PluginTask do
+defmodule Shifu.Kernel.EntryPipeline do
   @moduledoc """
   Runs code of plugins in a `Task`.
 
@@ -8,8 +8,7 @@ defmodule Shifu.Kernel.PluginTask do
   of that plugin starts.
 
   The process that starts one with `start/3` has to be a `GenServer`. It goes on
-  with its messages, and shows them to `news/2`. `call/4` is for one that has
-  nothing else to do.
+  with its messages, and shows them to `news/2`.
   """
 
   use TypedStructor
@@ -87,8 +86,8 @@ defmodule Shifu.Kernel.PluginTask do
 
   @doc "Ends the task. Nothing it did counts."
   @spec kill(t()) :: :ok
-  def kill(%__MODULE__{task: task} = plugin_task) do
-    stop_timer(plugin_task)
+  def kill(%__MODULE__{task: task} = pipeline) do
+    stop_timer(pipeline)
     _too_late = Task.shutdown(task, :brutal_kill)
     :ok
   end
@@ -106,27 +105,17 @@ defmodule Shifu.Kernel.PluginTask do
   defp crash(plugin, callback, reason),
     do: %PluginCrash{plugin: PluginConfig.id(plugin), callback: callback, reason: reason}
 
-  @doc """
-  Calls one callback in a task of its own and waits for it, not longer than the plugin
-  may take. Returns what there is to tell as well.
-  """
-  @spec call(Supervisor.supervisor(), PluginConfig.t(), atom(), [term()]) ::
-          {{:ok, term()} | {:crash, PluginCrash.t()}, notices :: [term()]}
-  def call(supervisor, %PluginConfig{} = plugin, callback, args) do
-    fun = fn -> PluginConfig.call(plugin, callback, args) end
-    says = fn _at -> :ok end
-    task = Task.Supervisor.async_nolink(supervisor, fn -> inside(fun, %{}, says) end)
+  @doc "Ends the tasks under a supervisor whose owner is gone."
+  @spec end_orphans(Supervisor.supervisor()) :: :ok
+  def end_orphans(supervisor) do
+    for pid <- Task.Supervisor.children(supervisor),
+        {:dictionary, dictionary} <- [Process.info(pid, :dictionary)],
+        # One that has only just started may not say yet who owns it. It isn't old.
+        {:"$callers", [owner | _callers]} <- [List.keyfind(dictionary, :"$callers", 0)],
+        not Process.alive?(owner),
+        do: Process.exit(pid, :kill)
 
-    case Task.yield(task, plugin.timeout) || Task.shutdown(task, :brutal_kill) do
-      {:ok, answer} ->
-        answer
-
-      {:exit, reason} ->
-        {{:crash, crash(plugin, callback, {:exit, Crash.without_args(reason)})}, []}
-
-      nil ->
-        {{:crash, crash(plugin, callback, :timeout)}, []}
-    end
+    :ok
   end
 
   # In the task

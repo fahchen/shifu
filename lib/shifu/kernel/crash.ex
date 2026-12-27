@@ -9,6 +9,18 @@ defmodule Shifu.Kernel.Crash do
   that.
   """
 
+  @doc """
+  Runs a function in a process that works on what a log mustn't show. If it breaks,
+  the stacktrace, which goes to the log and to whoever waits for an answer, has
+  numbers in place of arguments.
+  """
+  @spec private((-> result)) :: result when result: term()
+  def private(fun) do
+    fun.()
+  catch
+    kind, reason -> :erlang.raise(kind, reason, without_args(__STACKTRACE__))
+  end
+
   @doc "The reason of an exit, or an exception, in a line for the Tape and a model."
   @spec text(:error | :exit | :throw, term(), Exception.stacktrace()) :: String.t()
   def text(kind, reason, stacktrace \\ [])
@@ -34,6 +46,12 @@ defmodule Shifu.Kernel.Crash do
   def without_args([{module, _function, _args, _location} | _callers] = stacktrace)
       when is_atom(module),
       do: Enum.map(stacktrace, &number/1)
+
+  # Why a supervisor couldn't start a process.
+  def without_args({:EXIT, reason}), do: {:EXIT, without_args(reason)}
+
+  def without_args({:failed_to_start_child, id, reason}),
+    do: {:failed_to_start_child, id, without_args(reason)}
 
   def without_args({reason, {module, function, args}}) when is_atom(module) and is_list(args),
     do: {without_args(reason), {module, function, length(args)}}

@@ -11,10 +11,15 @@ defmodule Shifu.Kernel.Names do
   @type key ::
           {:session, String.t()}
           | {:agent, String.t()}
+          | {:tape_writer, String.t()}
+          | {:branch_supervisor, String.t()}
+          | {:branch, String.t()}
+          | {:plugins, String.t()}
+          | {:plugin_manager, String.t()}
           | {:plugin, String.t(), Plugin.id()}
           | {:child, String.t(), term()}
-          | {:workers, String.t()}
-          | {:rounds, String.t()}
+          | {:tool_runners, String.t()}
+          | {:entry_pipelines, String.t()}
           | {:call, String.t(), Entry.call_id()}
 
   @doc "The name to register a process under, and to call it by."

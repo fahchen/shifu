@@ -52,7 +52,8 @@ id = "approval-demo"
   )
 
 :ok = Shifu.subscribe(agent)
-:ok = Shifu.send_input(agent, "deploy", "Deploy the application")
+{:ok, ref} = Shifu.send_input(agent, "deploy", "Deploy the application")
+:ok = Shifu.await_reply(ref)
 
 request =
   Enum.find_value(1..400, fn _attempt ->

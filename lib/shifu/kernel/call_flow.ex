@@ -14,30 +14,40 @@ defmodule Shifu.Kernel.CallFlow do
   alias Shifu.Entry
   alias Shifu.Kernel.Calls
   alias Shifu.Kernel.Runtime
-  alias Shifu.Kernel.Worker
+  alias Shifu.Kernel.ToolRunner
 
   @doc """
   Takes up the calls that are open after the Tape was read.
 
   One that a worker on this node still runs goes on. Any other may have been
-  running, and nobody can tell what it did. Whatever else an earlier agent left
+  running, and nobody can tell what it did. Whatever else an earlier branch left
   behind is ended.
   """
-  @spec resume(Runtime.t()) :: Runtime.t()
-  def resume(%Runtime{} = runtime) do
+  @spec resume(Runtime.t(), (Runtime.t() -> Runtime.t())) :: Runtime.t()
+  def resume(%Runtime{} = runtime, then) do
     ids = open_ids(runtime)
     :ok = Calls.sweep(runtime.calls, ids)
 
     {runtime, lost} =
       Enum.reduce(ids, {runtime, []}, fn id, {runtime, lost} ->
         case Calls.take_back(runtime.calls, id) do
-          {:ok, calls} -> {%{runtime | calls: calls}, lost}
+          {:ok, calls} -> {taken_back(%{runtime | calls: calls}, id), lost}
           :lost -> {runtime, [id | lost]}
         end
       end)
 
-    runtime = lose(runtime, Enum.reverse(lost))
-    if runtime.kernel, do: end_stopped(runtime), else: runtime
+    lose(runtime, Enum.reverse(lost), fn
+      %{kernel: nil} = runtime -> then.(runtime)
+      runtime -> end_stopped(runtime, then)
+    end)
+  end
+
+  # One with its result streams nothing more, which the agent has to hear again.
+  defp taken_back(runtime, id) do
+    case runtime.calls.open[id] do
+      %{status: :finished} -> Runtime.close_output(runtime, id)
+      _running -> runtime
+    end
   end
 
   @doc """
@@ -48,8 +58,9 @@ defmodule Shifu.Kernel.CallFlow do
   """
   @spec work(Runtime.t(), (Runtime.t() -> Runtime.t())) :: Runtime.t()
   def work(%Runtime{} = runtime, then) do
-    runtime = end_stopped(runtime)
-    runtime.calls.open |> Map.keys() |> Enum.sort() |> work_on(runtime, then)
+    end_stopped(runtime, fn runtime ->
+      runtime.calls.open |> Map.keys() |> Enum.sort() |> work_on(runtime, then)
+    end)
   end
 
   defp work_on([], runtime, then), do: then.(runtime)
@@ -58,8 +69,11 @@ defmodule Shifu.Kernel.CallFlow do
   defp work_on([id | later], runtime, then) do
     case runtime.calls.open do
       %{^id => %{status: :requested} = open} ->
-        calls = Calls.run(runtime.calls, open, call(runtime, id))
-        work_on(later, %{runtime | calls: calls}, then)
+        case Calls.run(runtime.calls, open, call(runtime, id)) do
+          {:ok, calls} -> work_on(later, %{runtime | calls: calls}, then)
+          # Nothing comes after a call that has yet to start.
+          :unavailable -> Runtime.try_again(runtime)
+        end
 
       %{^id => %{status: :finished} = open} ->
         write_result(runtime, open, &work_on(later, &1, then))
@@ -75,8 +89,8 @@ defmodule Shifu.Kernel.CallFlow do
   One whose result was there first still has to go through them. One whose worker is
   gone stays open until this process hears how that ended.
   """
-  @spec end_stopped(Runtime.t()) :: Runtime.t()
-  def end_stopped(%Runtime{} = runtime) do
+  @spec end_stopped(Runtime.t(), (Runtime.t() -> Runtime.t())) :: Runtime.t()
+  def end_stopped(%Runtime{} = runtime, then) do
     stopped =
       for {id, open} <- Enum.sort(runtime.calls.open),
           open.status != :finished and call(runtime, id).stopping,
@@ -97,7 +111,7 @@ defmodule Shifu.Kernel.CallFlow do
       end)
 
     # A result that is left waits for its turn.
-    force(runtime, Enum.reverse(cancelled))
+    force(runtime, Enum.reverse(cancelled), then)
   end
 
   defp halt(runtime, %{status: :requested}), do: {:ended, runtime}
@@ -109,21 +123,8 @@ defmodule Shifu.Kernel.CallFlow do
 
   # Results
 
-  @doc """
-  Shows a piece of output to whoever follows the Session.
-
-  Unless the call doesn't run any more: that has to be the last one hears of it.
-  """
-  @spec output(Runtime.t(), Entry.call_id(), term()) :: Runtime.t()
-  def output(%Runtime{} = runtime, call_id, chunk) do
-    case runtime.calls.open do
-      %{^call_id => %{status: :running}} -> Runtime.notify(runtime, {:output, call_id, chunk})
-      _over_or_unknown -> runtime
-    end
-  end
-
   @doc "Handles what a worker reports."
-  @spec reported(Runtime.t(), pid(), Worker.result()) :: Runtime.t()
+  @spec reported(Runtime.t(), pid(), ToolRunner.result()) :: Runtime.t()
   def reported(%Runtime{} = runtime, pid, result) do
     case Calls.find(runtime.calls, pid) do
       %{status: :running} = open -> take_result(runtime, open, result)
@@ -143,14 +144,18 @@ defmodule Shifu.Kernel.CallFlow do
 
       # It was gone already when it was taken back.
       open when reason == :noproc ->
-        lose(%{runtime | calls: Calls.put(runtime.calls, %{open | worker: nil})}, [open.id])
+        calls = Calls.put(runtime.calls, %{open | worker: nil})
+        lose(%{runtime | calls: calls}, [open.id], & &1)
 
       open ->
-        take_result(runtime, %{open | worker: nil}, Worker.crashed(reason))
+        take_result(runtime, %{open | worker: nil}, ToolRunner.crashed(reason))
     end
   end
 
-  @doc "Handles that a worker has taken longer than its tool allows."
+  @doc """
+  Handles that a worker has taken longer than its tool allows. It is ended at once,
+  also while the outcome has to wait for plugins or the storage.
+  """
   @spec run_timeout(Runtime.t(), pid()) :: Runtime.t()
   def run_timeout(%Runtime{} = runtime, pid) do
     case Calls.find(runtime.calls, pid) do
@@ -171,38 +176,51 @@ defmodule Shifu.Kernel.CallFlow do
     end
   end
 
+  # While the Session isn't ready, or something else is being done, it stays
+  # finished and is written when its turn comes.
   defp take_result(runtime, open, result) do
     runtime = finished(runtime, open, result)
-    write_result(runtime, runtime.calls.open[open.id], & &1)
+
+    cond do
+      runtime.starting? -> runtime
+      Runtime.busy?(runtime) -> Runtime.advance(runtime)
+      true -> write_result(runtime, runtime.calls.open[open.id], & &1)
+    end
   end
 
   defp finished(runtime, open, {outcome, value, added}) do
     open = Map.get(runtime.calls.open, open.id, open)
     result = {Entry.call_finished(open.id, outcome, value), added}
-    %{runtime | calls: Calls.finished(runtime.calls, open, result)}
+    runtime = %{runtime | calls: Calls.finished(runtime.calls, open, result)}
+    Runtime.close_output(runtime, open.id)
   end
 
   # A plugin that breaks on a result holds it up: it is a fact that the call was
   # made. A stop doesn't wait for that.
   defp write_result(runtime, %{result: {entry, added}} = open, then) do
     Runtime.take(runtime, entry, added, fn
-      {{:error, crash}, %{kernel: %{}} = runtime} -> runtime |> held_up(open, crash) |> then.()
+      {{:error, crash}, %{kernel: %{}} = runtime} -> held_up(runtime, open, crash, then)
       {_reply, runtime} -> then.(runtime)
     end)
   end
 
   # Nobody could check the content of a result, so only the application gets it.
-  defp held_up(runtime, %{id: id, result: {%{data: data}, _added}}, crash) do
+  defp held_up(runtime, %{id: id, result: {%{data: data}, _added}}, crash, then) do
     %{outcome: outcome, value: value} = data
 
     if call(runtime, id).stopping do
-      case Runtime.force(runtime, [unchecked(id, outcome, {:plugin_crashed, crash.plugin})]) do
-        {:ok, runtime} -> Runtime.notify(runtime, {:unchecked_result, id, {outcome, value}})
-        {_error, runtime} -> runtime
-      end
+      entry = unchecked(id, outcome, {:plugin_crashed, crash.plugin})
+
+      Runtime.force(runtime, [entry], fn
+        {:ok, runtime} ->
+          then.(Runtime.notify(runtime, {:unchecked_result, id, {outcome, value}}))
+
+        {_error, runtime} ->
+          then.(runtime)
+      end)
     else
       calls = runtime.calls
-      %{runtime | calls: Calls.put(calls, %{calls.open[id] | crash: crash})}
+      then.(%{runtime | calls: Calls.put(calls, %{calls.open[id] | crash: crash})})
     end
   end
 
@@ -212,7 +230,7 @@ defmodule Shifu.Kernel.CallFlow do
     do: Entry.call_finished(id, :result_denied, %{was: outcome, reason: reason})
 
   # A stop only wanted that nothing goes on, and nothing does.
-  defp lose(runtime, ids) do
+  defp lose(runtime, ids, then) do
     entries =
       for id <- ids do
         if call(runtime, id).stopping,
@@ -220,15 +238,13 @@ defmodule Shifu.Kernel.CallFlow do
           else: Entry.call_finished(id, :unknown, :lost)
       end
 
-    force(runtime, entries)
+    force(runtime, entries, then)
   end
 
-  defp force(runtime, []), do: runtime
+  defp force(runtime, [], then), do: then.(runtime)
 
-  defp force(runtime, entries) do
-    {_reply, runtime} = Runtime.force(runtime, entries)
-    runtime
-  end
+  defp force(runtime, entries, then),
+    do: Runtime.force(runtime, entries, fn {_reply, runtime} -> then.(runtime) end)
 
   # From the application
 

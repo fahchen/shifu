@@ -1,0 +1,144 @@
+defmodule Shifu.RandomKillTest do
+  @moduledoc """
+  Inputs and tool calls while the agent, the branch and the writer are killed at
+  random. The seed of a failure is in its message.
+  """
+
+  use Shifu.SessionCase, async: true
+
+  # Excluded to see what the other tests cover by themselves.
+  @moduletag :random
+
+  alias Shifu.Kernel.Names
+
+  # One call for each input that has none yet, and the end of a Run.
+  defmodule Recorder do
+    @moduledoc false
+    use Shifu.Plugin
+
+    alias Shifu.Plugin
+
+    @impl Shifu.Plugin
+    def apply_entry(session, %{type: :input_received, data: %{input_id: id}}),
+      do: Plugin.put_private(session, :inputs, [id | Map.get(session.private, :inputs, [])])
+
+    def apply_entry(session, %{type: :call_requested}),
+      do: Plugin.put_private(session, :called, Map.get(session.private, :called, 0) + 1)
+
+    def apply_entry(session, _entry), do: session
+
+    @impl Shifu.Plugin
+    def propose(session) do
+      inputs = session.private |> Map.get(:inputs, []) |> Enum.reverse()
+      called = Map.get(session.private, :called, 0)
+
+      cond do
+        called < length(inputs) ->
+          {:ok, [Plugin.call("work", %{"for" => Enum.at(inputs, called)})]}
+
+        session.run != nil and Enum.all?(session.calls, fn {_id, call} -> call.outcome end) ->
+          {:ok, [Shifu.Entry.run_finished(:done)]}
+
+        true ->
+          :pass
+      end
+    end
+  end
+
+  @seeds 5
+  @inputs 12
+
+  for round <- 1..@seeds do
+    test "nothing is lost or done twice, round #{round}", context do
+      seed = :erlang.phash2({ExUnit.configuration()[:seed], unquote(round)})
+      :rand.seed(:exsss, seed)
+      # A failure has to be reproducible also if it ends the test run.
+      # credo:disable-for-next-line Credo.Check.Refactor.IoPuts
+      IO.puts("random kills, round #{unquote(round)}: seed #{seed}")
+
+      runs = start_supervised!({Agent, fn -> [] end})
+
+      run = fn args, _context ->
+        Agent.update(runs, &[args["for"] | &1])
+        {:ok, args["for"]}
+      end
+
+      agent = start(context, plugins: [Recorder], toolbox: %{"work" => [run: run]})
+      killer = spawn_link(fn -> kill_at_random(context, 6) end)
+      monitor = Process.monitor(killer)
+
+      # Spread over the time the kills take, and longer.
+      for id <- 1..@inputs do
+        Process.sleep(:rand.uniform(8) - 1)
+        send_until(context, agent, id, seed)
+      end
+
+      assert_receive {:DOWN, ^monitor, :process, ^killer, _reason}, 30_000
+      status = settle(context, agent, seed)
+
+      check(context, status, Agent.get(runs, & &1), seed)
+    end
+  end
+
+  # The supervisors give up after more than 3 restarts in 5 seconds: those of the
+  # Session count the agent and the writer together, those of the line the branch.
+  defp kill_at_random(context, kills) do
+    [:agent, :agent, :tape_writer, :branch, :branch, :branch]
+    |> Enum.shuffle()
+    |> Enum.take(kills)
+    |> Enum.each(fn part ->
+      Process.sleep(:rand.uniform(15) - 1)
+      pid = await(fn -> Names.whereis({part, context.id}) end)
+      Process.exit(pid, :kill)
+      await(fn -> Names.whereis({part, context.id}) != pid end)
+    end)
+  end
+
+  defp send_until(context, agent, id, seed, left \\ 400) do
+    assert left > 0, "seed #{seed}: input #{id} is never written"
+
+    case send_and_wait(agent, id, "go") do
+      :ok ->
+        :ok
+
+      {:error, _reason} ->
+        Process.sleep(5)
+        send_until(context, agent, id, seed, left - 1)
+    end
+  end
+
+  defp settle(context, agent, seed) do
+    await(fn -> match?(%{state: :ready, run: nil}, Shifu.status(agent)) end, 2_000)
+    _state = rest(context)
+    status = Shifu.status(agent)
+    assert status.run == nil, "seed #{seed}"
+    status
+  end
+
+  defp check(context, status, runs, seed) do
+    entries = entries(context)
+    message = "seed #{seed}: #{inspect(Enum.map(entries, &{&1.position, &1.type}))}"
+
+    assert Enum.map(entries, & &1.position) == Enum.to_list(1..length(entries)), message
+
+    requested = for %{type: :call_requested, position: id} <- entries, do: id
+    finished = for %{type: :call_finished, data: data} <- entries, do: data.call_id
+    assert Enum.sort(finished) == requested, message
+    assert runs == Enum.uniq(runs), message
+
+    inputs = for %{type: :input_received, data: data} <- entries, do: data.input_id
+    assert Enum.sort(inputs) == Enum.to_list(1..@inputs), message
+
+    replayed =
+      Enum.reduce(entries, Shifu.Session.new(context.id), fn entry, session ->
+        session |> Shifu.Session.record(entry) |> Shifu.Session.prune(entry)
+      end)
+
+    assert status.position == replayed.position, message
+    assert status.run == replayed.run, message
+    assert status.assigns == replayed.assigns, message
+
+    assert status.calls == Map.filter(replayed.calls, fn {_id, c} -> c.outcome == nil end),
+           message
+  end
+end

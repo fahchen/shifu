@@ -18,7 +18,7 @@ defmodule Shifu.Examples.Budget do
   that for a yes:
 
       :ok = Shifu.append(agent, {:budget, id}, Entry.custom("budget_reset", nil))
-      :ok = Shifu.send_input(agent, id, text)
+      {:ok, ref} = Shifu.send_input(agent, id, text)
   """
 
   use Shifu.Plugin

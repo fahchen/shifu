@@ -34,7 +34,7 @@ defmodule Shifu.World do
     * `:late` - whether the model answers just when a stop comes in
   """
 
-  import Shifu.SessionCase, only: [without_delay: 1]
+  import Shifu.SessionCase, only: [send_and_wait: 3, without_delay: 1]
 
   alias Shifu.DefaultLoop
   alias Shifu.Entry
@@ -90,7 +90,7 @@ defmodule Shifu.World do
     }
 
     :rand.seed(:exsss, seed)
-    send_until(world, fn -> Shifu.send_input(world.agent, "input 1", "do 1") end)
+    send_until(world, fn -> send_and_wait(world.agent, "input 1", "do 1") end)
     status = turns(world)
     entries = entries(world)
     # Gone already if it broke in the end.
@@ -388,32 +388,32 @@ defmodule Shifu.World do
 
   defp sets(result, _id, _world), do: result
 
-  # The stop is first in the queue of the agent, and the answer is right behind.
+  # The stop is first in the queue of the branch, and the answer is right behind.
   defp answer_after(world, stop) do
-    agent = Names.whereis({:agent, world.id})
+    branch = Names.whereis({:branch, world.id})
     %{calls: calls} = Shifu.status(world.agent)
     entries = entries(world)
-    :ok = :sys.suspend(agent)
+    :ok = :sys.suspend(branch)
     task = Task.async(stop)
-    queued(agent, 1)
+    queued(branch, 1)
 
     for {id, %{tool: "model"}} <- calls,
         worker = Names.whereis({:call, world.id, id}),
         do: send(worker, {:world, answer(world.scenario, entries), false})
 
-    :ok = :sys.resume(agent)
+    :ok = :sys.resume(branch)
     Task.await(task)
   catch
     _kind, _broken -> :ok
   end
 
-  defp queued(agent, count) do
-    {:message_queue_len, waiting} = Process.info(agent, :message_queue_len)
-    if waiting < count, do: queued(agent, count)
+  defp queued(branch, count) do
+    {:message_queue_len, waiting} = Process.info(branch, :message_queue_len)
+    if waiting < count, do: queued(branch, count)
   end
 
   defp tell(agent, {:input, number}),
-    do: Shifu.send_input(agent, "input #{number}", "do #{number}")
+    do: send_and_wait(agent, "input #{number}", "do #{number}")
 
   defp tell(agent, {:stop, number, target}), do: Shifu.stop(agent, "stop #{number}", target)
   defp tell(agent, {:move, id, meta}), do: Shifu.background(agent, id, meta)
@@ -470,10 +470,14 @@ defmodule Shifu.World do
     end
   end
 
-  defp quiet?(%{agent: agent}) do
-    %{runtime: runtime} = :sys.get_state(agent)
+  @doc false
+  # Public, so that a test can ask about a Session that has no branch right now.
+  @spec quiet?(%{:id => String.t(), optional(atom()) => term()}) :: boolean()
+  def quiet?(%{id: id}) do
+    %{runtime: runtime} = :sys.get_state(Names.whereis({:branch, id}))
 
-    not runtime.advancing? and runtime.round == nil and runtime.kernel != nil and
+    not runtime.advancing? and runtime.round == nil and runtime.storing == nil and
+      runtime.kernel != nil and
       runtime.later == nil and
       Enum.all?(runtime.calls.open, fn {_id, open} -> open.status == :running end)
   catch

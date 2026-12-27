@@ -5,10 +5,10 @@ defmodule Shifu.Kernel.DraftTest do
 
   alias Shifu.Entry
   alias Shifu.Kernel.Draft
-  alias Shifu.Kernel.Setup
   alias Shifu.Kernel.State
   alias Shifu.PluginCrash
   alias Shifu.Session
+  alias Shifu.SetupHelper
 
   defmodule Counter do
     use Shifu.Scripted, only: [:apply_entry]
@@ -23,7 +23,7 @@ defmodule Shifu.Kernel.DraftTest do
   @lint Entry.call_requested("lint", %{})
 
   defp draft(plugins) do
-    {:ok, setup} = Setup.new(id: "s_1", plugins: plugins, tools: %{})
+    {:ok, setup} = SetupHelper.new(id: "s_1", plugins: plugins, tools: %{})
     Draft.new(setup.state, @at)
   end
 

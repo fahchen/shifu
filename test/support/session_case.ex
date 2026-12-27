@@ -36,6 +36,12 @@ defmodule Shifu.SessionCase do
   @spec start(map(), keyword()) :: Shifu.agent()
   def start(context, opts \\ []) do
     {:ok, agent} = Shifu.start_session(options(context, opts))
+    started(agent)
+  end
+
+  # Until the processes of plugins are there, the Session does nothing yet.
+  defp started(agent) do
+    await(fn -> not match?(%{state: :starting}, Shifu.status(agent)) end)
     agent
   end
 
@@ -44,6 +50,13 @@ defmodule Shifu.SessionCase do
     {plugins, opts} = Keyword.pop(opts, :plugins, [])
     plugins = Enum.concat(plugins, [{Toolbox, tools: toolbox}])
     [id: context.id, tape: context.storage, plugins: without_delay(plugins)] ++ opts
+  end
+
+  @doc "Sends an input and waits for its answer."
+  @spec send_and_wait(Shifu.agent(), term(), term(), map()) :: Shifu.reply()
+  def send_and_wait(agent, input_id, content, meta \\ %{}) do
+    {:ok, ref} = Shifu.send_input(agent, input_id, content, meta)
+    Shifu.await_reply(ref)
   end
 
   @doc "The plugins, with a loop that sends a failed request again at once by default."
@@ -61,31 +74,47 @@ defmodule Shifu.SessionCase do
   def start_again(context, opts) do
     options = options(context, opts)
     await(fn -> match?({:ok, _pid}, Shifu.start_session(options)) end)
-    Shifu.agent(context.id)
+    started(Shifu.agent(context.id))
   end
 
   @doc "The process that owns the Session of the test."
   @spec pid(map()) :: pid() | nil
   def pid(context), do: Names.whereis({:agent, context.id})
 
+  @doc "The process that holds the line of the Session of the test."
+  @spec branch(map()) :: pid() | nil
+  def branch(context), do: Names.whereis({:branch, context.id})
+
   @doc """
-  Waits until the agent has nothing left to do, and returns its state.
+  Waits until the Session has nothing left to do, and returns the state of its
+  branch.
 
   By then it has gone through everything that was sent before.
   """
-  @spec rest(map()) :: Shifu.Kernel.Agent.t()
+  @spec rest(map()) :: Shifu.Kernel.Branch.t()
   def rest(context) do
     await(fn ->
-      state = :sys.get_state(pid(context))
-      if match?(%{round: nil, advancing?: false}, state.runtime), do: state
+      %{busy: busy, jobs: jobs} = :sys.get_state(pid(context))
+      state = :sys.get_state(branch(context))
+      # With the setup there and no read tried, the read is still to come.
+      read_due? = state.set_up? and not state.tried?
+
+      if busy == nil and :queue.is_empty(jobs) and not read_due? and at_rest?(state.runtime),
+        do: state
     end)
   end
 
-  @doc "Suspends the agent once it rests, so what comes after that stays in its mailbox."
+  # A snapshot is saved without the branch waiting for it, so that is looked at, too.
+  defp at_rest?(%{round: nil, storing: nil, advancing?: false, requests: requests}),
+    do: :gen_server.reqids_size(requests.asked) == 0
+
+  defp at_rest?(_runtime), do: false
+
+  @doc "Suspends the branch once it rests, so what comes after that stays in its mailbox."
   @spec suspend(map()) :: pid()
   def suspend(context) do
     _state = rest(context)
-    pid = pid(context)
+    pid = branch(context)
     :ok = :sys.suspend(pid)
     pid
   end
@@ -96,20 +125,46 @@ defmodule Shifu.SessionCase do
     pid = pid(context)
     Process.exit(pid, :kill)
     await(fn -> pid(context) not in [nil, pid] end)
+    _agent = started(Shifu.agent(context.id))
+    # The branch has read the Tape for the new agent, or found that it can't.
+    await(fn ->
+      %{runtime: runtime} = :sys.get_state(branch(context))
+      runtime.kernel != nil or runtime.failures > 0
+    end)
+
+    :ok
+  end
+
+  @doc "Kills the branch and waits until the next one has read the Tape."
+  @spec crash_branch(map()) :: :ok
+  def crash_branch(context) do
+    pid = branch(context)
+    Process.exit(pid, :kill)
+    await(fn -> branch(context) not in [nil, pid] end)
+
+    await(fn ->
+      %{runtime: runtime} = :sys.get_state(branch(context))
+      runtime.kernel != nil and not runtime.starting?
+    end)
   end
 
   @doc """
-  Kills the agent that calls it, or everything in its Session.
+  Kills the agent, or everything in its Session. It is called by the writer, which
+  dies with the latter, and doesn't answer the agent before that.
 
-  The supervisors go first. One that hears that the agent died while it is still
+  The supervisor goes first. One that hears that the agent died while it is still
   alive starts the next agent, which may lose a call of its own before it dies, too.
   """
-  @spec die(:agent | :session) :: no_return()
+  @spec die(:agent | :session) :: nil | :ok
   def die(what) do
-    # The supervisor of the agent, and that of the Session.
-    [core, session | _others] = Process.get(:"$ancestors")
-    if what == :session, do: for(pid <- [session, core], do: Process.exit(pid, :kill))
-    Process.exit(self(), :kill)
+    # The supervisor of the Session.
+    [session | _others] = Process.get(:"$ancestors")
+    [{:tape_writer, id}] = Registry.keys(Shifu.Registry, self())
+    agent = Names.whereis({:agent, id})
+    if what == :session, do: Process.exit(session, :kill)
+    Process.exit(agent, :kill)
+    # The writer must not go on: the group would be answered for.
+    if what == :session, do: Process.sleep(:infinity)
   end
 
   @doc """

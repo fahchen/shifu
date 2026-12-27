@@ -136,18 +136,21 @@ defmodule Shifu.Session do
   @spec find_duplicate(t(), Entry.t()) :: Entry.position() | nil
   def find_duplicate(%__MODULE__{ids: ids}, %Entry{} = entry), do: Map.get(ids, id_key(entry))
 
+  @doc false
+  # Under which key of `ids` an entry goes, `nil` if the application gave it no ID.
+  @spec id_key(Entry.t()) :: {Entry.type(), term()} | nil
+  def id_key(%Entry{data: %{input_id: id}}) when id != nil, do: {:input_received, id}
+  def id_key(%Entry{data: %{stop_id: id}}) when id != nil, do: {:stop_requested, id}
+  def id_key(%Entry{data: %{entry_id: id}}) when id != nil, do: {:custom, id}
+  def id_key(%Entry{data: %{source: {:app, id}}}), do: {:call_requested, id}
+  def id_key(%Entry{}), do: nil
+
   defp remember_id(session, entry) do
     case id_key(entry) do
       nil -> session
       key -> %{session | ids: Map.put_new(session.ids, key, entry.position)}
     end
   end
-
-  defp id_key(%Entry{data: %{input_id: id}}) when id != nil, do: {:input_received, id}
-  defp id_key(%Entry{data: %{stop_id: id}}) when id != nil, do: {:stop_requested, id}
-  defp id_key(%Entry{data: %{entry_id: id}}) when id != nil, do: {:custom, id}
-  defp id_key(%Entry{data: %{source: {:app, id}}}), do: {:call_requested, id}
-  defp id_key(%Entry{}), do: nil
 
   # The first input after a stop starts again.
   defp update(%{run: %Run{} = run} = session, :input_received, _data)

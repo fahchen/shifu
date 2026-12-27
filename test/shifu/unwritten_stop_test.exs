@@ -12,7 +12,7 @@ defmodule Shifu.UnwrittenStopTest do
   # that it runs, and waits.
   defp run(context, names) do
     agent = start(context, options(names))
-    :ok = Shifu.send_input(agent, "m1", "go")
+    :ok = send_and_wait(agent, "m1", "go")
     agent
   end
 
@@ -39,7 +39,7 @@ defmodule Shifu.UnwrittenStopTest do
     FaultyTape.break(context.faults, :append, :error)
     for _time <- 1..reads, do: FaultyTape.break(context.faults, :read, :error)
     assert {:error, _reason} = Shifu.append(agent, "a1", Entry.custom("note", nil))
-    assert Shifu.status(agent) == %{state: :rebuilding}
+    assert %{state: :rebuilding} = Shifu.status(agent)
   end
 
   defp outcomes(context) do
@@ -49,7 +49,11 @@ defmodule Shifu.UnwrittenStopTest do
   end
 
   defp stops(context), do: for(%{type: :stop_requested, data: data} <- entries(context), do: data)
-  defp finished(context), do: await(fn -> List.last(types(context)) == :run_finished end)
+  # The agent hears that it is written after the Tape has it.
+  defp finished(context) do
+    await(fn -> List.last(types(context)) == :run_finished end)
+    rest(context)
+  end
 
   for fault <- [:error, :exit, :lost_answer] do
     test "it ends the tool at once, and is written later, after #{fault}", context do
@@ -66,7 +70,7 @@ defmodule Shifu.UnwrittenStopTest do
 
       assert outcomes(context) == %{2 => {:cancelled, nil}}
       assert Shifu.stop(agent, "s1", :run) == :ok
-      assert Shifu.send_input(agent, "m2", "again") == :ok
+      assert send_and_wait(agent, "m2", "again") == :ok
       assert running(7)
     end
   end

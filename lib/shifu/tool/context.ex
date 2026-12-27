@@ -25,10 +25,6 @@ defmodule Shifu.Tool.Context do
   produce more than the Session gets rid of. A chatty one had better collect some lines
   for each piece.
 
-  It waits for the agent, which may just be writing to the Tape. So don't call it while
-  you hold what the Tape needs, such as the only connection to the database that both
-  use: each would wait for the other, and a stop would wait as well.
-
   A piece that arrives when the call isn't running any more is dropped. So nobody
   gets one after the entry with the outcome, whoever sends it.
 

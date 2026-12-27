@@ -62,7 +62,7 @@ defmodule Shifu.DefaultLoop.FailedRequestTest do
       options = [base_url: "http://model.test/v1", req_options: service]
       plugins = [{Model, provider: {provider, options}}, {DefaultLoop, retry_delay: 1}]
       agent = start(context, plugins: plugins)
-      :ok = Shifu.send_input(agent, "m1", "hi")
+      :ok = send_and_wait(agent, "m1", "hi")
       await(fn -> Shifu.status(agent)[:wait] == :model_failed end)
 
       assert [%{value: {:no_retry, {:http_status, 401, "wrong key"}}}] = finished(context)
@@ -73,7 +73,7 @@ defmodule Shifu.DefaultLoop.FailedRequestTest do
 
   test "any tool can say that it is no use, and is not asked again", context do
     agent = start(context, [], [{:error, {:no_retry, :wrong_key}}, answer("hello")])
-    :ok = Shifu.send_input(agent, "m1", "hi")
+    :ok = send_and_wait(agent, "m1", "hi")
     await(fn -> Shifu.status(agent)[:wait] == :model_failed end)
     assert [%{outcome: :error, value: {:no_retry, :wrong_key}}] = finished(context)
 
@@ -85,7 +85,7 @@ defmodule Shifu.DefaultLoop.FailedRequestTest do
   test "a request is sent again by itself once the wait is over", context do
     later = {:error, {:retry_after, 50, :rate_limit}}
     agent = start(context, [retry_delay: 1], [later, {:error, :cut_off}, answer("hello")])
-    :ok = Shifu.send_input(agent, "m1", "hi")
+    :ok = send_and_wait(agent, "m1", "hi")
     await(fn -> :run_finished in types(context) end)
 
     assert [:input_received, :call_requested, :call_finished, :call_requested | _more] =
@@ -100,7 +100,7 @@ defmodule Shifu.DefaultLoop.FailedRequestTest do
     setup context do
       opts = [retry_delay: 60_000]
       agent = start(context, opts, [{:error, :cut_off}, answer("hello")])
-      :ok = Shifu.send_input(agent, "m1", "hi")
+      :ok = send_and_wait(agent, "m1", "hi")
       await(fn -> Shifu.status(agent)[:wait] == :retry_delay end)
       %{agent: agent, opts: opts}
     end
@@ -110,7 +110,7 @@ defmodule Shifu.DefaultLoop.FailedRequestTest do
       await(fn -> :run_finished in types(context) end)
       assert length(finished(context)) == 1
 
-      :ok = Shifu.send_input(context.agent, "m2", "again")
+      :ok = send_and_wait(context.agent, "m2", "again")
       await(fn -> length(finished(context)) == 2 end)
       assert %{outcome: :ok} = List.last(finished(context))
     end
@@ -128,7 +128,7 @@ defmodule Shifu.DefaultLoop.FailedRequestTest do
     end
 
     test "a new input waits as well", context do
-      :ok = Shifu.send_input(context.agent, "m2", "are you there?")
+      :ok = send_and_wait(context.agent, "m2", "are you there?")
       # The loop has been asked again once it says what it waits for.
       await(fn -> Shifu.status(context.agent)[:wait] == :retry_delay end)
       assert length(finished(context)) == 1

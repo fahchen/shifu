@@ -9,12 +9,60 @@ may break what worked before.
 
 The first version. Nothing is released yet.
 
+### Changed
+
+- **Breaking: `send_input` returns first.** It returns `{:ok, ref}` as soon as the input
+  is sent, and the answer comes later, exactly one for each `ref`. Keep the input until
+  the answer is `:ok`.
+
+  Before:
+
+  ```elixir
+  :ok = Shifu.send_input(agent, "m_1", "Hello")
+  ```
+
+  After, in a script or a test:
+
+  ```elixir
+  {:ok, ref} = Shifu.send_input(agent, "m_1", "Hello")
+  :ok = Shifu.await_reply(ref)
+  ```
+
+  After, in a `GenServer`:
+
+  ```elixir
+  def handle_info(message, state) do
+    case Shifu.check_reply(message, state.ref) do
+      {:reply, :ok} -> ...
+      {:reply, {:rejected, reason}} -> ...
+      {:reply, {:error, reason}} -> ...
+      :no_reply -> ...
+    end
+  end
+  ```
+
+- **A storage that hangs has a time limit**, `:storage_timeout`, 5 seconds by default. Over
+  it, senders get `{:error, :storage_timeout}`. That is final, unlike the
+  `{:error, :timeout}` of `Shifu.await_reply/2`, whose answer still comes.
+
 ### Added
 
 - **Sessions.** `Shifu.start_session/1` starts a Session or goes on with the one on the
   Tape. Inputs, stops, calls and appended entries carry an ID, so that sending one again
   is safe. A stop always works, also when a plugin hangs or the storage is down. A
   Session under a supervisor of your own is started again when it keeps crashing.
+- **One tree of processes per Session.** `start_session` waits for the `init` of the
+  plugins, not for their processes. Until those have started the Session is
+  `:starting`, and what is sent to it waits. `Shifu.status/1` says how the processes of
+  each plugin are doing. Closing a Session ends its calls first, then the processes of
+  plugins, and holds up no other Session. What a Session does is decided by a process
+  apart from the one that applications talk to, so a crash of either leaves the other
+  and the tools running.
+- **Storage that hangs holds up nothing but writing.** The Tape is read and written by
+  a process of its own, so a stop still ends tools and `Shifu.status/1` still answers.
+  After `:storage_timeout`, 5 seconds by default, that process is replaced and the
+  Session is computed again from the Tape. A Tape that takes long to read can do it
+  in parts, with the optional callback `read_part/3`.
 - **Tapes.** `Shifu.Tape.Jsonl` keeps a Tape in a file of JSON lines, and
   `Shifu.Tape.Memory` in memory. A group of entries is written as a whole or not at
   all. A Tape with an entry in a version that Shifu doesn't know is refused, and

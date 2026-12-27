@@ -32,7 +32,7 @@ defmodule Shifu.Examples.KeepUnclearTest do
         }
       )
 
-    :ok = Shifu.send_input(agent, "m1", "pay the bill")
+    :ok = send_and_wait(agent, "m1", "pay the bill")
     await(fn -> match?(%{wait: {:unknown_outcome, [4]}}, Shifu.status(agent)) end)
     assert Shifu.status(agent).run != nil
 
@@ -40,7 +40,7 @@ defmodule Shifu.Examples.KeepUnclearTest do
     crash(context)
     await(fn -> match?(%{wait: {:unknown_outcome, [4]}}, Shifu.status(agent)) end)
 
-    :ok = Shifu.send_input(agent, "m2", "It was paid, go on.")
+    :ok = send_and_wait(agent, "m2", "It was paid, go on.")
     await(fn -> List.last(types(context)) == :run_finished end)
     assert [_input, answer] = Enum.take(Shifu.status(agent).assigns.messages, -2)
     assert answer.content.text == inspect("It was paid, go on.")

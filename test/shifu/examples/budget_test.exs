@@ -83,7 +83,7 @@ defmodule Shifu.Examples.BudgetTest do
 
   test "a model that insists on what is denied is stopped at the limit", context do
     agent = start_with(context, "nothing")
-    :ok = Shifu.send_input(agent, "m1", "go")
+    :ok = send_and_wait(agent, "m1", "go")
 
     assert %{run: %{}, calls: calls} = over_budget(agent)
     assert calls == %{}
@@ -98,17 +98,17 @@ defmodule Shifu.Examples.BudgetTest do
   test "a request that is denied doesn't count", context do
     # The model asks for a tool with that name, and there is none.
     agent = start_with(context, "model")
-    :ok = Shifu.send_input(agent, "m1", "go")
+    :ok = send_and_wait(agent, "m1", "go")
     over_budget(agent)
     assert asked(context) == 3
   end
 
   test "a request is still held after another input and after a restart", context do
     agent = start_with(context, "nothing", snapshot_every: 4)
-    :ok = Shifu.send_input(agent, "m1", "go")
+    :ok = send_and_wait(agent, "m1", "go")
     over_budget(agent)
 
-    :ok = Shifu.send_input(agent, "m2", "and?")
+    :ok = send_and_wait(agent, "m2", "and?")
     over_budget(agent)
     crash(context)
     over_budget(agent)
@@ -117,19 +117,19 @@ defmodule Shifu.Examples.BudgetTest do
 
   test "a plugin can't agree in place of the application", context do
     agent = start_with(context, "nothing", plugins: [Generous])
-    :ok = Shifu.send_input(agent, "m1", "go")
+    :ok = send_and_wait(agent, "m1", "go")
     over_budget(agent)
     assert asked(context) == 3
   end
 
   test "a stop ends the Run, and the next one is held as well", context do
     agent = start_with(context, "nothing")
-    :ok = Shifu.send_input(agent, "m1", "go")
+    :ok = send_and_wait(agent, "m1", "go")
     over_budget(agent)
 
     :ok = Shifu.stop(agent, "s1", :run)
     status(agent, &(&1.run == nil and &1.held == []))
-    :ok = Shifu.send_input(agent, "m2", "once more")
+    :ok = send_and_wait(agent, "m2", "once more")
     over_budget(agent)
     assert asked(context) == 3
   end
@@ -141,7 +141,7 @@ defmodule Shifu.Examples.BudgetTest do
       # The second and the third come while a request is held. Twice is once.
       for _again <- 1..2 do
         :ok = allow(agent, {:budget, id})
-        :ok = Shifu.send_input(agent, id, "go")
+        :ok = send_and_wait(agent, id, "go")
       end
 
       await(fn -> asked(context) == count end)
@@ -174,7 +174,7 @@ defmodule Shifu.Examples.BudgetTest do
         }
       )
 
-    :ok = Shifu.send_input(agent, "m1", "go")
+    :ok = send_and_wait(agent, "m1", "go")
     over_budget(agent)
     assert Enum.count(types(context), &(&1 == :run_finished)) > 1
     assert asked(context) == 7
@@ -196,7 +196,7 @@ defmodule Shifu.Examples.BudgetTest do
         toolbox: %{"model" => [run: model]}
       )
 
-    :ok = Shifu.send_input(agent, "m1", "go")
+    :ok = send_and_wait(agent, "m1", "go")
 
     for build <- 1..2 do
       await(fn -> Enum.count(types(context), &(&1 == :run_finished)) == build end)

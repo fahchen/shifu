@@ -1,320 +1,429 @@
 defmodule Shifu.Kernel.Agent do
   @moduledoc """
-  The process that owns a Session and is the only one to write to its Tape.
+  The process an application talks to, and the only one to write to the Tape of a
+  Session.
 
-  It takes one message at a time. Each one leads to at most one group of
-  entries, and the sender gets an answer once that group is written. What to do
-  next is decided afterwards, with an `:advance` that this process sends to
-  itself: it lines up behind everything that has already arrived, so a stop that
-  is waiting takes effect before the next call starts.
+  It coordinates the Session: what comes from outside it hands to the
+  `Shifu.Kernel.Branch`, which holds the Session and decides what happens. The agent
+  orders what is written, gives it to the `Shifu.Kernel.TapeWriter` one group at a
+  time, and sends it to the subscribers before the branch hears of it. It holds only
+  the `Shifu.Kernel.Index` of the Tape and who follows.
 
-  Plugins run in another process, see `Shifu.Kernel.Rounds`. While they are being
-  asked, this one puts off whatever arrives and takes it up in the same order once
-  they have answered. It doesn't put off a stop, a question for the status, or what a
-  tool shows while it works: nothing of that has to do with plugins.
+  It never waits for another process inside a function, and none of the code of
+  plugins and tools runs here, so it always answers.
 
-  When the Tape can't be written, this process computes the Session again from
-  the Tape without exiting. A storage that is down for a while would otherwise
-  use up the restarts of the supervisor and take the running calls with it.
-  After a crash of this process the same code runs.
+  ## The branch
 
-  A Session may be idle for days between two inputs. So after a while without a
-  message this process hibernates, which frees what earlier messages have left in its
-  memory.
+  A branch says hello to the agent, which then forwards what it gets. Until one
+  has, that waits here. If the branch goes down, whatever was handed to it and not
+  answered fails at once: nobody else knows about it.
+
+  ## The Tape
+
+  A group is only written if it was computed from the last entry. After any error
+  the index is forgotten, and read again when the branch asks for the position.
+  `Shifu.Kernel.Limits` ends a writer that takes too long, for whoever asked it.
   """
 
   use GenServer
   use TypedStructor
 
   alias Shifu.Entry
-  alias Shifu.Kernel.CallFlow
-  alias Shifu.Kernel.Calls
+  alias Shifu.Kernel.Config
   alias Shifu.Kernel.Crash
+  alias Shifu.Kernel.Index
+  alias Shifu.Kernel.Limits
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginConfig
-  alias Shifu.Kernel.Round
-  alias Shifu.Kernel.Rounds
-  alias Shifu.Kernel.Rules
-  alias Shifu.Kernel.Runtime
-  alias Shifu.Kernel.Status
+  alias Shifu.Kernel.Requests
+  alias Shifu.Kernel.State
   alias Shifu.Kernel.Subscribers
+  alias Shifu.Kernel.TapeWriter
   alias Shifu.Plugin
 
-  @typep message :: {:call, term(), GenServer.from()} | {:cast, term()} | {:info, term()}
+  @typep job ::
+           {:write, reference(), non_neg_integer(), [Entry.t()]}
+           | {:subscribe, pid(), Entry.position(), GenServer.from()}
+
+  @typep busy ::
+           {:write, reference(), [Entry.t()]} | {:read, GenServer.from() | nil} | :index
 
   typed_structor do
     @typedoc """
-      * `put_off` - what arrived while plugins were being asked
-      * `plugins` - the monitors of their own processes
+      * `initial` - the state for an empty Tape, which the index is computed with
+      * `choice` - which plugin a tool is from if several bring it
+      * `waiter` - who waits until the plugins have said what they bring
+      * `answered?` - they have, to the manager that runs now
+      * `set_up?` - they have at least once
+      * `branch` - the one that said hello last, `nil` if it is gone
+      * `monitor` - of that one
+      * `handed` - who waits for the answer to each request of the branch
+      * `held` - requests that wait for a branch
+      * `index` - of the Tape, `nil` if nobody knows
+      * `position_for` - the reference with which the branch asks for the position
+      * `busy` - what the writer does for this process
+      * `jobs` - what waits for that
     """
 
-    field :runtime, Runtime.t(), enforce: true
-    field :put_off, :queue.queue(message()), default: :queue.new()
-    field :plugins, %{optional(reference()) => Plugin.id()}, default: %{}
+    field :initial, State.t(), enforce: true
+    field :choice, %{optional(String.t()) => Plugin.id()}, enforce: true
+    field :waiter, reference()
+    field :answered?, boolean(), default: false
+    field :set_up?, boolean(), default: false
+    field :branch, pid()
+    field :monitor, reference()
+    field :handed, %{optional(reference()) => GenServer.from()}, default: %{}
+    field :held, :queue.queue({reference(), term()}), default: :queue.new()
+    field :subscribers, Subscribers.t(), enforce: true
+    field :index, Index.t()
+    field :position_for, reference()
+    field :busy, busy()
+    field :jobs, :queue.queue(job()), default: :queue.new()
+    field :requests, Requests.t(), enforce: true
+    field :limits, Limits.t(), enforce: true
   end
 
   @doc """
   Starts the process.
 
-    * `:state` - the state for an empty Tape
-    * `:tape` - where the entries are
-    * `:snapshot_every` - number of entries between two snapshots
-    * `:max_proposals` - how many in a row, without a message in between
+    * `:id` - of the Session
+    * `:config` - its plugins, without their tools
+    * `:tools` - which plugin a tool is from if several bring it
+    * `:storage_timeout` - milliseconds the storage has for one request
+    * `:waiter` - an alias that is told how asking the plugins went
     * `:hibernate_after` - milliseconds without a message
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) do
-    session_id = Keyword.fetch!(opts, :state).session.id
+    session_id = Keyword.fetch!(opts, :id)
     idle = Keyword.take(opts, [:hibernate_after])
     GenServer.start_link(__MODULE__, opts, [name: Names.via({:agent, session_id})] ++ idle)
   end
 
   @impl GenServer
   def init(opts) do
-    state = Keyword.fetch!(opts, :state)
-    session_id = state.session.id
+    session_id = Keyword.fetch!(opts, :id)
+    %Config{} = config = Keyword.fetch!(opts, :config)
+    private = Map.new(config.plugins, &{PluginConfig.id(&1), %{}})
 
-    calls = %Calls{session_id: session_id, tools: state.config.tools}
-
-    runtime = %Runtime{
-      initial: state,
-      tape: Keyword.fetch!(opts, :tape),
+    agent = %__MODULE__{
+      initial: State.new(config, session_id, private),
+      choice: Keyword.fetch!(opts, :tools),
+      waiter: opts[:waiter],
       subscribers: Subscribers.new(session_id),
-      calls: calls,
-      snapshot_every: Keyword.fetch!(opts, :snapshot_every),
-      max_proposals: Keyword.fetch!(opts, :max_proposals)
+      requests: Requests.new(session_id),
+      limits: Limits.new(session_id, Keyword.fetch!(opts, :storage_timeout))
     }
 
-    plugins = Enum.map(state.config.plugins, &PluginConfig.id/1)
-    agent = Enum.reduce(plugins, %__MODULE__{runtime: runtime}, &watch_plugin(&2, &1))
-    {:ok, agent, {:continue, :rebuild}}
+    # A manager that is there already doesn't say hello again.
+    with pid when pid != nil <- Names.whereis({:plugin_manager, session_id}),
+         do: configure(agent, pid)
+
+    {:ok, agent}
   end
 
-  @impl GenServer
-  def handle_continue(:rebuild, agent), do: {:noreply, rebuild(agent)}
+  # A message may be a result that no plugin has checked, and the state holds the
+  # options of the plugins. Neither belongs into a stacktrace.
 
   @impl GenServer
-  def handle_call(:status, _from, agent), do: {:reply, Status.of(agent.runtime), agent}
+  def handle_call(request, from, agent),
+    do: Crash.private(fn -> call(request, from, agent) end)
 
-  def handle_call({:output, call_id, chunk}, _from, agent),
-    do: {:reply, :ok, update(agent, &CallFlow.output(&1, call_id, chunk))}
+  @impl GenServer
+  def handle_cast(message, agent), do: Crash.private(fn -> cast(message, agent) end)
 
-  def handle_call({:stop, entry}, _from, %{runtime: %{round: nil}} = agent) do
-    {reply, runtime} = private(fn -> Runtime.stop(%{agent.runtime | steps: 0}, entry) end)
-    {:reply, reply, %{agent | runtime: runtime}}
+  @impl GenServer
+  def handle_info(message, agent), do: Crash.private(fn -> info(message, agent) end)
+
+  defp call({:subscribe, pid, position}, from, agent),
+    do: {:noreply, job(agent, {:subscribe, pid, position, from})}
+
+  # A call and not a cast, so that a tool goes no faster than this process.
+  defp call({:output, call_id, chunk}, _from, agent) do
+    if agent.index != nil and Index.open?(agent.index, call_id),
+      do: :ok = Subscribers.send_notice(agent.subscribers, {:output, call_id, chunk})
+
+    {:reply, :ok, agent}
   end
 
-  def handle_call({:stop, entry}, from, agent),
-    do: {:noreply, agent |> update(&Rounds.stop(&1, entry, from)) |> catch_up()}
+  defp call(request, from, agent) do
+    ref = make_ref()
+    agent = put_in(agent.handed[ref], from)
+    {:noreply, hand_over(agent, ref, request)}
+  end
 
-  def handle_call(request, from, agent), do: {:noreply, arrived(agent, {:call, request, from})}
+  # From the manager of plugins.
 
-  @impl GenServer
-  def handle_cast(message, agent), do: {:noreply, arrived(agent, {:cast, message})}
+  defp cast({:plugin_manager, pid}, agent) do
+    configure(agent, pid)
+    {:noreply, %{agent | answered?: false}}
+  end
 
-  @impl GenServer
-  def handle_info(message, agent), do: {:noreply, arrived(agent, {:info, message})}
+  # An agent that started again may be told twice.
+  defp cast({:setup, _manager, _result, _again?}, %{answered?: true} = agent),
+    do: {:noreply, agent}
 
-  # For the log, if this process breaks. The state holds the whole Session and the
-  # options of the plugins. A message may be a result that no plugin has checked.
+  defp cast({:setup, _manager, {:ok, _setup}, _again?}, agent) do
+    # Whoever waits for init doesn't wait for the Tape.
+    if agent.waiter, do: send(agent.waiter, {agent.waiter, :ok})
+    {:noreply, %{agent | answered?: true, set_up?: true}}
+  end
+
+  # A Session that never worked ends. One that did stays, and asks again.
+  defp cast({:setup, manager, {:error, reason}, again?}, agent) do
+    if agent.set_up? or again?,
+      do: GenServer.cast(manager, :retry),
+      else: give_up(agent, reason)
+
+    {:noreply, agent}
+  end
+
+  # From the branch.
+
+  defp cast({:branch, pid}, agent) do
+    # One that is replaced before its end was heard of.
+    agent = if agent.branch, do: branch_down(agent, :restarted), else: agent
+    agent = %{agent | branch: pid, monitor: Process.monitor(pid)}
+
+    Enum.each(:queue.to_list(agent.held), fn {ref, request} -> forward(agent, ref, request) end)
+    {:noreply, %{agent | held: :queue.new()}}
+  end
+
+  defp cast({:reply, ref, reply}, agent) do
+    {from, handed} = Map.pop(agent.handed, ref)
+    if from, do: GenServer.reply(from, reply)
+    {:noreply, %{agent | handed: handed}}
+  end
+
+  defp cast({:write, ref, base, entries}, agent),
+    do: {:noreply, job(agent, {:write, ref, base, entries})}
+
+  defp cast({:position, ref}, agent), do: {:noreply, next(%{agent | position_for: ref})}
+
+  # What the branch read ends elsewhere, so the index is out of date.
+  defp cast({:not_the_end, position}, agent) do
+    if agent.index != nil and agent.index.position != position,
+      do: {:noreply, %{agent | index: nil}},
+      else: {:noreply, agent}
+  end
+
+  defp cast({:notice, notice}, agent) do
+    :ok = Subscribers.send_notice(agent.subscribers, notice)
+    {:noreply, agent}
+  end
+
+  defp cast({:close_output, call_id}, agent) do
+    index = agent.index && Index.close(agent.index, call_id)
+    {:noreply, %{agent | index: index}}
+  end
+
+  defp info({TapeWriter, :at_work, writer}, agent),
+    do: {:noreply, %{agent | limits: Limits.at_work(agent.limits, writer)}}
+
+  defp info({TapeWriter, :idle, _writer}, agent),
+    do: {:noreply, %{agent | limits: Limits.idle(agent.limits)}}
+
+  defp info({:timeout, timer, Limits}, agent),
+    do: {:noreply, %{agent | limits: Limits.expired(agent.limits, timer)}}
+
+  # The pause of the storage may be over.
+  defp info(:next, agent), do: {:noreply, next(agent)}
+
+  defp info({:DOWN, monitor, :process, _pid, reason}, %{monitor: monitor} = agent),
+    do: {:noreply, branch_down(agent, Crash.without_args(reason))}
+
+  defp info(message, agent) do
+    case Requests.answer(agent.requests, message) do
+      {:ok, :job, answer, requests} ->
+        busy = agent.busy
+        agent = %{agent | requests: requests, busy: nil}
+        {:noreply, next(done(agent, busy, timed_out(agent.limits, answer)))}
+
+      :none ->
+        {:noreply, gone(agent, message)}
+    end
+  end
+
+  # Of a subscriber. That of a request has been taken as its answer before.
+  defp gone(agent, {:DOWN, _monitor, :process, pid, _reason}),
+    do: %{agent | subscribers: Subscribers.remove(agent.subscribers, pid)}
+
+  defp gone(agent, _late), do: agent
+
+  # For the log, if this process breaks. The state holds the options of the plugins,
+  # and a message may be entries, or a result that no plugin has checked.
   @impl GenServer
   def format_status(status) do
     Map.new(status, fn
-      {:state, agent} -> {:state, outline(agent.runtime)}
+      {:state, agent} -> {:state, outline(agent)}
       {:message, _message} -> {:message, :hidden}
       {:log, _events} -> {:log, []}
       {:reason, reason} -> {:reason, Crash.without_args(reason)}
     end)
   end
 
-  defp outline(runtime) do
+  defp outline(%{index: nil} = agent),
+    do: %{session_id: agent.initial.session.id, position: :rebuilding}
+
+  defp outline(%{index: index} = agent) do
     %{
-      session_id: Runtime.session_id(runtime),
-      position: if(runtime.kernel, do: runtime.kernel.session.position, else: :rebuilding),
-      open_calls: Map.keys(runtime.calls.open),
-      asking_plugins?: runtime.round != nil
+      session_id: agent.initial.session.id,
+      position: index.position,
+      open_calls: MapSet.to_list(index.open)
     }
   end
 
-  defp arrived(%{runtime: %{round: nil}} = agent, message),
-    do: agent |> handle(message) |> catch_up()
+  defp timed_out(%{expired?: true}, {:error, _killed}), do: {:error, :storage_timeout}
+  defp timed_out(_limits, answer), do: answer
 
-  defp arrived(agent, {:call, _request, _from} = message), do: put_off(agent, message)
+  defp configure(agent, manager),
+    do: GenServer.cast(manager, {:config, agent.initial.config, agent.choice})
 
-  defp arrived(agent, {_kind, content} = message) do
-    case private(fn -> Rounds.news(agent.runtime, content) end) do
-      {:ok, runtime} -> catch_up(%{agent | runtime: runtime})
-      :none -> put_off(agent, message)
-    end
+  defp give_up(agent, reason) do
+    if agent.waiter, do: send(agent.waiter, {agent.waiter, {:error, reason}})
+    # A supervisor can't stop while its child is what stops it.
+    session = Names.whereis({:session, agent.initial.session.id})
+    {:ok, _pid} = Task.start(Supervisor, :stop, [session, :shutdown])
   end
 
-  defp put_off(agent, message), do: %{agent | put_off: :queue.in(message, agent.put_off)}
+  # The branch
 
-  # Until one of them has plugins asked again.
-  defp catch_up(%{runtime: %{round: nil}} = agent) do
-    case :queue.out(agent.put_off) do
-      {{:value, message}, left} -> %{agent | put_off: left} |> handle(message) |> catch_up()
-      {:empty, _nothing} -> agent
-    end
-  end
+  defp hand_over(%{branch: nil} = agent, ref, request),
+    do: %{agent | held: :queue.in({ref, request}, agent.held)}
 
-  defp catch_up(agent), do: agent
-
-  defp handle(agent, {:call, {:subscribe, pid, position}, from}) do
-    agent = update(agent, &Runtime.subscribe(&1, pid, position))
-    GenServer.reply(from, :ok)
+  defp hand_over(agent, ref, request) do
+    forward(agent, ref, request)
     agent
   end
 
-  defp handle(%{runtime: %{kernel: nil}} = agent, {:call, _request, from}) do
-    GenServer.reply(from, {:error, :rebuilding})
-    agent
+  defp forward(agent, ref, request),
+    do: :ok = GenServer.cast(agent.branch, {:request, ref, request})
+
+  # What it handed over and wasn't written yet is dropped. What is being written goes on.
+  defp branch_down(agent, reason) do
+    Process.demonitor(agent.monitor, [:flush])
+    Enum.each(agent.handed, fn {_ref, from} -> GenServer.reply(from, {:error, reason}) end)
+    jobs = :queue.filter(&(not match?({:write, _ref, _base, _entries}, &1)), agent.jobs)
+    %{agent | branch: nil, monitor: nil, handed: %{}, jobs: jobs, position_for: nil}
   end
 
-  defp handle(agent, {:call, request, from}) do
-    message(agent, fn runtime ->
-      request(request, runtime, fn {reply, runtime} ->
-        GenServer.reply(from, reply)
-        runtime
-      end)
-    end)
+  # One that is gone by now doesn't care, and another one doesn't know the reference.
+  defp answer_branch(%{branch: nil}, _ref, _answer), do: :ok
+
+  defp answer_branch(agent, ref, answer) do
+    send(agent.branch, {__MODULE__, ref, answer})
+    :ok
   end
 
-  defp handle(agent, {:cast, {:plugin_started, plugin}}), do: watch_plugin(agent, plugin)
+  # The Tape, one request at a time
 
-  # If the Session is being computed again, workers report once more after that.
-  defp handle(%{runtime: %{kernel: %{}}} = agent, {:cast, {:result, pid, result}}),
-    do: message(agent, &CallFlow.reported(&1, pid, result))
+  defp job(agent, job), do: next(%{agent | jobs: :queue.in(job, agent.jobs)})
 
-  defp handle(agent, {:info, :rebuild}), do: rebuild(agent)
-  defp handle(agent, {:info, :wake}), do: message(agent, &Runtime.advance/1)
-  defp handle(agent, {:info, :ask_later}), do: message(agent, &Runtime.ask_again/1)
-  defp handle(agent, {:info, :advance}), do: update(agent, &step(%{&1 | advancing?: false}))
-
-  defp handle(agent, {:info, {:run_timeout, pid}}),
-    do: message(agent, &CallFlow.run_timeout(&1, pid))
-
-  defp handle(agent, {:info, {:DOWN, monitor, :process, pid, reason}}) do
-    case Map.pop(agent.plugins, monitor) do
-      {nil, _plugins} ->
-        message(agent, &gone(&1, pid, reason))
-
-      {plugin, plugins} ->
-        agent = %{agent | plugins: plugins}
-        update(agent, &Runtime.notify(&1, {:plugin_processes_stopped, plugin}))
-    end
-  end
-
-  # From a round that was ended, or an adapter that ran into a timeout and got its
-  # answer after that.
-  defp handle(agent, _late), do: agent
-
-  defp gone(runtime, pid, reason) do
-    if Subscribers.member?(runtime.subscribers, pid),
-      do: %{runtime | subscribers: Subscribers.remove(runtime.subscribers, pid)},
-      else: CallFlow.down(runtime, pid, reason)
-  end
-
-  defp request({:take, entry}, runtime, then), do: Runtime.take(runtime, entry, then)
-
-  defp request({:start, entry}, runtime, then), do: CallFlow.request(runtime, entry, then)
-
-  defp request({:background, call_id, meta}, runtime, then),
-    do: CallFlow.background(runtime, call_id, meta, then)
-
-  defp request(:ask_again, runtime, then), do: then.({:ok, Runtime.ask_again(runtime)})
-
-  defp rebuild(agent) do
-    update(agent, fn runtime ->
-      case Runtime.rebuild(runtime) do
-        {:ok, runtime} -> CallFlow.resume(runtime)
-        {:error, runtime} -> runtime
-      end
-    end)
-  end
-
-  # What to do next. Calls come first: one that ends may be what a plugin waits
-  # for.
-
-  defp step(%{kernel: nil} = runtime), do: runtime
-  defp step(runtime), do: runtime |> stop_waiting() |> CallFlow.work(&decide/1)
-
-  # If something was written, an :advance is on its way.
-  defp decide(runtime) do
+  # Subscribers that are behind come first, then the branch that asks for the
+  # position, then what waits in line.
+  defp next(%{busy: nil} = agent) do
     cond do
-      runtime.advancing? or runtime.kernel == nil -> runtime
-      Plugin.stopping?(runtime.kernel.session) -> finish_stopped(runtime)
-      true -> ask_plugins(runtime)
+      behind = behind(agent) -> read(agent, behind, nil)
+      agent.position_for != nil and Limits.pause(agent.limits) == 0 -> position(agent)
+      true -> take(agent)
     end
   end
 
-  # Nothing starts in a Run that is being stopped. It ends here, whatever plugins do,
-  # once its calls have ended. By now they have, unless the worker of one is gone and
-  # the message that says so is on its way.
-  defp finish_stopped(runtime) do
-    entry = Entry.run_finished(:stopped)
+  defp next(agent), do: agent
 
-    case Rules.check(runtime.kernel.session, entry) do
-      :ok -> runtime |> Runtime.force([entry]) |> elem(1)
-      {:error, :busy} -> runtime
+  defp take(agent) do
+    case :queue.out(agent.jobs) do
+      {{:value, job}, jobs} -> %{agent | jobs: jobs} |> start(job) |> next()
+      {:empty, _jobs} -> look_after_pause(agent)
     end
   end
 
-  defp ask_plugins(%{steps: max, max_proposals: max} = runtime) do
-    notice = {:too_many_steps, max}
-    Runtime.notify(%{runtime | idle: %{Runtime.idle() | wait: notice}}, notice)
+  defp look_after_pause(%{position_for: nil} = agent), do: agent
+
+  defp look_after_pause(agent) do
+    Process.send_after(self(), :next, Limits.pause(agent.limits))
+    agent
   end
 
-  defp ask_plugins(runtime) do
-    Rounds.run(%{runtime | idle: Runtime.idle()}, [:propose], &next/2, fn
-      {:stuck, _reason, runtime} ->
-        runtime
+  defp position(%{index: nil} = agent), do: ask(agent, {:index, agent.initial}, :index)
 
-      {:write, draft, runtime} ->
-        {_reply, runtime} = Runtime.write(%{runtime | steps: runtime.steps + 1}, draft)
-        runtime
-
-      {{:idle, idle}, _draft, runtime} ->
-        wait(%{runtime | idle: idle}, idle.after)
-    end)
+  defp position(agent) do
+    answer_branch(agent, agent.position_for, {:position, agent.index.position})
+    next(%{agent | position_for: nil})
   end
 
-  defp next(state, at) do
-    case Round.next(state, at) do
-      {:write, draft} -> {:write, draft}
-      {:idle, idle, draft} -> {{:idle, idle}, draft}
+  defp start(agent, {:subscribe, pid, position, from}) do
+    agent = %{agent | subscribers: Subscribers.add(agent.subscribers, pid, position)}
+
+    case behind(agent) do
+      nil ->
+        GenServer.reply(from, :ok)
+        agent
+
+      behind ->
+        read(agent, behind, from)
     end
   end
 
-  defp wait(runtime, nil), do: runtime
-  defp wait(runtime, ms), do: %{runtime | wake: Process.send_after(self(), :wake, ms)}
-
-  defp stop_waiting(%{wake: nil} = runtime), do: runtime
-
-  defp stop_waiting(runtime) do
-    Process.cancel_timer(runtime.wake)
-    %{runtime | wake: nil}
+  defp start(%{index: nil} = agent, {:write, ref, _base, _entries}) do
+    answer_branch(agent, ref, {:error, :rebuilding})
+    agent
   end
 
-  # The supervisor of a plugin's own processes gives up after too many crashes.
-  defp watch_plugin(agent, plugin) do
-    case Names.whereis({:plugin, Runtime.session_id(agent.runtime), plugin}) do
-      nil -> agent
-      pid -> put_in(agent.plugins[Process.monitor(pid)], plugin)
-    end
+  defp start(%{index: %{position: base}} = agent, {:write, ref, base, entries}),
+    do: ask(agent, {:append, base, entries}, {:write, ref, entries})
+
+  defp start(agent, {:write, ref, _base, _entries}) do
+    answer_branch(agent, ref, {:stale, agent.index.position})
+    agent
   end
 
-  # Something happened, so plugins may propose again as often as before.
-  defp message(agent, fun), do: update(agent, &fun.(%{&1 | steps: 0}))
+  defp behind(%{index: nil}), do: nil
+  defp behind(agent), do: Subscribers.behind(agent.subscribers, agent.index.position)
 
-  defp update(agent, fun),
-    do: %{agent | runtime: private(fn -> fun.(agent.runtime) end)}
+  defp read(agent, from, subscriber), do: ask(agent, {:read, from}, {:read, subscriber})
 
-  # What it works on doesn't show if this process breaks. A stacktrace may hold the
-  # arguments of a function, and goes to the log and to whoever waits for an answer.
-  defp private(fun) do
-    fun.()
-  catch
-    kind, reason -> :erlang.raise(kind, reason, Crash.without_args(__STACKTRACE__))
+  defp ask(agent, request, busy),
+    do: %{agent | requests: Requests.ask(agent.requests, request, :job), busy: busy}
+
+  # The subscribers get the entries before the branch hears that they are written.
+  defp done(agent, {:write, ref, entries}, :ok) do
+    subscribers = Subscribers.send_entries(agent.subscribers, entries)
+    index = agent.index && Index.add(agent.index, entries)
+    answer_branch(agent, ref, :ok)
+    %{agent | subscribers: subscribers, index: index}
+  end
+
+  # They may be on the Tape in spite of the error.
+  defp done(agent, {:write, ref, _entries}, {:error, reason}) do
+    answer_branch(agent, ref, {:error, reason})
+    %{agent | index: nil}
+  end
+
+  defp done(agent, {:read, from}, {:ok, entries}) do
+    subscribers = Subscribers.send_entries(agent.subscribers, entries)
+    if from, do: GenServer.reply(from, :ok)
+    %{agent | subscribers: subscribers}
+  end
+
+  # The subscriber gets its entries once the Tape can be read again.
+  defp done(agent, {:read, from}, {:error, reason}) do
+    if from, do: GenServer.reply(from, :ok)
+    failed(%{agent | index: nil}, reason)
+  end
+
+  defp done(agent, :index, {:ok, index}), do: %{agent | index: index}
+  defp done(agent, :index, {:error, reason}), do: failed(agent, reason)
+
+  # A branch that waits for the position hears it there, any other one has to learn
+  # that the storage doesn't work.
+  defp failed(%{position_for: nil} = agent, reason) do
+    if agent.branch, do: GenServer.cast(agent.branch, {:storage_failed, reason})
+    agent
+  end
+
+  defp failed(agent, reason) do
+    answer_branch(agent, agent.position_for, {:error, reason})
+    %{agent | position_for: nil}
   end
 end

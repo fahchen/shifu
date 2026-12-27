@@ -67,6 +67,19 @@ defmodule Shifu.Tape do
   @callback load_snapshot(session_id :: String.t(), opts :: keyword()) ::
               {:ok, snapshot() | nil} | {:error, term()}
 
+  @doc """
+  Reads a part of what `c:read/3` would: some entries from position `from` on, in
+  order, and whether there are more after them. A part with `:more` can't be empty.
+
+  Optional, for a Tape that may take longer to read in one go than the time limit of a
+  Session allows, see the `:storage_timeout` option of `Shifu.start_session/1`. Each
+  part has that long.
+  """
+  @callback read_part(session_id :: String.t(), from :: Entry.position(), opts :: keyword()) ::
+              {:ok, [Entry.t()], :more | :done} | {:error, term()}
+
+  @optional_callbacks read_part: 3
+
   @doc "The Tape of a Session."
   @spec new(String.t(), spec()) :: t()
   def new(session_id, {adapter, opts}) when is_binary(session_id) and is_atom(adapter),
@@ -114,15 +127,41 @@ defmodule Shifu.Tape do
              | {:unknown_version, Entry.position(), version :: term()}
              | term()}
   def read(%__MODULE__{} = tape, from \\ 1) when is_integer(from) and from > 0 do
-    with {:ok, entries} <- tape.adapter.read(tape.session_id, from, tape.opts) do
-      position = misplaced(entries, from)
-      unknown = unknown_version(entries)
+    with {:ok, entries} <- tape.adapter.read(tape.session_id, from, tape.opts),
+         :ok <- readable(entries, from),
+         do: {:ok, entries}
+  end
 
-      cond do
-        position -> {:error, {:corrupt, position}}
-        unknown -> {:error, {:unknown_version, unknown.position, unknown.version}}
-        true -> {:ok, entries}
-      end
+  @doc """
+  Reads some of the entries from position `from` on, checked as `read/2` does.
+
+  With an adapter that has no `c:read_part/3` that is all of them.
+  """
+  @spec read_part(t(), Entry.position()) ::
+          {:ok, [Entry.t()], :more | :done} | {:error, term()}
+  def read_part(%__MODULE__{} = tape, from) when is_integer(from) and from > 0 do
+    if Code.ensure_loaded?(tape.adapter) and function_exported?(tape.adapter, :read_part, 3) do
+      with {:ok, entries, more} <- tape.adapter.read_part(tape.session_id, from, tape.opts),
+           :ok <- not_empty(entries, more, from),
+           :ok <- readable(entries, from),
+           do: {:ok, entries, more}
+    else
+      with {:ok, entries} <- read(tape, from), do: {:ok, entries, :done}
+    end
+  end
+
+  # It would be asked for the same again and again.
+  defp not_empty([], :more, from), do: {:error, {:empty_part, from}}
+  defp not_empty(_entries, _more, _from), do: :ok
+
+  defp readable(entries, from) do
+    position = misplaced(entries, from)
+    unknown = unknown_version(entries)
+
+    cond do
+      position -> {:error, {:corrupt, position}}
+      unknown -> {:error, {:unknown_version, unknown.position, unknown.version}}
+      true -> :ok
     end
   end
 

@@ -25,7 +25,7 @@ defmodule Shifu.CallsTest do
     agent = start(context, [plugins: plugins, toolbox: toolbox] ++ opts)
 
     :ok = Shifu.subscribe(agent)
-    :ok = Shifu.send_input(agent, "m1", "go")
+    :ok = send_and_wait(agent, "m1", "go")
     agent
   end
 
@@ -204,13 +204,14 @@ defmodule Shifu.CallsTest do
     end
 
     test "is known to the agent as long as it has no outcome", context do
-      agent = run(context, [{"lint", []}, {"none", []}], %{"lint" => [run: waits()]})
+      run(context, [{"lint", []}, {"none", []}], %{"lint" => [run: waits()]})
       worker = running(2)
       assert outcome(4) == {3, :denied, :not_registered}
 
-      assert %Shifu.Kernel.Agent{
-               runtime: %Runtime{calls: %Calls{open: open}, subscribers: followers}
-             } = :sys.get_state(agent)
+      assert %Shifu.Kernel.Branch{runtime: %Runtime{calls: %Calls{open: open}}} =
+               :sys.get_state(branch(context))
+
+      assert %Shifu.Kernel.Agent{subscribers: followers} = :sys.get_state(pid(context))
 
       assert %{2 => %OpenCall{status: :running, worker: {^worker, _monitor}}} = open
       assert map_size(open) == 1
@@ -290,12 +291,12 @@ defmodule Shifu.CallsTest do
       # The stop arrives while the request is being written.
       stop = fn _id, _expected, _entries, _opts ->
         Task.start(fn -> Shifu.stop(agent, "s1", :run) end)
-        await(fn -> match?({:messages, [_first | _rest]}, Process.info(self(), :messages)) end)
+        await(fn -> :sys.get_state(branch(context)).runtime.stops != [] end)
       end
 
       FaultyTape.break(context.faults, :append, fn _id, _position, _entries, _opts -> :ok end)
       FaultyTape.break(context.faults, :append, stop)
-      :ok = Shifu.send_input(agent, "m1", "go")
+      :ok = send_and_wait(agent, "m1", "go")
 
       assert %{type: :stop_requested} = entry(3)
       assert outcome(4) == {2, :cancelled, nil}
@@ -332,7 +333,7 @@ defmodule Shifu.CallsTest do
       old = suspend(context)
       send(worker, {:raise, "oops"})
       await(fn -> Process.info(old, :message_queue_len) == {:message_queue_len, 1} end)
-      crash(context)
+      crash_branch(context)
       :ok = Shifu.subscribe(agent, 3)
       assert outcome(3) == {2, :error, {:exit, "** (RuntimeError) oops"}}
     end
@@ -345,7 +346,7 @@ defmodule Shifu.CallsTest do
       assert outcome(3) == {2, :error, :timeout}
       refute Process.alive?(worker)
       # As if it had been on its way.
-      send(pid(context), {:run_timeout, worker})
+      send(branch(context), {:run_timeout, worker})
       assert %{type: :run_finished} = entry(4)
     end
 
@@ -353,14 +354,14 @@ defmodule Shifu.CallsTest do
       agent = run(context, [{"deploy", []}], %{"deploy" => [run: waits(), timeout: 60_000]})
       worker = running(2)
       suspend(context)
-      send(pid(context), {:run_timeout, worker})
+      send(branch(context), {:run_timeout, worker})
       send(worker, {:return, {:ok, "it is up"}})
 
       await(fn ->
-        Process.info(pid(context), :message_queue_len) == {:message_queue_len, 2}
+        Process.info(branch(context), :message_queue_len) == {:message_queue_len, 2}
       end)
 
-      :sys.resume(pid(context))
+      :sys.resume(branch(context))
       assert outcome(3) == {2, :ok, "it is up"}
       assert Shifu.status(agent).calls == %{}
     end
@@ -475,7 +476,7 @@ defmodule Shifu.CallsTest do
       worker = await(fn -> Names.whereis({:call, context.id, 2}) end)
       assert Names.whereis({:call, context.id, 3}) == nil
       Process.exit(worker, :kill)
-      await(fn -> :sys.get_state(agent).runtime.calls.open[2].worker == nil end)
+      await(fn -> :sys.get_state(branch(context)).runtime.calls.open[2].worker == nil end)
       FaultyTape.break(context.faults, :append, :error)
       assert {:error, _reason} = Shifu.append(agent, "a1", Entry.custom("note", nil))
 
@@ -534,10 +535,18 @@ defmodule Shifu.CallsTest do
       suspend(context)
       FaultyTape.break(context.faults, :append, :error)
       note = Task.async(fn -> Shifu.append(agent, "a1", Entry.custom("note", nil)) end)
-      await(fn -> Process.info(pid(context), :message_queue_len) == {:message_queue_len, 1} end)
+
+      await(fn ->
+        Process.info(branch(context), :message_queue_len) == {:message_queue_len, 1}
+      end)
+
       Process.exit(worker, :kill)
-      await(fn -> Process.info(pid(context), :message_queue_len) == {:message_queue_len, 2} end)
-      :ok = :sys.resume(agent)
+
+      await(fn ->
+        Process.info(branch(context), :message_queue_len) == {:message_queue_len, 2}
+      end)
+
+      :ok = :sys.resume(branch(context))
       assert {:error, _reason} = Task.await(note)
 
       Agent.update(broken, &not/1)
@@ -657,7 +666,7 @@ defmodule Shifu.CallsTest do
 
       workers = for id <- 2..3, do: running(id)
       assert Shifu.stop(agent, "s1", :run) == :ok
-      assert Shifu.send_input(agent, "m2", "and then this") == :ok
+      assert send_and_wait(agent, "m2", "and then this") == :ok
 
       finished = fn -> Enum.filter(entries(context), &(&1.type == :call_finished)) end
       await(fn -> length(finished.()) == 2 end)
@@ -738,7 +747,7 @@ defmodule Shifu.CallsTest do
       _state = rest(context)
       test = self()
 
-      :sys.replace_state(agent, fn %{runtime: %{calls: %{open: %{2 => open}}}} = state ->
+      :sys.replace_state(branch(context), fn %{runtime: %{calls: %{open: %{2 => open}}}} = state ->
         Process.demonitor(elem(open.worker, 1))
         send(test, {:monitor, elem(open.worker, 1)})
         state
@@ -747,12 +756,12 @@ defmodule Shifu.CallsTest do
       assert_receive {:monitor, monitor}
       Process.exit(worker, :kill)
       await(fn -> not Process.alive?(worker) end)
-      send(pid(context), {:run_timeout, worker})
+      send(branch(context), {:run_timeout, worker})
       assert Shifu.stop(agent, "s1", :run) == :ok
       _state = rest(context)
       assert List.last(types(context)) == :stop_requested
 
-      send(pid(context), {:DOWN, monitor, :process, worker, :killed})
+      send(branch(context), {:DOWN, monitor, :process, worker, :killed})
       assert %{type: :stop_requested} = entry(3)
       assert outcome(4) == {2, :error, {:exit, "killed"}}
       assert %{type: :run_finished, data: %{reason: :stopped}} = entry(5)
@@ -828,7 +837,7 @@ defmodule Shifu.CallsTest do
         match?({:message_queue_len, n} when n > 0, Process.info(old, :message_queue_len))
       end)
 
-      crash(context)
+      crash_branch(context)
       :ok = Shifu.subscribe(agent, 3)
 
       assert outcome(3) == {2, :ok, "green"}
@@ -836,7 +845,7 @@ defmodule Shifu.CallsTest do
       await(fn -> not Process.alive?(worker) end)
 
       # As if it had been reported to both.
-      GenServer.cast(agent, {:result, worker, {:ok, "green"}})
+      GenServer.cast(branch(context), {:result, worker, {:ok, "green"}})
       assert %{position: 4} = Shifu.status(agent)
     end
 
@@ -872,7 +881,7 @@ defmodule Shifu.CallsTest do
 
       FaultyTape.break(context.faults, :append, fn _id, _position, _entries, _opts -> :ok end)
       FaultyTape.break(context.faults, :append, &__MODULE__.write_and_kill/4)
-      :ok = Shifu.send_input(agent, "m1", "go")
+      :ok = send_and_wait(agent, "m1", "go")
       await(fn -> List.last(types(context)) == :run_finished end)
       # Nobody can tell this from one that ran and was killed.
       assert [_input, _a, %{data: %{outcome: :unknown, value: :lost}}, _end] = entries(context)
@@ -921,8 +930,8 @@ defmodule Shifu.CallsTest do
       worker = running(2)
 
       # As if the agent had found the name of a worker that is gone.
-      send(pid(context), {:DOWN, make_ref(), :process, spawn(fn -> :ok end), :noproc})
-      send(pid(context), {:DOWN, make_ref(), :process, worker, :noproc})
+      send(branch(context), {:DOWN, make_ref(), :process, spawn(fn -> :ok end), :noproc})
+      send(branch(context), {:DOWN, make_ref(), :process, worker, :noproc})
       assert outcome(3) == {2, :unknown, :lost}
       await(fn -> Shifu.status(agent).run == nil end)
     end
@@ -933,8 +942,7 @@ defmodule Shifu.CallsTest do
 
       FaultyTape.break(context.faults, :append, fn id, expected, entries, opts ->
         :ok = FaultyTape.append(id, expected, entries, opts)
-        Process.exit(Names.whereis({:session, id}), :kill)
-        Process.exit(self(), :kill)
+        die(:session)
       end)
 
       assert {:error, _reason} = Shifu.stop(agent, "s1", :run)
@@ -956,11 +964,15 @@ defmodule Shifu.CallsTest do
       storage_answer: :lost_answer
     ]
 
-    def kill(_id, _expected, _entries, _opts), do: Process.exit(self(), :kill)
+    def kill(_id, _expected, _entries, _opts) do
+      die(:agent)
+      exit(:gone)
+    end
 
     def write_and_kill(id, expected, entries, opts) do
       :ok = FaultyTape.append(id, expected, entries, opts)
-      Process.exit(self(), :kill)
+      die(:agent)
+      exit(:gone)
     end
 
     # Five groups: the input, two requests, two results, the end of the Run.
@@ -985,7 +997,7 @@ defmodule Shifu.CallsTest do
         FaultyTape.break(context.faults, :append, @breaks[unquote(name)])
         agent = start(context, plugins: [{Caller, calls: calls}], toolbox: toolbox)
 
-        await(fn -> Shifu.send_input(agent, "m1", "go") == :ok end)
+        await(fn -> send_and_wait(agent, "m1", "go") == :ok end)
 
         await(fn -> List.last(types(context)) == :run_finished end)
 

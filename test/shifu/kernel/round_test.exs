@@ -6,8 +6,8 @@ defmodule Shifu.Kernel.RoundTest do
   alias Shifu.Entry
   alias Shifu.Kernel.Draft
   alias Shifu.Kernel.Round
-  alias Shifu.Kernel.Setup
   alias Shifu.PluginCrash
+  alias Shifu.SetupHelper
   alias Shifu.Toolbox
 
   defmodule First do
@@ -49,7 +49,7 @@ defmodule Shifu.Kernel.RoundTest do
 
   defp state(plugins, entries \\ []) do
     plugins = Enum.concat(plugins, [{Toolbox, tools: @tools}])
-    {:ok, setup} = Setup.new(id: "s_1", plugins: plugins, tools: %{})
+    {:ok, setup} = SetupHelper.new(id: "s_1", plugins: plugins, tools: %{})
     force(setup.state, entries).state
   end
 

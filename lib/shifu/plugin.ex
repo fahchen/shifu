@@ -182,7 +182,9 @@ defmodule Shifu.Plugin do
     * `:private` - its own state for an empty Tape
     * `:children` - processes, such as one that listens to a chat channel. They run
       under a supervisor of their own and outlive a restart of the agent. Use
-      `name/2` to find them.
+      `name/2` to find them. They start after `Shifu.start_session/1` has returned,
+      plugin by plugin, and no plugin is asked before all of them have. So one of them
+      must not wait for the Session while it starts, but in its `handle_continue`.
     * `:required_tools` - names of tools that it calls and that another plugin
       brings. If one is missing, the Session doesn't start.
   """
@@ -209,8 +211,9 @@ defmodule Shifu.Plugin do
           | {:wait, reason :: term(), [{:after, integer()}]}
 
   @doc """
-  Says what the plugin brings along. Asked once, when the Session starts. If it
-  crashes or takes too long, the Session doesn't start.
+  Says what the plugin brings along. Asked when the Session starts. If it crashes or
+  takes too long, the Session doesn't start. It is asked again if the process that asks
+  has to be restarted, and then tried until it works.
   """
   @callback init(Shifu.agent(), opts :: keyword()) :: parts()
 

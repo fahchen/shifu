@@ -27,7 +27,7 @@ defmodule Shifu.AssignTest do
     agent =
       start(context, plugins: Enum.concat(plugins, [{Caller, calls: calls}]), toolbox: toolbox)
 
-    :ok = Shifu.send_input(agent, "m1", "go")
+    :ok = send_and_wait(agent, "m1", "go")
     agent
   end
 
@@ -72,7 +72,7 @@ defmodule Shifu.AssignTest do
       agent = start(context)
       :ok = Shifu.assign(agent, :mode, :plan)
       assert Shifu.status(agent).run == nil
-      :ok = Shifu.send_input(agent, "m1", "hi")
+      :ok = send_and_wait(agent, "m1", "hi")
       :ok = Shifu.stop(agent, "s1", :run)
       :ok = Shifu.assign(agent, :mode, :act)
       assert assigns(context) == %{mode: :act}
@@ -239,7 +239,7 @@ defmodule Shifu.AssignTest do
       end
 
       agent = start(context, plugins: [{First, prepare_entry: count}])
-      :ok = Shifu.send_input(agent, "m1", "hi")
+      :ok = send_and_wait(agent, "m1", "hi")
       assert assigned(context) == [{First, %{n: 1}}, {First, %{n: 2}}]
       assert assigns(context) == %{n: 2}
       assert [1, 1] = for(%{type: :assigned, data: data} <- entries(context), do: data.beside)
@@ -301,7 +301,7 @@ defmodule Shifu.AssignTest do
         context = %{context | id: "#{context.id} #{callback}"}
         on_exit(fn -> Shifu.close_session(context.id) end)
         agent = start(context, plugins: [{First, [{callback, answer}]}])
-        assert {:error, %PluginCrash{callback: ^callback}} = Shifu.send_input(agent, "m1", "hi")
+        assert {:error, %PluginCrash{callback: ^callback}} = send_and_wait(agent, "m1", "hi")
       end
     end
 
@@ -317,7 +317,7 @@ defmodule Shifu.AssignTest do
       agent = start(context, plugins: [{First, prepare_entry: add}])
 
       assert {:error, %PluginCrash{reason: {:too_many_added, 100}}} =
-               Shifu.send_input(agent, "m1", "hi")
+               send_and_wait(agent, "m1", "hi")
     end
   end
 

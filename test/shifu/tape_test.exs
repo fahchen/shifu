@@ -26,6 +26,22 @@ defmodule Shifu.TapeTest do
     end
   end
 
+  # One that reads in parts.
+  defmodule Parts do
+    @behaviour Shifu.Tape
+
+    @impl Shifu.Tape
+    defdelegate append(id, expected, entries, opts), to: Echo
+    @impl Shifu.Tape
+    defdelegate read(id, from, opts), to: Echo
+    @impl Shifu.Tape
+    def read_part(_id, _from, opts), do: opts[:answer]
+    @impl Shifu.Tape
+    defdelegate save_snapshot(id, snapshot, opts), to: Echo
+    @impl Shifu.Tape
+    defdelegate load_snapshot(id, opts), to: Echo
+  end
+
   @at ~U[2026-12-23 12:30:00Z]
 
   defp tape(answer), do: Tape.new("s_1", {Echo, answer: answer})
@@ -94,5 +110,33 @@ defmodule Shifu.TapeTest do
     custom = "note" |> Entry.custom(1, version: 7) |> Entry.put_position(1, @at)
     assert Tape.append(tape(:ok), 0, [custom]) == :ok
     assert Tape.read(tape({:ok, [custom]})) == {:ok, [custom]}
+  end
+
+  describe "a part of a Tape" do
+    defp part(answer), do: Tape.new("s_1", {Parts, answer: answer})
+
+    test "is all of it if the adapter can't read in parts" do
+      assert Tape.read_part(tape({:ok, [entry(3)]}), 3) == {:ok, [entry(3)], :done}
+      assert Tape.read_part(tape({:error, :down}), 3) == {:error, :down}
+    end
+
+    test "is what the adapter answers, checked as a whole read is" do
+      for more <- [:more, :done] do
+        assert Tape.read_part(part({:ok, [entry(3)], more}), 3) == {:ok, [entry(3)], more}
+      end
+
+      assert Tape.read_part(part({:ok, [], :done}), 3) == {:ok, [], :done}
+      assert Tape.read_part(part({:error, :down}), 3) == {:error, :down}
+      assert Tape.read_part(part({:ok, [entry(4)], :done}), 3) == {:error, {:corrupt, 3}}
+
+      newer = %{entry(3) | version: 2}
+
+      assert Tape.read_part(part({:ok, [newer], :more}), 3) ==
+               {:error, {:unknown_version, 3, 2}}
+    end
+
+    test "with more to come can't be empty" do
+      assert Tape.read_part(part({:ok, [], :more}), 3) == {:error, {:empty_part, 3}}
+    end
   end
 end

@@ -20,7 +20,8 @@ defmodule Shifu do
         )
 
       :ok = Shifu.subscribe(agent)
-      :ok = Shifu.send_input(agent, "m_1", "Where is this function defined?")
+      {:ok, ref} = Shifu.send_input(agent, "m_1", "Where is this function defined?")
+      :ok = Shifu.await_reply(ref)
 
   ## Answers
 
@@ -28,11 +29,17 @@ defmodule Shifu do
   written. After an `{:error, reason}` it may or may not be: send the same thing
   under the same ID again, it is never written twice. `{:rejected, reason}` is
   final.
+
+  All of them wait for that answer, except `send_input/4`. It returns `{:ok, ref}`
+  as soon as the input is sent, and the answer comes later, exactly one for each
+  `ref`, see `check_reply/2` and `await_reply/2`. So an input isn't received before
+  its answer is `:ok`: keep it until then.
   """
 
   alias Shifu.Entry
+  alias Shifu.Kernel.Crash
+  alias Shifu.Kernel.EntryPipeline
   alias Shifu.Kernel.Names
-  alias Shifu.Kernel.PluginTask
   alias Shifu.Kernel.SessionSupervisor
 
   @typedoc """
@@ -45,6 +52,9 @@ defmodule Shifu do
 
   @type reply :: :ok | {:rejected, reason :: term()} | {:error, reason :: term()}
 
+  @typedoc "Stands for an input that was sent and waits for its answer, see `send_input/4`."
+  @opaque ref :: :gen_server.request_id()
+
   @type option ::
           {:id, String.t()}
           | {:tape, Shifu.Tape.spec()}
@@ -52,6 +62,7 @@ defmodule Shifu do
           | {:tools, %{optional(String.t()) => Shifu.Plugin.id()}}
           | {:snapshot_every, pos_integer()}
           | {:max_proposals, pos_integer() | :infinity}
+          | {:storage_timeout, timeout()}
 
   @doc """
   Starts a Session, or continues the one that is on the Tape.
@@ -70,6 +81,20 @@ defmodule Shifu do
       happens, 100 by default. After that the plugins aren't asked any more until the
       next message, and subscribers get a notice: usually a plugin forgot when to stop.
       With `:infinity` such a plugin fills the Tape, until somebody notices.
+    * `:storage_timeout` - milliseconds the storage has for one append, read or
+      snapshot, 5_000 by default, `:infinity` for no limit. A read in parts has that for
+      each part, see `c:Shifu.Tape.read_part/3`. When it is over, the process that reads
+      and writes is killed and started again, and the Session is computed again from
+      the Tape. Don't make it too short: each time counts as a restart, and after more
+      than 3 of them in 5 seconds the Session is given up. So after two kills close to
+      each other there is a pause of 3 seconds before the next try.
+
+  This returns once `init` of each plugin has answered, or with what one of them did
+  wrong. The processes that plugins bring start after that. Until they have, `status/1`
+  says `:starting`: no plugin is asked, no tool starts, and what is sent waits. A stop
+  and `status/1` don't.
+
+  If a Session of the same ID is just being closed, this waits until it is gone.
 
   The Session runs under a supervisor of Shifu and isn't linked to the caller.
   If it keeps crashing it is given up, and has to be started again. To have it
@@ -78,8 +103,7 @@ defmodule Shifu do
   @spec start_session([option()]) :: {:ok, agent()} | {:error, term()}
   def start_session(opts) do
     with {:ok, prepared} <- SessionSupervisor.prepare(opts),
-         {:ok, _pid} <-
-           DynamicSupervisor.start_child(Shifu.Sessions, {SessionSupervisor, prepared}),
+         {:ok, _pid} <- SessionSupervisor.start(prepared),
          do: {:ok, agent(opts[:id])}
   end
 
@@ -102,14 +126,14 @@ defmodule Shifu do
 
   Its Tape stays. This is not a stop: a Run that is open goes on when the
   Session is started again.
+
+  The calling process closes it, and waits until its processes have ended: the calls
+  first, then the processes of plugins, then the rest. There is no time limit, and it
+  holds up no other Session. A call that is cut off this way is `:unknown` with
+  `:lost` once the Session is started again.
   """
   @spec close_session(String.t()) :: :ok | {:error, :not_found}
-  def close_session(id) do
-    case Names.whereis({:session, id}) do
-      nil -> {:error, :not_found}
-      pid -> DynamicSupervisor.terminate_child(Shifu.Sessions, pid)
-    end
-  end
+  def close_session(id), do: SessionSupervisor.close(id)
 
   @doc "The name to reach a Session by, whether it is running or not."
   @spec agent(String.t()) :: agent()
@@ -127,9 +151,58 @@ defmodule Shifu do
 
       Shifu.send_input(agent, "m1", "deploy it", %{channel: "C1", user: "U7"})
   """
-  @spec send_input(agent(), input_id :: term(), content :: term(), meta :: map()) :: reply()
-  def send_input(agent, input_id, content, meta \\ %{}),
-    do: call(agent, {:take, Entry.input_received(input_id, content, meta)})
+  @spec send_input(agent(), input_id :: term(), content :: term(), meta :: map()) :: {:ok, ref()}
+  def send_input(agent, input_id, content, meta \\ %{}) do
+    refuse_inside_a_callback()
+    request = {:take, Entry.input_received(input_id, content, meta)}
+    {:ok, :gen_server.send_request(agent, request)}
+  end
+
+  @doc """
+  Tells whether a message to the calling process is the answer for `ref`.
+
+  It is for the process that sent the input, in its `handle_info` for instance. Any
+  other message is `:no_reply`, and stays yours to handle.
+
+      def handle_info(message, state) do
+        case Shifu.check_reply(message, state.ref) do
+          {:reply, :ok} -> # it is on the Tape
+          {:reply, {:rejected, reason}} -> # a plugin refused it, don't send it again
+          {:reply, {:error, reason}} -> # nobody knows, send it again with the same ID
+          :no_reply -> # another message
+        end
+      end
+  """
+  @spec check_reply(message :: term(), ref()) :: {:reply, reply()} | :no_reply
+  def check_reply(message, ref) do
+    case :gen_server.check_response(message, ref) do
+      :no_reply -> :no_reply
+      response -> {:reply, answer(response)}
+    end
+  end
+
+  @doc """
+  Waits for the answer for `ref`, in the process that sent the input.
+
+  When `timeout` milliseconds are over first, it is `{:error, :timeout}`. The answer
+  still comes, so it can be waited for again.
+
+      {:ok, ref} = Shifu.send_input(agent, "m_1", "Hello")
+      :ok = Shifu.await_reply(ref)
+  """
+  @spec await_reply(ref(), timeout()) :: reply()
+  def await_reply(ref, timeout \\ 5_000) do
+    case :gen_server.wait_response(ref, timeout) do
+      :timeout -> {:error, :timeout}
+      response -> answer(response)
+    end
+  end
+
+  defp answer({:reply, reply}), do: reply
+
+  # The process that owns the Session isn't there, or has ended.
+  defp answer({:error, {reason, _agent}}),
+    do: {:error, {:no_reply, Crash.without_args(reason)}}
 
   @doc """
   Writes a custom entry, for the plugins to act on, or values for `assigns`.
@@ -267,8 +340,11 @@ defmodule Shifu do
   @doc """
   What the Session is doing.
 
-    * `state` - `:ready`, or `:rebuilding` as long as the Tape can't be read. The
-      other keys are only there when it is `:ready`.
+    * `state` - `:starting` until plugins are ready, then `:ready`, or `:rebuilding`
+      as long as the Tape can't be read. Besides `plugins`, the other keys are only
+      there when it is `:ready`.
+    * `plugins` - how the processes of each are doing: `:no_processes`, `:starting`,
+      `:running` or `:stopped`
     * `position` - of the last entry
     * `behind` - how many entries the plugins have not seen yet, for instance after
       a restart. Their `assigns` are older by that.
@@ -313,6 +389,9 @@ defmodule Shifu do
       tool wanted in `assigns` is dropped.
     * `{:output, call_id, chunk}` - what a tool streams while it runs. None comes
       after the entry with the outcome.
+    * `{:plugin_processes_started, plugin}` - all of them run
+    * `{:plugin_processes_failed, plugin, reason}` - one of them didn't start, so none
+      runs
     * `{:plugin_processes_stopped, plugin}` - they crashed too often
     * `{:too_many_steps, number}` - plugins keep proposing entries without
       anything else happening. They are asked again after the next message.
@@ -323,11 +402,14 @@ defmodule Shifu do
 
   # Without an answer nobody knows what happened, which is not the caller's crash.
   defp call(agent, request) do
-    if PluginTask.inside?(),
-      do: raise("a plugin can't call a Session from a callback: the Session waits for it")
-
+    refuse_inside_a_callback()
     GenServer.call(agent, request)
   catch
     :exit, reason -> {:error, {:no_reply, reason}}
+  end
+
+  defp refuse_inside_a_callback do
+    if EntryPipeline.inside?(),
+      do: raise("a plugin can't call a Session from a callback: the Session waits for it")
   end
 end

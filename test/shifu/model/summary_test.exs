@@ -62,7 +62,7 @@ defmodule Shifu.Model.SummaryTest do
 
   defp say(context, agent, text) do
     ended = Enum.count(types(context), &(&1 == :call_finished))
-    :ok = Shifu.send_input(agent, text, text)
+    :ok = send_and_wait(agent, text, text)
     await(fn -> Enum.count(types(context), &(&1 == :call_finished)) > ended end)
     await(fn -> match?(%{run: nil}, Shifu.status(agent)) end)
   end

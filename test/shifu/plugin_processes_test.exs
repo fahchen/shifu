@@ -1,0 +1,197 @@
+defmodule Shifu.PluginProcessesTest do
+  use Shifu.SessionCase, async: true
+
+  import ExUnit.CaptureLog
+
+  alias Shifu.Kernel.Names
+  alias Shifu.Starting
+
+  defmodule Finisher do
+    use Shifu.Plugin
+
+    def propose(%{run: nil}), do: :pass
+    def propose(_session), do: {:ok, [run_finished()]}
+  end
+
+  defmodule Echo do
+    use Shifu.Plugin
+
+    def init(_agent, _opts), do: %{children: [{Elixir.Agent, fn -> nil end}]}
+  end
+
+  defp quiet, do: fn -> Agent.start_link(fn -> nil end) end
+
+  # Besides those of the test there is the one that `start/2` adds.
+  defp same?(some, plugins), do: Map.take(plugins, Map.keys(some)) == some
+
+  defp now(agent, some),
+    do: await(fn -> same?(some, Shifu.status(agent).plugins) end)
+
+  test "each plugin is listed, and one that doesn't start holds up nothing", context do
+    test = self()
+
+    first = fn ->
+      {:ok, pid} = Agent.start_link(fn -> nil end)
+      send(test, {:first, pid})
+      {:ok, pid}
+    end
+
+    plugins = [Finisher, Echo, {Starting, fun: [first, Starting.waits(self())]}]
+
+    {:ok, agent} =
+      Shifu.start_session(id: context.id, tape: context.storage, plugins: plugins)
+
+    assert_receive {:starting, one}
+    assert %{state: :starting, plugins: during} = Shifu.status(agent)
+    assert %{Finisher => :no_processes, Echo => :running, Starting => :starting} = during
+    assert Shifu.subscribe(agent) == :ok
+    assert_received {:first, first}
+    monitor = Process.monitor(first)
+
+    send(one, {:fail, :no_network})
+
+    assert_receive {:shifu, _id, {:notice, {:plugin_processes_failed, Starting, :no_network}}}
+    # Not one of them is left.
+    assert_receive {:DOWN, ^monitor, :process, ^first, _reason}
+    assert Names.whereis({:plugin, context.id, Starting}) == nil
+
+    stopped = %{Finisher => :no_processes, Echo => :running, Starting => :stopped}
+    # The notice may come before the Tape is read.
+    await(fn -> match?(%{state: :ready}, Shifu.status(agent)) end)
+    assert %{state: :ready, plugins: ^stopped} = Shifu.status(agent)
+    assert send_and_wait(agent, "m1", "hi") == :ok
+    await(fn -> types(context) == [:input_received, :run_finished] end)
+
+    # The next agent knows as well.
+    crash(context)
+    now(agent, stopped)
+  end
+
+  test "are told to subscribers once they are there", context do
+    plugins = [{Starting, fun: Starting.waits(self())}, Echo]
+    {:ok, agent} = Shifu.start_session(id: context.id, tape: context.storage, plugins: plugins)
+    assert_receive {:starting, one}
+    assert Shifu.subscribe(agent) == :ok
+    send(one, :go_on)
+    assert_receive {:shifu, _id, {:notice, {:plugin_processes_started, Starting}}}
+    assert_receive {:shifu, _id, {:notice, {:plugin_processes_started, Echo}}}
+  end
+
+  test "that crash over and over only stop their plugin", context do
+    agent = start(context, plugins: [Echo, {Echo, as: :docs}])
+    assert Shifu.subscribe(agent) == :ok
+    supervisor = Names.whereis({:plugin, context.id, Echo})
+    monitor = Process.monitor(supervisor)
+
+    for _time <- 1..4 do
+      [{_id, child, _type, _modules}] = Supervisor.which_children(supervisor)
+      Process.exit(child, :kill)
+      await(fn -> child_of(supervisor) != child end)
+    end
+
+    assert_receive {:DOWN, ^monitor, :process, ^supervisor, _reason}
+    assert_receive {:shifu, _id, {:notice, {:plugin_processes_stopped, Echo}}}
+    now(agent, %{Echo => :stopped, {Echo, :docs} => :running})
+    assert send_and_wait(agent, "m1", "hi") == :ok
+    refute_received {:shifu, _id, {:notice, _notice}}
+
+    # The next agent is told that they started, and finds out.
+    crash(context)
+    now(agent, %{Echo => :stopped, {Echo, :docs} => :running})
+  end
+
+  defp child_of(supervisor) do
+    case Supervisor.which_children(supervisor) do
+      [{_id, child, _type, _modules}] -> child
+    end
+  catch
+    :exit, _gone -> nil
+  end
+
+  test "that give up while others still start are stopped", context do
+    plugins = [{Starting, fun: quiet()}, {Starting, as: :slow, fun: Starting.waits(self())}]
+    {:ok, agent} = Shifu.start_session(id: context.id, tape: context.storage, plugins: plugins)
+    assert_receive {:starting, one}
+    supervisor = Names.whereis({:plugin, context.id, Starting})
+    Process.exit(supervisor, :kill)
+    now(agent, %{Starting => :stopped})
+    send(one, :go_on)
+    now(agent, %{{Starting, :slow} => :running})
+  end
+
+  test "fail if their supervisor gives up while they start", context do
+    test = self()
+
+    # The second one takes the supervisor of both with it.
+    breaks = fn ->
+      Process.exit(self(), :kill)
+      send(test, :never)
+    end
+
+    log =
+      capture_log(fn ->
+        agent = start(context, plugins: [{Starting, fun: [quiet(), breaks]}])
+        now(agent, %{Starting => :stopped})
+        assert %{state: :ready} = Shifu.status(agent)
+      end)
+
+    assert log =~ "plugin_processes_failed"
+  end
+
+  test "don't take the process of another Session for their own", context do
+    pid = start_supervised!({Agent, fn -> nil end})
+    taken = fn -> {:error, {:already_started, pid}} end
+    agent = start(context, plugins: [{Starting, fun: taken}])
+    now(agent, %{Starting => :stopped})
+    assert Process.alive?(pid)
+  end
+
+  test "that don't start say why, but no options", context do
+    # No clause takes that, and the stacktrace shows the arguments.
+    wrong = fn -> :lists.nth(0, ["whisper of a child"]) end
+
+    log =
+      capture_log(fn ->
+        agent = start(context, plugins: [{Starting, fun: wrong}])
+        now(agent, %{Starting => :stopped})
+      end)
+
+    assert log =~ "plugin_processes_failed"
+    assert log =~ ":function_clause"
+    refute log =~ "whisper of a child"
+  end
+
+  test "are ended and started anew by a manager that starts again", context do
+    agent = start(context, plugins: [Echo])
+    before = Names.whereis({:plugin, context.id, Echo})
+    Process.exit(Names.whereis({:plugin_manager, context.id}), :kill)
+
+    await(fn -> Names.whereis({:plugin, context.id, Echo}) not in [nil, before] end)
+    refute Process.alive?(before)
+    now(agent, %{Echo => :running})
+  end
+
+  test "are kept out of the log if the manager breaks", context do
+    start(context, plugins: [{Echo, key: "whisper to the manager"}])
+    manager = Names.whereis({:plugin_manager, context.id})
+    monitor = Process.monitor(manager)
+
+    log =
+      capture_log(fn ->
+        # It takes no calls.
+        assert catch_exit(GenServer.call(manager, :unknown))
+        assert_receive {:DOWN, ^monitor, :process, ^manager, _reason}
+        await(fn -> Names.whereis({:plugin_manager, context.id}) end)
+      end)
+
+    assert log =~ "Shifu.Kernel.PluginManager"
+    refute log =~ "whisper to the manager"
+  end
+
+  test "are looked at in the log without the options", context do
+    start(context, plugins: [{Echo, key: "secret option"}])
+    manager = Names.whereis({:plugin_manager, context.id})
+    assert inspect(:sys.get_status(manager), limit: :infinity) =~ context.id
+    refute inspect(:sys.get_status(manager), limit: :infinity) =~ "secret"
+  end
+end

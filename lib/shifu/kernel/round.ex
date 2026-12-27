@@ -3,7 +3,7 @@ defmodule Shifu.Kernel.Round do
   One round: from a message, or a look at what to do next, to a group of
   entries.
 
-  It asks plugins, so it runs in a `Shifu.Kernel.PluginTask` and returns what is
+  It asks plugins, so it runs in a `Shifu.Kernel.EntryPipeline` and returns what is
   needed after that. A round ends with a `Shifu.Kernel.Draft`.
   The caller writes its entries to the Tape as one group and only then takes
   over its state. A draft without entries still carries notices, and says which
@@ -54,7 +54,7 @@ defmodule Shifu.Kernel.Round do
   That is an input, a call or another entry of the application, a move to the
   background, or the result of a call, with the values that the tool has `added` for
   `assigns`. Plugins are asked about it. A stop goes through
-  `Shifu.Kernel.Runtime.force/2` instead.
+  `Shifu.Kernel.Runtime.force/3` instead.
   """
   @spec take(State.t(), Entry.t(), [Entry.t()], DateTime.t()) :: {:ok | refusal(), Draft.t()}
   def take(%State{} = state, %Entry{} = entry, added \\ [], at) do

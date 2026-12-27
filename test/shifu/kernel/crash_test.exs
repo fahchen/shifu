@@ -32,6 +32,11 @@ defmodule Shifu.Kernel.CrashTest do
     assert Crash.without_args([]) == []
     assert Crash.without_args(:killed) == :killed
     assert Crash.without_args({:badarg, @stacktrace}) == {:badarg, trace}
+    # Of a supervisor.
+    inner = {:failed_to_start_child, 1, {:EXIT, {:undef, @stacktrace}}}
+
+    assert Crash.without_args({:shutdown, inner}) ==
+             {:shutdown, {:failed_to_start_child, 1, {:EXIT, {:undef, trace}}}}
 
     assert Crash.without_args({{:badarg, @stacktrace}, {Task, :await, ["secret", 5_000]}}) ==
              {{:badarg, trace}, {Task, :await, 2}}

@@ -6,8 +6,8 @@ defmodule Shifu.Kernel.StorageTest do
   alias Shifu.Entry
   alias Shifu.FaultyTape
   alias Shifu.Kernel.Draft
-  alias Shifu.Kernel.Setup
   alias Shifu.Kernel.Storage
+  alias Shifu.SetupHelper
   alias Shifu.Tape
 
   defmodule Watcher do
@@ -23,7 +23,7 @@ defmodule Shifu.Kernel.StorageTest do
   end
 
   defp initial(opts \\ [], id \\ "s_1") do
-    {:ok, setup} = Setup.new(id: id, plugins: [{Watcher, opts}], tools: %{})
+    {:ok, setup} = SetupHelper.new(id: id, plugins: [{Watcher, opts}], tools: %{})
     setup.state
   end
 

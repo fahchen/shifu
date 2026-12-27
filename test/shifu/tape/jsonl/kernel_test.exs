@@ -3,8 +3,8 @@ defmodule Shifu.Tape.Jsonl.KernelTest do
 
   alias Shifu.Entry
   alias Shifu.Kernel.Draft
-  alias Shifu.Kernel.Setup
   alias Shifu.Kernel.Storage
+  alias Shifu.SetupHelper
   alias Shifu.Tape
 
   @moduletag :tmp_dir
@@ -28,7 +28,7 @@ defmodule Shifu.Tape.Jsonl.KernelTest do
 
   # The Session as it is after a start, and how many entries were applied for that.
   defp start(tape, version) do
-    {:ok, setup} = Setup.new(id: "s_1", plugins: [{Inputs, version: version}], tools: %{})
+    {:ok, setup} = SetupHelper.new(id: "s_1", plugins: [{Inputs, version: version}], tools: %{})
     {:ok, state, entries} = Storage.load(tape, setup.state)
     {:ok, draft} = state |> Draft.new(@at) |> Draft.catch_up(entries)
     {draft.state, length(entries)}
