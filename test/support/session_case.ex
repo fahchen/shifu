@@ -89,7 +89,11 @@ defmodule Shifu.SessionCase do
     await(fn ->
       %{busy: busy, jobs: jobs} = :sys.get_state(pid(context))
       state = :sys.get_state(branch(context))
-      if busy == nil and :queue.is_empty(jobs) and at_rest?(state.runtime), do: state
+      # With the setup there and no read tried, the read is still to come.
+      read_due? = state.set_up? and not state.tried?
+
+      if busy == nil and :queue.is_empty(jobs) and not read_due? and at_rest?(state.runtime),
+        do: state
     end)
   end
 
