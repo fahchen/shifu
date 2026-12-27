@@ -1,7 +1,7 @@
 defmodule Shifu.RandomKillTest do
   @moduledoc """
-  Inputs and tool calls while the agent, the branch and the writer are killed at
-  random. The seed of a failure is in its message.
+  Inputs, tool calls and rewinds while the agent, the branch and the writer are
+  killed at random. The seed of a failure is in its message.
   """
 
   use Shifu.SessionCase, async: true
@@ -58,8 +58,8 @@ defmodule Shifu.RandomKillTest do
 
       runs = start_supervised!({Agent, fn -> [] end})
 
-      run = fn args, _context ->
-        Agent.update(runs, &[args["for"] | &1])
+      run = fn args, context ->
+        Agent.update(runs, &[context.call_id | &1])
         {:ok, args["for"]}
       end
 
@@ -71,6 +71,7 @@ defmodule Shifu.RandomKillTest do
       for id <- 1..@inputs do
         Process.sleep(:rand.uniform(8) - 1)
         send_until(context, agent, id, seed)
+        if :rand.uniform(3) == 1, do: rewind_until(agent, id, seed)
       end
 
       assert_receive {:DOWN, ^monitor, :process, ^killer, _reason}, 30_000
@@ -107,6 +108,36 @@ defmodule Shifu.RandomKillTest do
     end
   end
 
+  # Back to anywhere on the Tape so far. Every position has been on the one line.
+  defp rewind_until(agent, id, seed) do
+    position = await_position(agent)
+    rewind_until(agent, id, :rand.uniform(position + 1) - 1, seed, 400)
+  end
+
+  defp await_position(agent) do
+    await(fn ->
+      case Shifu.status(agent) do
+        %{position: position} -> position
+        _restarting -> nil
+      end
+    end)
+  end
+
+  # Busy as long as the Run of the input goes on, and whatever is killed, it is
+  # sent again under the same ID.
+  defp rewind_until(agent, id, position, seed, left) do
+    assert left > 0, "seed #{seed}: rewind #{id} is never written"
+
+    case Shifu.rewind(agent, id, position) do
+      :ok ->
+        :ok
+
+      {:error, _reason} ->
+        Process.sleep(5)
+        rewind_until(agent, id, position, seed, left - 1)
+    end
+  end
+
   defp settle(context, agent, seed) do
     await(fn -> match?(%{state: :ready, run: nil}, Shifu.status(agent)) end, 2_000)
     _state = rest(context)
@@ -122,17 +153,29 @@ defmodule Shifu.RandomKillTest do
 
     assert Enum.map(entries, & &1.position) == Enum.to_list(1..length(entries)), message
 
-    requested = for %{type: :call_requested, position: id} <- entries, do: id
-    finished = for %{type: :call_finished, data: data} <- entries, do: data.call_id
-    assert Enum.sort(finished) == requested, message
+    # Once per call, or a rewind would have run one again.
     assert runs == Enum.uniq(runs), message
 
     inputs = for %{type: :input_received, data: data} <- entries, do: data.input_id
     assert Enum.sort(inputs) == Enum.to_list(1..@inputs), message
 
+    rewinds = for %{type: :branched, data: data} <- entries, do: data.branch_id
+    assert rewinds == Enum.uniq(rewinds), message
+
+    # A rewind is there as a whole or not at all: each path ends with all calls of
+    # it finished once.
+    path = path(entries)
+    requested = for %{type: :call_requested, position: id} <- path, do: id
+    finished = for %{type: :call_finished, data: data} <- path, do: data.call_id
+    assert Enum.sort(finished) == requested, message
+
+    on_path = MapSet.new(path, & &1.position)
+
     replayed =
       Enum.reduce(entries, Shifu.Session.new(context.id), fn entry, session ->
-        session |> Shifu.Session.record(entry) |> Shifu.Session.prune(entry)
+        if entry.position in on_path,
+          do: session |> Shifu.Session.record(entry) |> Shifu.Session.prune(entry),
+          else: Shifu.Session.skip(session, entry)
       end)
 
     assert status.position == replayed.position, message
@@ -141,5 +184,20 @@ defmodule Shifu.RandomKillTest do
 
     assert status.calls == Map.filter(replayed.calls, fn {_id, c} -> c.outcome == nil end),
            message
+  end
+
+  # The entries of the one line, found by going back from the last.
+  defp path(entries) do
+    by_position = Map.new(entries, &{&1.position, &1})
+    back(by_position, length(entries), [])
+  end
+
+  defp back(_entries, 0, path), do: path
+
+  defp back(entries, position, path) do
+    case entries[position] do
+      %{type: :branched, data: %{from: from}} = entry -> back(entries, from, [entry | path])
+      entry -> back(entries, position - 1, [entry | path])
+    end
   end
 end
