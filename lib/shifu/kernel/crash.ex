@@ -35,6 +35,12 @@ defmodule Shifu.Kernel.Crash do
       when is_atom(module),
       do: Enum.map(stacktrace, &number/1)
 
+  # Why a supervisor couldn't start a process.
+  def without_args({:EXIT, reason}), do: {:EXIT, without_args(reason)}
+
+  def without_args({:failed_to_start_child, id, reason}),
+    do: {:failed_to_start_child, id, without_args(reason)}
+
   def without_args({reason, {module, function, args}}) when is_atom(module) and is_list(args),
     do: {without_args(reason), {module, function, length(args)}}
 
