@@ -1,10 +1,12 @@
 ---
 id: TDR-0009
 title: 用 Tape 上的位置作调用 ID
-status: accepted
+status: superseded
 date: 2026-12-23
 summary: call_id 就是 call_requested 在 Tape 上的位置，不用 make_ref。它只在一个 Session 内唯一，交给外部服务时和 Session ID 合成幂等键。
 ---
+
+被 [TDR-0033](TDR-0033-number-in-the-line-as-call-id.md) 取代：有了分支以后，调用 ID 是线上的编号。那一份实现之前，代码仍按这里的规则。
 
 ## Context
 
