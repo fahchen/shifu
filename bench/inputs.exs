@@ -22,12 +22,21 @@ inputs = 1_000
     plugins: [Bench.Loop]
   )
 
+# Sends an input and waits until it is written. Before `send_input` returned
+# first, its answer was what it returned.
+send_and_wait = fn id ->
+  case Shifu.send_input(agent, id, "hi") do
+    :ok -> :ok
+    {:ok, ref} -> Shifu.await_reply(ref)
+  end
+end
+
 # The first input waits until the Session is ready.
-:ok = Shifu.send_input(agent, "first", "hi")
+:ok = send_and_wait.("first")
 
 {microseconds, :ok} =
   :timer.tc(fn ->
-    for id <- 1..inputs, do: :ok = Shifu.send_input(agent, id, "hi")
+    for id <- 1..inputs, do: :ok = send_and_wait.(id)
     :ok
   end)
 
