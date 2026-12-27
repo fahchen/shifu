@@ -205,6 +205,7 @@ defmodule Shifu.BranchTest do
     assert_receive {:DOWN, ^tool_monitor, :process, ^tool, :shutdown}
     next(:branch_supervisor, context, line)
     await(fn -> finished(context) == [{2, :unknown}] end)
+    assert [:lost] = for(%{type: :call_finished, data: data} <- entries(context), do: data.value)
     assert named(:session, context) == session
     assert pid(context) == agent_pid
     ready(agent)
