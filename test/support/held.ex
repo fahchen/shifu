@@ -58,26 +58,29 @@ defmodule Shifu.Held do
   # Numbers come around again, as each name is an atom and an export that stay for
   # good, and a run that is repeated would fill the VM with them. Far more than the
   # tests that run at one time keep.
-  @numbers 20_000
+  @numbers 40_000
 
-  # The number can be looked up before anybody learns of it.
+  # An equal value gets its number again only while that is far from being given to
+  # another one.
   defp keep(value) do
+    last = :ets.update_counter(__MODULE__, :last, {2, 0}, {:last, 0})
+
     case :ets.lookup(__MODULE__, {:value, value}) do
-      [{_key, number}] -> number
-      [] -> keep_new(value)
+      [{_key, turn}] when last - turn < div(@numbers, 2) -> number(turn)
+      _none_or_old -> keep_new(value)
     end
   end
 
+  # The number can be looked up before anybody learns of it.
   defp keep_new(value) do
-    number = :ets.update_counter(__MODULE__, :last, {2, 1, @numbers, 1}, {:last, 0})
+    turn = :ets.update_counter(__MODULE__, :last, {2, 1}, {:last, 0})
+    number = number(turn)
 
-    with [{_number, old}] <- :ets.lookup(__MODULE__, number),
-         do: :ets.delete(__MODULE__, {:value, old})
-
-    true = :ets.insert(__MODULE__, {number, value})
-    _already_there = :ets.insert_new(__MODULE__, {{:value, value}, number})
-    :ets.lookup_element(__MODULE__, {:value, value}, 2)
+    true = :ets.insert(__MODULE__, [{number, value, turn}, {{:value, value}, turn}])
+    number
   end
+
+  defp number(turn), do: rem(turn, @numbers) + 1
 
   defp fetch(number), do: :ets.lookup_element(__MODULE__, number, 2)
 end
