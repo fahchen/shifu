@@ -123,6 +123,11 @@ Shifu.Supervisor                rest_for_one
 | `Branch` 反复崩溃 | 那条线，连同它的工具 | 主线整套重启，还不行就放弃 Session。分支直接放弃，开它的调用记 `error`（提案） |
 | `Registry` | 这个节点上所有 Session | 由应用重新启动 |
 
+**上一批还没退完，新的等着。** `Plugins` 或 `BranchSupervisor` 被强行结束时，下面的进程还在按各自的时限退出，名字也还占着。同一个插件的两批进程不能同时在跑，所以：
+
+- 新的 `PluginManager` 启动插件的进程前，等旧的 `PluginChildren` 退完。它不阻塞，Session 停在 `:starting`。（提案）
+- `BranchSupervisor` 重启前，等旧的 `ToolRunners`、`Plugins`、`EntryPipelines` 退完，不然名字冲突会用完重启次数，Session 就没了。每个最多等 5 秒，超时就强行结束。（提案）
+
 **重启次数合在一起算。** `Agent`、`TapeWriter` 和主线的 `BranchSupervisor` 在同一层，5 秒内一共超过 3 次，就放弃这个 Session。
 
 **存储卡住时，** `Agent` 到时限就结束 `TapeWriter`，和写入出错一样处理：各条线从 Tape 重建，不收新的输入，停止仍然有效，见[写入失败](kernel.md#写入失败)。（提案）
