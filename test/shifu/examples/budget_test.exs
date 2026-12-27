@@ -160,8 +160,14 @@ defmodule Shifu.Examples.BudgetTest do
       {:ok, %{text: "done", tools: if(edit?, do: [%{name: "edit_file", args: %{}}], else: [])}}
     end
 
+    # The Run that asked for it has to be over, or the result wakes nobody.
     test = fn ->
-      Process.sleep(30)
+      await(fn ->
+        entries = entries(context)
+        asked = entries |> Enum.filter(&(&1.data[:tool] == "run_tests")) |> List.last()
+        Enum.any?(entries, &(&1.type == :run_finished and &1.position > asked.position))
+      end)
+
       {:error, "red"}
     end
 
