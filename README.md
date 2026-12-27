@@ -109,6 +109,9 @@ Because of that, options may not hold anonymous functions or pids.
 `Shifu.status(agent).position` before an input is where to go to send it differently.
 What has happened outside, such as a changed file, stays.
 
+With the plugin `Shifu.Branching` the model can do that itself: it marks a point, and
+goes back to it, or to the last input, with a summary of what it found out.
+
 For a service with a key, give it a name with `Shifu.Secrets`, and the provider the
 reference. The value is read for each request, is taken out of what is written to the
 Tape, and is never in the options. A key itself is refused, because options show up in

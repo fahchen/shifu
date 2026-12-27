@@ -25,6 +25,10 @@ The first version. Nothing is released yet.
   `status` take `branch:`, `status/1` has `:branches` while some run, and notices of a
   branch come as `{:branch, name, notice}`. A rewind to the end of a finished branch
   takes over what it has.
+- **`Shifu.Branching`.** The tools `mark` and `rewind` let the model leave a part of
+  its work behind with a summary of it. A tool may return `{:rewind, to, text}` for
+  that. The default loop doesn't count a request that was cancelled with `:branched`
+  as failed.
 - **Plugins that look at the whole Tape.** `init` may return `whole_tape: true`, and a
   rewind doesn't take that plugin's state back. `Shifu.Examples.Budget` and
   `Shifu.Examples.AutoLint` do.

@@ -1,6 +1,6 @@
 # rewind 和分支
 
-一个 Session 只有一个 Agent 和一份 Tape，但能从更早的地方接着写，也能同时跑几条分支。**写好了一部分：** `branched` 这种 Entry、路径、位置和编号、按路径找 Snapshot，见 [tape.md](tape.md#几条线)；`Shifu.rewind`、看整条 Tape 的插件、分支的进程、`Shifu.fork` 和 merge。分支换一套插件、`mark` 和给模型用的工具还没有。见[实现的顺序](#实现的顺序)。
+一个 Session 只有一个 Agent 和一份 Tape，但能从更早的地方接着写，也能同时跑几条分支。**写好了一部分：** `branched` 这种 Entry、路径、位置和编号、按路径找 Snapshot，见 [tape.md](tape.md#几条线)；`Shifu.rewind`、看整条 Tape 的插件、分支的进程、`Shifu.fork` 和 merge。给模型用的 `mark` 和 `rewind` 在 `Shifu.Branching` 里。分支换一套插件和给模型用的 `fork` 还没有。见[实现的顺序](#实现的顺序)。
 
 - **rewind。** 一条线从更早的位置接着写，整个状态都退。
 - **fork。** 开一条分支去做一件事。对开它的那条线来说，它就是一个调用。
@@ -157,6 +157,17 @@ rewind 退整个状态：对话、每个插件的状态、[插件列表](plugin-
 留下的对话一个字没变，所以服务端的缓存和之前的推理签名还能用。Claude 要在请求里加缓存标记才会缓存，现在没有加，另外做。
 
 工具的 `run` 仍是普通函数，返回 `{:fork, 交代的话, 选项}` 或 `{:rewind, 退到哪里, 留的话}`，由内核接着做。（提案）
+
+`mark` 和 `rewind` 写好了，在 `Shifu.Branching` 里。具体是这样：（提案）
+
+- **退到哪里。** Tape 位置，或 `:last_input`：最后一条 `input_received` 之后。模型的 rewind 留下的话不算，应用和插件送来的输入都算。位置要在这条线现在的路径上。
+- **记号。** 在做记号的那个回答的调用全部结束处，所以退到记号不会丢它们的结果。名字放在 `assigns.marks`，和别的状态一起从 Tape 算出来。
+- **什么时候退。** 同一个 Run 的其他前台调用结束后。同一个回答里有两个 rewind，只做前一个，后一个记 `error`，`:busy`。
+- **一组里写什么。** 这个调用的 `call_finished`（`ok`，值是 `%{rewound_to: 位置}`）、`branched`、那个位置没结束的调用的 `cancelled`（`:branched`）、路径上的插件列表和要用的不一样时的 `configured`，最后是留的话。没有 `stop_requested`，Run 接着跑。
+- **留的话。** 一条 `input_received`，`input_id` 是 `{:rewind, 分支, 调用 ID}`，`meta` 是 `%{rewound_to: 位置}`。`branched` 的 `meta` 一样，`branch_id` 是 `nil`。
+- **问插件。** 问这个结局和这句话，看到的是退之前的 Session，这样读过的密钥还能遮掉。
+- **不做的时候。** 什么都不退，这个调用记 `error`：`:busy`（有后台调用），`:in_background`（它自己在后台），`{:no_such_position, 位置}`，`:no_input`，`:stopped`，插件拒绝这句话的原因，或插件起不来的原因。插件拒绝结果时记 `result_denied`，也不退。
+- **默认 Loop。** 看到带 `rewound_to` 的 `branched`，还没创建的调用不再创建。内容是 `:branched` 的 `cancelled` 不算模型请求失败。
 
 ## 进程
 
