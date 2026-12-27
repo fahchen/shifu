@@ -15,6 +15,7 @@ Session 是从 Tape 算出来的当前状态，插件的状态也在上面，像
            mode: :foreground, stopping: false, meta: %{}, outcome: :ok}
   },
   ids: ...,                                 # 收过的 ID，用来去重
+  configured: %{},                          # Tape 上最新的插件列表，见下面
   tools: %{                                 # 模型能要求的工具
     "edit_file" => %{description: "...", input_schema: %{...}, output_schema: %{...}}
   },
@@ -45,6 +46,7 @@ Session 是从 Tape 算出来的当前状态，插件的状态也在上面，像
 - **`run`。** 只有两个位置，都从 Entry 算出来：`stopped_at` 是最近一次停止，`started_at` 是 Run 的开始，停止之后来了输入就移到那条输入。写入 `run_finished` 时，`started_at` 比 `stopped_at` 晚，就从那里开始下一个 Run。插件用 `stopping?(session)` 问是不是正在停。（已定）
 - **`calls`。** 没结束的调用，以及当前 Run 里已经结束的。还在跑的，`outcome` 是 `nil`。（已定）参数也在里面，因为启动要用。（已定）
 - **`ids`。** 见[去重](tape.md#去重)。
+- **`configured`。** Tape 上最新的[插件列表](plugin-list.md)，连同选项。和别的状态一样从 Tape 算出来。
 - **`tools`。** 没有标 `internal` 的工具的名字、说明和两个 schema。来自插件的配置，不在 Tape 上，也不存进 Snapshot。（已定）
 
 ## 改 `assigns`

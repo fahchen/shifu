@@ -5,7 +5,7 @@ defmodule Shifu.Examples.AutoLint do
   It goes before the loop, so the lint runs before the model is asked again.
   `assigns.lint` tells other plugins where things stand: nothing if no file was
   changed yet, `:stale` as long as there is a change that wasn't checked, then
-  `:ok` or `:failed`. The option `:lint` is a function that returns the problems it
+  `:ok` or `:failed`. The option `:lint` is a named function that returns the problems it
   finds as a list.
   """
 

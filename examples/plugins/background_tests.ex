@@ -1,7 +1,8 @@
 defmodule Shifu.Examples.BackgroundTests do
   @moduledoc """
   Runs `"run_tests"` in the background after files were changed, and brings that
-  tool. The option `:test` is a function that runs them.
+  tool. The option `:test` is a named function, such as
+  `&MyApp.test/0`, that runs them.
 
   The model doesn't wait for them. If something changes while they run, they are
   stopped and started again. Tests the model asked for are left alone.

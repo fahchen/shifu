@@ -203,7 +203,7 @@ SessionSupervisor
 
 等[新的进程结构](processes.md#实现的顺序)第 3 步合并后再开始，每一步一个 PR：
 
-1. [插件列表](plugin-list.md)存进 Tape，运行时能改。它不靠分支。
+1. [插件列表](plugin-list.md)存进 Tape，运行时能改。它不靠分支。已经写好。
 2. `branch`、`branched`、线上的编号、按路径重建、按位置找 Snapshot。
 3. `Shifu.rewind`，连同看整条 Tape 的插件。
 4. `Branches`，和 Agent 开、停、合并分支。没有分支时，行为不变。
