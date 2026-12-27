@@ -240,7 +240,11 @@ defmodule Shifu.SecretsModelTest do
     change(key, {:error, :not_found})
 
     :ok = send_and_wait(agent, "m1", "hi")
-    await(fn -> match?(%{wait: wait} when wait != nil, Shifu.status(agent)) end)
+
+    assert_receive {:shifu, _id,
+                    {:entry, %{type: :call_finished, data: %{value: {:no_retry, _reason}}}}},
+                   10_000
+
     # All that the loop does about it is done.
     _state = rest(context)
 
