@@ -125,8 +125,9 @@ defmodule Shifu.BranchTest do
     send(tool, {:return, {:ok, 1}})
     await(fn -> :run_finished in types(context) end)
     assert finished(context) == [{3, :ok}]
-    assert send_and_wait(agent, "m2", "again") == :ok
     refute_received {:running, _again}
+    # The Run this opens calls the tool too, so nothing is refuted after it.
+    assert send_and_wait(agent, "m2", "again") == :ok
   end
 
   test "a branch killed right after it has handed over a group loses no call", context do
