@@ -75,8 +75,9 @@ defmodule Shifu do
   If it keeps crashing it is given up, and has to be started again. To have it
   started again by itself, add `{Shifu, options}` to a supervisor of your own instead.
 
-  Waits until the processes of all plugins have started, and until earlier starts and
-  closes of the same ID are done. There is no time limit.
+  Doesn't wait for the processes that plugins bring along. They start after that, and
+  `status/1` says how they are doing. If a Session of the same ID is just being closed,
+  this waits until it is gone.
   """
   @spec start_session([option()]) :: {:ok, agent()} | {:error, term()}
   def start_session(opts) do
@@ -103,7 +104,8 @@ defmodule Shifu do
   Ends the processes of a Session that `start_session/1` started.
 
   Its Tape stays. This is not a stop: a Run that is open goes on when the
-  Session is started again. If the Session is still starting, this waits for that.
+  Session is started again. It waits until all of them have ended, also one
+  that is just starting, without a time limit.
   """
   @spec close_session(String.t()) :: :ok | {:error, :not_found}
   def close_session(id), do: SessionSupervisor.close(id)
@@ -276,6 +278,10 @@ defmodule Shifu do
     * `wait` - what the plugins wait for
     * `broken` - the plugins that broke and hold something up, such as the result of a
       call, and the ones that are skipped, as `t:Shifu.PluginCrash.t/0`
+    * `processes` - of each plugin that brings some: `:starting`, `:running`, or
+      `:stopped` if one didn't start or they crashed too often. They don't start again
+      before the Session does. As long as one is `:starting`, no tool runs and no plugin
+      is asked what to do next.
     * `assigns` - what the application, the plugins and the tools share
   """
   @spec status(agent()) :: map() | {:error, term()}
@@ -310,6 +316,8 @@ defmodule Shifu do
       tool wanted in `assigns` is dropped.
     * `{:output, call_id, chunk}` - what a tool streams while it runs. None comes
       after the entry with the outcome.
+    * `{:plugin_processes_failed, plugin, reason}` - one didn't start, so none of that
+      plugin run
     * `{:plugin_processes_stopped, plugin}` - they crashed too often
     * `{:too_many_steps, number}` - plugins keep proposing entries without
       anything else happening. They are asked again after the next message.

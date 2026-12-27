@@ -12,7 +12,7 @@ Shifu.call(agent, tool, args, id: id)      # 启动一个工具，照样问插�
 Shifu.stop(agent, stop_id, :run | call_id) # 停当前 Run，或只停一个调用
 Shifu.background(agent, call_id, meta)     # 把一个前台调用转到后台
 Shifu.ask_again(agent)                     # 让 Agent 再问一次插件
-Shifu.status(agent)                        # 在等什么，为什么，哪个插件坏了，有哪些没结束的调用
+Shifu.status(agent)                        # 在等什么，为什么，哪个插件坏了，它们的进程在不在跑，有哪些没结束的调用
 Shifu.subscribe(agent, from_position)      # 接收新 Entry 和临时通知
 ```
 
@@ -29,7 +29,7 @@ Shifu.subscribe(agent, from_position)      # 接收新 Entry 和临时通知
 | 插件拒绝，没有这个工具，或参数不对 | 不写 | `{:rejected, reason}` |
 
 - **批准应用启动的工具。** 插件看到的来源是 `{:app, id}`，参数的键已经转成字符串，批准时要照这个写。内核不留着被要求等的调用，`status` 的 `held` 里也没有，所以批准后应用要自己再发一次。（已定）
-- **订阅。** Entry 带位置，断开后从上次的位置接着读，不会漏。插件坏了、没检查过的结果和流式输出是临时通知，会漏。坏了的插件可以用 `status` 再查。Agent 重启后要重新订阅。（已定）
+- **订阅。** Entry 带位置，断开后从上次的位置接着读，不会漏。插件坏了、没检查过的结果和流式输出是临时通知，会漏。坏了的插件，和插件的进程在不在跑，可以用 `status` 再查。Agent 重启后要重新订阅。（已定）
 - **`agent` 是注册名，不是 pid。** Agent 重启后仍然有效。（已定）
 
 ## 用它们做什么

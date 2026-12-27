@@ -118,7 +118,7 @@ defmodule Shifu.Kernel.ConfigTest do
       assert {:ok, state, children} = started([{Lint, brings(parts)}, Plain])
       assert %{"lint" => {%Tool{name: "lint"}, :any, :any}} = state.config.tools
       assert state.session.private == %{Lint => %{count: 1}, Plain => %{}}
-      assert children == [{Lint, [Agent]}]
+      assert [{Lint, [%{id: Agent, start: {Agent, :start_link, _args}}]}] = children
     end
 
     test "belongs to one of several with the same module" do
@@ -129,7 +129,7 @@ defmodule Shifu.Kernel.ConfigTest do
       plugins = [{Lint, parts.(1, "lint")}, {Lint, [as: :docs] ++ parts.(2, "lint_docs")}]
       assert {:ok, state, children} = started(plugins)
       assert state.session.private == %{Lint => %{count: 1}, {Lint, :docs} => %{count: 2}}
-      assert children == [{Lint, [Agent]}, {{Lint, :docs}, [Agent]}]
+      assert [{Lint, [%{id: Agent}]}, {{Lint, :docs}, [%{id: Agent}]}] = children
       assert Map.keys(state.session.tools) == ["lint", "lint_docs"]
     end
 
@@ -148,6 +148,16 @@ defmodule Shifu.Kernel.ConfigTest do
                  answers(wrong)
 
         assert reason == {:invalid_answer, wrong}
+      end
+    end
+
+    # They start later, when it is too late for an answer.
+    test "has processes with a right specification" do
+      for wrong <- [[:no_module], [1], [%{id: 1}], [Agent, Agent], [%{id: 1, start: :a}]] do
+        assert {:error, %PluginCrash{plugin: Empty, callback: :init, reason: reason}} =
+                 answers(%{children: wrong})
+
+        assert {:invalid_children, _why} = reason
       end
     end
 

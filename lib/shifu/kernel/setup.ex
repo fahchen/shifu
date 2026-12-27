@@ -26,8 +26,7 @@ defmodule Shifu.Kernel.Setup do
     field :id, String.t(), enforce: true
     field :state, State.t(), enforce: true
 
-    field :children, [{Plugin.id(), [Supervisor.child_spec() | {module(), term()} | module()]}],
-      enforce: true
+    field :children, [{Plugin.id(), [Supervisor.child_spec()]}], enforce: true
   end
 
   @parts [:tools, :private, :children, :required_tools]
@@ -110,12 +109,24 @@ defmodule Shifu.Kernel.Setup do
 
     if Map.keys(parts) -- @parts == [] and is_map(Map.get(parts, :private, %{})) and
          Enum.all?(lists, &is_list/1),
-       do: {:ok, parts},
+       do: check_children(plugin, parts),
        else: PluginConfig.wrong_answer(plugin, :init, {:invalid_answer, parts})
   end
 
   defp check(plugin, other),
     do: PluginConfig.wrong_answer(plugin, :init, {:invalid_answer, other})
+
+  # They start later, when nobody waits for the answer any more.
+  defp check_children(plugin, parts) do
+    children = parts |> Map.get(:children, []) |> Enum.map(&Supervisor.child_spec(&1, []))
+
+    case :supervisor.check_childspecs(children) do
+      :ok -> {:ok, Map.put(parts, :children, children)}
+      {:error, reason} -> PluginConfig.wrong_answer(plugin, :init, {:invalid_children, reason})
+    end
+  rescue
+    error -> PluginConfig.wrong_answer(plugin, :init, {:invalid_children, error})
+  end
 
   defp pick(parts, key, default),
     do: for({plugin, brought} <- parts, do: {plugin, Map.get(brought, key, default)})

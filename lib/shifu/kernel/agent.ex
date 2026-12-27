@@ -18,8 +18,9 @@ defmodule Shifu.Kernel.Agent do
   use up the restarts of the supervisor and take the running calls with it.
   After a crash of this process the same code runs.
 
-  The processes of plugins start after this one. Until all of them have, it writes what
-  it is sent and ends what is stopped, but starts nothing and asks for no proposal.
+  The processes of plugins start after this one, which keeps track of them. Until none
+  of them is starting any more, it writes what it is sent and ends what is stopped, but
+  starts nothing and asks for no proposal.
 
   A Session may be idle for days between two inputs. So after a while without a
   message this process hibernates, which frees what earlier messages have left in its
@@ -34,7 +35,7 @@ defmodule Shifu.Kernel.Agent do
   alias Shifu.Kernel.Calls
   alias Shifu.Kernel.Crash
   alias Shifu.Kernel.Names
-  alias Shifu.Kernel.PluginConfig
+  alias Shifu.Kernel.PluginStarter
   alias Shifu.Kernel.Round
   alias Shifu.Kernel.Rounds
   alias Shifu.Kernel.Rules
@@ -48,14 +49,14 @@ defmodule Shifu.Kernel.Agent do
   typed_structor do
     @typedoc """
       * `put_off` - what arrived while plugins were being asked
-      * `plugins` - the monitors of their own processes
-      * `ready?` - all of those have started
+      * `processes` - how those of each plugin that has any are doing
+      * `monitors` - of the supervisors of those that run
     """
 
     field :runtime, Runtime.t(), enforce: true
     field :put_off, :queue.queue(message()), default: :queue.new()
-    field :plugins, %{optional(reference()) => Plugin.id()}, default: %{}
-    field :ready?, boolean(), default: true
+    field :processes, %{optional(Plugin.id()) => :starting | :running | :stopped}, default: %{}
+    field :monitors, %{optional(reference()) => Plugin.id()}, default: %{}
   end
 
   @doc """
@@ -65,6 +66,7 @@ defmodule Shifu.Kernel.Agent do
     * `:tape` - where the entries are
     * `:snapshot_every` - number of entries between two snapshots
     * `:max_proposals` - how many in a row, without a message in between
+    * `:with_processes` - the plugins that bring processes
     * `:hibernate_after` - milliseconds without a message
   """
   @spec start_link(keyword()) :: GenServer.on_start()
@@ -90,19 +92,25 @@ defmodule Shifu.Kernel.Agent do
       max_proposals: Keyword.fetch!(opts, :max_proposals)
     }
 
-    plugins = Enum.map(state.config.plugins, &PluginConfig.id/1)
-    agent = %__MODULE__{runtime: runtime, ready?: ready?(session_id)}
-    agent = Enum.reduce(plugins, agent, &watch_plugin(&2, &1))
+    processes = Map.from_keys(Keyword.get(opts, :with_processes, []), :starting)
+    agent = %__MODULE__{runtime: runtime, processes: processes}
+    # What an agent before this one has seen.
+    agent = Enum.reduce(PluginStarter.done(session_id), agent, &done/2)
     {:ok, agent, {:continue, :rebuild}}
   end
 
-  defp ready?(session_id), do: not match?({_pid, :starting}, Names.lookup({:session, session_id}))
+  defp done({plugin, supervisor}, agent) do
+    if supervisor != :stopped and Process.alive?(supervisor),
+      do: running(agent, plugin, supervisor),
+      else: put_in(agent.processes[plugin], :stopped)
+  end
 
   @impl GenServer
   def handle_continue(:rebuild, agent), do: {:noreply, rebuild(agent)}
 
   @impl GenServer
-  def handle_call(:status, _from, agent), do: {:reply, Status.of(agent.runtime), agent}
+  def handle_call(:status, _from, agent),
+    do: {:reply, Status.of(agent.runtime, agent.processes), agent}
 
   def handle_call({:output, call_id, chunk}, _from, agent),
     do: {:reply, :ok, update(agent, &CallFlow.output(&1, call_id, chunk))}
@@ -188,10 +196,17 @@ defmodule Shifu.Kernel.Agent do
     end)
   end
 
-  defp handle(agent, {:cast, {:plugin_started, plugin}}), do: watch_plugin(agent, plugin)
+  # Not if this process has found out when it started.
+  defp handle(%{processes: processes} = agent, {:cast, {:plugin_started, plugin, supervisor}})
+       when :erlang.map_get(plugin, processes) == :starting,
+       do: agent |> running(plugin, supervisor) |> update(&Runtime.advance/1)
 
-  defp handle(agent, {:cast, :plugins_started}),
-    do: update(%{agent | ready?: true}, &Runtime.advance/1)
+  defp handle(%{processes: processes} = agent, {:cast, {:plugin_failed, plugin, reason}})
+       when :erlang.map_get(plugin, processes) == :starting do
+    agent = put_in(agent.processes[plugin], :stopped)
+    notice = {:plugin_processes_failed, plugin, reason}
+    update(agent, &(&1 |> Runtime.notify(notice) |> Runtime.advance()))
+  end
 
   # If the Session is being computed again, workers report once more after that.
   defp handle(%{runtime: %{kernel: %{}}} = agent, {:cast, {:result, pid, result}}),
@@ -201,19 +216,21 @@ defmodule Shifu.Kernel.Agent do
   defp handle(agent, {:info, :wake}), do: message(agent, &Runtime.advance/1)
   defp handle(agent, {:info, :ask_later}), do: message(agent, &Runtime.ask_again/1)
 
-  defp handle(agent, {:info, :advance}),
-    do: update(agent, &step(%{&1 | advancing?: false}, agent.ready?))
+  defp handle(agent, {:info, :advance}) do
+    ready? = :starting not in Map.values(agent.processes)
+    update(agent, &step(%{&1 | advancing?: false}, ready?))
+  end
 
   defp handle(agent, {:info, {:run_timeout, pid}}),
     do: message(agent, &CallFlow.run_timeout(&1, pid))
 
   defp handle(agent, {:info, {:DOWN, monitor, :process, pid, reason}}) do
-    case Map.pop(agent.plugins, monitor) do
-      {nil, _plugins} ->
+    case Map.pop(agent.monitors, monitor) do
+      {nil, _monitors} ->
         message(agent, &gone(&1, pid, reason))
 
-      {plugin, plugins} ->
-        agent = %{agent | plugins: plugins}
+      {plugin, monitors} ->
+        agent = put_in(%{agent | monitors: monitors}.processes[plugin], :stopped)
         update(agent, &Runtime.notify(&1, {:plugin_processes_stopped, plugin}))
     end
   end
@@ -320,11 +337,9 @@ defmodule Shifu.Kernel.Agent do
   end
 
   # The supervisor of a plugin's own processes gives up after too many crashes.
-  defp watch_plugin(agent, plugin) do
-    case Names.whereis({:plugin, Runtime.session_id(agent.runtime), plugin}) do
-      nil -> agent
-      pid -> put_in(agent.plugins[Process.monitor(pid)], plugin)
-    end
+  defp running(agent, plugin, supervisor) do
+    agent = put_in(agent.monitors[Process.monitor(supervisor)], plugin)
+    put_in(agent.processes[plugin], :running)
   end
 
   # Something happened, so plugins may propose again as often as before.

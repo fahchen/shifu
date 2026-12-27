@@ -75,14 +75,16 @@ SessionSupervisor            one_for_one
 │   └─ Agent
 ├─ PluginSupervisor A        temporary
 │   └─ 插件 A 的进程
-└─ PluginSupervisor B        temporary
-    └─ 插件 B 的进程
+├─ PluginSupervisor B        temporary
+│   └─ 插件 B 的进程
+└─ PluginStarter             启动插件的进程，告诉 Agent
 ```
 
 - **Agent 崩溃时本地任务接着跑。** 重启后按调用 ID 找回，不会有两份同时跑。任务先留着结果，等 Agent 写进 Tape 才退出。（已定）调用活不过它的节点，见[外面的工作](tools.md#外面的工作)。
 - **一个本地调用是一个 GenServer。** 工具的 `run` 就在它里面跑，不另开 Task，所以停止时只有一个进程要结束，工具捕获退出信号也拦不住。`run` 可以自己收消息，这期间内核不给它发。（已定，[TDR-0013](../tdr/calls/TDR-0013-local-tasks-survive-the-agent.md)）
 - **插件自带的进程放在单独的 Supervisor 下。** 反复崩溃也不影响 Session，内核通知应用。（已定，[TDR-0014](../tdr/plugins/TDR-0014-no-lifecycle-hooks.md)）
 - **为什么要多一层。** 插件的 Supervisor 直接排在 Agent 后面会有两种问题：普通重启时，插件反复崩溃最后会停掉整个 Session，连本地任务一起停；设成 `temporary` 时，Agent 崩溃一次，插件的进程就停了，不会再启动。分成两层后都没有。
+- **插件的进程由单独的 GenServer 启动。** 它们启动时可能很慢，也可能要问 Agent。所以 Agent 和 Session 的 Supervisor 都不等，`PluginStarter` 在自己的 `handle_continue` 里逐个启动，只占住那个插件的 Supervisor。
 - **Agent 重启时，插件的进程继续活着。** 所以它要监视 Agent，等 Agent 回来后从上次的位置重新订阅。
 - **空闲的 Session 少占内存。** Agent 和本地调用的 Supervisor 15 秒没有消息就休眠，清掉之前的消息留下的垃圾。1,000 条输入后，两个进程的堆从 3.1 MB 降到 0.14 MB。
 - **所有 Session 共用一个 `Registry`。** 它的名字必须是 atom，每个 Session 建一个，这些 atom 永远不会释放。代价是它一崩溃，这个节点上的 Session 和本地任务全停，要由应用重新启动。（已定）

@@ -73,6 +73,11 @@ defmodule Shifu.Kernel.TurnsTest do
     assert Task.await(two) == :ok
   end
 
+  test "answers with why a job broke, without the arguments of a call", %{id: id} do
+    late = fn -> exit({:timeout, {GenServer, :call, [:somebody, "secret", 5000]}}) end
+    assert Turns.run(id, late) == {:error, {:exit, {:timeout, {GenServer, :call, 3}}}}
+  end
+
   test "goes on after a message that isn't for it", %{id: id} do
     turns = Process.whereis(Turns)
     send(turns, :hello)

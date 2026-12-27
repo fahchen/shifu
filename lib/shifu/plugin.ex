@@ -182,9 +182,11 @@ defmodule Shifu.Plugin do
     * `:private` - its own state for an empty Tape
     * `:children` - processes, such as one that listens to a chat channel. They run
       under a supervisor of their own and outlive a restart of the agent. Use
-      `name/2` to find them. No tool runs and no `propose/1` is asked until the
-      processes of all plugins have started. So one may send something to the agent
-      in its `init`, but must not wait there for a tool or a proposal.
+      `name/2` to find them. They start after the Session. No tool runs and
+      no `propose/1` is asked until those of all plugins have started or failed to. So
+      one may send something to the agent in its `init`, but must not wait there for a
+      tool or a proposal. If one doesn't start, those of the plugin stay away and the
+      Session goes on, see `processes` in `Shifu.status/1`.
     * `:required_tools` - names of tools that it calls and that another plugin
       brings. If one is missing, the Session doesn't start.
   """

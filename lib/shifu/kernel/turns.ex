@@ -62,12 +62,19 @@ defmodule Shifu.Kernel.Turns do
   # An ID has a queue as long as a job runs for it.
   @spec begin(state(), String.t(), job(), :queue.queue(job())) :: state()
   defp begin(state, id, {fun, from}, waiting) do
-    task = Task.Supervisor.async_nolink(Shifu.Setups, fun)
+    task = Task.Supervisor.async_nolink(Shifu.Setups, fn -> safely(fun) end)
 
     %{
       running: Map.put(state.running, task.ref, {id, from}),
       waiting: Map.put(state.waiting, id, waiting)
     }
+  end
+
+  # So that the options of a Session, which such an exit may hold, don't get to the log.
+  defp safely(fun) do
+    fun.()
+  catch
+    :exit, reason -> {:error, {:exit, Crash.without_args(reason)}}
   end
 
   defp ended(state, ref, result) do
