@@ -61,6 +61,8 @@ defmodule Shifu.Kernel.PluginManager do
       * `outcomes` - of the processes that were started
       * `started` - the processes of each plugin that has some running
       * `left` - the plugins whose processes are still to be started
+      * `awaited` - the monitor of processes that are still ending, whose names the
+        next to be started takes
     """
 
     field :id, String.t(), enforce: true
@@ -77,6 +79,7 @@ defmodule Shifu.Kernel.PluginManager do
     field :outcomes, %{optional(Plugin.id()) => outcome()}, default: %{}
     field :started, %{optional(Plugin.id()) => [Supervisor.child_spec()]}, default: %{}
     field :left, [{Plugin.id(), [Supervisor.child_spec()]}], default: []
+    field :awaited, reference()
   end
 
   @doc """
@@ -179,11 +182,20 @@ defmodule Shifu.Kernel.PluginManager do
   def handle_info(:retry, state), do: {:noreply, read(%{state | result: nil})}
 
   def handle_info(:start, %{left: [{plugin, children} | left]} = state) do
-    {outcome, state} = start(state, plugin, children)
-    tell_branch(state, {:plugin, plugin, outcome})
-    state = %{state | left: left, outcomes: Map.put(state.outcomes, plugin, outcome)}
-    {:noreply, state |> start_next() |> next_change()}
+    case ending(state, plugin, children) do
+      nil ->
+        {outcome, state} = start(state, plugin, children)
+        tell_branch(state, {:plugin, plugin, outcome})
+        state = %{state | left: left, outcomes: Map.put(state.outcomes, plugin, outcome)}
+        {:noreply, state |> start_next() |> next_change()}
+
+      supervisor ->
+        {:noreply, %{state | awaited: Process.monitor(supervisor)}}
+    end
   end
+
+  def handle_info({:DOWN, awaited, :process, _pid, _reason}, %{awaited: awaited} = state),
+    do: {:noreply, start_next(%{state | awaited: nil})}
 
   def handle_info(message, state) do
     case Requests.answer(state.requests, message) do
@@ -410,6 +422,16 @@ defmodule Shifu.Kernel.PluginManager do
   defp start_next(state) do
     send(self(), :start)
     state
+  end
+
+  # A `Shifu.Kernel.Plugins` that was killed leaves the processes it had ending, while
+  # this manager of the new one is there already. Two sets of processes of a plugin
+  # must not run together, so those of before are waited for.
+  defp ending(_state, _plugin, []), do: nil
+
+  defp ending(state, plugin, _children) do
+    unless Map.has_key?(state.started, plugin),
+      do: Names.whereis({:plugin, state.id, plugin})
   end
 
   # Processes that are as they were go on. The others are ended first, in the reverse

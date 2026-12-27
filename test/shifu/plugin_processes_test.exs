@@ -27,6 +27,38 @@ defmodule Shifu.PluginProcessesTest do
   defp now(agent, some),
     do: await(fn -> same?(some, Shifu.status(agent).plugins) end)
 
+  describe "a process that takes long to end" do
+    defp slow(context) do
+      agent = start(context, plugins: [{Shifu.SlowToEnd, test: self()}])
+      assert_receive {:started, old}
+      %{agent: agent, old: old}
+    end
+
+    defp end_it(old, part, context) do
+      pid = Names.whereis({part, context.id})
+      monitor = Process.monitor(pid)
+      Process.exit(pid, :kill)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, _reason}
+      assert_receive {:ending, ^old}
+    end
+
+    test "is waited for by the manager of a new supervisor of plugins", context do
+      %{agent: agent, old: old} = slow(context)
+      end_it(old, :plugins, context)
+
+      await(fn -> match?(%{state: :starting}, Shifu.status(agent)) end)
+      manager = Names.whereis({:plugin_manager, context.id})
+      await(fn -> :sys.get_state(manager).awaited != nil end)
+      refute_received {:started, _new}
+
+      send(old, :end)
+      assert_receive {:started, new}
+      assert new != old
+      now(agent, %{Shifu.SlowToEnd => :running})
+      assert Names.whereis({:plugin_manager, context.id}) == manager
+    end
+  end
+
   test "each plugin is listed, and one that doesn't start holds up nothing", context do
     test = self()
 
