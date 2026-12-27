@@ -76,14 +76,23 @@ defmodule Shifu.Kernel.Draft do
 
   @doc """
   Applies an entry that has its position. One that is not on the path of the line
-  changes nothing of the Session but its position and its IDs.
+  changes nothing of the Session but its position and its IDs, and only plugins that
+  see the whole Tape are shown it.
 
   If a plugin crashes that may be skipped, that is what happens from here on.
   """
   @spec apply_entry(t(), State.step()) :: {:ok, t()} | {:crash, PluginCrash.t(), t()}
   def apply_entry(%__MODULE__{} = draft, {:off, entry}) do
     {entry, draft} = number(draft, entry)
-    {:ok, update_session(draft, &Session.skip(&1, entry))}
+    draft = update_session(draft, &Session.skip(&1, entry))
+    whole = draft.state.config.whole_tape
+
+    plugins =
+      draft.state
+      |> State.plugins(:apply_entry)
+      |> Enum.filter(&(PluginConfig.id(&1) in whole))
+
+    apply_plugins(draft, entry, plugins)
   end
 
   def apply_entry(%__MODULE__{} = draft, %Entry{} = entry) do

@@ -113,20 +113,20 @@ defmodule Shifu.Kernel.Storage do
   end
 
   @doc """
-  The list of plugins on the path of the main line, which ends at `to` or at its last
-  entry, `nil` if there is none there. And the last position of the Tape.
+  The list of plugins on the path of the main line, `nil` if there is none there. And
+  the last position of the Tape.
   """
-  @spec configured(Tape.t(), (-> term()), Entry.position() | 0 | nil) ::
+  @spec configured(Tape.t(), (-> term())) ::
           {:ok, PluginList.t() | nil, Entry.position() | 0} | {:error, term()}
-  def configured(%Tape{} = tape, further, to \\ nil) do
+  def configured(%Tape{} = tape, further) do
     open = fn snapshot ->
       with {:ok, session, lines} <- Snapshot.peek(snapshot, tape.session_id),
            do: {:ok, session.configured, session, lines}
     end
 
-    case from_snapshot(tape, open, further, nil, to) do
+    case from_snapshot(tape, open, further, nil, nil) do
       {:ok, list, session, entries, lines} ->
-        steps = steps(lines, to || Lines.tip(lines, nil), entries)
+        steps = steps(lines, Lines.tip(lines, nil), entries)
         {:ok, last_list(steps, list), session.position + length(entries)}
 
       {:error, reason} ->
@@ -136,7 +136,7 @@ defmodule Shifu.Kernel.Storage do
       {:none, _reason} ->
         with {:ok, entries} <- read(tape, 1, further) do
           {entries, lines} = Lines.fill(%Lines{}, entries)
-          steps = steps(lines, to || Lines.tip(lines, nil), entries)
+          steps = steps(lines, Lines.tip(lines, nil), entries)
           {:ok, last_list(steps, nil), length(entries)}
         end
     end

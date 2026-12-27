@@ -77,6 +77,7 @@ defmodule Shifu.Kernel.Branch do
   alias Shifu.Kernel.State
   alias Shifu.Kernel.Status
   alias Shifu.Plugin
+  alias Shifu.Session
 
   @typep message :: {:call, term(), Runtime.from()} | {:cast, term()} | {:info, term()}
 
@@ -192,6 +193,14 @@ defmodule Shifu.Kernel.Branch do
   def handle_cast({:refused, ref, reason}, branch) do
     Runtime.reply(branch.runtime, ref, {:error, reason})
     {:noreply, %{branch | changes: MapSet.delete(branch.changes, ref)}}
+  end
+
+  # A rewind that the branch before this one was asked for: the agent has told whoever
+  # sent it that it failed, so it must not be written.
+  def handle_cast({:change, _manager, {_ref, %{branch: asked}} = from, _setup}, branch)
+      when asked != self() do
+    tell_manager(branch, {:not_written, from})
+    {:noreply, branch}
   end
 
   def handle_cast({:change, _manager, ref, setup}, branch) do
@@ -336,14 +345,31 @@ defmodule Shifu.Kernel.Branch do
 
   # Looks at which list of plugins the Tape has, once nothing is being written.
   defp follow_tape(%{runtime: %{kernel: %{}, storing: nil, round: nil}} = branch),
-    do: branch |> conclude() |> drain()
+    do: branch |> ask_to_rewind() |> conclude() |> drain()
 
   defp follow_tape(branch), do: branch
+
+  # The manager gets the plugins that come back ready, one change at a time.
+  defp ask_to_rewind(%{runtime: %{asking: {from, list}}} = branch) do
+    branch = put_in(branch.runtime.asking, nil)
+
+    case Names.whereis({:plugin_manager, Runtime.session_id(branch.runtime)}) do
+      nil ->
+        Runtime.reply(branch.runtime, from, {:error, :restarting})
+        branch
+
+      manager ->
+        :ok = GenServer.cast(manager, {:change, from, {:rewind, list}})
+        %{branch | changes: MapSet.put(branch.changes, from)}
+    end
+  end
+
+  defp ask_to_rewind(branch), do: branch
 
   defp conclude(%{runtime: %{change: %{} = change, kernel: kernel}} = branch) do
     branch = put_in(branch.runtime.change, nil)
 
-    if kernel.session.configured == change.setup.data,
+    if written?(change, kernel.session),
       do: adopt(branch, change),
       else: drop(branch, change)
   end
@@ -362,6 +388,11 @@ defmodule Shifu.Kernel.Branch do
   end
 
   defp conclude(branch), do: branch
+
+  defp written?(%{from: {_ref, rewind}}, session),
+    do: Session.find_duplicate(session, rewind.entry) != nil
+
+  defp written?(%{setup: setup}, session), do: session.configured == setup.data
 
   defp drop(branch, %{from: from, refused: reason}) do
     Runtime.reply(branch.runtime, from, {:error, reason || :not_written})
@@ -554,13 +585,14 @@ defmodule Shifu.Kernel.Branch do
     branch
   end
 
-  defp handle(branch, {:call, request, from}) do
+  defp handle(branch, {:call, {:rewind, entry}, from}) do
     message(branch, fn runtime ->
-      request(request, runtime, fn {reply, runtime} ->
-        Runtime.reply(runtime, from, reply)
-        %{runtime | replied: from}
-      end)
+      Runtime.look_back(runtime, entry, from, &answer(&1, from))
     end)
+  end
+
+  defp handle(branch, {:call, request, from}) do
+    message(branch, fn runtime -> request(request, runtime, &answer(&1, from)) end)
   end
 
   # If the Session is being computed again, workers report once more after that.
@@ -580,6 +612,11 @@ defmodule Shifu.Kernel.Branch do
   # From a round that was ended, or an adapter that ran into a timeout and got its
   # answer after that.
   defp handle(branch, _late), do: branch
+
+  defp answer({reply, runtime}, from) do
+    Runtime.reply(runtime, from, reply)
+    %{runtime | replied: from}
+  end
 
   defp request({:take, entry}, runtime, then), do: Runtime.take(runtime, entry, then)
 

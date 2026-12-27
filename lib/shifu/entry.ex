@@ -297,6 +297,14 @@ defmodule Shifu.Entry do
     do: %{new(:configured, Map.put(list, :meta, %{})) | version: @later_version}
 
   @doc false
+  # The stop of a rewind, which covers the calls in the background, too.
+  @spec stop_all() :: t()
+  def stop_all do
+    stop = stop_requested(:run, nil)
+    %{stop | data: Map.put(stop.data, :all, true)}
+  end
+
+  @doc false
   # Where a line goes on from, which only the kernel writes.
   @spec branched(non_neg_integer(), term(), map()) :: t()
   def branched(from, branch_id, meta \\ %{}) do

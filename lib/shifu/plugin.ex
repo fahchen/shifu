@@ -187,12 +187,20 @@ defmodule Shifu.Plugin do
       must not wait for the Session while it starts, but in its `handle_continue`.
     * `:required_tools` - names of tools that it calls and that another plugin
       brings. If one is missing, the Session doesn't start.
+    * `:whole_tape` - `true` for a plugin whose state is about what has happened,
+      such as what was spent or which files were changed, so a rewind must not take
+      it back. Its `c:apply_entry/2` is shown every entry of the Tape in its order:
+      also those of other lines and those that a rewind has left. The Session it
+      gets is that of its own line, so of a call elsewhere it has to keep what it
+      needs itself, by `{entry.branch, entry.number}`. What it assigns counts for
+      its line.
   """
   @type parts :: %{
           optional(:tools) => [Tool.t()],
           optional(:private) => map(),
           optional(:children) => [Supervisor.child_spec() | {module(), term()} | module()],
-          optional(:required_tools) => [String.t()]
+          optional(:required_tools) => [String.t()],
+          optional(:whole_tape) => boolean()
         }
 
   @typedoc """

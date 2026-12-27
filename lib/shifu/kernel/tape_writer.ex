@@ -32,6 +32,7 @@ defmodule Shifu.Kernel.TapeWriter do
           {:load, State.t()}
           | {:index, State.t()}
           | :configured
+          | {:target, State.t(), non_neg_integer()}
           | {:append, non_neg_integer(), [Shifu.Entry.t(), ...]}
           | {:read, Shifu.Entry.position()}
           | {:save_snapshot, State.t()}
@@ -88,6 +89,16 @@ defmodule Shifu.Kernel.TapeWriter do
   defp perform({:index, initial}, tape, at_work) do
     with {:ok, state, steps} <- Storage.load(tape, initial, at_work),
          do: {:ok, Index.of(Enum.reduce(steps, state, &State.record(&2, &1)))}
+  end
+
+  # What a rewind to `position` needs to know of the line there.
+  defp perform({:target, initial, position}, tape, at_work) do
+    with {:ok, state, steps} <- Storage.load(tape, initial, at_work, position) do
+      %{session: session} = Enum.reduce(steps, state, &State.record(&2, &1))
+      calls = for {id, %{outcome: nil}} <- session.calls, do: id
+
+      {:ok, %{run?: session.run != nil, calls: Enum.sort(calls), list: session.configured}}
+    end
   end
 
   defp perform({:append, expected, entries}, tape, _at_work),

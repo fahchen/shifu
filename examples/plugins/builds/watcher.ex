@@ -6,7 +6,8 @@ defmodule Shifu.Examples.Builds.Watcher do
   over at any time. It hears of a call once its outcome is written:
 
     * `:ok` - the value says which build it is
-    * `:cancelled` - if there is a build nevertheless, it is stopped
+    * `:cancelled` - if there is a build nevertheless, it is stopped. With
+      `:branched` as its value nothing is done: only that line has left the call
     * anything else - if there is a build nevertheless, it is taken over
 
   The service finds those by the idempotency key of the call.
@@ -108,6 +109,9 @@ defmodule Shifu.Examples.Builds.Watcher do
   defp handle(_entry, _id, state), do: state
 
   defp started(%{outcome: :denied}, _key, _service), do: :ok
+
+  # The line has left the call, which is not to say that the build should end.
+  defp started(%{outcome: :cancelled, value: :branched}, _key, _service), do: :ok
 
   defp started(%{outcome: :ok, value: %{build: build}}, _key, {module, account}),
     do: module.watch(account, build)

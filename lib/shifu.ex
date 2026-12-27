@@ -244,6 +244,33 @@ defmodule Shifu do
   defp configure(agent, change), do: call(agent, {:configure, change}, :infinity)
 
   @doc """
+  Goes back to an earlier `position` of the Tape: the line goes on from there, with
+  the conversation, every plugin's state, the `assigns` and the list of plugins as
+  they were then. `0` is a blank start. Nothing is taken off the Tape, a `:branched`
+  entry says where the line goes on. What has happened outside, such as a changed
+  file or a sent message, stays.
+
+  `:ok` once it is written. Sent again with the same `id`, which may be any term but
+  `nil`, it is `:ok` and nothing more is written.
+
+    * `{:error, :busy}` - a Run or a call is open. Stop it first.
+    * `{:error, {:no_such_position, position}}` - the Tape never was there. A
+      position is one of the Tape so far, on the path of the line or on one that it
+      had before.
+    * `{:error, reason}` - a plugin that comes back with the list couldn't start, or
+      the Session can't write for now
+
+  Calls that were open at that position are written as `:cancelled` with `:branched`
+  as their value, and the Run of then is finished. Nothing is run again, and the IDs
+  of what the application has sent stay taken.
+
+  Entries of plugins with `whole_tape: true` don't go back, see `Shifu.Plugin`.
+  """
+  @spec rewind(agent(), term(), non_neg_integer()) :: :ok | {:error, term()}
+  def rewind(agent, id, position) when id != nil and is_integer(position),
+    do: call(agent, {:rewind, Entry.branched(position, id)}, :infinity)
+
+  @doc """
   Sends an input. It opens a Run if there is none.
 
   The ID makes it safe to send an input again, when the answer was an error or got

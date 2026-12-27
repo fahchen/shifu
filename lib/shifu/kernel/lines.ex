@@ -75,6 +75,24 @@ defmodule Shifu.Kernel.Lines do
   def tip(%__MODULE__{tips: tips}, branch), do: Map.get(tips, branch, 0)
 
   @doc """
+  Whether a line has ever been at a position: it is one of the line, or one that
+  the line has gone on from. 0, a blank start, counts.
+  """
+  @spec been_at?(t(), Entry.branch(), integer()) :: boolean()
+  def been_at?(%__MODULE__{position: last}, _branch, position)
+      when position < 0 or position > last,
+      do: false
+
+  def been_at?(%__MODULE__{}, _branch, 0), do: true
+
+  def been_at?(%__MODULE__{jumps: jumps} = lines, branch, position) do
+    line(lines, position) == branch or
+      Enum.any?(jumps, fn {at, before} ->
+        line(lines, at) == branch and last_on_path(lines, before, position) == position
+      end)
+  end
+
+  @doc """
   The path that ends at `tip`, as stretches `{first, last}` of positions in the
   order of the Tape.
   """

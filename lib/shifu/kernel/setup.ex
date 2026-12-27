@@ -41,7 +41,7 @@ defmodule Shifu.Kernel.Setup do
   @typedoc "What one plugin brings."
   @type part :: {Plugin.id(), map()}
 
-  @parts [:tools, :private, :children, :required_tools]
+  @parts [:tools, :private, :children, :required_tools, :whole_tape]
 
   @doc "Checks what `init` of a plugin answered."
   @spec part(PluginConfig.t(), {:ok, term()} | {:crash, PluginCrash.t()}) ::
@@ -68,6 +68,8 @@ defmodule Shifu.Kernel.Setup do
       nothing = Map.new(config.plugins, &{PluginConfig.id(&1), %{}})
       private = Map.merge(nothing, Map.new(pick(parts, :private, %{})))
       state = State.new(config, id, private)
+      whole = for {plugin, true} <- pick(parts, :whole_tape, false), do: plugin
+      state = put_in(state.config.whole_tape, whole)
       {:ok, %__MODULE__{state: state, children: children, parts: parts}}
     end
   end
@@ -92,10 +94,10 @@ defmodule Shifu.Kernel.Setup do
   end
 
   defp check(plugin, %{} = parts) when not is_struct(parts) do
-    lists = Enum.map(@parts -- [:private], &Map.get(parts, &1, []))
+    lists = Enum.map(@parts -- [:private, :whole_tape], &Map.get(parts, &1, []))
 
     if Map.keys(parts) -- @parts == [] and is_map(Map.get(parts, :private, %{})) and
-         Enum.all?(lists, &is_list/1),
+         is_boolean(Map.get(parts, :whole_tape, false)) and Enum.all?(lists, &is_list/1),
        do: check_children(plugin, parts),
        else: PluginConfig.wrong_answer(plugin, :init, {:invalid_answer, parts})
   end

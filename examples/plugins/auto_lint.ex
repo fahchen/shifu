@@ -7,6 +7,9 @@ defmodule Shifu.Examples.AutoLint do
   changed yet, `:stale` as long as there is a change that wasn't checked, then
   `:ok` or `:failed`. The option `:lint` is a named function that returns the problems it
   finds as a list.
+
+  Files stay changed when a Session is rewound, so it looks at the whole Tape and
+  remembers changes that the line has left.
   """
 
   use Shifu.Plugin
@@ -23,21 +26,34 @@ defmodule Shifu.Examples.AutoLint do
       run: fn _args, _context -> {:ok, find_problems.()} end
     }
 
-    %{tools: [lint], private: %{dirty: false, latest: nil, before: nil}}
+    # `calls` has the tool of each of the two that has no outcome yet.
+    private = %{dirty: false, latest: nil, before: nil, calls: %{}}
+    %{tools: [lint], private: private, whole_tape: true}
   end
 
   # The last lint no longer counts once a change begins.
   @impl Shifu.Plugin
-  def apply_entry(session, %{type: :call_requested, data: %{tool: "edit_file"}}),
-    do: session |> put_private(:before, session.assigns[:lint]) |> assign(:lint, :stale)
+  def apply_entry(session, %{type: :call_requested, data: %{tool: "edit_file"}} = entry) do
+    session
+    |> note(entry, "edit_file")
+    |> put_private(:before, session.assigns[:lint])
+    |> assign(:lint, :stale)
+  end
 
-  def apply_entry(session, %{type: :call_requested, data: %{tool: "lint"}} = entry),
-    do: session |> put_private(:dirty, false) |> put_private(:latest, entry.number)
+  def apply_entry(session, %{type: :call_requested, data: %{tool: "lint"}} = entry) do
+    session
+    |> note(entry, "lint")
+    |> put_private(:dirty, false)
+    |> put_private(:latest, {entry.branch, entry.number})
+  end
 
-  def apply_entry(session, %{type: :call_finished, data: data}) do
+  def apply_entry(session, %{type: :call_finished, data: data, branch: branch}) do
     interrupted? = stopping?(session)
+    call = {branch, data.call_id}
+    {tool, calls} = Map.pop(session.private.calls, call)
+    session = put_private(session, :calls, calls)
 
-    case session.calls[data.call_id].tool do
+    case tool do
       # It never started, which is written together with the request.
       "edit_file" when data.outcome == :denied ->
         assign(session, :lint, session.private.before)
@@ -46,13 +62,13 @@ defmodule Shifu.Examples.AutoLint do
       "edit_file" ->
         need_lint(session)
 
-      # Interrupted by a stop, or its node went down. It only reads, so another one
-      # does no harm.
-      "lint" when interrupted? or data.outcome == :unknown ->
+      # Interrupted by a stop or a rewind, or its node went down. It only reads, so
+      # another one does no harm.
+      "lint" when interrupted? or data.outcome in [:cancelled, :unknown] ->
         need_lint(session)
 
       # An older lint may end later if it was moved to the background.
-      "lint" when data.call_id == session.private.latest ->
+      "lint" when call == session.private.latest ->
         assign(session, :lint, result(session, data))
 
       _other ->
@@ -65,6 +81,11 @@ defmodule Shifu.Examples.AutoLint do
     if session.private.dirty and session.run != nil and not busy?(session),
       do: {:ok, [call("lint")]},
       else: :pass
+  end
+
+  defp note(session, entry, tool) do
+    calls = Map.put(session.private.calls, {entry.branch, entry.number}, tool)
+    put_private(session, :calls, calls)
   end
 
   defp need_lint(session), do: session |> assign(:lint, :stale) |> put_private(:dirty, true)

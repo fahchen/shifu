@@ -1,0 +1,534 @@
+defmodule Shifu.RewindTest do
+  @moduledoc "`Shifu.rewind/3`: a line goes back, and the Tape only grows."
+
+  use Shifu.SessionCase, async: true
+
+  import Shifu.Listed
+
+  alias Shifu.DefaultLoop
+  alias Shifu.Entry
+  alias Shifu.Examples.AutoLint
+  alias Shifu.Examples.Budget
+  alias Shifu.Examples.Builds.Watcher
+  alias Shifu.Examples.SlackBridge
+  alias Shifu.FaultyTape
+  alias Shifu.Kernel.Names
+  alias Shifu.Kernel.PluginManager
+  alias Shifu.LinesTape
+  alias Shifu.Listed.Counter
+  alias Shifu.PluginCrash
+  alias Shifu.Tape
+
+  # What `init` does is up to the test.
+  defmodule Fragile do
+    use Shifu.Scripted, only: []
+  end
+
+  # Notes every position it is shown, and looks at the whole Tape.
+  defmodule Whole do
+    use Shifu.Plugin
+
+    alias Shifu.Plugin
+
+    @impl Shifu.Plugin
+    def init(_agent, _opts), do: %{private: %{seen: []}, whole_tape: true}
+
+    @impl Shifu.Plugin
+    def apply_entry(session, entry),
+      do: Plugin.put_private(session, :seen, [entry.position | session.private.seen])
+  end
+
+  setup context do
+    test = self()
+    runs = start_supervised!({Agent, fn -> [] end})
+
+    run = fn name, result ->
+      fn _args, _context ->
+        Agent.update(runs, &[name | &1])
+        result.()
+      end
+    end
+
+    wait = fn ->
+      send(test, {:running, self()})
+
+      receive do
+        :go -> {:ok, "done"}
+      end
+    end
+
+    model = fn _args, %{session: %{assigns: %{messages: messages}}} ->
+      Agent.update(runs, &["model" | &1])
+
+      tools =
+        case List.last(messages) do
+          %{role: :user, content: "use " <> tool} -> [%{name: tool, args: %{}}]
+          _other -> []
+        end
+
+      {:ok, %{text: "ok", tools: tools}}
+    end
+
+    toolbox = %{
+      "model" => [run: model],
+      "search" => [run: run.("search", fn -> {:ok, "found"} end)],
+      "wait" => [run: run.("wait", wait)],
+      "later" => [run: run.("later", wait), background: true]
+    }
+
+    Map.merge(context, %{runs: runs, toolbox: toolbox})
+  end
+
+  defp open_session(context, plugins \\ [Counter, DefaultLoop], opts \\ []),
+    do: start(context, [plugins: plugins, toolbox: context.toolbox] ++ opts)
+
+  # Sends an input and waits until the Run it opens is over.
+  defp say(context, agent, id, text) do
+    :ok = send_and_wait(agent, id, text)
+    _state = rest(context)
+    :ok
+  end
+
+  defp ran(context), do: Agent.get(context.runs, &length/1)
+
+  defp at(agent), do: Shifu.status(agent).position
+
+  defp session(context), do: rest(context).runtime.kernel.session
+
+  # What a rewind takes back, or keeps.
+  defp state(context) do
+    session = session(context)
+    Map.take(session, [:run, :calls, :private, :assigns, :configured])
+  end
+
+  defp tape(context) do
+    {:ok, entries} = Tape.read(context.tape)
+    entries
+  end
+
+  defp since(context, position), do: Enum.drop(tape(context), position)
+
+  defp messages(context),
+    do:
+      for(
+        %{role: :user, content: content} <- session(context).assigns[:messages] || [],
+        do: content
+      )
+
+  defp position_of(context, fun), do: Enum.find(tape(context), fun).position
+
+  defp requested(context, tool),
+    do: position_of(context, &match?(%{type: :call_requested, data: %{tool: ^tool}}, &1))
+
+  describe "a rewind" do
+    test "takes back the conversation, the plugins' state and the list", context do
+      agent = open_session(context)
+      :ok = say(context, agent, "m1", "one")
+      then = state(context)
+      position = at(agent)
+
+      :ok = say(context, agent, "m2", "use search")
+      :ok = Shifu.add_plugin(agent, {Counter, as: :later, step: 5})
+      :ok = say(context, agent, "m3", "three")
+      before = tape(context)
+      ran = ran(context)
+      :ok = Shifu.subscribe(agent, at(agent) + 1)
+
+      assert Shifu.rewind(agent, "r1", position) == :ok
+
+      assert_receive {:shifu, _, {:entry, %{type: :branched, data: %{from: ^position}}}}
+      assert state(context) == then
+      assert Enum.take(tape(context), length(before)) == before
+      assert [%{type: :branched, version: 2, data: data}] = since(context, length(before))
+      assert data == %{from: position, branch_id: "r1", meta: %{}}
+      assert ran(context) == ran
+      assert %{run: nil, calls: calls, state: :ready} = Shifu.status(agent)
+      assert calls == %{}
+
+      # What was sent stays taken.
+      :ok = say(context, agent, "m2", "again")
+      assert length(since(context, length(before))) == 1
+      :ok = say(context, agent, "m4", "again")
+      assert messages(context) == ["one", "again"]
+
+      # So does the ID of the rewind.
+      assert Shifu.rewind(agent, "r1", 0) == :ok
+      assert Enum.count(tape(context), &(&1.type == :branched)) == 1
+    end
+
+    test "can go back to what an earlier one has left", context do
+      agent = open_session(context)
+      :ok = say(context, agent, "m1", "one")
+      first = at(agent)
+      :ok = say(context, agent, "m2", "two")
+      second = at(agent)
+      then = state(context)
+
+      :ok = Shifu.rewind(agent, "r1", first)
+      assert messages(context) == ["one"]
+      :ok = Shifu.rewind(agent, "r2", second)
+      assert state(context) == then
+    end
+
+    test "to before a summary has the messages as they were", context do
+      agent = open_session(context)
+      :ok = say(context, agent, "m1", "one")
+      :ok = say(context, agent, "m2", "two")
+      position = at(agent)
+      messages = session(context).assigns.messages
+      :ok = Shifu.append(agent, "c1", DefaultLoop.compacted(position, "both"))
+      assert [%{summary: true} | _rest] = session(context).assigns.messages
+
+      :ok = Shifu.rewind(agent, "r1", position)
+      assert session(context).assigns.messages == messages
+    end
+
+    test "is refused while a Run or a call is open", context do
+      agent = open_session(context)
+      {:ok, ref} = Shifu.send_input(agent, "m1", "use wait")
+      assert_receive {:running, worker}
+      before = tape(context)
+      assert Shifu.rewind(agent, "r1", 0) == {:error, :busy}
+      assert tape(context) == before
+      send(worker, :go)
+      :ok = Shifu.await_reply(ref)
+
+      # A call in the background goes on after the Run.
+      :ok = say(context, agent, "m2", "use later")
+      assert_receive {:running, worker}
+      await(fn -> Shifu.status(agent).run == nil end)
+      _state = rest(context)
+      before = tape(context)
+      assert Shifu.rewind(agent, "r2", 0) == {:error, :busy}
+      assert tape(context) == before
+      send(worker, :go)
+    end
+
+    test "is refused for a position that the line never was at", context do
+      # Position 3 is on a branch that the main line never took.
+      lines =
+        LinesTape.new()
+        |> LinesTape.add(nil, Entry.input_received("m0", "zero"))
+        |> LinesTape.add(nil, Entry.run_finished(:done))
+        |> LinesTape.branch("2", 2)
+        |> LinesTape.add(nil, Entry.custom("note", nil))
+
+      :ok = Tape.append(context.tape, 0, LinesTape.entries(lines))
+      agent = open_session(context)
+      _state = rest(context)
+      before = tape(context)
+
+      for position <- [-1, 3, length(before) + 1] do
+        assert Shifu.rewind(agent, "r", position) == {:error, {:no_such_position, position}}
+      end
+
+      assert tape(context) == before
+      assert Shifu.rewind(agent, "r", length(before)) == :ok
+    end
+
+    test "to where a call is open lays it down, and nothing is done again", context do
+      agent = open_session(context)
+      {:ok, ref} = Shifu.send_input(agent, "m1", "use wait")
+      assert_receive {:running, worker}
+      send(worker, :go)
+      :ok = Shifu.await_reply(ref)
+      _state = rest(context)
+      call = requested(context, "wait")
+      last = at(agent)
+      ran = ran(context)
+
+      assert Shifu.rewind(agent, "r1", call) == :ok
+      _state = rest(context)
+
+      assert [
+               %{type: :branched},
+               %{type: :stop_requested, data: %{target: :run, stop_id: nil, all: true}},
+               %{type: :call_finished, data: cancelled},
+               %{type: :run_finished, data: %{reason: :stopped}}
+             ] = since(context, last)
+
+      assert %{call_id: ^call, outcome: :cancelled, value: :branched} = cancelled
+      assert ran(context) == ran
+      assert %{run: nil, calls: calls} = Shifu.status(agent)
+      assert calls == %{}
+    end
+
+    test "to where only a Run is open finishes it", context do
+      agent = open_session(context)
+      :ok = say(context, agent, "m1", "one")
+      input = position_of(context, &(&1.type == :input_received))
+      last = at(agent)
+
+      assert Shifu.rewind(agent, "r1", input) == :ok
+      _state = rest(context)
+
+      assert Enum.map(since(context, last), & &1.type) == [
+               :branched,
+               :stop_requested,
+               :run_finished
+             ]
+    end
+
+    test "to where only a call in the background is open cancels it", context do
+      agent = open_session(context)
+      :ok = say(context, agent, "m1", "use later")
+      assert_receive {:running, worker}
+      await(fn -> Shifu.status(agent).run == nil end)
+      position = at(agent)
+      send(worker, :go)
+      await(fn -> Shifu.status(agent).calls == %{} and Shifu.status(agent).run == nil end)
+      _state = rest(context)
+      last = at(agent)
+
+      assert Shifu.rewind(agent, "r1", position) == :ok
+      _state = rest(context)
+
+      assert Enum.map(since(context, last), & &1.type) ==
+               [:branched, :stop_requested, :call_finished]
+    end
+
+    test "to a blank start keeps the list of now, also for the next opening", context do
+      agent = open_session(context)
+      :ok = say(context, agent, "m1", "one")
+      list = session(context).configured
+      last = at(agent)
+
+      assert Shifu.rewind(agent, "r1", 0) == :ok
+      assert [%{type: :branched}, %{type: :configured}] = since(context, last)
+      assert session(context).configured == list
+      assert session(context).private[Counter].count == 0
+      assert messages(context) == []
+
+      :ok = Shifu.close_session(context.id)
+      {:ok, agent} = open(context)
+      :ok = say(context, agent, "m2", "two")
+      assert messages(context) == ["two"]
+    end
+
+    test "stays after the agent and the branch are killed", context do
+      agent = open_session(context, [Counter, DefaultLoop], snapshot_every: 1)
+      :ok = say(context, agent, "m1", "one")
+      position = at(agent)
+      then = state(context)
+      :ok = say(context, agent, "m2", "two")
+      _state = rest(context)
+
+      assert Shifu.rewind(agent, "r1", position) == :ok
+      crash(context)
+      crash_branch(context)
+      assert state(context) == then
+      assert Shifu.rewind(agent, "r1", position) == :ok
+    end
+  end
+
+  describe "the list of plugins" do
+    # Its `init` says that it was asked, and does what `answer` says.
+    defp fragile(answer) do
+      test = self()
+
+      {Fragile,
+       init: fn _agent ->
+         send(test, {:init, self()})
+         Agent.get(answer, & &1).()
+       end}
+    end
+
+    defp with_fragile(context) do
+      answer = start_supervised!({Agent, fn -> fn -> %{} end end}, id: :answer)
+      agent = open_session(context, [Counter, DefaultLoop, fragile(answer)])
+      assert_receive {:init, _pipeline}
+      :ok = say(context, agent, "m1", "one")
+      position = at(agent)
+      :ok = Shifu.remove_plugin(agent, Fragile)
+      %{agent: agent, position: position, answer: answer}
+    end
+
+    test "goes back, and who comes back is asked first", context do
+      %{agent: agent, position: position} = with_fragile(context)
+      :ok = Shifu.remove_plugin(agent, Counter)
+
+      assert Shifu.rewind(agent, "r1", position) == :ok
+      assert_received {:init, _pipeline}
+
+      assert [{Counter, []}, {DefaultLoop, _loop}, {Fragile, _fragile}, _toolbox] =
+               session(context).configured.plugins
+
+      assert session(context).private[Counter].count == 1
+    end
+
+    test "that can't start leaves everything as it was", context do
+      %{agent: agent, position: position, answer: answer} = with_fragile(context)
+      Agent.update(answer, fn _was -> fn -> raise "no" end end)
+      before = tape(context)
+      then = state(context)
+
+      assert {:error, %PluginCrash{plugin: Fragile}} = Shifu.rewind(agent, "r1", position)
+      assert tape(context) == before
+      assert state(context) == then
+    end
+
+    # A rewind whose `init` of the plugin that comes back waits.
+    defp held(context) do
+      %{agent: agent, position: position, answer: answer} = with_fragile(context)
+
+      Agent.update(answer, fn _was ->
+        fn ->
+          receive do
+            :go -> %{}
+          end
+        end
+      end)
+
+      rewind = fn -> Task.async(fn -> Shifu.rewind(agent, "r1", position) end) end
+      first = rewind.()
+      assert_receive {:init, pipeline}
+      %{agent: agent, position: position, pipeline: pipeline, first: first, again: rewind}
+    end
+
+    test "is not gone back to once something is open", context do
+      %{agent: agent, pipeline: pipeline, first: first} = held(context)
+      {:ok, ref} = Shifu.send_input(agent, "m2", "use wait")
+      assert_receive {:running, worker}
+      send(pipeline, :go)
+
+      assert Task.await(first) == {:error, :busy}
+      send(worker, :go)
+      :ok = Shifu.await_reply(ref)
+      refute Enum.any?(tape(context), &(&1.type == :branched))
+    end
+
+    test "is gone back to once for the same ID", context do
+      %{pipeline: pipeline, first: first, again: again} = held(context)
+      second = again.()
+      # Both are with the manager.
+      await(fn -> MapSet.size(:sys.get_state(branch(context)).changes) == 2 end)
+      send(pipeline, :go)
+
+      assert Task.await(first) == :ok
+      assert Task.await(second) == :ok
+      assert Enum.count(tape(context), &(&1.type == :branched)) == 1
+    end
+
+    test "is not gone back to for a branch that is gone", context do
+      %{agent: agent, pipeline: pipeline, first: first} = held(context)
+      crash_branch(context)
+      assert {:error, _reason} = Task.await(first)
+      send(pipeline, :go)
+
+      # The manager makes one change at a time, so this comes after it.
+      assert Shifu.add_plugin(agent, {Counter, as: :next}) == :ok
+      refute Enum.any?(tape(context), &(&1.type == :branched))
+    end
+  end
+
+  describe "a rewind that can't be done for now" do
+    setup context do
+      agent = open_session(context)
+      :ok = say(context, agent, "m1", "one")
+      _state = rest(context)
+      %{agent: agent, position: at(agent)}
+    end
+
+    test "because the position can't be looked at", context do
+      FaultyTape.break(context.faults, :read, :error)
+      assert Shifu.rewind(context.agent, "r1", context.position) == {:error, :broken}
+      assert Shifu.rewind(context.agent, "r1", context.position) == :ok
+    end
+
+    test "because the manager of plugins is away", context do
+      :ok = Supervisor.terminate_child(Names.via({:plugins, context.id}), PluginManager)
+      assert Shifu.rewind(context.agent, "r1", context.position) == {:error, :restarting}
+    end
+
+    test "because the Tape can't be written", context do
+      before = tape(context)
+      FaultyTape.break(context.faults, :append, :error)
+      assert Shifu.rewind(context.agent, "r1", context.position) == {:error, :not_written}
+      assert tape(context) == before
+      assert Shifu.rewind(context.agent, "r1", context.position) == :ok
+    end
+  end
+
+  describe "a plugin that looks at the whole Tape" do
+    test "isn't taken back, also when the Session is computed again", context do
+      agent = open_session(context, [Whole, Counter, DefaultLoop], snapshot_every: 1)
+      :ok = say(context, agent, "m1", "one")
+      position = at(agent)
+      :ok = say(context, agent, "m2", "two")
+      :ok = Shifu.rewind(agent, "r1", position)
+      :ok = say(context, agent, "m3", "three")
+      _state = rest(context)
+
+      seen = fn -> Enum.reverse(session(context).private[Whole].seen) end
+      all = Enum.to_list(1..at(agent))
+      assert seen.() == all
+      crash_branch(context)
+      assert seen.() == all
+      assert session(context).private[Counter].count == 2
+    end
+
+    test "has to say so with a boolean", context do
+      plugins = [{Fragile, init: fn _agent -> %{whole_tape: :yes} end}]
+
+      assert {:error, %PluginCrash{reason: {:invalid_answer, _parts}}} =
+               open(context, plugins: plugins)
+    end
+
+    test "such as Budget still counts what was spent", context do
+      agent = open_session(context, [{Budget, max: 9}, DefaultLoop])
+      :ok = say(context, agent, "m1", "one")
+      :ok = say(context, agent, "m2", "two")
+      position = at(agent)
+      for id <- 3..5, do: :ok = say(context, agent, "m#{id}", "more")
+      assert session(context).private[Budget].used == 5
+
+      :ok = Shifu.rewind(agent, "r1", position)
+      assert session(context).private[Budget].used == 5
+    end
+
+    test "such as AutoLint knows of files changed in what was left", context do
+      edit = [run: fn _args, _context -> {:ok, "edited"} end]
+      toolbox = Map.put(context.toolbox, "edit_file", edit)
+      agent = open_session(%{context | toolbox: toolbox}, [AutoLint, DefaultLoop])
+      :ok = say(context, agent, "m1", "one")
+      position = at(agent)
+      :ok = say(context, agent, "m2", "use edit_file")
+      assert session(context).assigns.lint == :ok
+
+      :ok = Shifu.rewind(agent, "r1", position)
+      assert %{calls: calls} = session(context).private[AutoLint]
+      assert calls == %{}
+      assert session(context).assigns.lint == :ok
+    end
+  end
+
+  describe "the examples" do
+    test "the watcher of Builds leaves a build alone that a line has left", context do
+      service = start_supervised!({Agent, fn -> [] end}, id: :service)
+      state = %{agent: :none, service: {Agent, service}, next: 1, starting: MapSet.new()}
+      requested = %{Entry.call_requested("start_build", %{}) | position: 1, number: 1}
+      left = %{Entry.call_finished(1, :cancelled, :branched) | position: 2, number: 2}
+
+      {:noreply, state} = Watcher.handle_info({:shifu, context.id, {:entry, requested}}, state)
+      {:noreply, state} = Watcher.handle_info({:shifu, context.id, {:entry, left}}, state)
+      # It never asked the service, which has no such function.
+      assert state.starting == MapSet.new()
+    end
+
+    test "SlackBridge posts no answer of a branch" do
+      call = %Shifu.Session.Call{tool: "model", args: %{}, source: nil, meta: %{}}
+
+      session = %{
+        Shifu.Session.new("s_1")
+        | branch: "3",
+          calls: %{1 => call},
+          private: %{queue: [], sending: nil}
+      }
+
+      entry = Entry.call_finished(1, :ok, %{text: "done", tools: []})
+      assert SlackBridge.apply_entry(session, entry).private.queue == []
+      main = %{session | branch: nil}
+      assert SlackBridge.apply_entry(main, entry).private.queue == [{"done", 0}]
+    end
+  end
+end

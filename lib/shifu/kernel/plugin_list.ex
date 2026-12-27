@@ -22,6 +22,7 @@ defmodule Shifu.Kernel.PluginList do
           {:add, Plugin.spec(), before :: Plugin.id() | nil}
           | {:update, Plugin.id(), keyword()}
           | {:remove, Plugin.id()}
+          | {:rewind, t() | nil}
 
   @doc """
   What the application gives in the options of a Session, checked as far as that can
@@ -94,6 +95,11 @@ defmodule Shifu.Kernel.PluginList do
   out.
   """
   @spec change(t(), change()) :: {:ok, t()} | {:error, term()}
+  # That of the path a rewind goes back to, or the one of now if that has none. What
+  # the application has given stays, so it doesn't count as new the next time.
+  def change(list, {:rewind, nil}), do: {:ok, list}
+  def change(list, {:rewind, earlier}), do: {:ok, %{earlier | given: list.given}}
+
   def change(list, {:add, plugin, nil}),
     do: {:ok, %{list | plugins: Enum.concat(list.plugins, [spec(plugin)])}}
 

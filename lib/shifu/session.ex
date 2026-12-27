@@ -202,6 +202,14 @@ defmodule Shifu.Session do
   defp update(session, _number, :call_finished, data),
     do: update_call(session, data.call_id, &%{&1 | outcome: data.outcome})
 
+  # That of a rewind, which leaves nothing running: it covers the calls in the
+  # background, too.
+  defp update(session, number, :stop_requested, %{all: true}) do
+    calls = Map.new(session.calls, fn {id, call} -> {id, stop_open(call)} end)
+    run = session.run && %{session.run | stopped_at: number}
+    %{session | run: run, calls: calls}
+  end
+
   defp update(%{run: nil} = session, _number, :stop_requested, %{target: :run}), do: session
 
   defp update(session, number, :stop_requested, %{target: :run}) do
@@ -230,10 +238,11 @@ defmodule Shifu.Session do
 
   defp open_run(session, _number), do: session
 
-  defp stop_foreground(%Call{mode: :foreground, outcome: nil} = call),
-    do: %{call | stopping: true}
-
+  defp stop_foreground(%Call{mode: :foreground} = call), do: stop_open(call)
   defp stop_foreground(call), do: call
+
+  defp stop_open(%Call{outcome: nil} = call), do: %{call | stopping: true}
+  defp stop_open(call), do: call
 
   defp update_call(session, call_id, fun),
     do: %{session | calls: Map.update!(session.calls, call_id, fun)}

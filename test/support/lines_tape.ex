@@ -71,7 +71,7 @@ defmodule Shifu.LinesTape do
     tape = add(tape, branch, Entry.branched(from, nil))
     {calls, run?} = open(tape, tip(tape, branch))
 
-    stop = if run? or calls != [], do: [Entry.stop_requested(:run, nil)], else: []
+    stop = if run? or calls != [], do: [Entry.stop_all()], else: []
     ended = for call <- Enum.sort(calls), do: Entry.call_finished(call, :cancelled, :branched)
     finished = if run?, do: [Entry.run_finished(:stopped)], else: []
 

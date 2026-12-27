@@ -339,10 +339,7 @@ defmodule Shifu.BranchedTest do
       |> LinesTape.branch(nil, 2)
 
     :ok = Tape.append(context.tape, 0, LinesTape.entries(tape))
-    one = list.(One)
-
-    assert Storage.configured(context.tape, fn -> :ok end) == {:ok, one, 4}
-    assert Storage.configured(context.tape, fn -> :ok end, 3) == {:ok, list.(Two), 4}
+    assert Storage.configured(context.tape, fn -> :ok end) == {:ok, list.(One), 4}
   end
 
   test "replay from the start and from every snapshot comes to the same", context do
