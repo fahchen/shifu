@@ -24,7 +24,7 @@ defmodule Shifu.Kernel.Snapshot do
   alias Shifu.Session
 
   # Goes up with every change to the Session or to the rules for its fields.
-  @format 4
+  @format 5
 
   @doc "Packs the state, unless a plugin is skipped and its part is out of date."
   @spec pack(State.t()) :: {:ok, term()} | :error

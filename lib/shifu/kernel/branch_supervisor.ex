@@ -6,7 +6,11 @@ defmodule Shifu.Kernel.BranchSupervisor do
       ├─ Branch                coordinates the line
       ├─ EntryPipelines        ask plugins about entries, and `init`
       ├─ Plugins               the processes that plugins bring along
-      └─ ToolRunners           run calls
+      ├─ ToolRunners           run calls
+      └─ Branches              one BranchSupervisor per branch of this line
+
+  Every line has this, a branch as the main one. `Plugins` holds only the processes
+  of plugins that the line doesn't share with the one it was opened from.
 
   They start in that order and end in the reverse one. Each is started again alone,
   so calls and the processes of plugins go on when the branch breaks. When this
@@ -28,14 +32,16 @@ defmodule Shifu.Kernel.BranchSupervisor do
   @patience 5_000
 
   @doc """
-  Starts the processes of a line. Takes the options of `Shifu.Kernel.Branch`, and
-  `:given` for `Shifu.Kernel.PluginManager`.
+  Starts the processes of a line. Takes the options of `Shifu.Kernel.Branch`, and for
+  the main line `:given` for `Shifu.Kernel.PluginManager`.
   """
   @spec start_link(keyword()) :: Supervisor.on_start()
   def start_link(opts) do
-    id = Keyword.fetch!(opts, :id)
-    for part <- [:tool_runners, :plugins, :entry_pipelines], do: gone(Names.whereis({part, id}))
-    name = Names.via({:branch_supervisor, id})
+    line = line(opts)
+    # Its branches first, as when it closes.
+    parts = [:branches, :tool_runners, :plugins, :entry_pipelines]
+    for part <- parts, do: gone(Names.whereis({part, line}))
+    name = Names.via({:branch_supervisor, line})
     Supervisor.start_link(__MODULE__, opts, name: name)
   end
 
@@ -55,20 +61,31 @@ defmodule Shifu.Kernel.BranchSupervisor do
 
   @impl Supervisor
   def init(opts) do
-    id = opts[:id]
+    line = line(opts)
     idle = Keyword.take(opts, [:hibernate_after])
-    tool_runners = [name: Names.via({:tool_runners, id})] ++ idle
+    tool_runners = [name: Names.via({:tool_runners, line})] ++ idle
+    branches = [name: Names.via({:branches, line})] ++ idle
+
+    source =
+      case opts[:branch] do
+        nil -> opts[:given]
+        branch -> {:branch, branch, opts[:fork].args}
+      end
 
     children = [
       {Branch, opts},
-      Supervisor.child_spec({Task.Supervisor, name: Names.via({:entry_pipelines, id})},
+      Supervisor.child_spec({Task.Supervisor, name: Names.via({:entry_pipelines, line})},
         id: :entry_pipelines
       ),
-      {Plugins, {id, opts[:given]}},
+      {Plugins, {opts[:id], source}},
       # The function of each call goes through it, with the Session as of the request.
-      Supervisor.child_spec({DynamicSupervisor, tool_runners}, id: :tool_runners)
+      Supervisor.child_spec({DynamicSupervisor, tool_runners}, id: :tool_runners),
+      # Last, so branches are ended first: they may need what is above.
+      Supervisor.child_spec({DynamicSupervisor, branches}, id: :branches)
     ]
 
     Supervisor.init(children, strategy: :one_for_one)
   end
+
+  defp line(opts), do: Names.line(Keyword.fetch!(opts, :id), opts[:branch])
 end

@@ -36,8 +36,10 @@ defmodule Shifu.Kernel.ToolRunner do
           deadline: integer() | :infinity
         }
 
-  @typedoc "How a call ended, and what to write along with that."
-  @type result :: {:ok | :error | :unknown, term(), added :: [Entry.t()]}
+  @typedoc "How a call ended, and what to write along with that or to do instead."
+  @type result ::
+          {:ok | :error | :unknown | :cancelled, term(),
+           added :: [Entry.t()] | Shifu.Kernel.ModelRewind.wanted()}
   @type stage :: :waiting | :running | :done
 
   @doc "Starts the process. Returns once it is registered."

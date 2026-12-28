@@ -97,6 +97,7 @@ defmodule Shifu.Kernel.Draft do
 
   def apply_entry(%__MODULE__{} = draft, %Entry{} = entry) do
     {entry, draft} = number(draft, entry)
+    draft = %{draft | state: State.note(draft.state, entry)}
     draft = update_session(draft, &Session.record(&1, entry))
 
     with {:ok, draft} <- apply_plugins(draft, entry, State.plugins(draft.state, :apply_entry)),

@@ -9,7 +9,7 @@ defmodule Shifu.Kernel.Status do
 
   @doc "The status, also while a round is going on."
   @spec of(Runtime.t(), %{optional(Plugin.id()) => PluginState.t()}) :: map()
-  def of(%Runtime{starting?: true}, plugins), do: %{state: :starting, plugins: plugins}
+  def of(%Runtime{starting?: true}, plugins), do: starting(plugins)
   def of(%Runtime{kernel: nil}, plugins), do: %{state: :rebuilding, plugins: plugins}
 
   def of(%Runtime{kernel: %{session: session} = kernel} = runtime, plugins) do
@@ -26,6 +26,10 @@ defmodule Shifu.Kernel.Status do
       assigns: session.assigns
     }
   end
+
+  @doc "The status of a line that isn't ready."
+  @spec starting(%{optional(Plugin.id()) => PluginState.t()}) :: map()
+  def starting(plugins), do: %{state: :starting, plugins: plugins}
 
   # A result that a plugin broke on still waits for it, also after rounds in which it
   # had nothing to do.

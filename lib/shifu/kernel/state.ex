@@ -7,6 +7,8 @@ defmodule Shifu.Kernel.State do
     * `lines` - how the lines of the Tape are to each other, as of that entry
     * `skipped` - the crash of each plugin with `on_crash: :skip` that had one.
       They are not called any more until the Session is started again.
+    * `forked_at` - when the line was opened, if it is a branch
+    * `ended` - how the last Run of the line ended, and where
   """
 
   use TypedStructor
@@ -26,6 +28,8 @@ defmodule Shifu.Kernel.State do
     field :session, Session.t(), enforce: true
     field :lines, Lines.t(), default: %Lines{}
     field :skipped, %{optional(Plugin.id()) => PluginCrash.t()}, default: %{}
+    field :forked_at, DateTime.t()
+    field :ended, {Entry.position(), term(), map()}
   end
 
   @typedoc "An entry to go on with, `{:off, entry}` if it is not on the path of the line."
@@ -47,14 +51,31 @@ defmodule Shifu.Kernel.State do
   @spec record(t(), step()) :: t()
   def record(%__MODULE__{} = state, {:off, entry}) do
     {entry, lines} = Lines.add(state.lines, entry)
+    state = note(state, entry)
     %{state | lines: lines, session: Session.skip(state.session, entry)}
   end
 
   def record(%__MODULE__{} = state, entry) do
     {entry, lines} = Lines.add(state.lines, entry)
     session = state.session |> Session.record(entry) |> Session.prune(entry)
-    %{state | lines: lines, session: session}
+    %{note(state, entry) | lines: lines, session: session}
   end
+
+  @doc "Takes note of what an entry says of the line itself, which the Session doesn't keep."
+  @spec note(t(), Entry.t()) :: t()
+  def note(
+        %__MODULE__{forked_at: nil, session: %{branch: branch}} = state,
+        %Entry{type: :branched, branch: branch} = entry
+      ),
+      do: %{state | forked_at: entry.written_at}
+
+  def note(
+        %__MODULE__{session: %{branch: branch}} = state,
+        %Entry{type: :run_finished, branch: branch, data: data} = entry
+      ),
+      do: %{state | ended: {entry.position, data.reason, data.meta}}
+
+  def note(%__MODULE__{} = state, %Entry{}), do: state
 
   @doc "The plugins that have a callback, in order and without the skipped ones."
   @spec plugins(t(), atom()) :: [PluginConfig.t()]

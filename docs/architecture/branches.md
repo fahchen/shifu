@@ -1,6 +1,6 @@
 # rewind 和分支
 
-一个 Session 只有一个 Agent 和一份 Tape，但能从更早的地方接着写，也能同时跑几条分支。**写好了一部分：** `branched` 这种 Entry、路径、位置和编号、按路径找 Snapshot，见 [tape.md](tape.md#几条线)；主线的 `Shifu.rewind/3` 和看整条 Tape 的插件。fork、merge、分支的进程、`rewind` 的 `branch:` 选项和给模型用的工具还没有。其他文件写的是现在的代码，会被这里改掉的，列在[改掉的现有规则](#改掉的现有规则)。
+一个 Session 只有一个 Agent 和一份 Tape，但能从更早的地方接着写，也能同时跑几条分支。**已经实现。** 给模型用的 `fork`、`mark` 和 `rewind` 在 `Shifu.Branching` 里。Entry 和路径见 [tape.md](tape.md#几条线)。
 
 - **rewind。** 一条线从更早的位置接着写，整个状态都退。
 - **fork。** 开一条分支去做一件事。对开它的那条线来说，它就是一个调用。
@@ -69,10 +69,12 @@ rewind 退整个状态：对话、每个插件的状态、[插件列表](plugin-
 
 `Shifu.Tape` 的 `load_snapshot` 多一个参数，返回某个位置之前最近的一份。JSONL 已经把旧的留在文件里，内存适配器要改成留几份。第一版只给主线存 Snapshot。
 
+分支不能 rewind：没做完的分支总有 Run 或调用，做完的不再收东西，所以带 `branch:` 只会回 `{:error, :busy}`，写过的 ID 回 `:ok`。（提案）
+
 写好的主线 rewind 是这样：
 
 - **回答。** `:ok`、`{:error, :busy}`、`{:error, {:no_such_position, position}}`，或插件起不来等原因。出错时什么都不写。同一个 ID 再发是 `:ok`，只写一次。
-- **能退到哪里。** 0，或主线到过的位置，包括 rewind 丢开的。
+- **能退到哪里。** 0，主线到过的位置（包括 rewind 丢开的），或一条做完的分支最后的位置。
 - **同一组。** `branched`；有 Run 或没结束的调用时接着 `stop_requested`、各个调用的 `cancelled`（内容 `:branched`）；有 Run 时再写 `run_finished`；路径上的插件列表和要用的不一样时，最后写一条 `configured`。
 - **这个停止怎么认。** 它的 `data` 里有 `all: true`，连后台调用也算停止，所以默认 Loop 不会因为它们的结果去问模型。只有内核这样写。（提案）
 - **插件列表。** 经过 [PluginManager 的队列](plugin-list.md#运行时改)，加回来的先问 `init`。问的时候 Session 照常工作，到写的时候又有东西在跑，就回 `:busy`。
@@ -94,6 +96,8 @@ rewind 退整个状态：对话、每个插件的状态、[插件列表](plugin-
 - **默认和开它的那条线并行。** 结论回来时再告诉模型。单次调用写 `background: false`，那条线就等它。（已定）
 - **数量不限，分支里能再开分支。** 想限制，就写插件在 `check_entry` 里拒绝。（已定）
 - **分支里和一个 Session 一样。** 有自己的 Run、前台和后台、停止、审批和输入。`send_input`、`append`、`assign`、`call`、`stop`、`background`、`rewind`、`fork` 都能带 `branch`，不带就是主线。（已定）
+- **`from:`** 要在被 fork 的那条线的路径上，不然回 `{:error, {:no_such_position, from}}`。（提案）
+- **改插件不用等分支做完。** 只有会动到分支还在共用的进程时回 `{:error, :busy}`，见[每条线各有一份](plugin-list.md#每条线各有一份)。（提案）
 - **能给在跑的分支发消息。** 它做完以后再发，就拒绝。（已定）
 - **插件。** 继承、用名字，或直接传一份列表，见[每条线各有一份](plugin-list.md#每条线各有一份)。（已定）
 - **共用文件。** 几条分支改同一个目录会互相盖掉。要不要分开、怎样合回来，由模型自己决定，Shifu 不管。（已定）
@@ -107,6 +111,7 @@ rewind 退整个状态：对话、每个插件的状态、[插件列表](plugin-
 | 插件的状态 | 不带回来。要算总量的插件[看整条 Tape](#看整条-tape-的插件)（提案） |
 
 - **什么时候算做完。** 它的 Run 结束了，后台调用和它开的分支也都有了结局。（已定）
+- **Loop 怎样给结论。** 在它写的 `run_finished` 的 `meta` 里放 `:conclusion`，放 `:error` 就记 `error`。什么都不放，值是 `nil`。停掉的 Run 记 `cancelled`。默认 Loop 放分支最后一条回答，模型一直失败时放原因。（提案）
 - **先写分支的 `run_finished`，再写 `call_finished`。** 崩在中间，重启后补写第二条。一个调用只能有一个结局，所以不会合两次。（已定）
 
 | 发生什么 | 开它的那条线得到 |
@@ -151,7 +156,28 @@ rewind 退整个状态：对话、每个插件的状态、[插件列表](plugin-
 
 留下的对话一个字没变，所以服务端的缓存和之前的推理签名还能用。Claude 要在请求里加缓存标记才会缓存，现在没有加，另外做。
 
-工具的 `run` 仍是普通函数，返回 `{:fork, 交代的话, 选项}` 或 `{:rewind, 退到哪里, 留的话}`，由内核接着做。（提案）
+退回去的工具，`run` 仍是普通函数，返回 `{:rewind, 退到哪里, 留的话}`，由内核接着做。开分支的工具写 `run: :fork`，不跑任何函数。（提案）
+
+`fork` 写好了。具体是这样：（提案）
+
+- **Tape 上只有一个调用。** 模型的调用写下时就带 `fork: true`，参数还是模型给的那几个。轮到它时内核开分支，所以重启后照样能接着做。`run` 返回 `{:fork, …}` 的做法要在调用跑完后再把它改成分支，没有用。
+- **参数。** `task` 是交代的话。`blank: true` 从空白开始，否则接着开它的那条线现在的地方。`background: true` 不等结论。`config` 是应用起过的名字，只能是字符串，传列表或没起过的名字都记 `denied`。模型给不了位置，也拿不走整条分支。
+- **能拦。** 插件在 `check_entry` 里看到的是带 `fork: true` 的 `call_requested`。
+- **分支里看到什么。** 分出来时还没有结局的调用记 `cancelled`（`:branched`）。模型自己要的前台调用，在分支的对话里有一条结果，说它不属于这里；还没创建的调用记作没开始。这样每个工具调用都有结果。
+- **分支里也能退。** 只退这条线，不换插件。退不到交代的话之前，否则记 `{:no_such_position, 位置}`。
+- **有分支在跑时不退。** 这条线有开分支的调用没结束，`rewind` 记 `:busy`。
+
+`mark` 和 `rewind` 写好了，在 `Shifu.Branching` 里。具体是这样：（提案）
+
+- **退到哪里。** Tape 位置，或 `:last_input`：最后一条 `input_received` 之后。模型的 rewind 留下的话不算，应用和插件送来的输入都算。位置要在这条线现在的路径上。
+- **记号。** 在做记号的那个回答的调用全部结束处，所以退到记号不会丢它们的结果。名字放在 `assigns.marks`，和别的状态一起从 Tape 算出来。
+- **什么时候退。** 同一个 Run 的其他前台调用结束后。同一个回答里有两个 rewind，只做前一个，后一个记 `error`，`:busy`。
+- **一组里写什么。** 这个调用的 `call_finished`（`ok`，值是 `%{rewound_to: 位置}`）、`branched`、那个位置没结束的调用的 `cancelled`（`:branched`）、路径上的插件列表和要用的不一样时的 `configured`，最后是留的话。没有 `stop_requested`，Run 接着跑。
+- **留的话。** 一条 `input_received`，`input_id` 是 `{:rewind, 分支, 调用 ID}`，`meta` 是 `%{rewound_to: 位置}`。`branched` 的 `meta` 一样，`branch_id` 是 `nil`。
+- **问插件。** 问这个结局和这句话，看到的是退之前的 Session，这样读过的密钥还能遮掉。
+- **不做的时候。** 什么都不退，这个调用记 `error`：`:busy`（有后台调用），`:in_background`（它自己在后台），`{:no_such_position, 位置}`，`:no_input`，`:stopped`，`:new_input`，插件拒绝这句话的原因，或插件起不来的原因。插件拒绝结果时记 `result_denied`，也不退。
+- **没看过的输入不丢。** 模型被问到带这个 rewind 的回答之后，又来了输入（rewind 留下的话不算），这个调用记 `error`，`:new_input`，什么都不退。模型下一次就能看到它，可以再退。开始时查 Tape，问插件期间写下的也算。写这一组时还在排队的输入收到 `{:error, :rebuilding}`。
+- **默认 Loop。** 看到带 `rewound_to` 的 `branched`，还没创建的调用不再创建。内容是 `:branched` 的 `cancelled` 不算模型请求失败。
 
 ## 进程
 
@@ -164,23 +190,23 @@ SessionSupervisor
 └─ BranchSupervisor             主线
     ├─ Branch
     ├─ EntryPipelines           问插件，每条线一次一轮，几条线可以同时问
-    ├─ Plugins                  主线的插件，继承的分支也用这一份
+    ├─ Plugins                  主线的插件进程，分支能共用
     ├─ ToolRunners              主线的调用
     └─ Branches
         ├─ BranchSupervisor 21
         │   ├─ Branch
         │   ├─ EntryPipelines
-        │   ├─ Plugins          只有分支 21 自己换的插件
+        │   ├─ Plugins          只有分支 21 自己换的插件的进程
         │   ├─ ToolRunners
         │   └─ Branches
         │       └─ BranchSupervisor 21/25
         └─ BranchSupervisor 22
 ```
 
-- **开。** 轮到开分支的调用时，Agent 写 `branched`，在开它的那条线的 `Branches` 下面启动一个 `BranchSupervisor`。分支里再开分支，也由 Agent 来做。
+- **开。** 轮到开分支的调用时，开它的那条线的 `Branch` 在自己的 `Branches` 下面启动一个 `BranchSupervisor`，和启动工具一样。新的 `Branch` 自己写 `branched` 和交代的话，所以一条线只有一个进程在写。
 - **写。** 分支算好一组，交给 Agent，写成了才生效。主线正在问插件时也马上写。
-- **停和合并。** 对开它的那条线来说，分支像一个 `ToolRunner`：做完报告结论，等结论写进那条线，才结束它。停掉它时，先写停止，等它自己写完没结束的调用和 Run，没有反应才直接结束。结束的是整个 `BranchSupervisor`，它的工具、插件和再开的分支一起停，由一个临时的 Task 来做，Agent 不等。（提案）
-- **插件的进程。** 继承的插件用开它的那条线的，分支的 `Plugins` 只放它自己换的。（提案）
+- **停和合并。** 对开它的那条线来说，分支像一个 `ToolRunner`：做完报告结论，等结论写进那条线，才结束它。停掉它时，先写停止，等它自己写完没结束的调用和 Run，没有反应才直接结束。结束的是整个 `BranchSupervisor`，它的工具、插件和再开的分支一起停，由一个临时的 Task 来做，Agent 不等。（提案）写不进 Tape 时，停止照样马上结束它盖住的进程，连同下面各层分支里的，规则和主线一样，停止等写得进时再写。（提案）
+- **插件的进程。** 继承的插件用开它的那条线的，分支的 `Plugins` 只放它自己换的。每条线有自己的 `PluginManager`，管这条线的列表。（提案）
 - **对外。** 应用仍然只和 Agent 打交道。`status` 注明是哪条分支，订阅收到的 Entry 同时带位置、分支和编号。
 
 | 什么坏了 | 影响到 | 怎样恢复 |
@@ -190,32 +216,20 @@ SessionSupervisor
 | Agent | 所有线停一下，工具照跑 | 分支不用停，等 Agent 回来，各自从 Tape 重建 |
 | 写不进 Tape | 所有线停一下，工具照跑 | 各自重建 |
 
-节点重启后，每条线恢复时看到没做完的分支，就请 Agent 开回来。（提案）
+节点重启后，每条线恢复时看到没做完的分支，就自己开回来。（提案）
+
+开分支的调用有了结局，这条分支和它下面的分支就都算结束，它们没结束的调用不再算开着。从 Tape 推出来，不另外写。所以反复崩溃被放弃的分支，和停掉时没有反应、被直接结束的分支，可能留下没有结局的调用，因为已经没有谁去写。（提案）
 
 代价：每条分支有自己的一份对话和几个空闲的进程，多占内存。插件会被几条线同时问，回调里用到共用的进程或文件，要自己处理好。
 
-## 改掉的现有规则
-
-实现之后，这些要跟着改：
-
-| 现在 | 以后 |
-| --- | --- |
-| Session 总是对应整条 Tape（[tape.md](tape.md)） | 每条线对应自己的路径 |
-| 八种 Entry | 加 `branched` 和 `configured` |
-| `call_id` 是 Tape 上的位置（[calls.md](calls.md)） | 是线上的编号 |
-| 每个调用只有一条 `call_finished` | 每条线上只有一条 |
-| 一个 Session 同时只有一个 Run（[README](README.md#概念)） | 每条线一个 |
-| 只用最新的 Snapshot | 能按位置找 |
-| 一个 Session 一次只问一轮插件（[kernel.md](kernel.md)） | 每条线一次一轮 |
-
 ## 实现的顺序
 
-等[新的进程结构](processes.md#实现的顺序)第 3 步合并后再开始，每一步一个 PR：
+接在[新的进程结构](processes.md#实现的顺序)第 3 步后面，一步一个 PR：
 
 1. [插件列表](plugin-list.md)存进 Tape，运行时能改。它不靠分支。已经写好。
-2. `branch`、`branched`、线上的编号、按路径重建、按位置找 Snapshot。
-3. `Shifu.rewind`，连同看整条 Tape 的插件。
-4. `Branches`，和 Agent 开、停、合并分支。没有分支时，行为不变。
-5. `Shifu.fork` 和 merge，继承插件，能再开分支。
-6. 每条分支换一套插件。
-7. 给模型用的 `fork`、`mark` 和 `rewind`，连同一个同时查几件事的例子。
+2. `branch`、`branched`、线上的编号、按路径重建、按位置找 Snapshot。已经写好。
+3. `Shifu.rewind`，连同看整条 Tape 的插件。已经写好。
+4. `Branches`，开、停、合并分支。没有分支时，行为不变。已经写好。
+5. `Shifu.fork` 和 merge，继承插件，能再开分支。已经写好。
+6. 每条分支换一套插件。已经写好。
+7. 给模型用的 `fork`、`mark` 和 `rewind`，连同一个同时查几件事的例子。已经写好。

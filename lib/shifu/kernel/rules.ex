@@ -60,7 +60,11 @@ defmodule Shifu.Kernel.Rules do
   @spec well_formed?(term()) :: boolean()
   def well_formed?(%Entry{type: type, data: data, version: version} = entry)
       when is_map(data) and is_integer(version) do
-    Enum.sort(Map.keys(data)) == @keys[type] and is_map(data.meta) and
+    keys = Map.keys(data)
+    # Only a call that opens a branch has `:fork`.
+    keys = if type == :call_requested, do: keys -- [:fork], else: keys
+
+    Enum.sort(keys) == @keys[type] and is_map(data.meta) and
       is_map(Map.get(data, :assigns, %{})) and data[:background] in [nil, true, false] and
       Entry.known_version?(entry)
   end

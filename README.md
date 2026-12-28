@@ -109,6 +109,10 @@ Because of that, options may not hold anonymous functions or pids.
 `Shifu.status(agent).position` before an input is where to go to send it differently.
 What has happened outside, such as a changed file, stays.
 
+With the plugin `Shifu.Branching` the model can do that itself: it marks a point, and
+goes back to it, or to the last input, with a summary of what it found out. It can also
+open [branches](#branches).
+
 For a service with a key, give it a name with `Shifu.Secrets`, and the provider the
 reference. The value is read for each request, is taken out of what is written to the
 Tape, and is never in the options. A key itself is refused, because options show up in
@@ -138,6 +142,24 @@ These are in Chinese:
 - [Decisions and their reasons](https://github.com/fahchen/shifu/blob/main/docs/tdr/README.md) (TDRs)
 - [Pi research on state, hooks, and lifecycle](https://github.com/fahchen/shifu/blob/main/docs/research/pi-state-hooks-lifecycle.md)
 
+## Branches
+
+`Shifu.fork/3` sends a task off on a line of its own, which goes on from the
+conversation so far while yours stays free:
+
+```elixir
+:ok = Shifu.fork(agent, "Find out why the tests are slow", id: "f_1")
+```
+
+It is a call like any other: plugins are asked, a stop ends it, and what the branch
+concludes with comes back as its result. A branch can have plugins of its own, such as a
+cheaper model: `plugins: [...]`, or `config:` with a name from the `:branches` of the
+Session. See [`examples/fork.exs`](examples/fork.exs).
+
+With `Shifu.Branching` the model has a tool `fork` for that. Several calls in one
+answer work at once, and what each branch concludes is the result of its call, see
+[`examples/research.exs`](examples/research.exs). Without the plugin the model can't.
+
 ## Examples
 
 Runnable examples live in [`examples/`](https://github.com/fahchen/shifu/tree/main/examples),
@@ -151,6 +173,8 @@ mix deps.get
 mix run examples/approval.exs
 mix run examples/pause_and_resume.exs
 mix run examples/compaction.exs
+mix run examples/fork.exs
+mix run examples/research.exs
 ```
 
 Run the example scenarios and recovery tests with `mix test test/shifu/examples`.

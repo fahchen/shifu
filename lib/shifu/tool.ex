@@ -44,7 +44,7 @@ defmodule Shifu.Tool do
 
   ## Running
 
-  `run` is a plain function. The Session runs it in a process of its own and looks
+  `run` is a plain function, or `:fork`, see below. The Session runs it in a process of its own and looks
   after that: it writes how the call ended, also if the function breaks or takes too
   long, and kills the process if the call is stopped. See `t:Shifu.Entry.outcome/0`.
 
@@ -88,6 +88,14 @@ defmodule Shifu.Tool do
   A plugin that wants the Run to wait changes it back there, or denies the call in
   `c:Shifu.Plugin.check_entry/2`.
 
+  ## A tool that opens a branch
+
+  With `run: :fork` nothing runs. A call of such a tool opens a branch, as
+  `Shifu.fork/3` does: it is told the argument `"task"`, goes on with the
+  conversation unless `"blank"` is `true`, and `"config"` names a setup for it. The
+  call is in the background if `"background"` is `true`. What the branch concludes is
+  the result of the call. See `Shifu.Branching`.
+
   ## Setting values
 
   A tool can set values in `assigns` of the Session, for plugins, other tools and the
@@ -128,7 +136,18 @@ defmodule Shifu.Tool do
     * `{:error, reason}` - it failed
     * `{:unknown, reason}` - there is no telling whether it was done
 
-  The tuples may have `assigns: %{key => value}` as a third element.
+  These tuples may have `assigns: %{key => value}` as a third element.
+
+    * `{:rewind, to, text}` - takes the Session back, as `Shifu.rewind/3` does, and
+      leaves `text` there as an input. The Run goes on. `to` is a position of the
+      Tape on the path of the line, or `:last_input`, which is right after the last
+      input that no rewind has left. It waits for the other calls of the Run. If it
+      can't be done, nothing goes back and the call is an `:error`: `:busy` with a
+      call in the background, or with another such call before it,
+      `:in_background` if this one is, `{:no_such_position, to}`, `:no_input`,
+      `:stopped`, `:new_input` if an input has come that whoever asked for the call
+      hasn't seen, the reason of a plugin that denies the text, or what kept a
+      plugin from starting. See `Shifu.Branching`.
   """
   @type run :: (args :: term(), Context.t() -> result())
 
@@ -136,13 +155,14 @@ defmodule Shifu.Tool do
           :ok
           | {:ok | :error | :unknown, term()}
           | {:ok | :error | :unknown, term(), [{:assigns, map()}]}
+          | {:rewind, non_neg_integer() | :last_input, String.t()}
 
   typed_structor do
     field :name, String.t(), enforce: true
     field :description, String.t()
     field :input_schema, map()
     field :output_schema, map(), default: %{}
-    field :run, run(), enforce: true
+    field :run, run() | :fork, enforce: true
     field :timeout, timeout(), default: :infinity
     field :background, boolean(), default: false
     field :internal, boolean(), default: false

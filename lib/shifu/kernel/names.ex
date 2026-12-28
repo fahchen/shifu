@@ -8,19 +8,38 @@ defmodule Shifu.Kernel.Names do
   alias Shifu.Entry
   alias Shifu.Plugin
 
+  @typedoc """
+  Which line of which Session: the ID of the Session for the main one, and with the
+  name of a branch beside it for any other.
+  """
+  @type line :: String.t() | {String.t(), String.t()}
+
   @type key ::
           {:session, String.t()}
           | {:agent, String.t()}
           | {:tape_writer, String.t()}
-          | {:branch_supervisor, String.t()}
-          | {:branch, String.t()}
-          | {:plugins, String.t()}
-          | {:plugin_manager, String.t()}
-          | {:plugin, String.t(), Plugin.id()}
-          | {:child, String.t(), term()}
-          | {:tool_runners, String.t()}
-          | {:entry_pipelines, String.t()}
-          | {:call, String.t(), Entry.call_id()}
+          | {:branch_supervisor, line()}
+          | {:branch, line()}
+          | {:branches, line()}
+          | {:plugins, line()}
+          | {:plugin_manager, line()}
+          | {:plugin, line(), Plugin.id()}
+          | {:child, line(), term()}
+          | {:tool_runners, line()}
+          | {:entry_pipelines, line()}
+          | {:call, line(), Entry.call_id()}
+
+  @doc "The line of a Session."
+  @spec line(String.t(), Entry.branch()) :: line()
+  def line(session_id, nil), do: session_id
+  def line(session_id, branch), do: {session_id, branch}
+
+  @doc "The keys under which processes of the plugins of a line are registered."
+  @spec children(line()) :: [term()]
+  def children(line) do
+    match = {{{:child, line, :"$1"}, :_, :_}, [], [:"$1"]}
+    Registry.select(Shifu.Registry, [match])
+  end
 
   @doc "The name to register a process under, and to call it by."
   @spec via(key()) :: {:via, Registry, {Shifu.Registry, key()}}

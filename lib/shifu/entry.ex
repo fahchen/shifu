@@ -27,7 +27,7 @@ defmodule Shifu.Entry do
   | type | data |
   | --- | --- |
   | `:input_received` | `input_id`, `content` |
-  | `:call_requested` | `tool`, `args`, `background`, `source` |
+  | `:call_requested` | `tool`, `args`, `background`, `source`, and `fork` if it opens a branch |
   | `:call_deferred` | `call_id` |
   | `:call_finished` | `call_id`, `outcome`, `value` |
   | `:stop_requested` | `stop_id`, `target` |
@@ -295,6 +295,15 @@ defmodule Shifu.Entry do
   @spec configured(Shifu.Kernel.PluginList.t()) :: t()
   def configured(list),
     do: %{new(:configured, Map.put(list, :meta, %{})) | version: @later_version}
+
+  @doc false
+  # A call that opens a branch, which only the kernel writes. `:fork` in its data tells
+  # it from a call of a tool that happens to be called "fork".
+  @spec fork_requested(map(), keyword()) :: t()
+  def fork_requested(args, opts) do
+    call = call_requested("fork", args, opts)
+    %{call | data: Map.put(call.data, :fork, true)}
+  end
 
   @doc false
   # The stop of a rewind, which covers the calls in the background, too.

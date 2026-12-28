@@ -50,8 +50,8 @@ defmodule Shifu.Model.OpenAI do
       cut short.
     * `:usage` - the number of tokens, if the service tells
     * `:extra` - what the service may want back, see `Shifu.Model.OpenAI.Answer`. It
-      is sent along with the conversation, also after a change to another
-      service, which may refuse it.
+      is sent along with the conversation, but not after a change to another
+      service, see `Shifu.Model.Native`.
 
   ## Errors
 
@@ -80,6 +80,7 @@ defmodule Shifu.Model.OpenAI do
 
   alias Shifu.Model.Conversation
   alias Shifu.Model.HTTP
+  alias Shifu.Model.Native
   alias Shifu.Model.OpenAI.Answer
   alias Shifu.Model.Request
   alias Shifu.Model.SSE
@@ -94,14 +95,18 @@ defmodule Shifu.Model.OpenAI do
   def request(request, emit, opts) do
     with {:ok, headers, secrets} <- Request.headers(opts, &{"authorization", "Bearer #{&1}"}) do
       url = String.trim_trailing(opts.base_url, "/") <> "/chat/completions"
-      body = request |> body() |> JSON.encode_to_iodata!()
+      body = request |> Native.readable(opts.base_url) |> body() |> JSON.encode_to_iodata!()
       state = %{events: %SSE{}, answer: %Answer{}, seen?: false, error: nil}
 
       url
       |> HTTP.post(headers, body, opts.req_options, state, &read(&1, &2, emit, secrets))
       |> result(secrets)
+      |> from(opts.base_url)
     end
   end
+
+  defp from({:ok, answer}, url), do: {:ok, Native.from(answer, url)}
+  defp from(error, _url), do: error
 
   # Request
 

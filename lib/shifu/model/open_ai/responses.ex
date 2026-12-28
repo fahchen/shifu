@@ -41,7 +41,7 @@ defmodule Shifu.Model.OpenAI.Responses do
   def request(request, emit, opts) do
     with {:ok, headers, secrets} <- Request.headers(opts, &{"authorization", "Bearer #{&1}"}) do
       url = String.trim_trailing(opts.base_url, "/") <> "/responses"
-      body = request |> body() |> JSON.encode_to_iodata!()
+      body = request |> Native.readable(opts.base_url) |> body() |> JSON.encode_to_iodata!()
 
       state = %{
         events: %SSE{},
@@ -57,8 +57,12 @@ defmodule Shifu.Model.OpenAI.Responses do
       url
       |> HTTP.post(headers, body, opts.req_options, state, &read(&1, &2, emit, secrets))
       |> result(secrets)
+      |> from(opts.base_url)
     end
   end
+
+  defp from({:ok, answer}, url), do: {:ok, Native.from(answer, url)}
+  defp from(error, _url), do: error
 
   defp body(%{params: params, system: system, turns: turns, tools: tools}) do
     params

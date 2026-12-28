@@ -108,7 +108,8 @@ defmodule Shifu.StartAndCloseTest do
              {Shifu.Kernel.Branch, branch(context), :permanent},
              {:entry_pipelines, Names.whereis({:entry_pipelines, context.id}), :permanent},
              {Shifu.Kernel.Plugins, Names.whereis({:plugins, context.id}), :permanent},
-             {:tool_runners, Names.whereis({:tool_runners, context.id}), :permanent}
+             {:tool_runners, Names.whereis({:tool_runners, context.id}), :permanent},
+             {:branches, Names.whereis({:branches, context.id}), :permanent}
            ]
 
     assert elem(:sys.get_state(line), 2) == :one_for_one

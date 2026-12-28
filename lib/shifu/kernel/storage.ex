@@ -11,6 +11,7 @@ defmodule Shifu.Kernel.Storage do
   alias Shifu.Entry
   alias Shifu.Kernel.Crash
   alias Shifu.Kernel.Lines
+  alias Shifu.Kernel.ModelRewind
   alias Shifu.Kernel.PluginList
   alias Shifu.Kernel.Snapshot
   alias Shifu.Kernel.State
@@ -120,21 +121,57 @@ defmodule Shifu.Kernel.Storage do
   end
 
   @doc """
-  The list of plugins on the path of the main line, `nil` if there is none there. And
-  the last position of the Tape.
+  What a rewind that the call `call_id` of a line asks for needs to know of its
+  inputs, without the texts that rewinds have left: the position of the last one,
+  `nil` if there is none, and whether one has come that whoever asked for the call
+  hasn't seen.
+
+  That is one after the request of the call, or, if the call comes from the answer
+  of another one, such as of a model, after the request of that one.
   """
-  @spec configured(Tape.t(), (-> term())) ::
+  @spec inputs(Tape.t(), Entry.branch(), Entry.call_id(), (-> term())) ::
+          {:ok, Entry.position() | nil, boolean()} | {:error, term()}
+  def inputs(%Tape{} = tape, branch, call_id, further) do
+    with {:ok, entries} <- read(tape, 1, further) do
+      {entries, lines} = Lines.fill(%Lines{}, entries)
+      path = for %Entry{} = entry <- steps(lines, Lines.tip(lines, branch), entries), do: entry
+
+      inputs =
+        for %{type: :input_received, data: data} = entry <- path,
+            not ModelRewind.input?(data.input_id),
+            do: entry
+
+      last = List.last(inputs)
+      new? = last != nil and last.number > asked_at(path, call_id)
+      {:ok, last && last.position, new?}
+    end
+  end
+
+  # A source of `{number, index}` names the outcome that asked for the call.
+  defp asked_at(path, call_id) do
+    with %{data: %{source: {answer, _index}}} <- Enum.find(path, &(&1.number == call_id)),
+         %{type: :call_finished, data: data} <- Enum.find(path, &(&1.number == answer)) do
+      data.call_id
+    else
+      _not_from_an_answer -> call_id
+    end
+  end
+
+  @doc """
+  The list of plugins on the path of a line, `nil` if there is none there, or the line
+  isn't opened. And the last position of the Tape.
+  """
+  @spec configured(Tape.t(), (-> term()), Entry.branch()) ::
           {:ok, PluginList.t() | nil, Entry.position() | 0} | {:error, term()}
-  def configured(%Tape{} = tape, further) do
+  def configured(%Tape{} = tape, further, branch \\ nil) do
     open = fn snapshot ->
       with {:ok, session, lines} <- Snapshot.peek(snapshot, tape.session_id),
            do: {:ok, session.configured, session, lines}
     end
 
-    case from_snapshot(tape, open, further, nil, nil, nil) do
+    case from_snapshot(tape, open, further, branch, nil, nil) do
       {:ok, list, session, entries, lines} ->
-        steps = steps(lines, Lines.tip(lines, nil), entries)
-        {:ok, last_list(steps, list), session.position + length(entries)}
+        {:ok, list_of(lines, branch, entries, list), session.position + length(entries)}
 
       {:error, reason} ->
         {:error, reason}
@@ -143,11 +180,17 @@ defmodule Shifu.Kernel.Storage do
       {:none, _reason} ->
         with {:ok, entries} <- read(tape, 1, further) do
           {entries, lines} = Lines.fill(%Lines{}, entries)
-          steps = steps(lines, Lines.tip(lines, nil), entries)
-          {:ok, last_list(steps, nil), length(entries)}
+          {:ok, list_of(lines, branch, entries, nil), length(entries)}
         end
     end
   end
+
+  defp list_of(%Lines{tips: tips}, branch, _entries, _list)
+       when branch != nil and not is_map_key(tips, branch),
+       do: nil
+
+  defp list_of(lines, branch, entries, list),
+    do: lines |> steps(Lines.tip(lines, branch), entries) |> last_list(list)
 
   defp last_list(steps, list) do
     Enum.reduce(steps, list, fn

@@ -163,6 +163,7 @@ defmodule Shifu.Plugin do
   """
 
   alias Shifu.Entry
+  alias Shifu.Kernel.LineName
   alias Shifu.Session
   alias Shifu.Tool
 
@@ -383,10 +384,21 @@ defmodule Shifu.Plugin do
 
   Tools reach it with `name(context.agent, MyApp.Browser)`. `key` has to be unique in
   the Session.
+
+  A branch with a plugin that the line it is from has too, with the same options,
+  uses that one's process. With other options it gets a process of its own, under the
+  same key: `name/2` finds that of the line first, and else the shared one.
   """
   @spec name(Shifu.agent(), term()) :: GenServer.name()
   def name({:via, Registry, {registry, {:agent, session_id}}}, key),
     do: {:via, Registry, {registry, {:child, session_id, key}}}
+
+  # What `init` of a plugin with processes of its own gets on a branch.
+  def name({:via, LineName, {:own, line}}, key),
+    do: {:via, Registry, {Shifu.Registry, {:child, line, key}}}
+
+  # On a branch: its own process, and without one that of the line it is from.
+  def name({:via, LineName, {:agent, line}}, key), do: {:via, LineName, {:child, line, key}}
 
   @doc """
   Changes `assigns` in `c:apply_entry/2`.

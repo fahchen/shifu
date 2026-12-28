@@ -106,7 +106,13 @@ defmodule Shifu.BranchTest do
              [Shifu.Kernel.Agent, Shifu.Kernel.TapeWriter, Shifu.Kernel.BranchSupervisor]
 
     assert ids(context, :branch_supervisor) ==
-             [Shifu.Kernel.Branch, :entry_pipelines, Shifu.Kernel.Plugins, :tool_runners]
+             [
+               Shifu.Kernel.Branch,
+               :entry_pipelines,
+               Shifu.Kernel.Plugins,
+               :tool_runners,
+               :branches
+             ]
   end
 
   test "a branch that is killed leaves the rest, and the result is written once", context do

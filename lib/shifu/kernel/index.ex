@@ -22,27 +22,30 @@ defmodule Shifu.Kernel.Index do
     field :position, non_neg_integer(), enforce: true
     field :lines, Lines.t(), enforce: true
     field :ids, %{optional({Entry.type(), term()}) => Entry.position()}, enforce: true
-    field :open, MapSet.t(Entry.call_id()), enforce: true
+    field :open, MapSet.t(Lines.call()), enforce: true
   end
 
   @doc "The index of a Tape that leads to this state."
   @spec of(State.t()) :: t()
-  def of(%State{session: session, lines: lines}) do
-    open = for {id, %{outcome: nil}} <- session.calls, into: MapSet.new(), do: id
-    %__MODULE__{position: session.position, lines: lines, ids: session.ids, open: open}
-  end
+  def of(%State{session: session, lines: lines}),
+    do: %__MODULE__{
+      position: session.position,
+      lines: lines,
+      ids: session.ids,
+      open: lines.open
+    }
 
   @doc "The index once these entries are written too."
   @spec add(t(), [Entry.t()]) :: t()
   def add(%__MODULE__{} = index, entries), do: Enum.reduce(entries, index, &entry(&2, &1))
 
   @doc "Takes note that a call is over, though its outcome may not be written yet."
-  @spec close(t(), Entry.call_id()) :: t()
+  @spec close(t(), Lines.call()) :: t()
   def close(%__MODULE__{} = index, call_id),
     do: %{index | open: MapSet.delete(index.open, call_id)}
 
   @doc "Whether output of the call is still to be shown."
-  @spec open?(t(), Entry.call_id()) :: boolean()
+  @spec open?(t(), Lines.call()) :: boolean()
   def open?(%__MODULE__{open: open}, call_id), do: MapSet.member?(open, call_id)
 
   defp entry(index, %Entry{position: position} = entry) do
@@ -57,9 +60,14 @@ defmodule Shifu.Kernel.Index do
     calls(%{index | position: position, lines: lines, ids: ids}, entry)
   end
 
-  defp calls(index, %Entry{type: :call_requested, number: id}),
-    do: %{index | open: MapSet.put(index.open, id)}
+  defp calls(index, %Entry{type: :call_requested, branch: branch, number: id}),
+    do: %{index | open: MapSet.put(index.open, Lines.call(branch, id))}
 
-  defp calls(index, %Entry{type: :call_finished, data: %{call_id: id}}), do: close(index, id)
+  # It may have been the call of a branch, whose calls and those below go with it.
+  defp calls(index, %Entry{type: :call_finished, branch: branch, data: %{call_id: id}}) do
+    index = close(index, Lines.call(branch, id))
+    %{index | open: MapSet.reject(index.open, &Lines.finished?(index.lines, &1))}
+  end
+
   defp calls(index, %Entry{}), do: index
 end

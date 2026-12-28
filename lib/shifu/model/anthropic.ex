@@ -65,6 +65,7 @@ defmodule Shifu.Model.Anthropic do
     with {:ok, headers, secrets} <- Request.headers(opts, &{"x-api-key", &1}) do
       url = String.trim_trailing(opts.base_url, "/") <> "/messages"
       headers = [{"anthropic-version", opts.anthropic_version} | headers]
+      request = Native.readable(request, opts.base_url)
       body = request |> body(opts.max_tokens) |> JSON.encode_to_iodata!()
 
       state = %{
@@ -82,8 +83,12 @@ defmodule Shifu.Model.Anthropic do
       url
       |> HTTP.post(headers, body, opts.req_options, state, &read(&1, &2, emit, secrets))
       |> result(secrets)
+      |> from(opts.base_url)
     end
   end
+
+  defp from({:ok, answer}, url), do: {:ok, Native.from(answer, url)}
+  defp from(error, _url), do: error
 
   defp body(request, max_tokens) do
     params = Map.new(request.params, fn {key, value} -> {to_string(key), value} end)

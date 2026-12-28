@@ -12,9 +12,9 @@ defmodule Shifu.Kernel.PluginChildren do
   alias Shifu.Plugin
 
   @doc "Starts the supervisor of the processes of a plugin."
-  @spec start_link({String.t(), Plugin.id()}) :: Supervisor.on_start()
-  def start_link({session_id, plugin}),
-    do: Supervisor.start_link(__MODULE__, [], name: Names.via({:plugin, session_id, plugin}))
+  @spec start_link({Names.line(), Plugin.id()}) :: Supervisor.on_start()
+  def start_link({line, plugin}),
+    do: Supervisor.start_link(__MODULE__, [], name: Names.via({:plugin, line, plugin}))
 
   @impl Supervisor
   def init([]), do: Supervisor.init([], strategy: :one_for_one)

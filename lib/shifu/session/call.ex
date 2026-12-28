@@ -22,6 +22,7 @@ defmodule Shifu.Session.Call do
     field :source, term()
     field :outcome, Entry.outcome()
     field :mode, :foreground | :background, default: :foreground
+    field :fork, boolean(), default: false
     field :meta, map(), default: %{}
     field :stopping, boolean(), default: false
   end

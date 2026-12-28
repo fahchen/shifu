@@ -16,8 +16,8 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 | [model.md](model.md) | 请求模型的工具和 OpenAI 兼容接口 |
 | [application.md](application.md) | 应用的接口，以及怎样做暂停、审批和排队 |
 | [timelines.md](timelines.md) | 几种情况下 Tape 上依次写了什么，在哪里崩溃会怎样 |
-| [processes.md](processes.md) | 监督树、每个进程做什么、启动和关闭。第 1、2 步已实现，其余还没有 |
-| [branches.md](branches.md) | rewind、fork 和 merge。设计已定，写好了主线的 rewind |
+| [processes.md](processes.md) | 监督树、每个进程做什么、启动和关闭。已实现 |
+| [branches.md](branches.md) | rewind、fork 和 merge，给模型用的工具。已实现 |
 | [plugin-list.md](plugin-list.md) | 插件列表存进 Tape，运行时能改 |
 | [secrets.md](secrets.md) | 给密钥和变量起名字，用时才取，写入前遮掉。模型也收引用 |
 
@@ -59,10 +59,10 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 | --- | --- | --- |
 | Tape | 只追加的事实日志。每个 Session 一条，只有它的 Agent 决定写什么和写的先后，由 TapeWriter 写 | 已定 |
 | Entry | 一条记录，写进 Tape 才是事实。位置从 1 递增，写入前是 `nil` | 已定 |
-| Session | 从 Tape 算出来的当前状态。相同的 Tape、代码和插件配置得到相同的 Session | 已定 |
+| Session | 从 Tape 算出来的当前状态，每条线一份，从那条线的路径算。相同的 Tape、代码和插件配置得到相同的 Session | 已定 |
 | Agent | 对外的 GenServer，协调整个 Session，排写入的顺序。每条线的 Branch 持有那条线的 Session | 已定 |
 | 调用 | 运行一次工具，请求模型也是。前台的属于当前 Run，转到后台的属于 Session | 已定 |
-| Run | 从第一条输入或调用意图到 `run_finished`。一个 Session 同时只有一个 Run | 已定 |
+| Run | 从第一条输入或调用意图到 `run_finished`。每条线同时只有一个 Run | 已定 |
 | Turn | 一次模型请求加上它触发的工具调用。只是 Loop 插件的说法，内核不认识 | 已定 |
 | 插件 | 决定下一步，改写、放行或否决，并带来工具。状态放在 Session 上，回调都在 Task 里跑 | 已定 |
 | 工具 | 插件带来的 `%Shifu.Tool{}`，每次运行都在自己的进程里 | 已定 |
@@ -71,8 +71,6 @@ Run 和 Turn 的说法沿用 [Pi](../research/pi-state-hooks-lifecycle.md)。
 
 ## 还没完成的实现和文档
 
-- **[进程](processes.md)。** 主线的进程结构和先返回的 `send_input` 已经写好，`Branches` 还没有。
-- **[rewind 和分支](branches.md)，以及[每条线各有一份插件列表](plugin-list.md#每条线各有一份)。** 设计已定，写好了 Tape 上几条线的读法和主线的 rewind。其他文件写的都是现在的代码，会改掉哪些规则，写在这两份的末尾。
 - **读取旧格式的 Entry 时转换数据。** 先不做，等格式第一次要变时再定，读到不认识的版本会报错，见 [TDR-0027](../tdr/tape/TDR-0027-refuse-unknown-versions.md)。旧 Entry 缺少后来加的 `meta` 或 `background` 时，仍可重放。
 
 其余的都在当前代码里。内核放松和收严了哪些，逐条见 [TDR-0002](../tdr/architecture/TDR-0002-strict-only-where-data-would-be-wrong.md)。

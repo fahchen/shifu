@@ -14,6 +14,10 @@ defmodule Shifu.Model.Native do
   and the model goes on without what it thought for this answer.
 
   A provider of another service can use this, too.
+
+  What a service sent is only good for that service. So the providers of Shifu note
+  its `:base_url` as `:service` of such an answer, and after a change to another one
+  send only the text and the tools.
   """
 
   alias Shifu.DefaultLoop
@@ -28,6 +32,30 @@ defmodule Shifu.Model.Native do
     native = %{format: format, items: items}
     Map.put(answer, :native, Map.put(native, :made_with, fingerprint(answer, native)))
   end
+
+  @doc false
+  # Notes where an answer is from that has something only that service can read.
+  @spec from(DefaultLoop.answer(), String.t()) :: DefaultLoop.answer()
+  def from(answer, url) do
+    bound? =
+      Enum.any?([answer | answer.tools], &(is_map_key(&1, :native) or is_map_key(&1, :extra)))
+
+    if bound?, do: Map.put(answer, :service, url), else: answer
+  end
+
+  @doc false
+  # The turns of a request without what another service than that at `url` has sent
+  # for itself.
+  @spec readable(map(), String.t()) :: map()
+  def readable(request, url),
+    do: update_in(request.turns, &Enum.map(&1, fn t -> turn(t, url) end))
+
+  defp turn({:assistant, %{service: other} = answer, results}, url) when other != url do
+    tools = Enum.map(answer.tools, &Map.delete(&1, :extra))
+    {:assistant, %{Map.drop(answer, [:native, :extra]) | tools: tools}, results}
+  end
+
+  defp turn(turn, _url), do: turn
 
   @doc "The items to send back, or `nil` if there are none of this format that still hold."
   @spec items(DefaultLoop.answer(), format :: atom()) :: [map()] | nil
