@@ -59,7 +59,7 @@ Mailbox 里的一条消息（输入、应用的 Entry 和调用、调用结果�
 | 调用结果 | 跑它的进程先留着结果，Branch 重启后再拿。节点重启的话，记 `unknown` |
 | `:advance`、定时再问 | 重启后重新发 `:advance`，插件重新决定等多久 |
 
-只有 Branch 崩溃时，交给它还没回答的请求由 Agent 马上回 `{:error, reason}`。（提案）
+只有 Branch 崩溃时，交给它还没回答的请求由 Agent 马上回 `{:error, reason}`。（已定）
 
 ## rewind 怎样处理
 
@@ -79,7 +79,7 @@ Branch 收到 rewind
 - **原地重建。** Branch 不退出，丢掉内存里的状态，从 Tape 重建，间隔越来越长。Agent 忘掉它记的位置和 ID，下次被问时从 Tape 重读。如果每次都退出，存储停几秒就会用完 Supervisor 的重启次数，连正在跑的后台任务一起停掉。（已定，[TDR-0026](../tdr/tape/TDR-0026-rebuild-when-the-tape-cannot-be-written.md)）
 - **存储恢复之前，不收新的输入。** 发送方收到错误，要重发。已经在跑的任务照跑。内核自己得出的结果，比如超时，留在内存里，恢复后再写。（已定）
 - **两个节点误开同一个 Session。** 两边都不会退出，会一直抢写。Tape 不会乱，但两边都做不成事。同一个节点上不会发生，因为名字只能登记一次。（已定）
-- **存储卡住也算。** 一次追加、读取或存 Snapshot 超过 `:storage_timeout`（默认 5 秒），Agent 结束 TapeWriter，由 supervisor 换一个，按写入出错处理，发送方收到 `{:error, :storage_timeout}`。时限和重启次数见[进程](processes.md#谁坏了会怎样)。（提案）
+- **存储卡住也算。** 一次追加、读取或存 Snapshot 超过 `:storage_timeout`（默认 5 秒），Agent 结束 TapeWriter，由 supervisor 换一个，按写入出错处理，发送方收到 `{:error, :storage_timeout}`。时限和重启次数见[进程](processes.md#谁坏了会怎样)。（已定）
 - **停止仍然有效。** 它盖住的进程马上结束。停止先记在内存里，存储恢复后最先写。应用这时收到的是错误，因为 Tape 上还没有，要用同一个 ID 再发，直到收到 `:ok`。（已定，[TDR-0012](../tdr/calls/TDR-0012-stop.md)）Agent 或 Branch 在写下之前崩溃的话，停止就丢了：进程已经结束，调用记 `unknown`，内容是 `:lost`，Run 却接着跑。
 - **两种前台调用等停止写下后才结束。** Branch 刚启动、还没读过 Tape，不知道哪些属于这个 Run；或者转到后台时出了错，不知道转成了没有。（已定）
 
@@ -90,7 +90,7 @@ Branch 收到 rewind
 3. 没有进程的，写下结局：`unknown`，内容是 `:lost`。正在停止的记 `cancelled`。（已定）
 4. 之后和正常运行走同一套规则，由 Loop 决定下一步。
 
-关闭 Session 时被结束的调用当时不写结局，重开后走第 3 步。（提案）
+关闭 Session 时被结束的调用当时不写结局，重开后走第 3 步。（已定）
 
 写下意图之后、启动之前，Branch 或 Agent 恰好崩溃的话，分不清这个调用启动过没有，也记 `:lost`，不自动启动。（已定）
 
@@ -120,8 +120,8 @@ SessionSupervisor            one_for_one
 - **一个本地调用是一个 GenServer。** 工具的 `run` 就在它里面跑，不另开 Task，所以停止时只有一个进程要结束，工具捕获退出信号也拦不住。`run` 可以自己收消息，这期间内核不给它发。（已定，[TDR-0013](../tdr/calls/TDR-0013-local-tasks-survive-the-agent.md)）
 - **插件自带的进程放在单独的 Supervisor 下。** 反复崩溃也不影响 Session，内核通知应用。（已定，[TDR-0014](../tdr/plugins/TDR-0014-no-lifecycle-hooks.md)）
 - **Agent 重启时，插件的进程继续活着。** 所以它要监视 Agent，等 Agent 回来后从上次的位置重新订阅。
-- **旁边的进程也可能单独重启。** `ToolRunners` 不在时，什么都不写，新的调用等它回来；`EntryPipelines` 不在时，这一轮等它回来。`Branch` 不因此崩溃。（提案）
-- **工具和插件的进程没了，先问再写。** 退出原因分不清关闭和放弃，`Branch` 发消息问 `BranchSupervisor`，它正在关闭就不会回答。（提案）
+- **旁边的进程也可能单独重启。** `ToolRunners` 不在时，什么都不写，新的调用等它回来；`EntryPipelines` 不在时，这一轮等它回来。`Branch` 不因此崩溃。（已定）
+- **工具和插件的进程没了，先问再写。** 退出原因分不清关闭和放弃，`Branch` 发消息问 `BranchSupervisor`，它正在关闭就不会回答。（已定）
 - **空闲的 Session 少占内存。** Agent、Branch、`TapeWriter` 和 `ToolRunners` 15 秒没有消息就休眠，清掉之前的消息留下的垃圾。1,000 条输入后，两个进程的堆从 3.1 MB 降到 0.14 MB。
 - **所有 Session 共用一个 `Registry`。** 它的名字必须是 atom，每个 Session 建一个，这些 atom 永远不会释放。代价是它一崩溃，这个节点上的 Session 和本地任务全停，要由应用重新启动。（已定）
 - **反复崩溃的 Session 会被放弃。** 免得拖垮别的 Session。应用想让它自动重启，就放在自己的 Supervisor 下。（已定）这时每放弃一次，都算那个 Supervisor 重启了一次。启动时要问插件的 `init`，那个 Supervisor 也会等它答完，才启动排在后面的进程。
