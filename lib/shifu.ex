@@ -601,8 +601,7 @@ defmodule Shifu do
         do: {name, status}
   end
 
-  defp branch_status({:reply, %{} = status}), do: status
-  defp branch_status({:reply, {:rejected, :branch_finished}}), do: nil
+  defp branch_status({:reply, reply}), do: if(is_map(reply), do: reply)
   defp branch_status(_no_answer), do: %{state: :starting}
 
   @doc """
