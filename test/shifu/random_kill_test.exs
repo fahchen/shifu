@@ -93,7 +93,8 @@ defmodule Shifu.RandomKillTest do
 
       agent =
         start(context,
-          plugins: [Shifu.DefaultLoop],
+          # Each kill may lose a request, and nobody is there to have it sent again.
+          plugins: [{Shifu.DefaultLoop, max_retries: 100, retry_delay: 0}],
           toolbox: Shifu.Forked.toolbox(self())
         )
 
