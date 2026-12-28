@@ -69,13 +69,23 @@ defmodule Shifu.BranchingTest do
 
     jump = fn %{"to" => to}, _context -> {:rewind, to, "jumped"} end
 
+    # A rewind that waits until the test lets it return.
+    back = fn %{"summary" => summary}, _context ->
+      send(test, {:back, summary, self()})
+
+      receive do
+        :go -> {:rewind, :last_input, summary}
+      end
+    end
+
     toolbox = %{
       "model" => [run: model],
       "search" => [run: run.("search")],
       "edit" => [run: run.("edit")],
       "wait" => [run: wait],
       "later" => [run: wait, background: true],
-      "jump" => [run: jump, output_schema: %{type: "string"}]
+      "jump" => [run: jump, output_schema: %{type: "string"}],
+      "back" => [run: back]
     }
 
     Map.merge(context, %{script: script, runs: runs, toolbox: toolbox})
@@ -279,6 +289,23 @@ defmodule Shifu.BranchingTest do
       :ok = say(context, agent, "m1", "look")
       assert [{:error, :busy}, {:ok, _value}] = outcomes(context, "rewind")
       assert users(context) == ["look", "one"]
+    end
+
+    test "of two goes back once when the later one ends first", context do
+      agent = open_session(context)
+      calls = for summary <- ["one", "two"], do: {"back", %{"summary" => summary}}
+      script(context, [calls])
+      :ok = send_and_wait(agent, "m1", "look")
+      assert_receive {:back, "one", one}
+      assert_receive {:back, "two", two}
+
+      send(two, :go)
+      await(fn -> match?(%{status: :finished}, rest(context).runtime.calls.open[6]) end)
+      send(one, :go)
+      over(context, agent)
+
+      assert [{:error, :busy}, {:ok, _value}] = outcomes(context, "back")
+      assert ["look", "one" <> _hint] = users(context)
     end
 
     test "from a call in the background is refused", context do
