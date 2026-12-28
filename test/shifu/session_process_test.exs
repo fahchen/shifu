@@ -152,12 +152,19 @@ defmodule Shifu.SessionProcessTest do
       assert send_and_wait(agent, "m1", "whisper input") == :ok
       _state = rest(context)
 
+      # A new branch that is there before the agent hears why the old one ended has
+      # the caller told only that it was restarted.
+      supervisor = Names.whereis({:branch_supervisor, context.id})
+
       log =
         capture_log(fn ->
+          :ok = :sys.suspend(supervisor)
+
           # No clause takes that, and the stacktrace shows the arguments.
           {:error, {:function_clause, stacktrace}} =
             GenServer.call(agent, {:unknown, "whisper result"})
 
+          :ok = :sys.resume(supervisor)
           refute inspect(stacktrace, limit: :infinity) =~ "whisper"
           await(fn -> match?(%{state: :ready}, Shifu.status(agent)) end)
         end)
