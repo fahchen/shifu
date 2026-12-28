@@ -231,19 +231,21 @@ defmodule Shifu.RandomKillTest do
     end
   end
 
+  # Between two Runs there is none for a moment, so it has to be none at rest, too.
   defp settle(context, agent, seed) do
     settled =
       Enum.find_value(1..2_000, fn _try ->
-        match?(%{state: :ready, run: nil}, Shifu.status(agent)) || Process.sleep(5) != :ok
+        with %{state: :ready, run: nil} <- Shifu.status(agent),
+             _state = rest(context),
+             %{state: :ready, run: nil} = status <- Shifu.status(agent) do
+          status
+        else
+          _busy -> Process.sleep(5) != :ok
+        end
       end)
 
     settled ||
       flunk("seed #{seed}: never ready without a Run\n#{diagnosis(context, agent)}")
-
-    _state = rest(context)
-    status = Shifu.status(agent)
-    assert status.run == nil, "seed #{seed}"
-    status
   end
 
   # What a Session that is stuck has to say for itself, so that one failure is
