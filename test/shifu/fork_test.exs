@@ -93,6 +93,23 @@ defmodule Shifu.ForkTest do
     assert said(blank) == ["wait b"]
   end
 
+  test "a branch goes on from its own line, not from what another one wrote last", context do
+    agent = open(context)
+    :ok = send_and_wait(agent, "m1", "hi")
+    at_rest(context, agent)
+    {one, _held, _first} = running(context, agent, "a")
+
+    # The last entries of the Tape are those of the first branch.
+    {two, held, second} = running(context, agent, "b")
+    assert said(held) == ["hi", %{text: "done: \"hi\"", tools: []}, "wait b"]
+
+    {three, held, _nested} = running(context, agent, "c", branch: second)
+    assert said(held) == ["hi", %{text: "done: \"hi\"", tools: []}, "wait b", "wait c"]
+    Enum.each([three, two, one], &send(&1, {:say, "ok"}))
+    ended(context, "a")
+    ended(context, "b")
+  end
+
   test "a fork from where the line has never been is refused", context do
     agent = open(context)
     :ok = send_and_wait(agent, "m1", "hi")

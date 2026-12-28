@@ -534,10 +534,14 @@ defmodule Shifu.Kernel.Branch do
 
   defp open(%{closing: nil} = branch) do
     %{from: from} = branch.fork.args.()
-    message(%{branch | current: nil}, &Runtime.open_line(&1, from))
+    message(%{branch | current: nil}, &Runtime.open_line(&1, from, parent(branch.fork)))
   end
 
   defp open(branch), do: report(branch, branch.closing)
+
+  # The name of the line that is forked.
+  defp parent(%{parent: {_session_id, name}}), do: name
+  defp parent(%{parent: _the_main_line}), do: nil
 
   defp tell(%{closing: nil, runtime: %{refused: nil}} = branch) do
     %{text: text} = branch.fork.args.()

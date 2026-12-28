@@ -360,11 +360,12 @@ defmodule Shifu.Kernel.Runtime do
 
   @doc """
   Writes the group that opens the line: it goes on from position `from` of the Tape,
-  `nil` for the last one, and what is open there is laid down as by a rewind.
+  `nil` for where the line `parent` is, and what is open there is laid down as by a
+  rewind.
   """
-  @spec open_line(t(), non_neg_integer() | nil) :: t()
-  def open_line(%__MODULE__{} = runtime, from) do
-    from = from || position(runtime)
+  @spec open_line(t(), non_neg_integer() | nil, Entry.branch()) :: t()
+  def open_line(%__MODULE__{} = runtime, from, parent) do
+    from = from || Lines.tip(runtime.kernel.lines, parent)
 
     store(runtime, {:target, runtime.initial, from}, [], fn
       {:ok, target}, runtime ->
