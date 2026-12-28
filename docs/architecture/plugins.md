@@ -143,7 +143,7 @@ Tape 上有意图就代表已经放行，没有意图就肯定没启动过。等
 
 写在 `init` 返回的 `children` 里，放在单独的 Supervisor 下。（已定）有始有终的事用调用，一直开着的用 `children`，比如监听一个频道。它的状态不在 Tape 上，重要的结果要用 `Shifu.append` 或 `Shifu.send_input` 写回来。`send_input` 先返回，收到 `:ok` 之前要留着结果，见[发输入](processes.md#发输入)。
 
-它们在 `start_session` 返回之后启动，按插件的顺序一个插件一个插件地来。有一个起不来，这个插件的进程全停，记成 `:stopped`，通知应用，别的插件照常。反复崩溃被放弃的也记 `:stopped`。都启动过一遍之前，Session 是 `:starting`，不问插件，也不启动工具，所以进程启动时不要等 Session 的回答。（已定）`init` 返回的 `children` 当场检查，写错了就启动失败。
+它们在 `start_session` 返回之后启动，按插件的顺序一个插件一个插件地来。有一个起不来，这个插件的进程全停，记成 `:stopped`，通知应用，别的插件照常。反复崩溃被放弃的也记 `:stopped`。都启动过一遍之前，Session 是 `:starting`，不问插件，也不启动工具，所以进程启动时不要等 Session 的回答。（已定）`child_spec` 由每个插件自己启动时再算，写坏了只停这个插件，记 `:stopped`，通知应用，`start_session` 照样成功。（已定，[TDR-0043](../tdr/plugins/TDR-0043-each-plugin-starts-its-own-processes.md)）
 
 用 `Shifu.Plugin.name(agent, key)` 起名，工具用同一个名字找它，重启后也不变。`key` 在一个 Session 里不能重复。（已定）
 
@@ -153,35 +153,70 @@ Tape 上有意图就代表已经放行，没有意图就肯定没启动过。等
 
 提议里有一条不合规则，不算坏了：整个提议丢掉，通知应用，接着问后面的插件。（已定）
 
-默认情况下，一个插件坏了，新的调用都不启动，新的输入也不收，内核通知应用。已经在跑的继续，停止始终可用。（已定）具体这样处理：（已定）
+坏了先再试。这期间新的调用都不启动，新的输入也不收，内核通知应用。已经在跑的继续，停止始终可用。连着坏到[上限](processes.md#重试的上限)，就跳过它接着跑，或让这个 Run 失败，见[下面](#坏了以后照跑还是让-run-失败)。（已定，[TDR-0041](../tdr/architecture/TDR-0041-every-retry-has-a-limit.md)）具体这样处理：（已定）
 
 | 哪里出错 | 内核怎么做 |
 | --- | --- |
-| `init` | Session 启动失败。启动过以后 `PluginManager` 重启、再问时出错，过一会儿再问，Session 不结束 |
+| `init` | Session 启动失败。启动过以后，整条线重启时再问，出错就写日志并通知应用，过一会儿再问，一共 5 次。还不行，按插件上的标记：不带它接着跑，或放弃这条线 |
 | 处理输入、应用的 Entry 或应用启动的调用时 | 什么都不写，把原因回给发送方 |
 | 处理调用结果时 | 先不写，结果留在内存里，通知应用，插件好了再写。这时停止它，就记 `result_denied` |
 | 问插件提议的新调用时，`prepare_entry`、`revise_entry` 或 `check_entry` 坏了 | 当作“等”，有别的插件拒绝时也一样。被拒绝的调用也要写进 Tape，而坏了的可能正是去密钥的插件 |
 | 一条 Entry 引出的附加超过 100 条 | 按 `prepare_entry` 坏了处理 |
-| `propose` 坏了，或它提议的其他 Entry 让插件坏了 | 什么都不写，通知应用，过一会儿再问 |
+| `propose` 坏了，或它提议的其他 Entry 让插件坏了 | 什么都不写，通知应用，过一会儿再问，到了上限按标记 |
 | `apply_entry` 处理停止或重建时坏了 | 停止照样写，内核自己的部分照样更新。插件还没看到的几条，下一轮再补 |
 | 连续提议 100 次，中间没有新消息 | 停止追问，通知应用，下一条消息再问。`Shifu.start_session(max_proposals: n)` 可改上限，`:infinity` 不设上限 |
 
 - **处理结果时坏了，不能记成 `error`。** 不然模型会以为没做成，把已经成功的事再做一遍。（已定）
-- **自动再问。** 坏了的插件，过 0.2 秒、0.4 秒，一直到最多 60 秒再问一次，有新消息时马上再问。真有 bug 的插件会被反复调用。（已定）
+- **自动再问，最多 5 次。** 坏了的插件，过 0.2、0.4、0.8、1.6、3.2 秒各再问一次，有新消息时也问。约 6 秒后还坏，就不再问了。（已定）
+- **每件事各算各的。** 同一个插件在同一种 Entry（调用再按工具分）上连着坏才算，问成了就清零。这样 `Approval` 只在 `delete_files` 上崩溃时，别的调用一直成功，也不会让它一直重试。间隔还没到又坏了，比如来了新消息，不多算一次。发送的人重发，也算一次。（提案）
 - **内核走在插件前面。** 停止，以及停止后结束 Run，都不等插件。所以 `assigns` 可能比 Tape 旧，`status` 里的 `behind` 说明差几条。（已定）
 
-### 跳过坏掉的插件
+### 坏了以后照跑，还是让 Run 失败
 
-应用可以给插件注明 `on_crash: :skip`，坏了就跳过它。内核不限制哪些插件能标，后果由应用负责。（已定）标之前先看清楚跳过它会怎样：
+试了 5 次还坏，看插件上的标记 `on_crash`：（已定，[TDR-0041](../tdr/architecture/TDR-0041-every-retry-has-a-limit.md)，还没实现）
+
+| 标记 | 试完 5 次以后 |
+| --- | --- |
+| `:skip`，默认 | 跳过它，Session 接着跑 |
+| `:fail_run` | 这个 Run 失败并停下，Session 还在。下一条输入再问它，修好了就照常跑 |
+
+插件自己写，应用配置时可以改：
+
+```elixir
+defmodule MyApp.Approval do
+  use Shifu.Plugin, on_crash: :fail_run
+end
+
+plugins: [{MyApp.Approval, on_crash: :skip}]   # 以应用写的为准
+```
+
+应用每次坏了都收到 `{:plugin_crashed, crash}`，试完 5 次还坏，两种标记都再收到一条 `{:plugin_failed, plugin}`。（已定）
+
+`Approval` 一问就崩，模型要跑 `delete_files`：
+
+- **`:fail_run`：** 约 6 秒后 Run 结束，文件没删。改好 `Approval` 再发一条消息，照常跑。
+- **`:skip`：** 约 6 秒后 `delete_files` 直接跑，没有人批准。
+
+**把关的插件都要写 `:fail_run`。** 内核不限制哪些插件能跳过，后果由应用负责。（已定）跳过它们会这样：
 
 | 跳过谁 | 会发生什么 |
 | --- | --- |
 | 管审批的 | 没批准也会执行 |
 | 拦密钥的 | 密钥写进 Tape，删不掉，模型也看得到 |
+| 决定下一步的 Loop | Run 一直开着，没有人结束它 |
 | 检查代码的 | `assigns` 停在旧的值，没检查的代码可能放行，也可能一直等 |
 | 把回答发到频道的 | 回答不发出去，Run 正常结束 |
 
-跳过后不再调用它的回调，直到那条线的 Branch 重启。它启动的调用和自带的进程继续。这期间不存 Snapshot，修好后从 Tape 开头重建，状态和没坏过一样，所以发回答的插件会把漏掉的按顺序补发。（已定）
+- **自带的已经写好。** `Shifu.Secrets`、`Shifu.DefaultLoop` 和 `Shifu.Model` 是 `:fail_run`，`Shifu.Branching` 是默认的。例子里 `Approval`、`Guard`、`Redactor`、`Files`、`Budget`、`Pause`、`Backup` 和 `AutoLint` 也是 `:fail_run`。（提案）
+- **没写的会警告。** 插件有 `check_entry` 或 `revise_entry`，自己和应用都没写 `on_crash`，启动时在日志里说一句：它坏了会被跳过。写了 `:skip` 就不说。（提案）
+
+`:fail_run` 具体是这样：（提案）
+
+1. 像停止一样写 `stop_requested`，前台调用结束，不问插件。后台调用接着跑。
+2. 都有了结局，写 `run_finished`，原因是 `:plugin_failed`，`meta.error` 是 `{:plugin_crashed, plugin}`。分支里也这样，所以开它的调用记 `error`，外面的 Run 接着跑。
+3. 没有 Run 时没有什么可失败的：不再自动问，等下一条消息。发送的人每次都收到错误。
+
+`:skip` 具体是这样：跳过后不再调用它的回调，直到那条线的 Branch 重启，或应用用 `update_plugin` 改了它。它启动的调用和自带的进程继续。这期间不存 Snapshot，修好后从 Tape 开头重建，状态和没坏过一样，所以发回答的插件会把漏掉的按顺序补发。（已定）
 
 ## 例子
 

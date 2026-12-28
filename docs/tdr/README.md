@@ -16,6 +16,8 @@
 | [TDR-0034](architecture/TDR-0034-a-process-per-branch.md) | 每条分支一个独立的进程，挂在 Agent 下面（被 [TDR-0039](architecture/TDR-0039-a-supervisor-per-line.md) 取代） | 2026-12-27 |
 | [TDR-0038](architecture/TDR-0038-coordinate-or-work.md) | 按 Session 组织进程，协调和干活分开 | 2026-12-27 |
 | [TDR-0039](architecture/TDR-0039-a-supervisor-per-line.md) | 主线也是一条分支，每条线自带一整套进程 | 2026-12-27 |
+| [TDR-0041](architecture/TDR-0041-every-retry-has-a-limit.md) | 每种重试都有上限，到了就往上交 | 2026-12-28 |
+| [TDR-0042](architecture/TDR-0042-give-up-the-session-and-tell.md) | 放弃的 Session 由应用再启动，停下时要让应用知道 | 2026-12-28 |
 
 ## Tape
 
@@ -53,11 +55,12 @@
 | [TDR-0014](plugins/TDR-0014-no-lifecycle-hooks.md) | 不要生命周期 Hook，插件看 Session 上的状态决定 | 2026-12-23 |
 | [TDR-0015](plugins/TDR-0015-six-optional-callbacks.md) | 一个 behaviour，六个回调，都可以不写 | 2026-12-25 |
 | [TDR-0016](plugins/TDR-0016-change-first-then-check.md) | 写入前先全部改完，再检查，附加的也走一遍全部插件 | 2026-12-25 |
-| [TDR-0017](plugins/TDR-0017-plugins-run-in-tasks.md) | 插件在 Task 里跑，坏了默认停住新的调用 | 2026-12-25 |
+| [TDR-0017](plugins/TDR-0017-plugins-run-in-tasks.md) | 插件在 Task 里跑，坏了默认停住新的调用（后一半被 [TDR-0041](architecture/TDR-0041-every-retry-has-a-limit.md) 取代） | 2026-12-25 |
 | [TDR-0018](plugins/TDR-0018-assign-through-the-tape.md) | 工具、插件和应用都能改 assigns，但要经过 Tape | 2026-12-25 |
 | [TDR-0028](plugins/TDR-0028-plugin-and-alias.md) | 同一个插件配多次时用别名区分，Tape 上插件和别名都记 | 2026-12-26 |
 | [TDR-0031](plugins/TDR-0031-plugin-list-on-the-tape.md) | 插件列表写进 Tape，运行时能加、改、去掉 | 2026-12-27 |
 | [TDR-0036](plugins/TDR-0036-a-plugin-reads-and-redacts-secrets.md) | 密钥和变量统一起名字，由一个插件用时读取，只遮当前 Run 读过的 | 2026-12-27 |
+| [TDR-0043](plugins/TDR-0043-each-plugin-starts-its-own-processes.md) | 每个插件自己启动它的进程，child_spec 坏了只停这个插件 | 2026-12-28 |
 
 ## 工具
 

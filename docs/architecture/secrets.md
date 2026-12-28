@@ -125,7 +125,7 @@ end
 - **先登记，再交给工具。** 所以工具拿到值时，它已经遮得住。
 - **改了 `Shifu.Secrets` 的选项，** 当前 Run 读过的值要交给新的一份，接着遮。（已定）
 - **藏好自己的状态。** 用 `format_status/1` 和 `Process.flag(:sensitive, true)`，崩溃日志和 crash dump 里看不到值。
-- **进程不在，** 读过或要过密钥的 Run 就写不进 Entry，按插件坏了处理，不会放行没遮的。进程反复崩溃被放弃后就是这样，要停掉这个 Run，或重开 Session。没要过密钥的 Run 不问它，照常。关闭时它先停了的话，内核不再写任何 Entry，见[关闭](processes.md#关闭)。（已定）
+- **进程不在，** 读过或要过密钥的 Run 就写不进 Entry，按插件坏了处理，不会放行没遮的。进程反复崩溃被放弃后就是这样：`Shifu.Secrets` 标着 `:fail_run`，所以试 5 次后这个 Run 失败。没要过密钥的 Run 不问它，照常。关闭时它先停了的话，内核不再写任何 Entry，见[关闭](processes.md#关闭)。（已定）
 - **进程崩溃，** 留着的值就丢了，这个 Run 里正在跑的调用遮不住。它只存取一个 map，很难出错。
 
 ### 遮不到的
@@ -162,7 +162,8 @@ end
 | 取到空字符串 | 没法遮，当作没有（已定） |
 | 用时没有 | `{:error, {:secret_not_found, "slack"}}`，由工具决定怎么办。变量是 `:variable_not_found` |
 | 用时连不上 | `{:error, {:secret_unavailable, "github"}}`，不带来源返回的内容。变量是 `:variable_unavailable` |
-| 来源抛异常，或返回不认识的东西 | 当作连不上。日志和 Tape 上只写名字，不写异常的说明，因为里面可能有密钥（已定） |
+| 来源抛异常，或返回不认识的东西 | 当作连不上。日志里写名字和错误的类型，比如 `RuntimeError`，不写异常的说明，因为里面可能有密钥。Tape 上只写名字（已定） |
+| 启动时，来源的函数或模块不存在 | 启动失败，原因里写名字和 `UndefinedFunctionError`。重试也不会好（已定） |
 | 用了没起过的名字 | `{:error, {:unknown_secret, "githbu"}}`。变量是 `:unknown_variable`。启动时查不出来，因为插件看不到别的插件的选项 |
 | 没配 `Shifu.Secrets` | 有 `required_tools` 就启动失败，没有就在用时返回 `{:error, :not_configured}` |
 
