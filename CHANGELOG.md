@@ -156,6 +156,13 @@ The first version. Nothing is released yet.
 - **A storage that hangs has a time limit**, `:storage_timeout`, 5 seconds by default. Over
   it, senders get `{:error, :storage_timeout}`. That is final, unlike the
   `{:error, :timeout}` of `Shifu.await_reply/2`, whose answer still comes.
+- **What breaks says so.** The log has the stacktrace of a storage adapter that raises,
+  and the kind of error of a source of `Shifu.Secrets`, without its message. A source
+  that calls a function that doesn't exist fails the start of the Session.
+- **A tool that crashes takes along what it was linked to**, as a process of its own
+  would. Those processes used to go on until the call was written.
+- **A branch that can't be started is an `:error` of its call** right away. It used to be
+  tried again for ever.
 
 ### Known limits
 
