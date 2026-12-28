@@ -6,6 +6,12 @@ defmodule Shifu.Kernel.LineName do
   `Shifu.Plugin.name/2` finds the process of the line itself first, and then that of
   the line it was opened from, up to the main line, whose processes a branch shares.
 
+  It goes up only for a key that isn't of the line itself: one that is must not be
+  answered for with the process of another list, also while it is gone. The
+  `Shifu.Kernel.PluginManager` of a branch keeps the keys that its processes have
+  registered beside its own name, and nothing there while not all of them are
+  started. Without that the lookup finds nothing.
+
   `init` of a plugin that a branch starts processes for gets `own/2` instead: a name
   is looked up before it is registered, so one that found the shared process could
   not be taken for the line's own.
@@ -32,8 +38,13 @@ defmodule Shifu.Kernel.LineName do
 
   def whereis_name({:child, {session_id, branch} = line, key}) do
     case registered({:child, line, key}) do
-      :undefined -> whereis_name({:child, Names.line(session_id, parent(branch)), key})
-      pid -> pid
+      :undefined ->
+        if shared?(line, key),
+          do: whereis_name({:child, Names.line(session_id, parent(branch)), key}),
+          else: :undefined
+
+      pid ->
+        pid
     end
   end
 
@@ -63,6 +74,14 @@ defmodule Shifu.Kernel.LineName do
   end
 
   defp registered(key), do: Registry.whereis_name({Shifu.Registry, key})
+
+  # Known not to be a key of the line itself.
+  defp shared?(line, key) do
+    case Names.lookup({:plugin_manager, line}) do
+      {_pid, %MapSet{} = own} -> not MapSet.member?(own, key)
+      _not_known -> false
+    end
+  end
 
   # "21/25" was opened from "21", and that from the main line.
   defp parent(branch) do

@@ -477,6 +477,70 @@ defmodule Shifu.BranchPluginsTest do
     assert await(fn -> outcome(context, "a") end) == {:ok, "found it"}
   end
 
+  # A Session with Secrets on the main line and others on a branch, whose `"fetch"`
+  # tool tells the test what it got.
+  defp two_keepers(context) do
+    test = self()
+
+    fetch = fn _args, context ->
+      got = Secrets.fetch(context, Shifu.secret("token"))
+      send(test, {:fetched, got})
+      {:ok, "got #{inspect(got)}"}
+    end
+
+    context = %{context | toolbox: Map.put(context.toolbox, "fetch", run: fetch)}
+    agent = open(context, plugins: [{Secrets, secrets: %{"token" => {:env, @env}}}])
+    own = list(context, [{Secrets, secrets: %{"token" => {:env, @other_env}}}])
+    {_tool, _held, first} = running(context, agent, "a", plugins: own)
+    %{agent: agent, branch: first, line: Names.line(context.id, first)}
+  end
+
+  defp gone(pid) do
+    monitor = Process.monitor(pid)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^pid, _reason}
+  end
+
+  defp fetch_fails(context, %{agent: agent, branch: branch}) do
+    :ok = Shifu.call(agent, "fetch", %{}, id: "c1", branch: branch)
+    assert_receive {:fetched, got}, 2_000
+    assert got == {:error, {:secret_unavailable, "token"}}
+
+    await(fn ->
+      Enum.any?(line(context, branch), &match?(%{data: %{value: "got " <> _rest}}, &1))
+    end)
+
+    on_tape = inspect(tape(context), limit: :infinity, printable_limit: :infinity)
+    refute on_tape =~ @token
+    refute on_tape =~ @other
+  end
+
+  test "a branch whose own process is gone doesn't find that of the main line", context do
+    %{line: line} = session = two_keepers(context)
+    keeper = await(fn -> Names.whereis({:child, line, Secrets}) end)
+    supervisor = Names.whereis({:plugin, line, Secrets})
+    # So it isn't started again before the test is done.
+    :ok = :sys.suspend(supervisor)
+    gone(keeper)
+
+    fetch_fails(context, session)
+    assert Names.whereis({:child, context.id, Secrets}) != nil
+    :ok = :sys.resume(supervisor)
+  end
+
+  test "nor while the manager of the branch is gone too", context do
+    %{line: line} = session = two_keepers(context)
+    await(fn -> Names.whereis({:child, line, Secrets}) end)
+    plugins = Names.whereis({:plugins, line})
+    :ok = :sys.suspend(plugins)
+    gone(Names.whereis({:plugin_manager, line}))
+    gone(Names.whereis({:plugin, line, Secrets}))
+    await(fn -> Names.whereis({:child, line, Secrets}) == nil end)
+
+    fetch_fails(context, session)
+    :ok = :sys.resume(plugins)
+  end
+
   test "each line takes out the secrets with a list of its own", context do
     echo = fn _args, context ->
       {:ok, value} = Secrets.fetch(context, Shifu.secret("token"))

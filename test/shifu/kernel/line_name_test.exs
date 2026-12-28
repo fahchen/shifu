@@ -6,10 +6,15 @@ defmodule Shifu.Kernel.LineNameTest do
 
   defp via({:via, LineName, name}), do: name
 
+  defp manages(id, branch, keys),
+    do: {:ok, _owner} = Registry.register(Shifu.Registry, {:plugin_manager, {id, branch}}, keys)
+
   test "a name of a line finds its own process, and else that of a line further up" do
     id = "#{__MODULE__} #{System.unique_integer()}"
     name = &Plugin.name(LineName.agent(id, &1), :key)
     own = &Plugin.name(LineName.own(id, &1), :key)
+    # What the managers of the branches say: none of their processes has the key.
+    for branch <- ["1", "1/2", "2", "3", "4"], do: manages(id, branch, MapSet.new())
     assert GenServer.whereis(name.("1/2")) == nil
     assert {:badarg, _what} = catch_exit("1" |> name.() |> via() |> LineName.send(:hello))
 
@@ -35,5 +40,25 @@ defmodule Shifu.Kernel.LineNameTest do
     assert GenServer.whereis(name.("4")) == self()
     assert LineName.unregister_name(mine) == :ok
     assert GenServer.whereis(name.("4")) == nil
+  end
+
+  test "a line doesn't go up for a key of its own, nor while it doesn't know its keys" do
+    id = "#{__MODULE__} #{System.unique_integer()}"
+    name = &Plugin.name(LineName.agent(id, &1), :key)
+    {:ok, main} = Agent.start_link(fn -> :main end, name: name.(nil))
+
+    # No manager of the line.
+    assert GenServer.whereis(name.("1")) == nil
+    # One that hasn't started all processes yet.
+    manages(id, "1", nil)
+    assert GenServer.whereis(name.("1")) == nil
+    # One that has had a process under the key.
+    manages(id, "2", MapSet.new([:key]))
+    assert GenServer.whereis(name.("2")) == nil
+    # Nor does a line below it get past that one.
+    manages(id, "2/3", MapSet.new())
+    assert GenServer.whereis(name.("2/3")) == nil
+    manages(id, "4", MapSet.new([:other]))
+    assert GenServer.whereis(name.("4")) == main
   end
 end

@@ -79,6 +79,8 @@ defmodule Shifu.Kernel.PluginManager do
       * `inherited` - the plugins of that line and what they brought
       * `shared` - the plugins whose processes are those of that line
       * `sharers` - what the branches of this line share of it
+      * `keys` - that processes started here have registered, see
+        `Shifu.Kernel.LineName`
       * `given` - by the application, see `Shifu.Kernel.PluginList.given/1`
       * `asking` - the plugin that is asked now, those after it, what the ones before
         it brought, and the task
@@ -101,6 +103,7 @@ defmodule Shifu.Kernel.PluginManager do
     field :inherited, {[PluginConfig.t()], [Setup.part()]}, default: {[], []}
     field :shared, [Plugin.id()], default: []
     field :sharers, %{optional(pid()) => [Plugin.id()]}, default: %{}
+    field :keys, MapSet.t(), default: MapSet.new()
     field :given, PluginList.given()
     field :requests, Requests.t(), enforce: true
     field :job, {job(), Config.t(), PluginList.t(), PluginList.t() | nil}
@@ -231,7 +234,7 @@ defmodule Shifu.Kernel.PluginManager do
     do: {:noreply, state |> take_over(setup) |> next_change()}
 
   def handle_cast({:not_written, from}, %{change: {from, _setup}} = state),
-    do: {:noreply, next_change(%{state | change: nil})}
+    do: {:noreply, %{state | change: nil} |> publish() |> next_change()}
 
   # The Tape has another list than the branch was told, such as one that was still
   # being written while this read it.
@@ -262,8 +265,10 @@ defmodule Shifu.Kernel.PluginManager do
     case ending(state, plugin, children) do
       nil ->
         {outcome, state} = start(state, plugin, children)
+        keys = MapSet.union(state.keys, MapSet.new(Names.children(line(state))))
+        outcomes = Map.put(state.outcomes, plugin, outcome)
+        state = publish(%{state | left: left, outcomes: outcomes, keys: keys})
         tell_branch(state, {:plugin, plugin, outcome})
-        state = %{state | left: left, outcomes: Map.put(state.outcomes, plugin, outcome)}
         {:noreply, state |> start_next() |> next_change()}
 
       supervisor ->
@@ -486,8 +491,11 @@ defmodule Shifu.Kernel.PluginManager do
       tell_branch(state, {:refused, from, :busy})
       next_change(state)
     else
+      # Not known while processes are to change, as of now: the branch takes the list
+      # over before this one hears that it is written.
+      state = publish(%{state | change: {from, setup}})
       tell_branch(state, {:change, self(), from, setup})
-      %{state | change: {from, setup}}
+      state
     end
   end
 
@@ -524,10 +532,11 @@ defmodule Shifu.Kernel.PluginManager do
 
     case result do
       {:ok, setup} ->
+        state = follow(state, setup, setup.children)
         # The branch first: whoever the agent answers may ask it at once.
         tell_branch(state, message)
         tell_agent(state, message)
-        state |> follow(setup, setup.children) |> next_change()
+        next_change(state)
 
       # A branch that is on the Tape goes on asking, as a Session does that worked.
       {:error, _reason} when state.branch != nil ->
@@ -567,7 +576,20 @@ defmodule Shifu.Kernel.PluginManager do
   # once the branch says that its calls have ended.
   defp follow(state, setup, children) do
     wanted = for plugin <- setup.state.config.plugins, do: PluginConfig.id(plugin)
-    start_next(%{state | left: children, outcomes: Map.take(state.outcomes, wanted)})
+    state = %{state | left: children, outcomes: Map.take(state.outcomes, wanted)}
+    state |> publish() |> start_next()
+  end
+
+  # Beside the name of a branch's manager, what `Shifu.Kernel.LineName` goes by.
+  defp publish(%{branch: nil} = state), do: state
+
+  defp publish(state) do
+    changing? = match?({_from, %{restart: [_first | _rest]}}, state.change)
+    failed? = Enum.any?(state.outcomes, &match?({_plugin, {:failed, _reason}}, &1))
+    known = if state.left == [] and not changing? and not failed?, do: state.keys
+    key = {:plugin_manager, line(state)}
+    _value = Registry.update_value(Shifu.Registry, key, fn _earlier -> known end)
+    state
   end
 
   defp processes(setup, plugin) do

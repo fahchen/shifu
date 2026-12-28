@@ -34,6 +34,13 @@ defmodule Shifu.Kernel.Names do
   def line(session_id, nil), do: session_id
   def line(session_id, branch), do: {session_id, branch}
 
+  @doc "The keys under which processes of the plugins of a line are registered."
+  @spec children(line()) :: [term()]
+  def children(line) do
+    match = {{{:child, line, :"$1"}, :_, :_}, [], [:"$1"]}
+    Registry.select(Shifu.Registry, [match])
+  end
+
   @doc "The name to register a process under, and to call it by."
   @spec via(key()) :: {:via, Registry, {Shifu.Registry, key()}}
   def via(key), do: {:via, Registry, {Shifu.Registry, key}}
