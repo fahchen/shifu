@@ -76,6 +76,7 @@ defmodule Shifu.Kernel.Branch do
   alias Shifu.Kernel.Calls
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.Crash
+  alias Shifu.Kernel.ModelRewind
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.PluginState
@@ -415,6 +416,14 @@ defmodule Shifu.Kernel.Branch do
 
   defp follow_tape(branch), do: branch
 
+  # A branch changes no plugins, so there is nobody to ask.
+  defp ask_to_rewind(
+         %{fork: %{}, runtime: %{asking: {{{:call, _id}, _rewind} = from, _list}}} = branch
+       ) do
+    branch = put_in(branch.runtime.asking, nil)
+    arrived(branch, {:info, {:rewind_ready, from}})
+  end
+
   # The manager gets the plugins that come back ready, one change at a time.
   defp ask_to_rewind(%{runtime: %{asking: {from, list}}} = branch) do
     branch = put_in(branch.runtime.asking, nil)
@@ -458,7 +467,7 @@ defmodule Shifu.Kernel.Branch do
   defp conclude(branch), do: branch
 
   defp written?(%{from: {_ref, rewind}}, session),
-    do: Session.find_duplicate(session, rewind.entry) != nil
+    do: Session.find_duplicate(session, rewind.proof) != nil
 
   defp written?(%{setup: setup}, session), do: session.configured == setup.data
 
@@ -539,10 +548,14 @@ defmodule Shifu.Kernel.Branch do
 
   defp open(%{closing: nil} = branch) do
     %{from: from} = branch.fork.args.()
-    message(%{branch | current: nil}, &Runtime.open_line(&1, from))
+    message(%{branch | current: nil}, &Runtime.open_line(&1, from, parent(branch.fork)))
   end
 
   defp open(branch), do: report(branch, branch.closing)
+
+  # The name of the line that is forked.
+  defp parent(%{parent: {_session_id, name}}), do: name
+  defp parent(%{parent: _the_main_line}), do: nil
 
   defp tell(%{closing: nil, runtime: %{refused: nil}} = branch) do
     %{text: text} = branch.fork.args.()
@@ -832,6 +845,12 @@ defmodule Shifu.Kernel.Branch do
 
   defp handle(branch, {:info, {:gone, pid, reason}}),
     do: message(branch, &CallFlow.down(&1, pid, reason))
+
+  defp handle(branch, {:info, {:rewind_ready, from}}),
+    do: branch |> message(&Runtime.change(&1, from, :kept)) |> follow_tape()
+
+  defp handle(branch, {:info, {:rewind_failed, id, reason}}),
+    do: message(branch, &ModelRewind.failed(&1, id, reason))
 
   # From a round that was ended, or an adapter that ran into a timeout and got its
   # answer after that.

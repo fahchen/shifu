@@ -1,6 +1,6 @@
 # rewind 和分支
 
-一个 Session 只有一个 Agent 和一份 Tape，但能从更早的地方接着写，也能同时跑几条分支。**已经实现，给模型用的工具除外：** `mark` 和那三个工具还没有，见[实现的顺序](#实现的顺序)。Entry 和路径见 [tape.md](tape.md#几条线)。
+一个 Session 只有一个 Agent 和一份 Tape，但能从更早的地方接着写，也能同时跑几条分支。**已经实现。** 给模型用的 `fork`、`mark` 和 `rewind` 在 `Shifu.Branching` 里。Entry 和路径见 [tape.md](tape.md#几条线)。
 
 - **rewind。** 一条线从更早的位置接着写，整个状态都退。
 - **fork。** 开一条分支去做一件事。对开它的那条线来说，它就是一个调用。
@@ -156,7 +156,28 @@ rewind 退整个状态：对话、每个插件的状态、[插件列表](plugin-
 
 留下的对话一个字没变，所以服务端的缓存和之前的推理签名还能用。Claude 要在请求里加缓存标记才会缓存，现在没有加，另外做。
 
-工具的 `run` 仍是普通函数，返回 `{:fork, 交代的话, 选项}` 或 `{:rewind, 退到哪里, 留的话}`，由内核接着做。（提案）
+退回去的工具，`run` 仍是普通函数，返回 `{:rewind, 退到哪里, 留的话}`，由内核接着做。开分支的工具写 `run: :fork`，不跑任何函数。（提案）
+
+`fork` 写好了。具体是这样：（提案）
+
+- **Tape 上只有一个调用。** 模型的调用写下时就带 `fork: true`，参数还是模型给的那几个。轮到它时内核开分支，所以重启后照样能接着做。`run` 返回 `{:fork, …}` 的做法要在调用跑完后再把它改成分支，没有用。
+- **参数。** `task` 是交代的话。`blank: true` 从空白开始，否则接着开它的那条线现在的地方。`background: true` 不等结论。`config` 是应用起过的名字，只能是字符串，传列表或没起过的名字都记 `denied`。模型给不了位置，也拿不走整条分支。
+- **能拦。** 插件在 `check_entry` 里看到的是带 `fork: true` 的 `call_requested`。
+- **分支里看到什么。** 分出来时还没有结局的调用记 `cancelled`（`:branched`）。模型自己要的前台调用，在分支的对话里有一条结果，说它不属于这里；还没创建的调用记作没开始。这样每个工具调用都有结果。
+- **分支里也能退。** 只退这条线，不换插件。退不到交代的话之前，否则记 `{:no_such_position, 位置}`。
+- **有分支在跑时不退。** 这条线有开分支的调用没结束，`rewind` 记 `:busy`。
+
+`mark` 和 `rewind` 写好了，在 `Shifu.Branching` 里。具体是这样：（提案）
+
+- **退到哪里。** Tape 位置，或 `:last_input`：最后一条 `input_received` 之后。模型的 rewind 留下的话不算，应用和插件送来的输入都算。位置要在这条线现在的路径上。
+- **记号。** 在做记号的那个回答的调用全部结束处，所以退到记号不会丢它们的结果。名字放在 `assigns.marks`，和别的状态一起从 Tape 算出来。
+- **什么时候退。** 同一个 Run 的其他前台调用结束后。同一个回答里有两个 rewind，只做前一个，后一个记 `error`，`:busy`。
+- **一组里写什么。** 这个调用的 `call_finished`（`ok`，值是 `%{rewound_to: 位置}`）、`branched`、那个位置没结束的调用的 `cancelled`（`:branched`）、路径上的插件列表和要用的不一样时的 `configured`，最后是留的话。没有 `stop_requested`，Run 接着跑。
+- **留的话。** 一条 `input_received`，`input_id` 是 `{:rewind, 分支, 调用 ID}`，`meta` 是 `%{rewound_to: 位置}`。`branched` 的 `meta` 一样，`branch_id` 是 `nil`。
+- **问插件。** 问这个结局和这句话，看到的是退之前的 Session，这样读过的密钥还能遮掉。
+- **不做的时候。** 什么都不退，这个调用记 `error`：`:busy`（有后台调用），`:in_background`（它自己在后台），`{:no_such_position, 位置}`，`:no_input`，`:stopped`，`:new_input`，插件拒绝这句话的原因，或插件起不来的原因。插件拒绝结果时记 `result_denied`，也不退。
+- **没看过的输入不丢。** 模型被问到带这个 rewind 的回答之后，又来了输入（rewind 留下的话不算），这个调用记 `error`，`:new_input`，什么都不退。模型下一次就能看到它，可以再退。开始时查 Tape，问插件期间写下的也算。写这一组时还在排队的输入收到 `{:error, :rebuilding}`。
+- **默认 Loop。** 看到带 `rewound_to` 的 `branched`，还没创建的调用不再创建。内容是 `:branched` 的 `cancelled` 不算模型请求失败。
 
 ## 进程
 
@@ -209,4 +230,4 @@ SessionSupervisor
 4. `Branches`，开、停、合并分支。没有分支时，行为不变。已经写好。
 5. `Shifu.fork` 和 merge，继承插件，能再开分支。已经写好。
 6. 每条分支换一套插件。已经写好。
-7. 给模型用的 `fork`、`mark` 和 `rewind`，连同一个同时查几件事的例子。
+7. 给模型用的 `fork`、`mark` 和 `rewind`，连同一个同时查几件事的例子。已经写好。

@@ -105,6 +105,11 @@ defmodule Shifu.Kernel.Calls do
     :exit, _not_there -> :unavailable
   end
 
+  # A rewind is a success of its own kind, see `Shifu.Kernel.ModelRewind`.
+  defp added({:rewind, to, text}, _tool)
+       when ((is_integer(to) and to >= 0) or to == :last_input) and is_binary(text),
+       do: {:ok, nil, {:rewind, to, text}}
+
   defp added(:ok, _tool), do: {:ok, nil, []}
   defp added({kind, value}, _tool), do: {kind, value, []}
   defp added({kind, value, assigns: assigns}, _tool) when assigns == %{}, do: {kind, value, []}
@@ -115,6 +120,8 @@ defmodule Shifu.Kernel.Calls do
   defp added(other, _tool), do: {:invalid, other}
 
   # In the worker, because it may take a while.
+  defp result({:ok, _none, {:rewind, _to, _text}} = result, _output), do: result
+
   defp result({:ok, value, _added} = result, output) do
     case Schema.check_output(output, value) do
       :ok -> result
@@ -160,6 +167,7 @@ defmodule Shifu.Kernel.Calls do
   @spec fork(t(), OpenCall.t(), Call.t()) :: {:ok, t()} | :unavailable
   def fork(%__MODULE__{} = calls, %OpenCall{} = open, %Call{args: args}) do
     name = Lines.child(calls.branch, open.id)
+    args = told(args)
     fork = %{parent: line(calls), args: fn -> args end}
     opts = [id: calls.session_id, branch: name, fork: fork] ++ calls.branch_opts
 
@@ -168,6 +176,16 @@ defmodule Shifu.Kernel.Calls do
       {:ok, put(calls, %{open | status: :running, request: nil, worker: worker, branch: name})}
     end
   end
+
+  # What the branch is opened with: the arguments of `Shifu.fork/3` as they are, and
+  # those of a tool whose `run` is `:fork` turned into the same.
+  defp told(%{"task" => task} = args) do
+    from = if args["blank"] == true, do: 0
+    told = %{text: task, from: from}
+    if args["config"], do: Map.put(told, :config, args["config"]), else: told
+  end
+
+  defp told(args), do: args
 
   @doc """
   Takes back the call of a branch from before a restart. A branch that is there goes

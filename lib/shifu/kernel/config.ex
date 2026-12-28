@@ -110,7 +110,7 @@ defmodule Shifu.Kernel.Config do
   defp tool({plugin, %Tool{} = tool}) do
     checks = [
       name: is_binary(tool.name),
-      run: is_function(tool.run, 2),
+      run: tool.run == :fork or is_function(tool.run, 2),
       description: tool.description == nil or is_binary(tool.description),
       timeout: timeout?(tool.timeout),
       background: is_boolean(tool.background),

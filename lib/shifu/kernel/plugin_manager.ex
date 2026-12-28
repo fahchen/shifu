@@ -336,15 +336,26 @@ defmodule Shifu.Kernel.PluginManager do
   defp inherit(state, on_tape) do
     case share(state) do
       {:ok, pid, data, inherited} ->
-        list = on_tape || PluginList.of_branch(data, Map.get(state.args.(), :plugins))
         state = %{state | parent: state.parent || Process.monitor(pid), inherited: inherited}
-        prepare(%{state | base: on_tape}, :load, list, list)
+
+        case list(state, on_tape, data) do
+          {:ok, list} -> prepare(%{state | base: on_tape}, :load, list, list)
+          {:error, reason} -> started(state, {:error, reason})
+        end
 
       :not_yet ->
         Process.send_after(self(), {:ask_parent, on_tape}, @parent_retry)
         state
     end
   end
+
+  # A call of a tool still has the name of a list, which may be gone by now.
+  defp list(state, nil, data) do
+    with {:ok, args} <- PluginList.for_fork(data, state.args.()),
+         do: {:ok, PluginList.of_branch(data, Map.get(args, :plugins))}
+  end
+
+  defp list(_state, on_tape, _data), do: {:ok, on_tape}
 
   defp share(state) do
     with pid when pid != nil <- Names.whereis({:plugin_manager, parent_line(state)}),

@@ -31,6 +31,13 @@ The first version. Nothing is released yet.
   of the plugins it has as its parent does, and starts its own for the others. What a
   model's service sends for itself, such as signed reasoning, goes back to that
   service only. `Shifu.agent/2` names a Session as a branch sees it.
+- **`Shifu.Branching`.** The tool `fork` lets the model have branches work on tasks,
+  several at once, and gets what they conclude as results. A tool with `run: :fork`
+  opens a branch that way. The tools `mark` and `rewind` let the model leave a part of
+  its work behind with a summary of it, also in a branch. A tool may return
+  `{:rewind, to, text}` for that. The default loop doesn't count a request that was
+  cancelled with `:branched` as failed, and a branch tells the model which of its calls
+  stayed on the line it was forked from.
 - **Plugins that look at the whole Tape.** `init` may return `whole_tape: true`, and a
   rewind doesn't take that plugin's state back. `Shifu.Examples.Budget` and
   `Shifu.Examples.AutoLint` do.

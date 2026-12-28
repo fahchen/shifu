@@ -12,7 +12,8 @@ defmodule Shifu.Kernel.OpenCall do
   ## Fields
 
     * `request` - with `:requested`, the Session right after the request
-    * `result` - with `:finished`, the entry to write, and what comes along with it
+    * `result` - with `:finished`, the entry to write, and what comes along with it,
+      or the rewind the tool asked for
     * `crash` - with `:finished`, how a plugin broke on the result
     * `worker` - runs the call, or keeps its result until that is written
     * `timer` - until the worker has taken too long, or, for a branch that was asked
@@ -38,5 +39,5 @@ defmodule Shifu.Kernel.OpenCall do
     field :branch, String.t()
   end
 
-  @type result :: {Entry.t(), added :: [Entry.t()]}
+  @type result :: {Entry.t(), added :: [Entry.t()] | Shifu.Kernel.ModelRewind.wanted()}
 end

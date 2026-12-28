@@ -8,7 +8,7 @@
   description: "Searches the docs.", # 写给模型看的说明
   input_schema: %{type: "object"},   # 参数的 JSON Schema。模型看得到的工具必填
   output_schema: %{type: "array"},   # 结果的 JSON Schema，可以不写
-  run: fn args, context -> ... end,  # 必填
+  run: fn args, context -> ... end,  # 必填，开分支的工具写 :fork
   timeout: :infinity,                # run 最多跑多久，单位毫秒
   background: false,                 # 写 true，一启动就在后台。单个调用可以另外指定
   internal: false                    # 写 true，模型看不到，也不能要求它
@@ -19,6 +19,7 @@
 {:error, reason}      # 没做成
 {:unknown, reason}    # 真的不知道做没做，比如请求发出去没有回应
 {:ok, value, assigns: %{title: "Fix login"}} # 顺便改 assigns，另外两种也能带
+{:rewind, to, text}  # 退回去，留下 text，见 rewind
 
 # context 是只读的
 context.session_id    # 和 call_id 合起来才全局唯一
@@ -29,6 +30,10 @@ context.emit          # 先给人看一段输出，不写 Tape
 ```
 
 `run` 是普通函数。工具和它的插件不管理进程，调用从头到尾由内核来跑。（已定）
+
+`run: :fork` 的工具不跑任何函数：调用它就开一条分支，见[让模型自己用](branches.md#让模型自己用)。（提案）
+
+`{:rewind, to, text}` 让整个 Session 退回去。`to` 是路径上的 Tape 位置，或 `:last_input`。规则见[让模型自己用](branches.md#让模型自己用)。（提案）
 
 - **重名。** 两个插件带了同名的工具，启动就失败，除非应用用 `:tools` 选项指明用谁的。（已定）
 - **问 `init` 时读一次。** 之后工具不变，[改插件列表](plugin-list.md#运行时改)时才变。Tape 上只存名字，所以换实现不影响旧记录。（已定）
