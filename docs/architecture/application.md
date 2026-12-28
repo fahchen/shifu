@@ -3,7 +3,7 @@
 应用能从外部写入自定义 Entry、改 `assigns`，也能启动工具、停止、转后台和查询。（已定）
 
 ```elixir
-Shifu.start_session(options)               # 启动，或接着 Tape 上的继续。只列插件，不登记工具。问完 init 就返回
+Shifu.start_session(options)               # 启动，或接着 Tape 上的继续。只列插件，不登记工具；不写插件就用 Tape 上的。问完 init 就返回
 Shifu.close_session(id)                    # 结束进程，不是停止，Run 下次接着跑。调用的进程自己关，等关完
 Shifu.send_input(agent, input_id, content) # 发送输入，马上返回 {:ok, ref}
 Shifu.check_reply(message, ref)            # 一条消息是不是这条输入的结果
@@ -15,6 +15,8 @@ Shifu.stop(agent, stop_id, :run | call_id) # 停当前 Run，或只停一个调�
 Shifu.background(agent, call_id, meta)     # 把一个前台调用转到后台
 Shifu.ask_again(agent)                     # 让 Agent 再问一次插件
 Shifu.rewind(agent, id, position)          # 回到 Tape 上更早的位置，写完才返回
+Shifu.fork(agent, text, id: id)            # 开一条分支
+Shifu.add_plugin(agent, plugin)            # 运行时改插件列表，还有 update_plugin 和 remove_plugin
 Shifu.status(agent)                        # 在等什么，为什么，哪个插件坏了，有哪些没结束的调用，插件的进程怎样了
 Shifu.subscribe(agent, from_position)      # 接收新 Entry 和临时通知
 ```

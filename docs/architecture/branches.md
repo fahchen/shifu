@@ -1,6 +1,6 @@
 # rewind 和分支
 
-一个 Session 只有一个 Agent 和一份 Tape，但能从更早的地方接着写，也能同时跑几条分支。**写好了一部分：** `branched` 这种 Entry、路径、位置和编号、按路径找 Snapshot，见 [tape.md](tape.md#几条线)；`Shifu.rewind`、看整条 Tape 的插件、分支的进程、`Shifu.fork` 和 merge。分支换一套插件也写好了，`mark` 和给模型用的工具还没有。见[实现的顺序](#实现的顺序)。
+一个 Session 只有一个 Agent 和一份 Tape，但能从更早的地方接着写，也能同时跑几条分支。**已经实现，给模型用的工具除外：** `mark` 和那三个工具还没有，见[实现的顺序](#实现的顺序)。Entry 和路径见 [tape.md](tape.md#几条线)。
 
 - **rewind。** 一条线从更早的位置接着写，整个状态都退。
 - **fork。** 开一条分支去做一件事。对开它的那条线来说，它就是一个调用。
@@ -199,23 +199,9 @@ SessionSupervisor
 
 代价：每条分支有自己的一份对话和几个空闲的进程，多占内存。插件会被几条线同时问，回调里用到共用的进程或文件，要自己处理好。
 
-## 改掉的现有规则
-
-实现之后，这些要跟着改：
-
-| 现在 | 以后 |
-| --- | --- |
-| Session 总是对应整条 Tape（[tape.md](tape.md)） | 每条线对应自己的路径 |
-| 八种 Entry | 加 `branched` 和 `configured` |
-| `call_id` 是 Tape 上的位置（[calls.md](calls.md)） | 是线上的编号 |
-| 每个调用只有一条 `call_finished` | 每条线上只有一条 |
-| 一个 Session 同时只有一个 Run（[README](README.md#概念)） | 每条线一个 |
-| 只用最新的 Snapshot | 能按位置找 |
-| 一个 Session 一次只问一轮插件（[kernel.md](kernel.md)） | 每条线一次一轮 |
-
 ## 实现的顺序
 
-等[新的进程结构](processes.md#实现的顺序)第 3 步合并后再开始，每一步一个 PR：
+接在[新的进程结构](processes.md#实现的顺序)第 3 步后面，一步一个 PR：
 
 1. [插件列表](plugin-list.md)存进 Tape，运行时能改。它不靠分支。已经写好。
 2. `branch`、`branched`、线上的编号、按路径重建、按位置找 Snapshot。已经写好。

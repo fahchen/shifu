@@ -1,6 +1,6 @@
 # 插件列表
 
-用哪些插件、什么选项、什么顺序，都写在 Tape 上，运行时能改。**一条线的部分已经写好：** 存在 Tape 上、选项要能存、运行时改。[每条线各有一份](#每条线各有一份)也写好了。回调和顺序见[插件](plugins.md)。
+用哪些插件、什么选项、什么顺序，都写在 Tape 上，运行时能改。**已经实现，**主线和[每条线各有一份](#每条线各有一份)都是。回调和顺序见[插件](plugins.md)。
 
 ## 存在 Tape 上
 
@@ -24,7 +24,7 @@ Shifu.start_session(id: "s_1", tape: tape)
 - **写着什么。** `plugins` 是按顺序的 `{模块, 选项}`，还有 `tools`、`branches`，和 `given`：应用最近一次给的这三样。`given` 单独存，因为列表在运行时会变，要靠它看出应用有没有改配置。它的 `version` 是 2，旧版本的 Shifu 读到会报错。
 - **旧的 Tape 上没有。** 重开时要写 `plugins`，从那里起记下来。不写就是 `{:error, :no_plugin_list}`。空的 Tape 不写 `plugins`，就是没有插件。rewind 到更早的位置，路径上没有列表，就用现在的，并写进新的路径。（提案）
 - **启动时要读得到 Tape。** 读不到就不知道列表，`start_session` 返回 `{:error, reason}`，最晚等到 `:storage_timeout`，不留下 Session。
-- **`tools` 和 `branches` 跟着 `plugins`。** 只写它们不写 `plugins` 是 `{:error, {:needs_plugins, option}}`。三样里有一样和上次不同，就算改了配置。`branches` 现在只检查、存下来。
+- **`tools` 和 `branches` 跟着 `plugins`。** 只写它们不写 `plugins` 是 `{:error, {:needs_plugins, option}}`。三样里有一样和上次不同，就算改了配置。`branches` 启动时检查、存下来，fork 时用 `config:` 选一个。
 - **Agent 重启后，** 以 Tape 上的为准，不用启动时的参数。（提案）
 
 ## 选项要能存
@@ -73,12 +73,3 @@ Shifu.start_session(id: "s_1", tape: tape)
 - **自己那份和共用的怎么分。** 分支里另开的插件，`init` 拿到的 `agent` 只找自己这条线的名字；工具的 `context.agent` 先找自己的，没有再往上找。回调里用 `Shifu.agent(session.id, session.branch)`。（提案）
 - **自己的进程不在，就是没有。** 分支自己那份进程的名字，不管是崩了在重启、放弃了、没起来还是 `PluginManager` 在重启，都不往上找；还不知道自己有哪些名字时也不往上找。不然拿到的是别的列表的值，比如父线的密钥。工具后来才起名注册的进程不在其内。（提案）
 - **起不来。** 分支还没开就起不来（`init` 出错），开它的调用记 `error`。已经在 Tape 上的分支，重启后一直重问。（提案）
-
-## 改掉的现有规则
-
-| 现在 | 以后 |
-| --- | --- |
-| 顺序只由应用的配置决定，运行时不变（[plugins.md](plugins.md#问谁按什么顺序)） | 运行时能改，改了写进 Tape |
-| 工具启动时读一次，之后不变（[tools.md](tools.md)） | 改插件时会变 |
-| 配置里可以放一个取密钥的函数（[tools.md](tools.md)） | 要是具名函数 |
-| 不写 `plugins` 等于没有插件 | 用 Tape 上的 |
