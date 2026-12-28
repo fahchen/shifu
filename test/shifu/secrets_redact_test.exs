@@ -461,16 +461,25 @@ defmodule Shifu.SecretsRedactTest do
       refute log =~ "made up"
     end
 
-    test "lets entries pass once it is gone", context do
+    test "holds back what a Run with a secret writes once it is gone", context do
       agent = session(context, %{"hold" => holding(self()), "say" => saying("fine")})
       call(agent, "hold", "c1")
-      assert_receive {:holding, _held}
+      assert_receive {:holding, held}
       :ok = Supervisor.stop(Names.whereis({:plugin, context.id, Secrets}))
       assert_receive {:shifu, _id, {:notice, {:plugin_processes_stopped, Secrets}}}
+      before = on_tape(context)
 
-      call(agent, "say", "c2")
+      send(held, :go_on)
+      assert_receive {:shifu, _id, {:notice, {:plugin_crashed, %{plugin: Secrets}}}}
+      assert {:error, _crash} = Shifu.call(agent, "say", %{}, id: "c2")
+      assert on_tape(context) == before
 
-      assert result_of(context, "c2").value == "fine"
+      # A stop asks no plugin, and what the Run has read goes with it.
+      :ok = Shifu.stop(agent, "s1", :run)
+      run_over(agent)
+      call(agent, "say", "c3")
+      assert result_of(context, "c3").value == "fine"
+      refute_on_tape(context, "made up")
     end
 
     test "stops with the Session, and nothing is written any more", context do

@@ -501,11 +501,14 @@ defmodule Shifu.BranchPluginsTest do
     assert_receive {:DOWN, ^monitor, :process, ^pid, _reason}
   end
 
-  defp fetch_fails(context, %{agent: agent, branch: branch}) do
+  defp fetch_fails(%{agent: agent, branch: branch}) do
     :ok = Shifu.call(agent, "fetch", %{}, id: "c1", branch: branch)
     assert_receive {:fetched, got}, 2_000
     assert got == {:error, {:secret_unavailable, "token"}}
+  end
 
+  # Only once there is a process again that says what to take out.
+  defp written_without_secrets(context, %{branch: branch}) do
     await(fn ->
       Enum.any?(line(context, branch), &match?(%{data: %{value: "got " <> _rest}}, &1))
     end)
@@ -523,9 +526,10 @@ defmodule Shifu.BranchPluginsTest do
     :ok = :sys.suspend(supervisor)
     gone(keeper)
 
-    fetch_fails(context, session)
+    fetch_fails(session)
     assert Names.whereis({:child, context.id, Secrets}) != nil
     :ok = :sys.resume(supervisor)
+    written_without_secrets(context, session)
   end
 
   test "nor while the manager of the branch is gone too", context do
@@ -537,8 +541,9 @@ defmodule Shifu.BranchPluginsTest do
     gone(Names.whereis({:plugin, line, Secrets}))
     await(fn -> Names.whereis({:child, line, Secrets}) == nil end)
 
-    fetch_fails(context, session)
+    fetch_fails(session)
     :ok = :sys.resume(plugins)
+    written_without_secrets(context, session)
   end
 
   test "each line takes out the secrets with a list of its own", context do
