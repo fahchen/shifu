@@ -3,7 +3,8 @@ defmodule Shifu.Kernel.Storage do
   What the kernel does with a Tape.
 
   An adapter that crashes or runs into a timeout is the same as one that answers
-  with an error: whether something was written is unknown.
+  with an error: whether something was written is unknown. The log has the stacktrace,
+  because the error alone doesn't say where the adapter broke.
   """
 
   require Logger
@@ -116,7 +117,7 @@ defmodule Shifu.Kernel.Storage do
 
   # Without the snapshot the Tape can still be read from the start.
   defp latest(tape, before) do
-    with {:error, reason} <- guard(fn -> Tape.load_snapshot(tape, before) end),
+    with {:error, reason} <- guard(tape, fn -> Tape.load_snapshot(tape, before) end),
          do: {:none, reason}
   end
 
@@ -202,14 +203,14 @@ defmodule Shifu.Kernel.Storage do
   @doc "Writes the group of a draft."
   @spec append(Tape.t(), Entry.position() | 0, [Entry.t(), ...]) :: :ok | {:error, term()}
   def append(%Tape{} = tape, expected, entries),
-    do: guard(fn -> Tape.append(tape, expected, entries) end)
+    do: guard(tape, fn -> Tape.append(tape, expected, entries) end)
 
   @doc "Reads the Tape, in parts if the adapter can. `further` is called before each but the first."
   @spec read(Tape.t(), Entry.position(), (-> term())) :: {:ok, [Entry.t()]} | {:error, term()}
   def read(%Tape{} = tape, from, further \\ &nothing/0), do: parts(tape, from, further, [])
 
   defp parts(tape, from, further, read) do
-    case guard(fn -> Tape.read_part(tape, from) end) do
+    case guard(tape, fn -> Tape.read_part(tape, from) end) do
       {:ok, entries, :more} ->
         further.()
         parts(tape, from + length(entries), further, [entries | read])
@@ -228,15 +229,19 @@ defmodule Shifu.Kernel.Storage do
   @spec save_snapshot(Tape.t(), State.t()) :: :ok | {:error, term()}
   def save_snapshot(%Tape{} = tape, %State{} = state) do
     case Snapshot.pack(state) do
-      {:ok, snapshot} -> guard(fn -> Tape.save_snapshot(tape, snapshot) end)
+      {:ok, snapshot} -> guard(tape, fn -> Tape.save_snapshot(tape, snapshot) end)
       :error -> :ok
     end
   end
 
-  defp guard(fun) do
+  defp guard(tape, fun) do
     fun.()
   catch
-    # Not with the arguments of a call that got no answer: they are what is written.
-    kind, reason -> {:error, {kind, Crash.without_args(reason)}}
+    # Without the arguments of a call: they are what is written.
+    kind, reason ->
+      trace = Crash.without_args(__STACKTRACE__)
+      text = Crash.text(kind, reason, trace) <> "\n" <> Exception.format_stacktrace(trace)
+      Logger.error("the storage of #{tape.session_id} broke: #{text}")
+      {:error, {kind, Crash.without_args(reason)}}
   end
 end

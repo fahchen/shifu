@@ -64,6 +64,24 @@ defmodule Shifu.Kernel.StorageTest do
              {:error, {:exit, {:timeout, {GenServer, :call, 3}}}}
   end
 
+  test "the log says where an adapter broke, without what was to be written", context do
+    %{tape: tape, faults: faults} = context
+    draft = force(initial(), Entry.input_received("m1", "whisper"))
+    # Called with an entry, so the arguments are in the stacktrace.
+    FaultyTape.break(faults, :append, fn _id, _expected, [entry], _opts -> List.first(entry) end)
+
+    log =
+      capture_log(fn ->
+        assert {:error, {:error, :function_clause}} =
+                 Storage.append(tape, 0, Draft.entries(draft))
+      end)
+
+    assert log =~ "the storage of #{tape.session_id} broke: ** (FunctionClauseError)"
+    assert log =~ "List.first/2"
+    assert log =~ "storage_test.exs"
+    refute log =~ "whisper"
+  end
+
   test "an empty Tape gives the initial state", %{tape: tape} do
     assert replayed(tape, initial()) == {0, initial()}
   end
