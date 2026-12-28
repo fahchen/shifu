@@ -5,12 +5,59 @@ defmodule Shifu.BranchFailureTest do
 
   import Shifu.Forked
 
+  alias Shifu.Entry
   alias Shifu.Forked
   alias Shifu.Kernel.Names
+  alias Shifu.Tape
 
-  setup do
-    %{toolbox: Forked.toolbox(self())}
+  defmodule CutTape do
+    @moduledoc """
+    A Tape in memory of which parts can be cut off: `:reads`, and appends to the
+    `:main` line or to a `:branch`. `:cut` is an agent that holds which are.
+    """
+
+    @behaviour Shifu.Tape
+
+    @impl Shifu.Tape
+    def append(id, expected, entries, opts) do
+      lines = for %{branch: branch} <- entries, do: if(branch, do: :branch, else: :main)
+
+      if Enum.any?(lines, &cut?(opts, &1)),
+        do: {:error, :broken},
+        else: Tape.Memory.append(id, expected, entries, opts)
+    end
+
+    @impl Shifu.Tape
+    def read(id, from, opts),
+      do: if(cut?(opts, :reads), do: {:error, :broken}, else: Tape.Memory.read(id, from, opts))
+
+    @impl Shifu.Tape
+    def save_snapshot(id, snapshot, opts), do: Tape.Memory.save_snapshot(id, snapshot, opts)
+
+    @impl Shifu.Tape
+    def load_snapshot(id, opts), do: Tape.Memory.load_snapshot(id, opts)
+
+    defp cut?(opts, part), do: Agent.get(Keyword.fetch!(opts, :cut), &(part in &1))
   end
+
+  setup context do
+    {:ok, cut} = Agent.start_link(fn -> [] end)
+    {_adapter, opts} = context.storage
+    storage = {CutTape, Keyword.put(opts, :cut, cut)}
+    %{cut: cut, storage: storage, toolbox: Forked.toolbox(self())}
+  end
+
+  defp cut(context, parts), do: Agent.update(context.cut, fn _were -> parts end)
+
+  # A write that fails has the line give up its state, which can't be read then.
+  defp break(context, agent, parts, opts \\ []) do
+    cut(context, [:reads | parts])
+
+    assert {:error, _reason} =
+             Shifu.append(agent, make_ref(), Entry.custom("note", nil), opts)
+  end
+
+  defp ends(model), do: assert_receive({:DOWN, _monitor, :process, ^model, _reason}, 2_000)
 
   defp open(context),
     do: start(context, plugins: Forked.plugins(), toolbox: context.toolbox)
@@ -38,5 +85,36 @@ defmodule Shifu.BranchFailureTest do
     agent = open(context)
     assert Shifu.status(agent, branch: inner) == {:rejected, :branch_finished}
     assert Map.get(Shifu.status(agent), :branches, %{}) == %{}
+  end
+
+  test "a stop of the Run ends the forks in it, also while it can't be written", context do
+    agent = open(context)
+    {model, _branch} = running(context, agent, "a", background: false)
+    Process.monitor(model)
+
+    break(context, agent, [:main])
+    assert Shifu.stop(agent, "s1", :run) == {:error, :rebuilding}
+    ends(model)
+
+    cut(context, [])
+    assert await(fn -> outcome(context, "a") end) == {:cancelled, nil}
+    assert Shifu.stop(agent, "s1", :run) == :ok
+  end
+
+  test "a branch that is told to end before it has read the Tape ends once it has", context do
+    agent = open(context)
+    {model, branch} = running(context, agent, "a", background: false)
+    Process.monitor(model)
+
+    cut(context, [:reads])
+    line = {:branch, {context.id, branch}}
+    before = Names.whereis(line)
+    Process.exit(before, :kill)
+    await(fn -> Names.whereis(line) not in [nil, before] end)
+
+    assert Shifu.stop(agent, "s1", :run) == :ok
+    cut(context, [])
+    ends(model)
+    assert await(fn -> outcome(context, "a") end) == {:cancelled, nil}
   end
 end

@@ -219,10 +219,15 @@ defmodule Shifu.Kernel.Calls do
   @doc "Asks the branch of a call to end, and gives it a while."
   @spec close_branch(t(), OpenCall.t()) :: t()
   def close_branch(%__MODULE__{} = calls, %OpenCall{worker: {pid, _monitor}} = open) do
-    line = Names.line(calls.session_id, open.branch)
-    :ok = GenServer.cast(Names.via({:branch, line}), {:close, {:cancelled, nil}})
+    :ok = tell_to_end(calls, open.branch)
     timer = open.timer || Process.send_after(self(), {:close_timeout, pid}, @close_timeout)
     put(calls, %{open | timer: timer})
+  end
+
+  # Nobody hears it if there is no such branch.
+  defp tell_to_end(calls, name) do
+    line = Names.line(calls.session_id, name)
+    GenServer.cast(Names.via({:branch, line}), {:close, {:cancelled, nil}})
   end
 
   @doc "Ends the branch of a call that didn't answer."
@@ -332,10 +337,13 @@ defmodule Shifu.Kernel.Calls do
 
   @doc """
   Ends the worker of a call while the Session can't be computed. A result that was
-  there first is kept.
+  there first is kept. A branch that the call opened is asked to end, which it does
+  the same way.
   """
   @spec kill(t(), Entry.call_id()) :: t()
   def kill(%__MODULE__{} = calls, id) do
+    :ok = tell_to_end(calls, Lines.child(calls.branch, id))
+
     case ToolRunner.halt(supervisor(calls), name(calls, id)) do
       {:ok, {outcome, value, added}} ->
         result = {Entry.call_finished(id, outcome, value), added}

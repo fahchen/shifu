@@ -585,6 +585,10 @@ defmodule Shifu.Kernel.Branch do
 
   defp untold?(_branch), do: false
 
+  # The Session as far as it is known, also while it is computed again.
+  defp known(%{kernel: %{session: session}}), do: session
+  defp known(%{last: last}), do: last
+
   # The time limit counts from when the line was opened, also after a restart.
   defp arm(%{deadline: nil} = branch) do
     case branch.fork.args.() do
@@ -602,7 +606,7 @@ defmodule Shifu.Kernel.Branch do
 
   defp end_if_done(branch) do
     %{session: session} = branch.runtime.kernel
-    open = for {_id, %{outcome: nil} = call} <- session.calls, do: call
+    open = open_calls(session)
 
     cond do
       branch.closing != nil and uncovered?(session, open) ->
@@ -639,9 +643,21 @@ defmodule Shifu.Kernel.Branch do
   end
 
   defp close(%{reported: nil, closing: nil} = branch, outcome),
-    do: settle(%{branch | closing: outcome})
+    do: %{branch | closing: outcome} |> cover() |> settle()
 
   defp close(branch, _outcome), do: branch
+
+  # What goes on is stopped at once, also while nothing can be written.
+  defp cover(branch) do
+    with %Session{} = session <- known(branch.runtime),
+         true <- uncovered?(session, open_calls(session)) do
+      stop_all(branch)
+    else
+      _nothing -> branch
+    end
+  end
+
+  defp open_calls(session), do: for({_id, %{outcome: nil} = call} <- session.calls, do: call)
 
   # Whether something goes on that no stop covers yet.
   defp uncovered?(%{run: %{stopped_at: nil}}, _open), do: true
