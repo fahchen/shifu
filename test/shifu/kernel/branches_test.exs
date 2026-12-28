@@ -729,6 +729,34 @@ defmodule Shifu.Kernel.BranchesTest do
     assert %{state: :ready} = Shifu.status(agent)
   end
 
+  test "one that is being started when the line sweeps is left alone", context do
+    _agent = open(context)
+
+    opts = [
+      id: context.id,
+      branch: "1",
+      fork: %{parent: context.id, args: fn -> %{text: "x", from: nil} end},
+      given: fn -> %{} end,
+      snapshot_every: 100,
+      max_proposals: 100
+    ]
+
+    branches = Names.whereis({:branches, context.id})
+    waiting = &(Process.info(branches, :message_queue_len) == {:message_queue_len, &1})
+
+    # As if the line was killed right after it had asked for the branch.
+    :ok = :sys.suspend(branches)
+    started = Task.async(fn -> Branches.start(context.id, opts) end)
+    await(fn -> waiting.(1) end)
+    swept = Task.async(fn -> Branches.sweep(context.id, context.id, ["1"]) end)
+    await(fn -> waiting.(2) end)
+    :ok = :sys.resume(branches)
+    assert {:ok, pid} = Task.await(started)
+    monitor = Process.monitor(pid)
+    assert Task.await(swept) == :ok
+    refute_receive {:DOWN, ^monitor, :process, ^pid, _reason}, 100
+  end
+
   test "the supervisor of a branch is started once", context do
     _agent = open(context)
     args = fn -> %{text: "x", from: nil} end

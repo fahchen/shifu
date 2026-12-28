@@ -50,10 +50,11 @@ defmodule Shifu.Kernel.Branches do
   @doc "Ends the branches of a line that are not among those of `open`."
   @spec sweep(Names.line(), String.t(), [String.t()]) :: :ok
   def sweep(parent, session_id, open) do
+    # First, as it waits for one that is being started, which has its name after that.
+    children = DynamicSupervisor.which_children(Names.via({:branches, parent}))
     wanted = Enum.map(open, &Names.whereis({:branch_supervisor, Names.line(session_id, &1)}))
 
-    for {_id, pid, _type, _modules} <-
-          DynamicSupervisor.which_children(Names.via({:branches, parent})),
+    for {_id, pid, _type, _modules} <- children,
         pid not in wanted,
         do: stop(pid)
 
