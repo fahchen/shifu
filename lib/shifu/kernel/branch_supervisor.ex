@@ -39,7 +39,7 @@ defmodule Shifu.Kernel.BranchSupervisor do
   def start_link(opts) do
     line = line(opts)
     # Its branches first, as when it closes.
-    parts = [:branches, :tool_runners, :plugins, :entry_pipelines]
+    parts = [:branches, :tool_runners, :plugins, :entry_pipelines, :branch]
     for part <- parts, do: gone(Names.whereis({part, line}))
     name = Names.via({:branch_supervisor, line})
     Supervisor.start_link(__MODULE__, opts, name: name)

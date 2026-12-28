@@ -14,19 +14,26 @@ defmodule Shifu.Kernel.Branches do
   @doc """
   The supervisor of a branch, which is started unless it is there. `opts` are those of
   `Shifu.Kernel.BranchSupervisor.start_link/1`, `parent` the line it is under.
+
+  It is `:unavailable` while the supervisor of the branches is away, and if somebody
+  killed the branch as it started. Another error would be the same with the next try:
+  the supervisor of the branch has waited for whatever was still ending.
   """
-  @spec start(Names.line(), keyword()) :: {:ok, pid()} | :unavailable
+  @spec start(Names.line(), keyword()) :: {:ok, pid()} | {:error, term()} | :unavailable
   def start(parent, opts) do
     spec = Supervisor.child_spec({BranchSupervisor, opts}, restart: :temporary)
 
     case DynamicSupervisor.start_child(Names.via({:branches, parent}), spec) do
       {:ok, pid} -> {:ok, pid}
       {:error, {:already_started, pid}} -> {:ok, pid}
-      {:error, _reason} -> :unavailable
+      {:error, reason} -> if killed?(reason), do: :unavailable, else: {:error, reason}
     end
   catch
     :exit, _not_there -> :unavailable
   end
+
+  defp killed?({:shutdown, {:failed_to_start_child, _id, reason}}), do: killed?(reason)
+  defp killed?(reason), do: reason == :killed
 
   @doc """
   Ends a branch with everything below it, without waiting for that. Its `Branches`

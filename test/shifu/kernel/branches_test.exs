@@ -772,12 +772,41 @@ defmodule Shifu.Kernel.BranchesTest do
 
     assert {:ok, pid} = Branches.start(context.id, opts)
     assert Branches.start(context.id, opts) == {:ok, pid}
-    assert Branches.start(context.id, Keyword.delete(opts, :id)) == :unavailable
+
+    assert {:error, {%KeyError{}, _stacktrace}} =
+             Branches.start(context.id, Keyword.delete(opts, :id))
+
     assert Branches.start({context.id, "none"}, opts) == :unavailable
     over = Process.monitor(pid)
     :ok = Branches.sweep(context.id, context.id, [])
     assert_receive {:DOWN, ^over, :process, ^pid, _reason}
     assert Branches.stop(pid) == :ok
+  end
+
+  # Answers whoever has it start a branch.
+  defmodule Answers do
+    use GenServer
+
+    @impl GenServer
+    def init(answer), do: {:ok, answer}
+
+    @impl GenServer
+    def handle_call({:start_child, _child}, _from, answer), do: {:reply, answer, answer}
+  end
+
+  test "a branch that was killed as it started may be tried again", context do
+    killed = {:shutdown, {:failed_to_start_child, Shifu.Kernel.Branch, :killed}}
+
+    for {reason, answer} <- [
+          {killed, :unavailable},
+          {:killed, :unavailable},
+          {:no, {:error, :no}}
+        ] do
+      line = {context.id, inspect(reason)}
+      name = Names.via({:branches, line})
+      {:ok, _pid} = GenServer.start_link(Answers, {:error, reason}, name: name)
+      assert Branches.start(line, id: context.id, branch: "1") == answer
+    end
   end
 
   test "a branch that is gone when it is taken back is started again", context do

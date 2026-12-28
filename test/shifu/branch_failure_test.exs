@@ -94,6 +94,23 @@ defmodule Shifu.BranchFailureTest do
     {model, name(context, id)}
   end
 
+  test "a branch that can't be started is an error of its call, once", context do
+    agent = open(context)
+    # One of its processes finds its name taken.
+    for number <- 1..9 do
+      line = {context.id, "#{number}"}
+      {:ok, _registry} = Registry.register(Shifu.Registry, {:plugin_manager, line}, nil)
+    end
+
+    :ok = Shifu.fork(agent, "wait a", id: "a")
+    assert {:error, {:exit, reason}} = await(fn -> outcome(context, "a") end)
+    assert reason =~ "failed to start child: Shifu.Kernel.Plugins"
+
+    # The line that asked for it goes on.
+    assert Map.get(Shifu.status(agent), :branches, %{}) == %{}
+    assert send_and_wait(agent, "m1", "hi") == :ok
+  end
+
   test "a branch that is given up takes those below with it", context do
     agent = open(context)
     {_model, outer} = running(context, agent, "a")

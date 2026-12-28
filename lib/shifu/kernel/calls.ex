@@ -164,7 +164,7 @@ defmodule Shifu.Kernel.Calls do
   @doc """
   Starts the branch that a call opens, or takes the one that is there.
   """
-  @spec fork(t(), OpenCall.t(), Call.t()) :: {:ok, t()} | :unavailable
+  @spec fork(t(), OpenCall.t(), Call.t()) :: {:ok, t()} | {:error, term()} | :unavailable
   def fork(%__MODULE__{} = calls, %OpenCall{} = open, %Call{args: args}) do
     name = Lines.child(calls.branch, open.id)
     args = told(args)
