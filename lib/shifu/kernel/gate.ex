@@ -159,20 +159,32 @@ defmodule Shifu.Kernel.Gate do
   defp complete(_state, %Entry{data: %{fork: true}} = entry), do: entry
 
   defp complete(state, %Entry{type: :call_requested, data: data} = entry) do
-    {args, default} =
-      case Map.fetch(state.config.tools, data.tool) do
-        {:ok, {tool, input, _output}} -> {Schema.string_keys(input, data.args), tool.background}
-        # It never starts.
-        :error -> {data.args, false}
-      end
+    case Map.fetch(state.config.tools, data.tool) do
+      # Whether such a call is in the background is for its arguments to say.
+      {:ok, {%{run: :fork}, input, _output}} ->
+        args = Schema.string_keys(input, data.args)
+        data = in_background(data, args, match?(%{"background" => true}, args))
+        %{entry | data: Map.put(data, :fork, true)}
 
-    background = if data.background == nil, do: default, else: data.background
-    %{entry | data: %{data | args: args, background: background}}
+      {:ok, {tool, input, _output}} ->
+        args = Schema.string_keys(input, data.args)
+        %{entry | data: in_background(data, args, tool.background)}
+
+      # It never starts.
+      :error ->
+        %{entry | data: in_background(data, data.args, false)}
+    end
   end
 
   defp complete(_state, entry), do: entry
 
-  defp valid_args(_state, %Entry{data: %{fork: true}}), do: :ok
+  defp in_background(%{background: nil} = data, args, default),
+    do: %{data | args: args, background: default}
+
+  defp in_background(data, args, _default), do: %{data | args: args}
+
+  # What the application forks with has no schema.
+  defp valid_args(_state, %Entry{data: %{fork: true, args: %{text: _text}}}), do: :ok
 
   defp valid_args(state, %Entry{type: :call_requested, data: data} = entry) do
     {_tool, input, _output} = Map.fetch!(state.config.tools, data.tool)

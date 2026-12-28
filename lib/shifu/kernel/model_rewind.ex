@@ -101,17 +101,10 @@ defmodule Shifu.Kernel.ModelRewind do
   rewind is written without asking for any: `:kept`.
   """
   @spec write(Runtime.t(), Runtime.from(), Setup.t() | :kept) :: Runtime.t()
-  def write(%Runtime{new_input?: true} = runtime, from, :kept),
-    do: answer(runtime, from, :new_input)
-
-  def write(%Runtime{new_input?: true} = runtime, from, %Setup{} = setup),
-    do: %{runtime | change: %{from: from, setup: setup, refused: :new_input}}
-
   def write(%Runtime{} = runtime, {{:call, id}, rewind} = from, :kept) do
     refused = &answer(&1, from, &2)
     ask(runtime, id, rewind, rewind.list, refused, fn _runtime -> true end)
   end
-
 
   def write(%Runtime{} = runtime, {{:call, id}, rewind} = from, %Setup{} = setup) do
     runtime = %{runtime | change: %{from: from, setup: setup, refused: nil}}
@@ -131,7 +124,9 @@ defmodule Shifu.Kernel.ModelRewind do
   # Asks the plugins about the two entries, and writes what came of that if it still
   # holds then.
   defp ask(runtime, id, rewind, list, refused, holds?) do
-    Rounds.run(runtime, @asked, &group(&1, &2, id, rewind, list), fn
+    job = &group(&1, &2, id, rewind, list, runtime.new_input?)
+
+    Rounds.run(runtime, @asked, job, fn
       {:stuck, reason, runtime} ->
         refused.(runtime, reason)
 
@@ -182,11 +177,11 @@ defmodule Shifu.Kernel.ModelRewind do
     end)
   end
 
-  defp group(%State{session: session} = state, at, id, rewind, list) do
+  defp group(%State{session: session} = state, at, id, rewind, list, new_input?) do
     draft = Draft.new(state, at)
     outcome = Entry.call_finished(id, :ok, %{rewound_to: rewind.entry.data.from})
 
-    with :ok <- ready(session, id),
+    with :ok <- ready(session, id, new_input?),
          {:ok, left} <- Gate.put(draft, outcome),
          # A plugin may deny the result.
          true <- Enum.any?(left.entries, &match?(%{data: %{call_id: ^id, outcome: :ok}}, &1)),
@@ -240,11 +235,12 @@ defmodule Shifu.Kernel.ModelRewind do
   defp shift(entry, _by), do: entry
 
   # Something may have happened while the manager asked the plugins.
-  defp ready(%Session{calls: calls} = session, id) do
+  defp ready(%Session{calls: calls} = session, id, new_input?) do
     open = for {other, %{outcome: nil}} <- calls, do: other
 
     cond do
       Plugin.stopping?(session) or match?(%{stopping: true}, calls[id]) -> {:error, :stopped}
+      new_input? -> {:error, :new_input}
       open == [id] -> :ok
       true -> {:error, :busy}
     end

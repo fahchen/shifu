@@ -166,6 +166,7 @@ defmodule Shifu.Kernel.Calls do
   @spec fork(t(), OpenCall.t(), Call.t()) :: {:ok, t()} | :unavailable
   def fork(%__MODULE__{} = calls, %OpenCall{} = open, %Call{args: args}) do
     name = Lines.child(calls.branch, open.id)
+    args = told(args)
     fork = %{parent: line(calls), args: fn -> args end}
     opts = [id: calls.session_id, branch: name, fork: fork] ++ calls.branch_opts
 
@@ -174,6 +175,15 @@ defmodule Shifu.Kernel.Calls do
       {:ok, put(calls, %{open | status: :running, request: nil, worker: worker, branch: name})}
     end
   end
+
+  # What the branch is opened with: the arguments of `Shifu.fork/3` as they are, and
+  # those of a tool whose `run` is `:fork` turned into the same.
+  defp told(%{"task" => task} = args) do
+    from = if args["blank"] == true, do: 0
+    %{text: task, from: from, config: args["config"]}
+  end
+
+  defp told(args), do: args
 
   @doc """
   Takes back the call of a branch from before a restart. A branch that is there goes

@@ -139,11 +139,11 @@ defmodule Shifu.BranchingTest do
     do: for(%{role: :user, content: content} <- messages(context), do: content)
 
   describe "without the plugin" do
-    test "the model has neither tool", context do
+    test "the model has none of the tools", context do
       agent = open_session(context, [DefaultLoop])
       :ok = say(context, agent, "m1", "one")
       tools = Map.keys(session(context).tools)
-      assert "mark" not in tools and "rewind" not in tools
+      assert Enum.filter(tools, &(&1 in ["fork", "mark", "rewind"])) == []
     end
   end
 

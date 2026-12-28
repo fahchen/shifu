@@ -369,8 +369,11 @@ defmodule Shifu.DefaultLoop do
       model_request?(session, call) ->
         session |> finish_request(call, entry) |> remove_retracted()
 
-      hidden?(call) or opened_this_line?(data) ->
+      hidden?(call) ->
         session
+
+      opened_this_line?(data) ->
+        left_behind(session, entry, call)
 
       true ->
         session = session |> reply(entry, call, {data.outcome, data.value}) |> count_repeats(call)
@@ -395,10 +398,11 @@ defmodule Shifu.DefaultLoop do
   def apply_entry(session, %{type: :branched, data: %{meta: %{rewound_to: _to}}} = entry),
     do: cancel_todo(session, entry)
 
-  # What came before it on the path is not of this line.
-  def apply_entry(%{branch: branch} = session, %{type: :branched, number: number})
+  # What came before it on the path is not of this line, and nor is what an answer
+  # there has yet to ask for.
+  def apply_entry(%{branch: branch} = session, %{type: :branched, number: number} = entry)
       when branch != nil,
-      do: put_private(session, :since, number)
+      do: session |> cancel_todo(entry) |> put_private(:since, number)
 
   # A branch that gives up has nothing left to ask.
   def apply_entry(session, %{type: :run_finished, data: %{reason: :model_failed}}),
@@ -668,8 +672,15 @@ defmodule Shifu.DefaultLoop do
   defp forked_by_others?(call), do: call.fork and not asked_by_model?(call)
 
   # A branch cancels what is open where it goes on from, the call that opened it too.
-  # To the model that says nothing.
   defp opened_this_line?(data), do: data.outcome == :cancelled and data.value == :branched
+
+  # The model has to hear of a call of its own that it still waits for. It is no
+  # reason to ask the model: what the branch is told comes next.
+  defp left_behind(session, entry, call) do
+    if asked_by_model?(call) and call.mode == :foreground,
+      do: reply(session, entry, call, {:cancelled, :branched}),
+      else: session
+  end
 
   # A tool the model asked for needs its result, whatever a plugin did to its
   # metadata.
@@ -715,6 +726,10 @@ defmodule Shifu.DefaultLoop do
     do: "It failed, and why can't be shown. Part of it may have been done. #{@look_first}"
 
   defp note({:unknown, _reason}), do: "Nobody knows whether it was done. #{@look_first}"
+
+  defp note({:cancelled, :branched}),
+    do: "It isn't part of this conversation any more, and its result doesn't come here."
+
   defp note({:cancelled, _none}), do: "It was stopped. Part of it may have been done."
 
   defp note({:denied, {:keeps_failing, times}}) do

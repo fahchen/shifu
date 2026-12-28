@@ -411,7 +411,9 @@ defmodule Shifu.Kernel.Branch do
   defp follow_tape(branch), do: branch
 
   # A branch changes no plugins, so there is nobody to ask.
-  defp ask_to_rewind(%{fork: %{}, runtime: %{asking: {{{:call, _id}, _} = from, _list}}} = branch) do
+  defp ask_to_rewind(
+         %{fork: %{}, runtime: %{asking: {{{:call, _id}, _rewind} = from, _list}}} = branch
+       ) do
     branch = put_in(branch.runtime.asking, nil)
     arrived(branch, {:info, {:rewind_ready, from}})
   end
