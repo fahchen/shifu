@@ -76,6 +76,7 @@ defmodule Shifu.Kernel.Branch do
   alias Shifu.Kernel.Calls
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.Crash
+  alias Shifu.Kernel.EntryPipeline
   alias Shifu.Kernel.ModelRewind
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginConfig
@@ -341,7 +342,12 @@ defmodule Shifu.Kernel.Branch do
   def handle_cast({:plugin, plugin, {:failed, reason}}, branch),
     do: {:noreply, plugin(branch, plugin, :failed, reason)}
 
-  def handle_cast(message, branch), do: {:noreply, arrived(branch, {:cast, message})}
+  # From the task that asks the plugins, or a tool. Some come too late.
+  def handle_cast({from, _id, _news} = message, branch) when from in [EntryPipeline, :result],
+    do: {:noreply, arrived(branch, {:cast, message})}
+
+  # Only the kernel casts to this, so that is a bug in it.
+  def handle_cast(_unknown, branch), do: {:stop, {:bad_cast, __MODULE__}, branch}
 
   @impl GenServer
   def handle_info(:rebuild, branch), do: {:noreply, rebuild(branch)}

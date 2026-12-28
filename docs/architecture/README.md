@@ -83,6 +83,7 @@ Run 和 Turn 的说法沿用 [Pi](../research/pi-state-hooks-lifecycle.md)。
 - [一个插件的进程最多用 `init_timeout` 启动](processes.md#就绪以后才开始服务)
 - [存储怎样算连续坏，因为 `init` 放弃时的 `reason`](processes.md#重试的上限)
 - [回调坏了按哪几样分开算，`:fail_run` 具体写什么，哪些插件标了，没标的警告](plugins.md#坏了以后照跑还是让-run-失败)
+- [内核发错的消息让收到的进程崩溃](processes.md#谁坏了会怎样)
 
 ## 讨论来源
 

@@ -316,7 +316,18 @@ defmodule Shifu.Kernel.PluginManager do
     {:noreply, processes_started(state, result)}
   end
 
-  def handle_cast(message, state), do: {:noreply, news(state, message)}
+  # Of a change or a starter that is over.
+  def handle_cast({late, _what}, state) when late in [:written, :not_written],
+    do: {:noreply, state}
+
+  def handle_cast({:processes, _starter, _result}, state), do: {:noreply, state}
+
+  # From the task that asks `init`.
+  def handle_cast({EntryPipeline, _id, _news} = message, state),
+    do: {:noreply, news(state, message)}
+
+  # Only the kernel casts to this, so that is a bug in it.
+  def handle_cast(_unknown, state), do: {:stop, {:bad_cast, __MODULE__}, state}
 
   @impl GenServer
   def handle_info(:retry, state), do: {:noreply, read(%{state | result: nil})}

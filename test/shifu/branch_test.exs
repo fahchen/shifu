@@ -490,10 +490,11 @@ defmodule Shifu.BranchTest do
     assert_receive {:init, asking}
     manager = named(:plugin_manager, context)
 
-    # While it asks: the same list again, a branch that has nothing to hear yet,
-    # and a message that is for nobody.
-    GenServer.cast(manager, {:config, nil, %{}})
-    GenServer.cast(manager, :tell_branch)
+    # While it asks: what comes from a change and a starter that are over, and a
+    # message that is for nobody.
+    GenServer.cast(manager, {:written, %{}})
+    GenServer.cast(manager, {:not_written, nil})
+    GenServer.cast(manager, {:processes, asking, []})
     send(manager, :stray)
     send(asking, :go_on)
     assert {:ok, agent} = Task.await(starting)
