@@ -164,7 +164,7 @@ defmodule Shifu.Secrets do
 
   # A Run without a read of a secret asks nobody.
   defp clean(%{private: %{reads: reads}} = session, entry) when map_size(reads) > 0 do
-    keeper = session.id |> Shifu.agent() |> keeper()
+    keeper = session.id |> Shifu.agent(session.branch) |> keeper()
 
     case kept(keeper, session.branch, Map.keys(reads)) do
       [] -> entry

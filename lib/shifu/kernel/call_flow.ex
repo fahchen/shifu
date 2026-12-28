@@ -16,6 +16,7 @@ defmodule Shifu.Kernel.CallFlow do
   alias Shifu.Entry
   alias Shifu.Kernel.Calls
   alias Shifu.Kernel.Lines
+  alias Shifu.Kernel.PluginList
   alias Shifu.Kernel.Runtime
   alias Shifu.Kernel.ToolRunner
   alias Shifu.Session
@@ -326,10 +327,24 @@ defmodule Shifu.Kernel.CallFlow do
           Runtime.t()
   def request(%Runtime{} = runtime, %Entry{type: :call_requested} = entry, then) do
     case from_elsewhere(runtime, entry) do
-      nil -> take_request(runtime, entry, then)
+      nil -> with_plugins(runtime, entry, then)
       from -> then.({{:error, {:no_such_position, from}}, runtime})
     end
   end
+
+  # A branch is written with a list of plugins, never with the name of one. What was
+  # sent before is taken as it is: the name may be gone by now.
+  defp with_plugins(%{list: {list, _base}} = runtime, %{data: %{fork: true}} = entry, then) do
+    with nil <- Session.find_duplicate(runtime.kernel.session, entry),
+         {:ok, args} <- PluginList.for_fork(list, entry.data.args) do
+      take_request(runtime, put_in(entry.data.args, args), then)
+    else
+      {:error, reason} -> then.({{:error, reason}, runtime})
+      _duplicate -> take_request(runtime, entry, then)
+    end
+  end
+
+  defp with_plugins(runtime, entry, then), do: take_request(runtime, entry, then)
 
   # The position that a new branch is to go on from, if the line has never been there.
   defp from_elsewhere(%{kernel: kernel} = runtime, %{data: data} = entry) do

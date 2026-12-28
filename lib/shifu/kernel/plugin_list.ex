@@ -144,6 +144,44 @@ defmodule Shifu.Kernel.PluginList do
   end
 
   @doc """
+  The arguments of a fork with the plugins it names as a list in `:plugins`, checked
+  as far as that can be done without asking a plugin. `list` is that of the line it
+  is from, which has the names.
+  """
+  @spec for_fork(t(), map()) :: {:ok, map()} | {:error, term()}
+  def for_fork(list, %{config: name} = args) do
+    case list.branches do
+      %{^name => [plugins: plugins]} ->
+        {:ok, args |> Map.delete(:config) |> Map.put(:plugins, plugins)}
+
+      _no_such_one ->
+        {:error, {:no_such_config, name}}
+    end
+  end
+
+  def for_fork(_list, %{plugins: plugins} = args) do
+    with {:ok, _config} <- Config.new(plugins),
+         plugins = specs(plugins),
+         :ok <- storable(%{plugins: plugins, tools: %{}, branches: %{}, given: nil}),
+         do: {:ok, %{args | plugins: plugins}}
+  end
+
+  def for_fork(_list, args), do: {:ok, args}
+
+  @doc """
+  The list of a branch that is opened with `plugins`, from that of the line it is
+  from, which it keeps without them.
+  """
+  @spec of_branch(t(), [spec()] | nil) :: t()
+  def of_branch(list, nil), do: list
+
+  def of_branch(list, plugins) do
+    ids = Enum.map(plugins, &id/1)
+    tools = Map.filter(list.tools, fn {_tool, plugin} -> plugin in ids end)
+    %{list | plugins: plugins, tools: tools}
+  end
+
+  @doc """
   Whether all of the list can be read again after a restart, and by newly compiled
   code. Anonymous functions, processes, references and ports can't. The error says
   where one is, never what it is.

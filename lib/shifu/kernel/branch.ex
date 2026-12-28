@@ -37,7 +37,8 @@ defmodule Shifu.Kernel.Branch do
 
   A branch is held by a process of this kind too, started for the call that opens it.
   It first writes its own `:branched` group, and then what it is told, as an input.
-  After that it works as the main line does. It uses the plugins of the main line.
+  After that it works as the main line does, with a list of plugins of its own, see
+  `Shifu.Kernel.PluginManager`.
 
   Once it has no Run and no open call, it reports how that ended to the line that
   opened it, the way a worker reports the result of a tool. It is ended once that is
@@ -182,7 +183,8 @@ defmodule Shifu.Kernel.Branch do
     }
 
     # A manager that is there already is asked what it knows.
-    with pid when pid != nil <- Names.whereis({:plugin_manager, session_id}),
+    with pid when pid != nil <-
+           Names.whereis({:plugin_manager, Names.line(session_id, name)}),
          do: GenServer.cast(pid, {:tell_branch, self()})
 
     {:ok, attach(branch)}
@@ -226,7 +228,7 @@ defmodule Shifu.Kernel.Branch do
 
   # The manager asks the plugins while this goes on.
   def handle_cast({:request, ref, {:configure, change}}, branch) do
-    case Names.whereis({:plugin_manager, Runtime.session_id(branch.runtime)}) do
+    case Names.whereis({:plugin_manager, Runtime.line(branch.runtime)}) do
       nil ->
         Runtime.reply(branch.runtime, ref, {:error, :restarting})
         {:noreply, branch}
@@ -302,6 +304,10 @@ defmodule Shifu.Kernel.Branch do
 
   def handle_cast({:setup, _manager, {:ok, setup}, _again?}, branch),
     do: {:noreply, set_up(branch, setup)}
+
+  # A branch whose plugins can't be had before it is opened ends with that.
+  def handle_cast({:setup, _manager, {:error, reason}, _again?}, %{fork: %{}} = branch),
+    do: {:noreply, report(branch, {:error, reason})}
 
   # The agent decides what comes of that.
   def handle_cast({:setup, _manager, {:error, _reason}, _again?}, branch),
@@ -413,7 +419,7 @@ defmodule Shifu.Kernel.Branch do
   defp ask_to_rewind(%{runtime: %{asking: {from, list}}} = branch) do
     branch = put_in(branch.runtime.asking, nil)
 
-    case Names.whereis({:plugin_manager, Runtime.session_id(branch.runtime)}) do
+    case Names.whereis({:plugin_manager, Runtime.line(branch.runtime)}) do
       nil ->
         Runtime.reply(branch.runtime, from, {:error, :restarting})
         branch
@@ -434,10 +440,9 @@ defmodule Shifu.Kernel.Branch do
       else: drop(branch, change)
   end
 
-  # A branch writes the list itself, see `Shifu.Kernel.Runtime`.
-  defp conclude(
-         %{fork: nil, answered?: true, runtime: %{list: {data, base}, kernel: kernel}} = branch
-       ) do
+  # A branch that isn't opened yet has no list on the Tape.
+  defp conclude(%{answered?: true, runtime: %{list: {data, base}, kernel: kernel}} = branch)
+       when branch.fork == nil or kernel.forked_at != nil do
     case kernel.session.configured do
       on_tape when on_tape in [data, base] ->
         branch
@@ -615,6 +620,8 @@ defmodule Shifu.Kernel.Branch do
       :ok = GenServer.cast(Names.via({:branch, branch.fork.parent}), result)
     end
 
+    # It won't start a call, so it holds no processes of the line it is from.
+    tell_manager(branch, :done)
     %{branch | reported: outcome}
   end
 
@@ -640,7 +647,7 @@ defmodule Shifu.Kernel.Branch do
   end
 
   defp tell_manager(branch, message) do
-    name = Names.via({:plugin_manager, Runtime.session_id(branch.runtime)})
+    name = Names.via({:plugin_manager, Runtime.line(branch.runtime)})
     :ok = GenServer.cast(name, message)
   end
 
@@ -851,10 +858,6 @@ defmodule Shifu.Kernel.Branch do
         {id, processes(setup, id)}
       end)
 
-    # A branch leaves it to the main line to say when a plugin that is gone is done
-    # with.
-    setup = if branch.fork, do: %{setup | draining: %{}}, else: setup
-
     # The state at hand may be of another list.
     %{data: data} = setup
     other? = branch.runtime.kernel != nil and not match?({^data, _base}, branch.runtime.list)
@@ -943,12 +946,9 @@ defmodule Shifu.Kernel.Branch do
     plugin(%{branch | monitors: monitors}, plugin, :ended, nil)
   end
 
-  # It may have been the last one that the others wait for. Only the main line says
-  # how the processes are doing.
-  defp announce(%{fork: nil} = branch, notice),
+  # It may have been the last one that the others wait for.
+  defp announce(branch, notice),
     do: branch |> update(&Runtime.notify(&1, notice)) |> ready() |> unhold()
-
-  defp announce(branch, _notice), do: branch |> ready() |> unhold()
 
   defp unhold(%{runtime: %{holding?: true}} = branch) do
     branch = hold(branch)

@@ -20,11 +20,17 @@ The first version. Nothing is released yet.
 - **Branches.** `Shifu.fork/3` opens a line that works beside the one it forks from,
   with its own Run, calls, stops and approvals. It is a call: its value is what the
   loop concluded with, for `Shifu.DefaultLoop` the last answer of the model. A branch
-  uses the plugins of the main line, which can't change while one runs.
+  has the list of plugins of the line it is from, and keeps it.
   `send_input`, `stop`, `background`, `append`, `assign`, `call`, `rewind` and
   `status` take `branch:`, `status/1` has `:branches` while some run, and notices of a
   branch come as `{:branch, name, notice}`. A rewind to the end of a finished branch
   takes over what it has.
+- **Plugins of a branch.** `Shifu.fork/3` takes `config:`, a name from `:branches`,
+  or `plugins:`. `add_plugin`, `update_plugin` and `remove_plugin` take `branch:`, and
+  a change on one line leaves the others as they were. A branch shares the processes
+  of the plugins it has as its parent does, and starts its own for the others. What a
+  model's service sends for itself, such as signed reasoning, goes back to that
+  service only. `Shifu.agent/2` names a Session as a branch sees it.
 - **Plugins that look at the whole Tape.** `init` may return `whole_tape: true`, and a
   rewind doesn't take that plugin's state back. `Shifu.Examples.Budget` and
   `Shifu.Examples.AutoLint` do.

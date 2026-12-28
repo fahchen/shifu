@@ -148,8 +148,9 @@ conversation so far while yours stays free:
 ```
 
 It is a call like any other: plugins are asked, a stop ends it, and what the branch
-concludes with comes back as its result. See
-[`examples/fork.exs`](examples/fork.exs).
+concludes with comes back as its result. A branch can have plugins of its own, such as a
+cheaper model: `plugins: [...]`, or `config:` with a name from the `:branches` of the
+Session. See [`examples/fork.exs`](examples/fork.exs).
 
 ## Examples
 

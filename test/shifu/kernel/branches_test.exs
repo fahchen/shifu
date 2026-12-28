@@ -102,16 +102,15 @@ defmodule Shifu.Kernel.BranchesTest do
     nested = name(context, "f3")
     assert nested =~ "#{first}/"
 
-    line = [Shifu.Kernel.Branch, :entry_pipelines, :tool_runners, :branches]
+    line = [
+      Shifu.Kernel.Branch,
+      :entry_pipelines,
+      Shifu.Kernel.Plugins,
+      :tool_runners,
+      :branches
+    ]
 
-    assert ids(process(context, :branch_supervisor, nil)) ==
-             [
-               Shifu.Kernel.Branch,
-               :entry_pipelines,
-               Shifu.Kernel.Plugins,
-               :tool_runners,
-               :branches
-             ]
+    assert ids(process(context, :branch_supervisor, nil)) == line
 
     second = name(context, "f2")
     assert ids(process(context, :branch_supervisor, first)) == line
@@ -636,17 +635,20 @@ defmodule Shifu.Kernel.BranchesTest do
     assert Enum.any?(line(context, name(context, "f1")), &(&1.type == :configured))
   end
 
-  test "a branch that goes on with another list of the application writes it", context do
+  test "a branch keeps its list when the application has another one", context do
     agent = open(context)
     :ok = fork(agent, "f1", "wait a")
     waiting("a")
     first = name(context, "f1")
     :ok = Shifu.close_session(context.id)
 
-    _agent = open(context, plugins: [{Looping, []}])
-    waiting("a")
+    agent = open(context, plugins: [{Looping, []}])
+    {tool, _context} = waiting("a")
+    send(tool, {:say, "from a"})
 
-    assert await(fn -> Enum.any?(line(context, first), &(&1.type == :configured)) end)
+    assert run_of(context, "f1") == {:ok, "from a"}
+    refute Enum.any?(line(context, first), &(&1.type == :configured))
+    assert Shifu.status(agent).position > 0
   end
 
   test "a stop that a branch didn't get to before a restart cancels its call", context do

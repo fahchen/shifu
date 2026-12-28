@@ -1,6 +1,6 @@
 # rewind 和分支
 
-一个 Session 只有一个 Agent 和一份 Tape，但能从更早的地方接着写，也能同时跑几条分支。**写好了一部分：** `branched` 这种 Entry、路径、位置和编号、按路径找 Snapshot，见 [tape.md](tape.md#几条线)；`Shifu.rewind`、看整条 Tape 的插件、分支的进程、`Shifu.fork` 和 merge。分支换一套插件、`mark` 和给模型用的工具还没有。见[实现的顺序](#实现的顺序)。
+一个 Session 只有一个 Agent 和一份 Tape，但能从更早的地方接着写，也能同时跑几条分支。**写好了一部分：** `branched` 这种 Entry、路径、位置和编号、按路径找 Snapshot，见 [tape.md](tape.md#几条线)；`Shifu.rewind`、看整条 Tape 的插件、分支的进程、`Shifu.fork` 和 merge。分支换一套插件也写好了，`mark` 和给模型用的工具还没有。见[实现的顺序](#实现的顺序)。
 
 - **rewind。** 一条线从更早的位置接着写，整个状态都退。
 - **fork。** 开一条分支去做一件事。对开它的那条线来说，它就是一个调用。
@@ -97,7 +97,7 @@ rewind 退整个状态：对话、每个插件的状态、[插件列表](plugin-
 - **数量不限，分支里能再开分支。** 想限制，就写插件在 `check_entry` 里拒绝。（已定）
 - **分支里和一个 Session 一样。** 有自己的 Run、前台和后台、停止、审批和输入。`send_input`、`append`、`assign`、`call`、`stop`、`background`、`rewind`、`fork` 都能带 `branch`，不带就是主线。（已定）
 - **`from:`** 要在被 fork 的那条线的路径上，不然回 `{:error, {:no_such_position, from}}`。（提案）
-- **有分支没做完时，插件列表不能改，** 回 `{:error, :busy}`：分支用的就是主线的插件和进程。（提案）
+- **改插件不用等分支做完。** 只有会动到分支还在共用的进程时回 `{:error, :busy}`，见[每条线各有一份](plugin-list.md#每条线各有一份)。（提案）
 - **能给在跑的分支发消息。** 它做完以后再发，就拒绝。（已定）
 - **插件。** 继承、用名字，或直接传一份列表，见[每条线各有一份](plugin-list.md#每条线各有一份)。（已定）
 - **共用文件。** 几条分支改同一个目录会互相盖掉。要不要分开、怎样合回来，由模型自己决定，Shifu 不管。（已定）
@@ -169,13 +169,13 @@ SessionSupervisor
 └─ BranchSupervisor             主线
     ├─ Branch
     ├─ EntryPipelines           问插件，每条线一次一轮，几条线可以同时问
-    ├─ Plugins                  主线的插件，继承的分支也用这一份
+    ├─ Plugins                  主线的插件进程，分支能共用
     ├─ ToolRunners              主线的调用
     └─ Branches
         ├─ BranchSupervisor 21
         │   ├─ Branch
         │   ├─ EntryPipelines
-        │   ├─ Plugins          只有分支 21 自己换的插件
+        │   ├─ Plugins          只有分支 21 自己换的插件的进程
         │   ├─ ToolRunners
         │   └─ Branches
         │       └─ BranchSupervisor 21/25
@@ -185,7 +185,7 @@ SessionSupervisor
 - **开。** 轮到开分支的调用时，开它的那条线的 `Branch` 在自己的 `Branches` 下面启动一个 `BranchSupervisor`，和启动工具一样。新的 `Branch` 自己写 `branched` 和交代的话，所以一条线只有一个进程在写。
 - **写。** 分支算好一组，交给 Agent，写成了才生效。主线正在问插件时也马上写。
 - **停和合并。** 对开它的那条线来说，分支像一个 `ToolRunner`：做完报告结论，等结论写进那条线，才结束它。停掉它时，先写停止，等它自己写完没结束的调用和 Run，没有反应才直接结束。结束的是整个 `BranchSupervisor`，它的工具、插件和再开的分支一起停，由一个临时的 Task 来做，Agent 不等。（提案）
-- **插件的进程。** 继承的插件用开它的那条线的，分支的 `Plugins` 只放它自己换的。（提案）
+- **插件的进程。** 继承的插件用开它的那条线的，分支的 `Plugins` 只放它自己换的。每条线有自己的 `PluginManager`，管这条线的列表。（提案）
 - **对外。** 应用仍然只和 Agent 打交道。`status` 注明是哪条分支，订阅收到的 Entry 同时带位置、分支和编号。
 
 | 什么坏了 | 影响到 | 怎样恢复 |
@@ -222,5 +222,5 @@ SessionSupervisor
 3. `Shifu.rewind`，连同看整条 Tape 的插件。已经写好。
 4. `Branches`，开、停、合并分支。没有分支时，行为不变。已经写好。
 5. `Shifu.fork` 和 merge，继承插件，能再开分支。已经写好。
-6. 每条分支换一套插件。
+6. 每条分支换一套插件。已经写好。
 7. 给模型用的 `fork`、`mark` 和 `rewind`，连同一个同时查几件事的例子。

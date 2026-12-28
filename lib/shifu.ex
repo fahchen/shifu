@@ -39,7 +39,7 @@ defmodule Shifu do
   alias Shifu.Entry
   alias Shifu.Kernel.Crash
   alias Shifu.Kernel.EntryPipeline
-  alias Shifu.Kernel.Names
+  alias Shifu.Kernel.LineName
   alias Shifu.Kernel.SessionSupervisor
   alias Shifu.Secrets.Ref
 
@@ -81,7 +81,7 @@ defmodule Shifu do
       alias. Without it such a Session doesn't start.
     * `:branches` - named lists of plugins for branches, as
       `%{"research" => [plugins: [MyApp.Search, MyApp.Loop]]}`. They are checked and
-      written to the Tape. Branches aren't there yet, so nothing else uses them.
+      written to the Tape. `fork/3` takes one by its name, with `:config`.
     * `:snapshot_every` - number of entries between two snapshots, 100 by default
     * `:max_proposals` - how many proposals in a row are written while nothing else
       happens, 100 by default. After that the plugins aren't asked any more until the
@@ -175,14 +175,24 @@ defmodule Shifu do
   @spec variable(String.t()) :: Ref.t()
   def variable(name) when is_binary(name), do: %Ref{kind: :variable, name: name}
 
-  @doc "The name to reach a Session by, whether it is running or not."
-  @spec agent(String.t()) :: agent()
-  def agent(id), do: Names.via({:agent, id})
+  @doc """
+  The name to reach a Session by, whether it is running or not.
+
+  With the name of a branch it is the same Session, and `Shifu.Plugin.name/2` then
+  finds the processes of that branch. A callback of a plugin has both in its session:
+  `agent(session.id, session.branch)`.
+  """
+  @spec agent(String.t(), String.t() | nil) :: agent()
+  def agent(id, branch \\ nil), do: LineName.agent(id, branch)
 
   @doc """
   Adds a plugin to a Session that runs, at the end of the list or before another one.
 
       :ok = Shifu.add_plugin(agent, {WebSearch, site: "hexdocs.pm"}, before: MyApp.Loop)
+
+  With `:branch`, which `update_plugin/4` and `remove_plugin/3` take too, it is the
+  list of that branch. A change on one line leaves the others as they were. One that
+  would end or restart processes that a branch still shares is `{:error, :busy}`.
 
   Its `init` is asked, and what would keep a Session from starting with the new list
   is the error: `{:duplicate_plugin, plugin}`, `{:duplicate_tool, name, plugins}`,
@@ -203,10 +213,12 @@ defmodule Shifu do
 
   A model has no tool for this. Only the application can do it.
   """
-  @spec add_plugin(agent(), Shifu.Plugin.spec(), before: Shifu.Plugin.id()) :: reply()
+  @spec add_plugin(agent(), Shifu.Plugin.spec(), [
+          {:before, Shifu.Plugin.id()} | {:branch, String.t() | nil}
+        ]) :: reply()
   def add_plugin(agent, plugin, opts \\ []) do
-    opts = Keyword.validate!(opts, before: nil)
-    configure(agent, {:add, plugin, opts[:before]})
+    opts = Keyword.validate!(opts, before: nil, branch: nil)
+    configure(agent, {:add, plugin, opts[:before]}, branch: opts[:branch])
   end
 
   @doc """
@@ -220,9 +232,9 @@ defmodule Shifu do
   Changing the options of `Shifu.Secrets` keeps what the Run has read. It is
   `{:error, :busy}` while that is so and the change would turn `:redact` off.
   """
-  @spec update_plugin(agent(), Shifu.Plugin.id(), keyword()) :: reply()
-  def update_plugin(agent, plugin, opts) when is_list(opts),
-    do: configure(agent, {:update, plugin, opts})
+  @spec update_plugin(agent(), Shifu.Plugin.id(), keyword(), branch: String.t() | nil) :: reply()
+  def update_plugin(agent, plugin, plugin_opts, opts \\ []) when is_list(plugin_opts),
+    do: configure(agent, {:update, plugin, plugin_opts}, opts)
 
   @doc """
   Takes a plugin out of the list. See `add_plugin/3`.
@@ -237,11 +249,12 @@ defmodule Shifu do
   nothing would take it out of what is written. That is `{:error, :busy}`, try again
   later.
   """
-  @spec remove_plugin(agent(), Shifu.Plugin.id()) :: reply()
-  def remove_plugin(agent, plugin), do: configure(agent, {:remove, plugin})
+  @spec remove_plugin(agent(), Shifu.Plugin.id(), branch: String.t() | nil) :: reply()
+  def remove_plugin(agent, plugin, opts \\ []), do: configure(agent, {:remove, plugin}, opts)
 
   # `init` of a plugin may take its time, which has limits of its own.
-  defp configure(agent, change), do: call(agent, {:configure, change}, :infinity)
+  defp configure(agent, change, opts),
+    do: call(agent, on(opts, {:configure, change}), :infinity)
 
   @doc """
   Goes back to an earlier `position` of the Tape: the line goes on from there, with
@@ -465,6 +478,17 @@ defmodule Shifu do
     * `:timeout` - milliseconds after which the branch is stopped, and the call ends as
       `{:error, :timeout}`. None by default.
     * `:meta` - as that of `call/4`
+    * `:config` - the name of one of the lists in `:branches`, for the branch to use
+    * `:plugins` - a list of its own, as for `start_session/1`. Not with `:config`.
+
+  Without either the branch has the list the forked line has when it opens. The Tape
+  always holds the list, never the name, and the branch keeps it over restarts. What
+  a fork names is checked before anything is written:
+  `{:error, {:no_such_config, name}}`, or what `start_session/1` would say of the
+  list. What only `init` of a plugin finds out ends the call as `{:error, reason}`.
+
+  A plugin that the branch has as the forked line does, with the same options, shares
+  its processes. Any other gets processes of its own, see `Shifu.Plugin.name/2`.
 
   It answers as `call/4` does, and `{:error, {:no_such_position, from}}` for a
   `:from` that the line has never been at.
@@ -476,14 +500,20 @@ defmodule Shifu do
           | {:background, boolean()}
           | {:timeout, pos_integer() | nil}
           | {:meta, map()}
+          | {:config, String.t() | nil}
+          | {:plugins, [Shifu.Plugin.spec()] | nil}
         ]) :: reply()
   def fork(agent, text, opts) do
-    defaults = [id: nil, from: nil, branch: nil, background: true, timeout: nil, meta: %{}]
+    defaults =
+      [id: nil, from: nil, branch: nil, background: true, timeout: nil, meta: %{}] ++
+        [config: nil, plugins: nil]
+
     opts = opts |> Keyword.validate!(defaults) |> Map.new()
     check_fork!(opts)
 
     args = %{text: text, from: opts.from}
-    args = if opts.timeout, do: Map.put(args, :timeout, opts.timeout), else: args
+    extra = Map.take(opts, [:timeout, :config, :plugins])
+    args = Map.merge(args, Map.reject(extra, &match?({_key, nil}, &1)))
     call_opts = [source: {:app, opts.id}, background: opts.background]
     entry = Entry.fork_requested(args, call_opts)
 
@@ -492,6 +522,10 @@ defmodule Shifu do
 
   defp check_fork!(%{id: nil}),
     do: raise(ArgumentError, "a fork needs an :id, to be sent again safely")
+
+  defp check_fork!(%{config: config, plugins: plugins})
+       when config != nil and plugins != nil,
+       do: raise(ArgumentError, "a fork takes :config or :plugins, not both")
 
   defp check_fork!(%{from: from, timeout: timeout, background: background, meta: meta}) do
     if not (is_nil(from) or (is_integer(from) and from >= 0)),

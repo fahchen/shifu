@@ -169,7 +169,7 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
     assert {:ok, answer} = request(%{}, FakeService.start([[@events, {:send, @stream}]]))
     assert emitted() == [reasoning: "Checking", text: "Searching ", text: "thé"]
 
-    assert Map.delete(answer, :native) == %{
+    assert Map.drop(answer, [:native, :service]) == %{
              text: "Searching thé",
              reasoning: "Checking",
              tools: [%{id: "call_1", name: "search", args: %{"q" => "thé"}}],

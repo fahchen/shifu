@@ -45,7 +45,7 @@ Shifu.Supervisor                rest_for_one
 | `TapeWriter` | 一直活着 | 追加一组 Entries，读 Tape，存取 Snapshot |
 | `EntryPipeline` | 问完一轮就结束 | 让 Entry 依次经过每个插件，提出下一条，恢复时补看旧的。只算出要写什么，自己不写 |
 | `ToolRunner` | 一个调用一个 | 跑工具，留着结果，等写进 Tape 才退出 |
-| `PluginManager` | 协调插件 | 问 `init`，留着结果，启动和停止插件的进程，告诉 `Branch` 它们怎样了 |
+| `PluginManager` | 协调插件，每条线一个 | 问 `init`，留着结果，启动和停止插件的进程，告诉 `Branch` 它们怎样了 |
 
 - **写入的顺序只由 `Agent` 排。** 两个进程同时编位置，就会写乱。（已定）
 - **Entry、通知和流式输出都从 `Agent` 发给订阅的人。** 分开发的话，可能先看到结局，后看到输出。（已定）

@@ -312,12 +312,8 @@ defmodule Shifu.Kernel.Runtime do
   defp may_change(%State{session: session}, {_from, _rewind}, _setup),
     do: if(open?(session), do: {:error, :busy}, else: :ok)
 
-  # Branches share the plugins and their processes, so those stay as they are.
-  defp may_change(%State{session: session} = state, _from, setup) do
-    if Enum.any?(session.calls, fn {_id, call} -> call.fork and call.outcome == nil end),
-      do: {:error, :busy},
-      else: secrets_in_use(state, setup)
-  end
+  # What a branch shares of the processes, the manager of plugins has looked at.
+  defp may_change(state, _from, setup), do: secrets_in_use(state, setup)
 
   defp put_change(runtime, {_from, rewind}, setup) do
     # Another with the same ID may have been first.
@@ -460,15 +456,6 @@ defmodule Shifu.Kernel.Runtime do
         runtime -> then.({:ok, advance(runtime)})
       end)
     end)
-  end
-
-  # A branch has the list of the application on its path as well, once it is opened.
-  defp write_list(%{branch: branch, list: {data, _base}} = runtime, then) when branch != nil do
-    %{forked_at: forked_at, session: %{configured: on_path}} = runtime.kernel
-
-    if forked_at != nil and on_path != data,
-      do: put_on_tape(runtime, [Entry.configured(data)], fn {_reply, rt} -> then.(rt) end),
-      else: then.(runtime)
   end
 
   # Before anything else, also before a stop: on a new Tape it comes first.

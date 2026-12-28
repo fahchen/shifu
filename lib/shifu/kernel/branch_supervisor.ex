@@ -9,8 +9,8 @@ defmodule Shifu.Kernel.BranchSupervisor do
       ├─ ToolRunners           run calls
       └─ Branches              one BranchSupervisor per branch of this line
 
-  Every line has this, a branch as the main one. Only a branch has no `Plugins`: it
-  uses the processes of the main line.
+  Every line has this, a branch as the main one. `Plugins` holds only the processes
+  of plugins that the line doesn't share with the one it was opened from.
 
   They start in that order and end in the reverse one. Each is started again alone,
   so calls and the processes of plugins go on when the branch breaks. When this
@@ -66,25 +66,23 @@ defmodule Shifu.Kernel.BranchSupervisor do
     tool_runners = [name: Names.via({:tool_runners, line})] ++ idle
     branches = [name: Names.via({:branches, line})] ++ idle
 
-    plugins =
-      if opts[:branch], do: [], else: [{Plugins, {opts[:id], opts[:given]}}]
+    source =
+      case opts[:branch] do
+        nil -> opts[:given]
+        branch -> {:branch, branch, opts[:fork].args}
+      end
 
-    children =
-      Enum.concat([
-        [
-          {Branch, opts},
-          Supervisor.child_spec({Task.Supervisor, name: Names.via({:entry_pipelines, line})},
-            id: :entry_pipelines
-          )
-        ],
-        plugins,
-        [
-          # The function of each call goes through it, with the Session as of the request.
-          Supervisor.child_spec({DynamicSupervisor, tool_runners}, id: :tool_runners),
-          # Last, so branches are ended first: they may need what is above.
-          Supervisor.child_spec({DynamicSupervisor, branches}, id: :branches)
-        ]
-      ])
+    children = [
+      {Branch, opts},
+      Supervisor.child_spec({Task.Supervisor, name: Names.via({:entry_pipelines, line})},
+        id: :entry_pipelines
+      ),
+      {Plugins, {opts[:id], source}},
+      # The function of each call goes through it, with the Session as of the request.
+      Supervisor.child_spec({DynamicSupervisor, tool_runners}, id: :tool_runners),
+      # Last, so branches are ended first: they may need what is above.
+      Supervisor.child_spec({DynamicSupervisor, branches}, id: :branches)
+    ]
 
     Supervisor.init(children, strategy: :one_for_one)
   end

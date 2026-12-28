@@ -120,21 +120,20 @@ defmodule Shifu.Kernel.Storage do
   end
 
   @doc """
-  The list of plugins on the path of the main line, `nil` if there is none there. And
-  the last position of the Tape.
+  The list of plugins on the path of a line, `nil` if there is none there, or the line
+  isn't opened. And the last position of the Tape.
   """
-  @spec configured(Tape.t(), (-> term())) ::
+  @spec configured(Tape.t(), (-> term()), Entry.branch()) ::
           {:ok, PluginList.t() | nil, Entry.position() | 0} | {:error, term()}
-  def configured(%Tape{} = tape, further) do
+  def configured(%Tape{} = tape, further, branch \\ nil) do
     open = fn snapshot ->
       with {:ok, session, lines} <- Snapshot.peek(snapshot, tape.session_id),
            do: {:ok, session.configured, session, lines}
     end
 
-    case from_snapshot(tape, open, further, nil, nil, nil) do
+    case from_snapshot(tape, open, further, branch, nil, nil) do
       {:ok, list, session, entries, lines} ->
-        steps = steps(lines, Lines.tip(lines, nil), entries)
-        {:ok, last_list(steps, list), session.position + length(entries)}
+        {:ok, list_of(lines, branch, entries, list), session.position + length(entries)}
 
       {:error, reason} ->
         {:error, reason}
@@ -143,11 +142,17 @@ defmodule Shifu.Kernel.Storage do
       {:none, _reason} ->
         with {:ok, entries} <- read(tape, 1, further) do
           {entries, lines} = Lines.fill(%Lines{}, entries)
-          steps = steps(lines, Lines.tip(lines, nil), entries)
-          {:ok, last_list(steps, nil), length(entries)}
+          {:ok, list_of(lines, branch, entries, nil), length(entries)}
         end
     end
   end
+
+  defp list_of(%Lines{tips: tips}, branch, _entries, _list)
+       when branch != nil and not is_map_key(tips, branch),
+       do: nil
+
+  defp list_of(lines, branch, entries, list),
+    do: lines |> steps(Lines.tip(lines, branch), entries) |> last_list(list)
 
   defp last_list(steps, list) do
     Enum.reduce(steps, list, fn

@@ -16,6 +16,7 @@ defmodule Shifu.Kernel.Calls do
   alias Shifu.Kernel.Branches
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.EntryPipeline
+  alias Shifu.Kernel.LineName
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.OpenCall
@@ -378,7 +379,7 @@ defmodule Shifu.Kernel.Calls do
 
   defp context(calls, %OpenCall{id: id, request: session}) do
     key = Lines.call(calls.branch, id)
-    agent = Names.via({:agent, calls.session_id})
+    agent = LineName.agent(calls.session_id, calls.branch)
 
     %Context{
       session_id: calls.session_id,

@@ -21,10 +21,10 @@ defmodule Shifu.Kernel.Names do
           | {:branch_supervisor, line()}
           | {:branch, line()}
           | {:branches, line()}
-          | {:plugins, String.t()}
-          | {:plugin_manager, String.t()}
-          | {:plugin, String.t(), Plugin.id()}
-          | {:child, String.t(), term()}
+          | {:plugins, line()}
+          | {:plugin_manager, line()}
+          | {:plugin, line(), Plugin.id()}
+          | {:child, line(), term()}
           | {:tool_runners, line()}
           | {:entry_pipelines, line()}
           | {:call, line(), Entry.call_id()}
@@ -33,13 +33,6 @@ defmodule Shifu.Kernel.Names do
   @spec line(String.t(), Entry.branch()) :: line()
   def line(session_id, nil), do: session_id
   def line(session_id, branch), do: {session_id, branch}
-
-  @doc "The branches of a Session that have a process."
-  @spec branches(String.t()) :: [pid()]
-  def branches(session_id) do
-    match = {{{:branch, {session_id, :_}}, :"$1", :_}, [], [:"$1"]}
-    Registry.select(Shifu.Registry, [match])
-  end
 
   @doc "The name to register a process under, and to call it by."
   @spec via(key()) :: {:via, Registry, {Shifu.Registry, key()}}

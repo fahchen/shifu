@@ -1,0 +1,39 @@
+defmodule Shifu.Kernel.LineNameTest do
+  use ExUnit.Case, async: true
+
+  alias Shifu.Kernel.LineName
+  alias Shifu.Plugin
+
+  defp via({:via, LineName, name}), do: name
+
+  test "a name of a line finds its own process, and else that of a line further up" do
+    id = "#{__MODULE__} #{System.unique_integer()}"
+    name = &Plugin.name(LineName.agent(id, &1), :key)
+    own = &Plugin.name(LineName.own(id, &1), :key)
+    assert GenServer.whereis(name.("1/2")) == nil
+    assert {:badarg, _what} = catch_exit("1" |> name.() |> via() |> LineName.send(:hello))
+
+    {:ok, main} = Agent.start_link(fn -> :main end, name: name.(nil))
+    assert GenServer.whereis(name.("1/2")) == main
+    assert GenServer.whereis(own.("1/2")) == nil
+
+    {:ok, first} = Agent.start_link(fn -> :first end, name: own.("1"))
+    assert Agent.get(name.("1/2"), & &1) == :first
+    assert Agent.get(name.(nil), & &1) == :main
+
+    assert "1" |> name.() |> via() |> LineName.send(:hello) == first
+    :ok = Agent.stop(first)
+    assert GenServer.whereis(name.("1")) == main
+
+    # Taken by one that found none.
+    :ok = Agent.stop(main)
+    {:ok, lazy} = Agent.start_link(fn -> :lazy end, name: name.("2"))
+    assert GenServer.whereis(own.("2")) == lazy
+    assert {:error, _reason} = Agent.start(fn -> raise "no" end, name: name.("3"))
+    {:via, LineName, mine} = name.("4")
+    assert LineName.register_name(mine, self()) == :yes
+    assert GenServer.whereis(name.("4")) == self()
+    assert LineName.unregister_name(mine) == :ok
+    assert GenServer.whereis(name.("4")) == nil
+  end
+end
