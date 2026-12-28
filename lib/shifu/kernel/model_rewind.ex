@@ -58,7 +58,7 @@ defmodule Shifu.Kernel.ModelRewind do
   def due(%Runtime{} = runtime, %OpenCall{id: id, result: {_entry, wanted}}, then) do
     case turn(runtime, id, wanted) do
       :go -> look(%{runtime | rewinding: id}, id, wanted, then)
-      :wait -> then.(runtime)
+      :wait -> then.(look_again(runtime, id))
       {:error, reason} -> then.(fail(runtime, id, reason))
     end
   end
@@ -77,6 +77,16 @@ defmodule Shifu.Kernel.ModelRewind do
       not on_path?(runtime, to) -> {:error, {:no_such_position, to}}
       true -> :go
     end
+  end
+
+  # A later rewind that is here already fails on the next look, which nothing else
+  # may bring about: a result that just came in is the only one that is written.
+  defp look_again(runtime, id) do
+    if Enum.any?(runtime.calls.open, fn {other, _open} ->
+         other > id and wants?(runtime, other)
+       end),
+       do: Runtime.advance(runtime),
+       else: runtime
   end
 
   # What doesn't end by itself before the Run goes on, a branch, and the first of
