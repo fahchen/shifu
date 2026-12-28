@@ -90,7 +90,8 @@ defmodule Shifu.RewindTest do
   end
 
   defp over(context, agent) do
-    await(fn -> Shifu.status(agent).run == nil end)
+    # A Session that is starting says nothing of a Run.
+    await(fn -> match?(%{run: nil}, Shifu.status(agent)) end)
     _state = rest(context)
     :ok
   end
