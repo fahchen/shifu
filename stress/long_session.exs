@@ -1,7 +1,7 @@
-# One long Session with rewinds: it is opened again, and rewound.
+# One long Session with rewinds and branches: it is opened again, and rewound.
 #
 #     mix run stress/long_session.exs [--entries 100000] [--rewinds 10]
-#       [--tape jsonl|memory] [--storage-timeout 5000] [--duration 1800] [--seed N]
+#       [--branches 10] [--tape jsonl|memory] [--storage-timeout 5000] [--duration 1800] [--seed N]
 #       [--stall 60] [--limit S] [--log]
 #
 # It passes if the Session can be written, opened and rewound with the state a
@@ -67,6 +67,7 @@ defmodule Stress.LongSession do
       Stress.options(argv,
         entries: 100_000,
         rewinds: 10,
+        branches: 10,
         tape: "jsonl",
         storage_timeout: 5_000,
         duration: 1_800
@@ -103,8 +104,6 @@ defmodule Stress.LongSession do
     base = memory()
     {agent, _took} = open(start)
 
-    # Branches: once `Shifu.fork/3` is there, open 10 of them here, beside the
-    # stretches that the rewinds leave.
     {points, took} = measure(fn -> write(options, agent, spec) end)
     Stress.say("written: #{Shifu.status(agent).position} entries in #{took}")
 
@@ -172,18 +171,22 @@ defmodule Stress.LongSession do
   # it was at rest, with the count of then, for the positions still on the last line.
   defp write(options, agent, spec) do
     every = div(options.entries, options.rewinds + 1)
-    write(options, agent, spec, {1, [], every, every, 1})
+    write(options, agent, spec, {1, [], every, every, 1, 0})
   end
 
-  defp write(options, agent, spec, {n, points, every, next, rewinds}) do
+  defp write(options, agent, spec, {n, points, every, next, rewinds, forks}) do
     Watchdog.waiting("input #{n} to be written and its Run to end")
     :ok = Stress.send_and_wait(agent, "i#{n}", n)
     position = rest(agent, n, Stress.now() + @patience)
     Watchdog.progress()
     points = [{position, n} | points]
+    # Spread over the length, each between two rewinds.
+    forks = if forks < due(options, position), do: fork(agent, n, forks + 1), else: forks
 
     cond do
       position >= options.entries ->
+        Stress.say("branches: #{forks}")
+        if forks != options.branches, do: fail(options, spec, "#{forks} branches, not all")
         points
 
       position >= next and rewinds <= options.rewinds ->
@@ -193,11 +196,33 @@ defmodule Stress.LongSession do
 
         took = go_back(options, spec, agent, {"w#{rewinds}", target, count})
         Stress.say("rewind #{rewinds} at #{position} back to #{target}: #{took}")
-        write(options, agent, spec, {n + 1, left, every, next + every, rewinds + 1})
+        write(options, agent, spec, {n + 1, left, every, next + every, rewinds + 1, forks})
 
       true ->
-        write(options, agent, spec, {n + 1, points, every, next, rewinds})
+        write(options, agent, spec, {n + 1, points, every, next, rewinds, forks})
     end
+  end
+
+  # How many branches there have to be once the Tape is that long.
+  defp due(options, position) do
+    min(options.branches, div(position * (options.branches + 1), options.entries))
+  end
+
+  # Every other one is blank, the others have the conversation so far.
+  defp fork(agent, n, k) do
+    Watchdog.waiting("branch #{k} to end")
+    from = if rem(k, 2) == 0, do: [from: 0], else: []
+    {answer, took} = measure(fn -> fork_and_rest(agent, n, [id: "b#{k}"] ++ from) end)
+    :ok = answer
+    Stress.say("branch #{k}: #{took}")
+    Watchdog.progress()
+    k
+  end
+
+  defp fork_and_rest(agent, n, opts) do
+    :ok = Shifu.fork(agent, 0, opts)
+    _position = rest(agent, n, Stress.now() + @patience)
+    :ok
   end
 
   # Waits until the Run of the input is over.
@@ -242,16 +267,19 @@ defmodule Stress.LongSession do
   defp check(options, spec, agent, count, at) do
     Watchdog.waiting("the check #{at}")
     entries = tape(spec)
-    replay = Check.replay(entries)
+    tree = Check.tree(entries)
+    replay = Check.replay(tree, Check.tip(tree, nil))
     status = Shifu.status(agent)
 
-    problem = Check.problem(entries) || differs(status, entries, replay, count)
+    problem =
+      Check.problem(entries) ||
+        differs(status, {Check.tip(tree, nil), length(entries)}, replay, count)
 
     if problem, do: fail(options, spec, "#{at}: #{problem}")
     Watchdog.progress()
   end
 
-  defp differs(status, entries, replay, count) do
+  defp differs(status, {tip, last}, replay, count) do
     cond do
       replay.assigns != status.assigns or status.assigns.count != count ->
         "assigns #{inspect(status.assigns)}, a replay gives #{inspect(replay.assigns)}"
@@ -259,7 +287,7 @@ defmodule Stress.LongSession do
       replay.open != [] or replay.run? or status.run != nil ->
         "something is open"
 
-      status.position != length(entries) ->
+      status.position < tip or status.position > last ->
         "status is not at the end"
 
       true ->

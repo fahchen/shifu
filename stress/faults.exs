@@ -1,5 +1,5 @@
-# 50 Sessions with tools, processes of plugins and rewinds, while any of their
-# processes is killed at random.
+# 50 Sessions with tools, processes of plugins, rewinds and branches, while any of
+# their processes is killed at random, those of branches too.
 #
 #     mix run stress/faults.exs [--duration 1800] [--sessions 50] [--ops 40]
 #       [--kill-every 700] [--pause 40] [--seed N] [--stall 60] [--limit S] [--log]
@@ -8,7 +8,8 @@
 # Session, on average. The seed gives the same choices again, not the same timing.
 # A Session passes if, at rest: its Tape has no gap, each call has one outcome on
 # each line, no call has run twice, what was answered `:ok` is written, `status/1`
-# is what a replay gives, also once it is opened again, and no process is left.
+# of the main line and of each open branch is what a replay gives, also once it is
+# opened again, a branch that has ended has no process, and none is left.
 
 Code.require_file("support.exs", __DIR__)
 Code.require_file("workload.exs", __DIR__)
@@ -21,23 +22,23 @@ defmodule Stress.Faults do
   alias Shifu.Kernel.Names
   alias Stress.Workload
 
-  # Branches: once `Shifu.fork/3` is there, add their processes here and forks to
-  # `Stress.Workload.play/3`.
-  @kinds [
-    :session,
-    :agent,
-    :tape_writer,
-    :branch_supervisor,
-    :branch,
-    :entry_pipelines,
-    :entry_pipeline,
-    :plugins,
-    :plugin_manager,
-    :plugin_children,
-    :child,
-    :tool_runners,
-    :call
-  ]
+  # The first three are of the Session, each line has the others.
+  @of_session [:session, :agent, :tape_writer]
+
+  @kinds @of_session ++
+           [
+             :branch_supervisor,
+             :branches,
+             :branch,
+             :entry_pipelines,
+             :entry_pipeline,
+             :plugins,
+             :plugin_manager,
+             :plugin_children,
+             :child,
+             :tool_runners,
+             :call
+           ]
 
   @spec main([String.t()]) :: :ok
   def main(argv) do
@@ -85,23 +86,40 @@ defmodule Stress.Faults do
       :rand.uniform(2 * session.options.kill_every) ->
         kind = Enum.random(@kinds)
 
-        with pid when pid != nil <- find(kind, session.id) do
+        line = if kind in @of_session, do: session.id, else: line(session.id)
+
+        with pid when pid != nil <- find(kind, line) do
           Process.exit(pid, :kill)
           Workload.add({:killed, kind}, 1)
+          if is_tuple(line), do: Workload.add(:killed_in_branches, 1)
         end
 
         kill(session)
     end
   end
 
-  defp find(:plugin_children, id),
-    do: Names.whereis({:plugin, id, Enum.random([Stress.Procs, {Stress.Procs, :b}])})
+  # The main line, or half of the time one of the branches.
+  defp line(id) do
+    match = [{{{:branch_supervisor, {id, :"$1"}}, :_, :_}, [], [:"$1"]}]
 
-  defp find(:child, id), do: Names.whereis({:child, id, Enum.random([:a, :b])})
+    case Registry.select(Shifu.Registry, match) do
+      [] -> id
+      branches -> Enum.random([id, {id, Enum.random(branches)}])
+    end
+  end
 
-  defp find(:call, id) do
-    match = [{{{:call, id, :_}, :"$1", :_}, [], [:"$1"]}]
-    Shifu.Registry |> Registry.select(match) |> random()
+  defp find(:plugin_children, line),
+    do: Names.whereis({:plugin, line, Enum.random([Stress.Procs, {Stress.Procs, :b}])})
+
+  defp find(:child, line), do: Names.whereis({:child, line, Enum.random([:a, :b, :c])})
+
+  defp find(:call, line) do
+    calls =
+      for {{:call, ^line, _call}, pid} <-
+            Registry.select(Shifu.Registry, [{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}]),
+          do: pid
+
+    random(calls)
   end
 
   # A task that asks plugins about entries, or for `init`.

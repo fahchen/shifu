@@ -1,6 +1,6 @@
 defmodule Shifu.OldTapeTest do
   @moduledoc """
-  A JSONL Tape that the code of 1a8f641 wrote: it opens, goes on and can be rewound.
+  A JSONL Tape that the code of 1a8f641 wrote: it opens, goes on, and can be rewound and forked.
   It is from before lines, rewinds and the list of plugins on the Tape.
 
   What is on it, by position:
@@ -83,7 +83,29 @@ defmodule Shifu.OldTapeTest do
     entries
   end
 
-  test "opens, goes on and can be rewound", %{storage: storage, tape: tape} do
+  # The model is asked once a fork has concluded, and a Session at rest may be right
+  # before that. A rewind that is `:busy` writes nothing, so it can be sent again.
+  defp take_over(agent, id, position),
+    do: await(fn -> Shifu.rewind(agent, id, position) == :ok end)
+
+  # The names of the branches, in the order they were opened.
+  defp branches(entries),
+    do: entries |> Enum.map(& &1.branch) |> Enum.uniq() |> Enum.reject(&is_nil/1)
+
+  defp concluded(entries) do
+    for %{
+          type: :call_finished,
+          branch: nil,
+          data: %{outcome: :ok, value: "heard " <> _said = value}
+        } <-
+          entries,
+        do: value
+  end
+
+  defp tip(entries, branch),
+    do: entries |> Enum.filter(&(&1.branch == branch)) |> List.last() |> Map.fetch!(:position)
+
+  test "opens, goes on, and can be rewound and forked", %{storage: storage, tape: tape} do
     old = read(tape)
     assert length(old) == 26
 
@@ -136,7 +158,26 @@ defmodule Shifu.OldTapeTest do
     assert status.assigns.mode == :plan
 
     :ok = send_and_wait(agent, "m6", "once more")
+    rest(agent)
+
+    # A branch from the end, and one from the first Run, which the Tape has from before
+    # there were lines. Each is told something, and concludes with its answer.
+    :ok = Shifu.fork(agent, "try b", id: "f1")
+    rest(agent)
+    :ok = Shifu.fork(agent, "try c", id: "f2", from: 9)
     status = rest(agent)
+
+    entries = read(tape)
+    assert [first, second] = branches(entries)
+    assert concluded(entries) == ["heard try b", "heard try c"]
+    assert said(status) == ["look for a", "deploy it", "once more"]
+
+    # What a branch has can be taken over.
+    take_over(agent, "r3", tip(entries, second))
+    assert said(rest(agent)) == ["look for a", "try c"]
+    take_over(agent, "r4", tip(entries, first))
+    status = rest(agent)
+    assert said(status) == ["look for a", "deploy it", "once more", "try b"]
 
     # Opened again, without the plugins: they are on the Tape now.
     :ok = Shifu.close_session(@id)
@@ -145,7 +186,5 @@ defmodule Shifu.OldTapeTest do
     assert again.assigns == status.assigns
 
     refute Enum.any?(read(tape), &(&1.data[:value] == "ran again"))
-
-    # Once `Shifu.fork/3` is there: fork from here, and from 9.
   end
 end

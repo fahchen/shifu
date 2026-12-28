@@ -9,6 +9,7 @@
 # wrong. With `--stuck` no append ever ends and nothing times it out, to see the
 # watchdog at work. A Session passes what one of `faults.exs` does, and each stop ends the
 # functions of the tools it covers within 1 second, also while the storage is broken.
+# A stop that covers a fork covers the calls of its branch.
 
 Code.require_file("support.exs", __DIR__)
 Code.require_file("workload.exs", __DIR__)
@@ -111,14 +112,12 @@ defmodule Stress.StorageFaults do
   Sessions on a storage that goes wrong.
   """
 
+  alias Stress.Check
   alias Stress.Runs
   alias Stress.Workload
 
   # A stop has this long to end what it covers.
   @limit 1_000
-
-  # Branches: once `Shifu.fork/3` is there, add forks to `Stress.Workload.play/3`,
-  # and have a stop of a line cover the calls of its branches in `covered/2`.
 
   @spec main([String.t()]) :: :ok
   def main(argv) do
@@ -170,38 +169,61 @@ defmodule Stress.StorageFaults do
   end
 
   # Called right before the stop is sent.
-  defp watch(session, _agent, target) do
-    case covered(session, target) do
+  defp watch(session, branch, target) do
+    case covered(session, branch, target) do
       [] ->
         :ok
 
       covered ->
         sent = System.monotonic_time(:millisecond)
-        watcher = Task.async(fn -> ended(session, target, covered, sent) end)
+        watcher = Task.async(fn -> ended(session, {branch, target}, covered, sent) end)
         Process.put(:watchers, [watcher | Process.get(:watchers)])
         :ok
     end
   end
 
   # The functions that run now and that the stop is about. For the Run those are the
-  # calls in the foreground, going by the Tape.
-  defp covered(session, target) do
+  # calls in the foreground, going by the Tape, with all of a branch that one of them
+  # has opened.
+  defp covered(session, branch, target) do
     running =
-      for {id, _tool, pid, false} <- Runs.of(session.id), Process.alive?(pid), do: {id, pid}
+      for {call, _tool, pid, false} <- Runs.of(session.id), Process.alive?(pid), do: {call, pid}
 
-    case target do
-      :run ->
-        background = background(Workload.tape(session))
-        Enum.reject(running, fn {id, _pid} -> id in background or Runs.moved?(session.id, id) end)
+    entries = session |> Workload.tape() |> Check.tree() |> Check.entries()
 
-      call_id ->
-        Enum.filter(running, &match?({^call_id, _pid}, &1))
-    end
+    calls =
+      case target do
+        :run -> foreground(session, branch, entries, running)
+        call_id -> [{branch, call_id}]
+      end
+
+    forks =
+      for %{type: :call_requested, data: %{fork: true}} = entry <- entries,
+          {entry.branch, entry.number} in calls,
+          do: Workload.child(entry.branch, entry.number)
+
+    Enum.filter(running, fn {{line, _id} = call, _pid} ->
+      call in calls or Enum.any?(forks, &below?(line, &1))
+    end)
   end
 
-  # Those that are in the background on the Tape.
-  defp background(entries),
-    do: for(%{type: :call_deferred, data: %{call_id: id}} <- entries, into: MapSet.new(), do: id)
+  defp foreground(session, branch, entries, running) do
+    background =
+      for %{type: :call_deferred, branch: ^branch, data: %{call_id: id}} <- entries,
+          into: MapSet.new(),
+          do: {branch, id}
+
+    forks =
+      for %{type: :call_requested, branch: ^branch, data: %{fork: true}} = entry <- entries,
+          do: {branch, entry.number}
+
+    running = for {{^branch, _id} = call, _pid} <- running, do: call
+
+    Enum.reject(running ++ forks, &(&1 in background or Runs.moved?(session.id, &1)))
+  end
+
+  defp below?(nil, _branch), do: false
+  defp below?(line, branch), do: line == branch or String.starts_with?(line, branch <> "/")
 
   defp ended(session, target, covered, sent) do
     going = Enum.filter(covered, &going?(session, &1))
