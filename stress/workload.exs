@@ -596,8 +596,9 @@ defmodule Stress.Workload do
     Watchdog.progress()
   end
 
-  # One that is given up writes nothing more, and takes those below it along. Only
-  # then may a branch that is over have a call without an outcome.
+  # One that is given up writes nothing more, and takes those below it along: it broke
+  # too often, or didn't answer when it was stopped. Only then may a branch that is
+  # over have a call without an outcome.
   defp left_open(session, tree, ended) do
     branches = Enum.uniq(for %{branch: branch} <- Check.entries(tree), branch, do: branch)
 
@@ -607,10 +608,12 @@ defmodule Stress.Workload do
         Check.replay(tree, Check.tip(tree, branch)).open != [] do
       add(:branches_left_with_open_calls, 1)
 
-      if not Enum.any?(over, &match?({_above, :error}, &1)),
+      if not Enum.any?(over, &given_up?/1),
         do: broken(session, "the branch #{branch} ended with calls open: #{inspect(over)}")
     end
   end
+
+  defp given_up?({_branch, outcome}), do: outcome in [:error, :cancelled]
 
   defp within?(branch, above), do: branch == above or String.starts_with?(branch, above <> "/")
 
