@@ -8,6 +8,7 @@ exclude_test_files = {:files, %{excluded: ["test/"]}}
         included: [
           "lib/",
           "examples/",
+          "stress/",
           "test/"
         ],
         excluded: [~r"/_build/", ~r"/deps/"]
