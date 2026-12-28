@@ -424,6 +424,10 @@ defmodule Shifu.Kernel.BranchesTest do
     {Slow, check_entry: check, timeout: 30_000}
   end
 
+  # Until the agent knows, what is for the branch is still handed to it.
+  defp line_gone(context, name),
+    do: await(fn -> not is_map_key(:sys.get_state(pid(context)).lines, name) end)
+
   defp held_requests(context),
     do: await(fn -> :queue.len(:sys.get_state(pid(context)).held) > 0 end)
 
@@ -445,7 +449,7 @@ defmodule Shifu.Kernel.BranchesTest do
     supervisor = process(context, :branch_supervisor, first)
     :ok = :sys.suspend(supervisor)
     Process.exit(process(context, :branch, first), :kill)
-    await(fn -> process(context, :branch, first) == nil end)
+    line_gone(context, first)
 
     asked = Task.async(fn -> input(agent, first, "m1", "hi") end)
     held_requests(context)
@@ -462,7 +466,7 @@ defmodule Shifu.Kernel.BranchesTest do
     [first, second] = [name(context, "f1"), name(context, "f2")]
     :ok = :sys.suspend(process(context, :branch_supervisor, first))
     Process.exit(process(context, :branch, first), :kill)
-    await(fn -> process(context, :branch, first) == nil end)
+    line_gone(context, first)
 
     request = {:on, first, {:take, Entry.input_received("m1", "hi")}}
     asked = Task.async(fn -> GenServer.call(agent, request, 15_000) end)
