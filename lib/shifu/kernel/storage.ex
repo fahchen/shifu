@@ -21,8 +21,10 @@ defmodule Shifu.Kernel.Storage do
   that. The line is that of `initial`, and it ends at `to`, or at its last entry.
 
   A snapshot only saves time. It is used if it was made with this configuration, the
-  Tape has all of it, and it is on the path. If the latest one isn't on the path, an
-  earlier one is looked for. Without any the Tape is read from the start.
+  Tape has all of it, and it is on the path. The first one asked for is the latest
+  that covers no more than `to`. If that isn't on the path, the next one is at or
+  before the last position that its path and the wanted one have in common, see
+  `from_snapshot/6`. Without any the Tape is read from the start.
 
   `further` is called before each call of the adapter but the first, see `read/3`.
   """
@@ -36,7 +38,7 @@ defmodule Shifu.Kernel.Storage do
 
     branch = initial.session.branch
 
-    case from_snapshot(tape, open, further, branch, to) do
+    case from_snapshot(tape, open, further, branch, to, to) do
       {:ok, state, _session, entries, lines} ->
         state = put_in(state.session.branch, branch)
         {:ok, state, steps(lines, to || Lines.tip(lines, branch), entries)}
@@ -73,29 +75,34 @@ defmodule Shifu.Kernel.Storage do
 
   defp mark([entry | rest], path), do: [{:off, entry} | mark(rest, path)]
 
-  # The latest snapshot that is on the path, with what `open` makes of it, its Session,
-  # the entries after it and the lines as of the last of them. `{:none, reason}` without
-  # one, `{:error, reason}` if the entries can't be read.
+  # A snapshot that is on the path, with what `open` makes of it, its Session, the
+  # entries after it and the lines as of the last of them. `{:none, reason}` without
+  # one, `{:error, reason}` if the entries can't be read. It is looked for at or before
+  # the position `before`, `nil` for anywhere. At 0 there is none to ask for.
   #
   # Reading from the last entry a snapshot covers also shows that it is there.
-  defp from_snapshot(tape, open, further, branch, to, before \\ nil) do
+  #
+  # One that isn't on the path is followed by one at or before where its path and the
+  # wanted one part: everything between is off the path too. So there are no more tries
+  # than rewinds in between, however many snapshots there are. A later one whose line
+  # hadn't moved since then would count as well, and is passed over: that only means
+  # an earlier start.
+  defp from_snapshot(_tape, _open, _further, _branch, _to, 0), do: {:none, nil}
+
+  defp from_snapshot(tape, open, further, branch, to, before) do
     with {:ok, snapshot} when snapshot != nil <- latest(tape, before),
          {:ok, opened, session, earlier} <- open.(snapshot),
          _told = further.(),
          {:ok, [_last | entries]} <- read(tape, session.position, further) do
       {entries, lines} = Lines.fill(earlier, entries)
       tip = to || Lines.tip(lines, branch)
-      %{position: position} = session
+      own = Lines.tip(earlier, session.branch)
 
-      cond do
-        Lines.last_on_path(lines, tip, position) == Lines.tip(earlier, session.branch) ->
-          {:ok, opened, session, entries, lines}
-
-        position > 1 ->
-          from_snapshot(tape, open, further, branch, to, position - 1)
-
-        true ->
-          {:none, nil}
+      if Lines.last_on_path(lines, tip, session.position) == own do
+        {:ok, opened, session, entries, lines}
+      else
+        common = Lines.common(Lines.path(lines, own), Lines.path(lines, tip))
+        from_snapshot(tape, open, further, branch, to, common)
       end
     else
       {:ok, nil} -> {:none, nil}
@@ -124,7 +131,7 @@ defmodule Shifu.Kernel.Storage do
            do: {:ok, session.configured, session, lines}
     end
 
-    case from_snapshot(tape, open, further, nil, nil) do
+    case from_snapshot(tape, open, further, nil, nil, nil) do
       {:ok, list, session, entries, lines} ->
         steps = steps(lines, Lines.tip(lines, nil), entries)
         {:ok, last_list(steps, list), session.position + length(entries)}

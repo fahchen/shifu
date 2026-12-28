@@ -108,6 +108,23 @@ defmodule Shifu.Kernel.Lines do
     end
   end
 
+  @doc "The last position that is on both paths, as `path/2` returns them, 0 if none is."
+  @spec common([{Entry.position(), Entry.position()}], [{Entry.position(), Entry.position()}]) ::
+          non_neg_integer()
+  def common(one, other), do: latest_shared(Enum.reverse(one), Enum.reverse(other))
+
+  # Newest first. Of two stretches that don't meet, the one that starts later is all
+  # after the other, and can't meet what comes before that either.
+  defp latest_shared([{first, last} | rest] = one, [{other_first, other_last} | later] = other) do
+    cond do
+      max(first, other_first) <= min(last, other_last) -> min(last, other_last)
+      first > other_first -> latest_shared(rest, other)
+      true -> latest_shared(one, later)
+    end
+  end
+
+  defp latest_shared(_one, _other), do: 0
+
   @doc "The last position up to `position` on the path that ends at `tip`, 0 if none."
   @spec last_on_path(t(), non_neg_integer(), non_neg_integer()) :: non_neg_integer()
   def last_on_path(%__MODULE__{} = lines, tip, position) do

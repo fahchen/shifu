@@ -46,6 +46,35 @@ defmodule Shifu.BranchedTest do
     end
   end
 
+  # A `Memory` that keeps every snapshot, as `Jsonl` does, and counts the reads.
+  defmodule Keeping do
+    @behaviour Shifu.Tape
+
+    defdelegate append(id, expected, entries, opts), to: Memory
+
+    def read(id, from, opts) do
+      :counters.add(opts[:reads], 1, 1)
+      Memory.read(id, from, opts)
+    end
+
+    def save_snapshot(_id, snapshot, opts), do: Agent.update(opts[:kept], &[snapshot | &1])
+    def load_snapshot(_id, opts), do: {:ok, Agent.get(opts[:kept], &List.first/1)}
+
+    def load_snapshot(_id, at_most, opts) do
+      early = &(&1.position <= at_most)
+      {:ok, Agent.get(opts[:kept], &Enum.find(&1, early))}
+    end
+  end
+
+  # Ends each Run at once.
+  defmodule Done do
+    use Shifu.Plugin
+
+    @impl Shifu.Plugin
+    def propose(%{run: nil}), do: :pass
+    def propose(_session), do: {:ok, [Shifu.Entry.run_finished(:done)]}
+  end
+
   # Proposes what only the kernel writes, once.
   defmodule Branches do
     use Shifu.Plugin
@@ -328,6 +357,29 @@ defmodule Shifu.BranchedTest do
     end
   end
 
+  test "a rewind far back, and opening after it, don't try every later snapshot", context do
+    server = start_supervised!(Memory, id: :far)
+    kept = start_supervised!(%{id: :kept, start: {Agent, :start_link, [fn -> [] end]}})
+    reads = :counters.new(1, [])
+    storage = {Keeping, server: server, kept: kept, reads: reads}
+    opts = [id: context.id, tape: storage, plugins: [Done], snapshot_every: 4]
+
+    {:ok, agent} = Shifu.start_session(opts)
+    for n <- 1..100, do: :ok = send_and_wait(agent, n, "hi")
+    await(fn -> match?(%{run: nil}, Shifu.status(agent)) end)
+    assert Agent.get(kept, &length/1) > 40
+
+    :counters.put(reads, 1, 0)
+    :ok = Shifu.rewind(agent, "back", 3)
+    assert :counters.get(reads, 1) < 10
+
+    :ok = Shifu.close_session(context.id)
+    :counters.put(reads, 1, 0)
+    {:ok, agent} = Shifu.start_session(opts)
+    await(fn -> match?(%{state: :ready, behind: 0}, Shifu.status(agent)) end)
+    assert :counters.get(reads, 1) < 10
+  end
+
   test "a list of plugins is that of the path", context do
     list = &%{plugins: [{&1, []}], tools: %{}, branches: %{}, given: nil}
 
@@ -369,6 +421,18 @@ defmodule Shifu.BranchedTest do
         assert seen(state) == expected, "#{message}, line #{inspect(branch)}"
         {branch, state.session}
       end)
+
+    {_numbered, lines} = Lines.fill(%Lines{}, entries)
+
+    for _pair <- 1..10 do
+      [one, other] = for _side <- 1..2, do: :rand.uniform(length(entries) + 1) - 1
+      path = LinesTape.path(model, other)
+      shared = Enum.filter(LinesTape.path(model, one), &(&1 in path))
+
+      assert Lines.common(Lines.path(lines, one), Lines.path(lines, other)) ==
+               Enum.max(shared, fn -> 0 end),
+             "#{message}, what #{one} and #{other} have in common"
+    end
 
     for at <- Enum.take_random(1..length(entries), 4),
         do: check_snapshot(model, server, id, at, replayed, message)
