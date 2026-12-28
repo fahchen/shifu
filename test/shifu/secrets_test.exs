@@ -504,7 +504,9 @@ defmodule Shifu.SecretsTest do
       open_issue(agent)
 
       assert_receive {:fetched, [error: {:secret_unavailable, "a"}]}
-      assert %{outcome: :error, value: :unavailable} = finished(3)
+      # Nobody can say what to take out, so the outcome isn't written either.
+      assert_receive {:shifu, _id, {:notice, {:plugin_crashed, %{plugin: Secrets}}}}
+      refute_received {:shifu, _id, {:entry, %{type: :call_finished}}}
     end
 
     defp stop_keeper(context),

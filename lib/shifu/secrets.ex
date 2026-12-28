@@ -52,6 +52,10 @@ defmodule Shifu.Secrets do
   `"[secret:name]"`, that of a variable is its value. A secret goes from the source
   to whoever asked for it between processes, and is never in an entry.
 
+  A plugin that is to keep a secret from a tool has to refuse the request of the
+  read in `c:Shifu.Plugin.check_entry/2`. When the result comes by, the value has
+  been handed over, so refusing that one is too late.
+
   ## Redaction
 
   Before an entry is written, the secrets that the open Run has read are replaced
@@ -61,13 +65,19 @@ defmodule Shifu.Secrets do
   taken out until that call has its outcome. Only the arguments of the reads
   themselves stay.
 
+  When a process that a plugin brings along reads while no Run is open, the read has
+  a short Run of its own. The value isn't taken out of what that process writes later,
+  with `Shifu.append/4` for instance.
+
   A value is also found as `inspect` prints it, as JSON encodes it and as it looks
   in a URL, and it is looked for in the values and keys of maps, in lists, tuples
   and the fields of structs. A secret of less than 8 bytes is taken out as well,
   with a warning: it may hit words that have nothing to do with it.
 
   A process keeps those values, for nothing but this. If it crashes, they are not
-  taken out any more in that Run.
+  taken out any more in that Run. While it is gone, a Run that has asked for a secret
+  writes nothing that plugins are asked about, as when a plugin breaks. If it crashed
+  too often, it stays gone: stop the Run, or close the Session and start it again.
 
   Not found are:
 
@@ -189,14 +199,10 @@ defmodule Shifu.Secrets do
   defp contents(%{type: :assigned}), do: [:assigns, :meta]
   defp contents(_entry), do: [:meta]
 
-  # Without the process, before it has started or once the Session closes, there is
-  # nothing to take out. Any other exit is a crash, so that nothing is written.
-  # Each line has its own: the numbers of two of them may be the same.
-  defp kept(keeper, branch, ids) do
-    for {name, value} <- Keeper.values(keeper, ids, branch), do: {name, value.()}
-  catch
-    :exit, {:noproc, _call} -> []
-  end
+  # Without the process nobody knows what to take out, so this exits, and nothing is
+  # written. Each line has its own: the numbers of two of them may be the same.
+  defp kept(keeper, branch, ids),
+    do: for({name, value} <- Keeper.values(keeper, ids, branch), do: {name, value.()})
 
   @doc """
   `term` without the secrets that are kept right now, for what doesn't go through the
@@ -204,7 +210,8 @@ defmodule Shifu.Secrets do
 
       context.emit.(Shifu.Secrets.redact(context, line))
 
-  A value that is split over two pieces isn't found.
+  A value that is split over two pieces isn't found. It exits if the process of the
+  plugin is gone, rather than returning what may hold a secret.
   """
   @spec redact(Context.t(), term()) :: term()
   def redact(%Context{agent: agent, branch: branch}, term),
