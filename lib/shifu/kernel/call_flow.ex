@@ -22,6 +22,9 @@ defmodule Shifu.Kernel.CallFlow do
   alias Shifu.Kernel.ToolRunner
   alias Shifu.Session
 
+  # How often a branch that was killed as it started is started again.
+  @kills 5
+
   @doc """
   Takes up the calls that are open after the Tape was read.
 
@@ -107,7 +110,11 @@ defmodule Shifu.Kernel.CallFlow do
       {:ok, calls} ->
         work_on(later, %{runtime | calls: calls}, then)
 
-      {:error, reason} ->
+      {:killed, _reason} when open.kills < @kills ->
+        open = %{open | kills: open.kills + 1}
+        Runtime.try_again(%{runtime | calls: Calls.put(runtime.calls, open)})
+
+      {_killed_or_error, reason} ->
         runtime = finished(runtime, open, ToolRunner.crashed(reason))
         write_result(runtime, runtime.calls.open[open.id], &work_on(later, &1, then))
 

@@ -6,12 +6,18 @@ defmodule Shifu.Examples.SlackBridge.Listener do
   Sending it doesn't wait for that, so several may be on their way. When nobody
   knows whether one was written, it is sent again, and its ID keeps it from
   counting twice. The name of the agent stays valid when the agent restarts.
+
+  After a few tries it is left to the chat, which sends what isn't acknowledged again.
   """
 
   use GenServer
 
-  # Before a message that may not have been written is sent again.
+  require Logger
+
+  # Before a message that may not have been written is sent again, twice as long each
+  # time. All of it is less than half a minute.
   @pause 100
+  @tries 8
 
   @doc "Listens on `:channel` of `:slack` for the Session of `:agent`."
   @spec start_link(keyword()) :: GenServer.on_start()
@@ -19,7 +25,8 @@ defmodule Shifu.Examples.SlackBridge.Listener do
 
   @impl GenServer
   def init(opts) do
-    # Each message that isn't acknowledged yet, with what stands for its answer.
+    # Each message that isn't acknowledged yet, with what stands for its answer and how
+    # often it was sent.
     state = Map.put(opts, :waiting, %{})
     :ok = state.slack.listen(state.channel)
     {:ok, state}
@@ -39,36 +46,46 @@ defmodule Shifu.Examples.SlackBridge.Listener do
       when is_map_key(waiting, id),
       do: {:noreply, state}
 
-  def handle_info({:slack, message}, state), do: {:noreply, send_on(message, state)}
-  def handle_info({:again, message}, state), do: {:noreply, send_on(message, state)}
+  def handle_info({:slack, message}, state), do: {:noreply, send_on(message, 1, state)}
+
+  def handle_info({:again, message, tries}, state),
+    do: {:noreply, send_on(message, tries, state)}
 
   def handle_info(other, state) do
     case Enum.find_value(state.waiting, &answer(other, &1)) do
       nil -> {:noreply, state}
-      {reply, message} -> {:noreply, answered(reply, message, state)}
+      {reply, message, tries} -> {:noreply, answered(reply, message, tries, state)}
     end
   end
 
-  defp send_on(message, state) do
+  defp send_on(message, tries, state) do
     {:ok, ref} = Shifu.send_input(state.agent, message.id, message.text)
-    put_in(state.waiting[message.id], {ref, message})
+    put_in(state.waiting[message.id], {ref, message, tries})
   end
 
-  defp answer(other, {_id, {ref, message}}) do
+  defp answer(other, {_id, {ref, message, tries}}) do
     case Shifu.check_reply(other, ref) do
-      {:reply, reply} -> {reply, message}
+      {:reply, reply} -> {reply, message, tries}
       :no_reply -> nil
     end
   end
 
   # It stays in `waiting`, so that what the chat sends meanwhile adds nothing.
-  defp answered({:error, _reason}, message, state) do
-    Process.send_after(self(), {:again, message}, @pause)
+  defp answered({:error, _reason}, message, tries, state) when tries < @tries do
+    pause = @pause * Integer.pow(2, tries - 1)
+    Process.send_after(self(), {:again, message, tries + 1}, pause)
     state
   end
 
-  defp answered(_taken_or_refused, message, state) do
-    state.slack.ack(message)
-    update_in(state.waiting, &Map.delete(&1, message.id))
+  defp answered({:error, _reason}, message, _tries, state) do
+    Logger.error("a message for #{inspect(state.agent)} can't be written, it is left to the chat")
+    drop(message, state)
   end
+
+  defp answered(_taken_or_refused, message, _tries, state) do
+    state.slack.ack(message)
+    drop(message, state)
+  end
+
+  defp drop(message, state), do: update_in(state.waiting, &Map.delete(&1, message.id))
 end

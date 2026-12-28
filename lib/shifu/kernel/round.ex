@@ -6,8 +6,7 @@ defmodule Shifu.Kernel.Round do
   It asks plugins, so it runs in a `Shifu.Kernel.EntryPipeline` and returns what is
   needed after that. A round ends with a `Shifu.Kernel.Draft`.
   The caller writes its entries to the Tape as one group and only then takes
-  over its state. A draft without entries still carries notices, and says which
-  plugins are skipped from here on.
+  over its state. A draft without entries still carries notices.
   """
 
   alias Shifu.Entry
@@ -107,10 +106,10 @@ defmodule Shifu.Kernel.Round do
 
       {:ok, other} ->
         {:crash, crash} = PluginConfig.wrong_answer(plugin, :propose, {:invalid_answer, other})
-        give_up(Draft.crashed(draft, crash), draft.state, crash, later)
+        nothing(Draft.crashed(draft, crash), draft.state)
 
       {:crash, crash} ->
-        give_up(Draft.crashed(draft, crash), draft.state, crash, later)
+        nothing(Draft.crashed(draft, crash), draft.state)
     end
   end
 
@@ -129,7 +128,7 @@ defmodule Shifu.Kernel.Round do
       {%Draft{} = empty, held} -> {:idle, %{@idle | held: Enum.reverse(held)}, empty}
       {:deny, _reason} -> ask(draft, later)
       {:invalid, _reason, _entry} = mistake -> ask(invalid(draft, plugin, mistake), later)
-      {:crash, crash, crashed} -> give_up(crashed, draft.state, crash, later)
+      {:crash, _crash, crashed} -> nothing(crashed, draft.state)
     end
   end
 
@@ -166,15 +165,8 @@ defmodule Shifu.Kernel.Round do
     end
   end
 
-  # Without a plugin that may be skipped the others can go on. Otherwise nothing
-  # is written until something happens.
-  defp give_up(crashed, state, crash, later) do
-    draft = Draft.drop(crashed, state)
-
-    if Draft.skippable?(draft, crash),
-      do: ask(draft, later),
-      else: {:idle, @idle, draft}
-  end
+  # Nobody else is asked either, until the plugin works again or is given up.
+  defp nothing(crashed, state), do: {:idle, @idle, Draft.drop(crashed, state)}
 
   # What a plugin may propose, with the fields that say where it comes from.
   defp owned(entry, plugin) do

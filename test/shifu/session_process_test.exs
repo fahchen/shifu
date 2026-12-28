@@ -468,9 +468,15 @@ defmodule Shifu.SessionProcessTest do
         capture_log(fn ->
           agent = start(context, plugins: plugins)
           assert Shifu.subscribe(agent) == :ok
-          assert send_and_wait(agent, "m1", "hi") == :ok
-          assert_receive {:shifu, _id, {:notice, {:plugin_crashed, %PluginCrash{} = crash}}}
-          assert crash.plugin == {First, :docs}
+
+          for _try <- 1..6 do
+            assert {:error, %PluginCrash{}} = send_and_wait(agent, "m1", "hi")
+            assert_receive {:shifu, _id, {:notice, {:plugin_crashed, %PluginCrash{} = crash}}}
+            assert crash.plugin == {First, :docs}
+            _state = next_try(context)
+          end
+
+          assert_receive {:shifu, _id, {:notice, {:plugin_failed, {First, :docs}}}}
           assert [%PluginCrash{plugin: {First, :docs}}] = Shifu.status(agent).broken
           assert send_and_wait(agent, "m2", "hi") == :ok
           refute_received {:shifu, _id, {:notice, _notice}}

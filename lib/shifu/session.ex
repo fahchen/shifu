@@ -213,9 +213,10 @@ defmodule Shifu.Session do
 
   defp update(%{run: nil} = session, _number, :stop_requested, %{target: :run}), do: session
 
-  defp update(session, number, :stop_requested, %{target: :run}) do
+  defp update(session, number, :stop_requested, %{target: :run} = data) do
     calls = Map.new(session.calls, fn {id, call} -> {id, stop_foreground(call)} end)
-    %{session | run: %{session.run | stopped_at: number}, calls: calls}
+    failed = data[:failed] || session.run.failed
+    %{session | run: %{session.run | stopped_at: number, failed: failed}, calls: calls}
   end
 
   defp update(session, _number, :stop_requested, %{target: call_id}),

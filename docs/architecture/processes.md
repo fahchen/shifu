@@ -145,19 +145,21 @@ Shifu.Supervisor                rest_for_one
 
 ### 重试的上限
 
-进程不在自己里面一直重试。每一种重试都有上限，到了就往上交：监视它的进程或它上面的 supervisor 收到消息，决定重启、放弃，还是不要它了接着跑。（已定，[TDR-0041](../tdr/architecture/TDR-0041-every-retry-has-a-limit.md)，还没实现，见[实现的顺序](#实现的顺序)）
+进程不在自己里面一直重试。每一种重试都有上限，到了就往上交：监视它的进程或它上面的 supervisor 收到消息，决定重启、放弃，还是不要它了接着跑。（已定，[TDR-0041](../tdr/architecture/TDR-0041-every-retry-has-a-limit.md)）
 
 | 什么坏了 | 谁来再试 | 试到什么时候 | 然后 |
 | --- | --- | --- | --- |
 | 读写不了 Tape | `Agent` 看着，各条线从 Tape 重建 | 连续坏满 1 分钟 | 放弃整个 Session |
 | 插件的回调 | `Branch`，隔 0.2、0.4、0.8、1.6、3.2 秒 | 第一次之后再试 5 次，约 6 秒 | 跳过它接着跑，或让这个 Run 失败，由[插件上的标记](plugins.md#坏了以后照跑还是让-run-失败)决定 |
-| `init`，在 Session 启动以后 | `PluginManager`，隔 0.2、0.4、0.8、1.6 秒 | 一共 5 次，约 3 秒 | 照标记：不带它接着跑，或放弃这条线。主线就是放弃 Session |
+| `init`，在 Session 启动以后 | `PluginManager`，隔 0.2、0.4、0.8、1.6 秒 | 一共 5 次，约 3 秒 | 照标记：不带它接着跑，或放弃这条线。主线就是放弃 Session，分支是开它的调用记 `error` |
 | 插件自带的进程 | 它的 `PluginChildren` | 5 秒内超过 3 次 | 记 `:stopped`，通知应用 |
-| 分支开不起来 | 不再试 | | 开它的调用记 `error` 和原因 |
+| 分支开不起来 | 不再试。启动时被强行结束的，马上再启动 | 再试 5 次 | 开它的调用记 `error` 和原因 |
 | `Agent`、`TapeWriter`、主线 | `SessionSupervisor` | 5 秒内一共超过 3 次 | 放弃 Session |
 
 - **只交给 supervisor 不行。** 它的次数是按崩溃算的，立刻重启，几毫秒就用完。试过：`init` 一直坏或存储断开时，14 毫秒内整个 Session 就没了。所以由监视的进程隔一会儿再试，到了上限才放弃。
-- **存储怎样算连续坏。** 从第一次出错算起，写成一组就清零。15 秒没有再出错，也重新算。只在又出错时才看满没满，所以没有事要读写的 Session 不会因为以前断过而被放弃。（提案）
+- **存储怎样算连续坏。** 从第一次出错算起，写成一组就清零。15 秒没有再出错，也重新算，一次读写最多能用的时间（`:storage_timeout`）不算在这 15 秒里。只在又出错时才看满没满，所以没有事要读写的 Session 不会因为以前断过而被放弃。（提案）
+- **`init` 每坏一次都通知。** 应用收到 `{:plugin_crashed, crash}`，`callback` 是 `:init`，日志里也有。5 次都坏再收到 `{:plugin_failed, plugin}`。（已定）别的插件少不了它带的工具时，不能不带它，也放弃。
+- **等旁边的进程回来不算重试。** `ToolRunners`、`EntryPipelines` 或 `Agent` 不在时，`Branch` 隔 10 毫秒看一次。它们由上面的 supervisor 重启，那里有上限，到了整条线或整个 Session 就停了。
 - **1 分钟不能改。** 应用要早一点放弃，就自己 `close_session`。（已定）
 
 ### 放弃 Session
@@ -165,7 +167,7 @@ Shifu.Supervisor                rest_for_one
 放弃就是整个 Session 停下：`Agent`、所有线、插件的进程和正在跑的工具都没了，别的 Session 不受影响。Tape 还在。
 
 - **由应用再启动。** Shifu 不自己把它启动回来。用同一个 ID 再 `start_session`，就从 Tape 接着跑，当时在跑的工具记 `unknown`，内容是 `:lost`。存储还没好时，`start_session` 马上返回错误，应用过一会儿再试。（已定，[TDR-0042](../tdr/architecture/TDR-0042-give-up-the-session-and-tell.md)）
-- **放弃之前先通知。** 内核自己放弃时，订阅的人收到 `{:session_failed, reason}`，比如 `{:session_failed, {:storage, :down}}`。（已定）
+- **放弃之前先通知。** 内核自己放弃时，订阅的人收到 `{:session_failed, reason}`，比如 `{:session_failed, {:storage, :down}}`。因为插件的 `init` 放弃时，是 `{:session_failed, {:plugin_crashed, plugin}}`（提案）。（已定）
 - **也能从外面监视。** 进程反复崩溃、由 supervisor 放弃时，已经没有进程能发通知。`Shifu.monitor_session/1` 监视整个 Session，不管它怎么停的都收到 `:DOWN`，和 `Process.monitor` 一样。没有这个 Session 时回 `{:error, :not_found}`。（已定）
 
   ```elixir
@@ -224,4 +226,4 @@ rewind 和 fork 接在第 3 步后面，见[那里的顺序](branches.md#实现�
 
 1. **几处小的。**（已实现） 分支开不起来就记 `error`，存储适配器崩溃时写调用栈，工具崩溃时链接的进程一起结束，密钥来源的错误写出类型。
 2. **每个插件自己启动它的进程。**（已实现）
-3. **重试的上限。** 存储 1 分钟，回调和 `init` 5 次，插件上的标记，放弃前的通知和 `Shifu.monitor_session/1`。
+3. **重试的上限。**（已实现） 存储 1 分钟，回调和 `init` 5 次，插件上的标记，放弃前的通知和 `Shifu.monitor_session/1`。

@@ -75,17 +75,14 @@ defmodule Shifu.Kernel.DraftTest do
     assert Draft.drop(crashed, draft.state).state == draft.state
   end
 
-  test "a plugin that may be skipped is, and stays so if the group is dropped" do
-    draft = draft([{Watcher, on_crash: :skip, apply_entry: &not_a_session/2}])
+  test "a plugin that is skipped doesn't see an entry" do
+    draft = draft([{Watcher, apply_entry: &not_a_session/2}])
 
-    assert {:ok, skipped} = Draft.put(draft, @input)
-    assert [plugin_crashed: %PluginCrash{reason: {:not_a_session, :oops}}] = skipped.notices
-    assert State.plugins(skipped.state, :apply_entry) == []
+    assert {:crash, %PluginCrash{reason: {:not_a_session, :oops}} = crash, _draft} =
+             Draft.put(draft, @input)
 
-    dropped = Draft.drop(skipped, draft.state)
-    assert dropped.state.session == draft.state.session
-    assert Map.keys(dropped.state.skipped) == [Watcher]
-    assert dropped.notices == skipped.notices
+    skipped = Draft.new(State.skip(draft.state, crash), draft.written_at)
+    assert {:ok, %Draft{notices: []}} = Draft.put(skipped, @input)
   end
 
   test "entries that are on the Tape keep their positions and times" do

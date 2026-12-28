@@ -8,7 +8,7 @@ defmodule Shifu.Examples.Approval do
   another approval.
   """
 
-  use Shifu.Plugin
+  use Shifu.Plugin, on_crash: :fail_run
 
   @impl Shifu.Plugin
   def init(_agent, _opts), do: %{private: %{decisions: %{}}}

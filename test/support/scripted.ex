@@ -14,7 +14,8 @@ defmodule Shifu.Scripted do
 
     [
       quote do
-        use Shifu.Plugin
+        # As the kernel does without it, but nobody has to be warned.
+        use Shifu.Plugin, on_crash: :skip
 
         def init(agent, opts) do
           init = Keyword.get(opts, :init, fn _agent -> %{} end)

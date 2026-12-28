@@ -1,11 +1,12 @@
 defmodule Shifu.Kernel.RoundTest do
   use ExUnit.Case, async: true
 
-  import Shifu.Plugin, only: [assign: 3, call: 1, call: 2, call: 3, custom: 2, defer: 1]
+  import Shifu.Plugin, only: [call: 1, call: 2, call: 3, custom: 2, defer: 1]
 
   alias Shifu.Entry
   alias Shifu.Kernel.Draft
   alias Shifu.Kernel.Round
+  alias Shifu.Kernel.State
   alias Shifu.PluginCrash
   alias Shifu.SetupHelper
   alias Shifu.Toolbox
@@ -327,16 +328,11 @@ defmodule Shifu.Kernel.RoundTest do
       assert {{:crash, %{reason: ^crash}}, _draft} =
                Round.take(state([{First, ping}, {Second, pong}]), @input, @at)
 
-      # As with any other crash, a call waits, and a plugin may be skipped.
+      # As with any other crash, a call waits.
       plugins = [{First, ping ++ propose([call("lint")])}, {Second, pong}]
 
       assert {:idle, %{held: [%{reason: {:plugin_crashed, %{reason: ^crash}}}]}, _draft} =
                Round.next(state(plugins), @at)
-
-      plugins = [{First, [on_crash: :skip] ++ prepare(again)}, {Second, add_to(%{nil => ["b"]})}]
-      assert {:ok, draft} = Round.take(state(plugins), @input, @at)
-      assert [{1, :input_received, _input}, {2, :custom, %{name: "b"}}] = written(draft)
-      assert [%PluginCrash{plugin: First}] = crashes(draft)
     end
 
     test "allows a hundred for one entry, whoever adds them" do
@@ -352,7 +348,7 @@ defmodule Shifu.Kernel.RoundTest do
       assert {{:crash, %{plugin: Second}}, _draft} = Round.take(state(plugins), @input, @at)
     end
 
-    test "starts again without a plugin that breaks on it and may be skipped" do
+    test "comes to nothing if a plugin breaks on it" do
       break = fn
         _session, %{type: :custom} -> raise "oops"
         _session, entry -> {put_in(entry.data.content, "changed"), [custom("b", nil)]}
@@ -364,12 +360,6 @@ defmodule Shifu.Kernel.RoundTest do
                Round.take(state([{First, adds}, {Second, prepare(break)}]), @input, @at)
 
       assert draft.entries == []
-
-      plugins = [{First, adds}, {Second, [on_crash: :skip] ++ prepare(break)}]
-      assert {:ok, draft} = Round.take(state(plugins), @input, @at)
-
-      assert [{1, :input_received, %{content: "hi"}}, {2, :custom, %{name: "a"}}] =
-               written(draft)
     end
   end
 
@@ -475,7 +465,7 @@ defmodule Shifu.Kernel.RoundTest do
       end
     end
 
-    test "holds a call if it breaks, and is left out if the plugin may be skipped" do
+    test "holds a call if it breaks" do
       oops = revise(fn _session, _entry -> raise "oops" end)
       plugins = [{First, oops}, {Second, propose([call("lint")])}]
 
@@ -484,11 +474,6 @@ defmodule Shifu.Kernel.RoundTest do
 
       assert %PluginCrash{plugin: First, callback: :revise_entry} = crash
       assert crashes(draft) == [crash]
-
-      changes = prepare(fn _session, entry -> sign(entry, " lost") end)
-      plugins = [{First, [on_crash: :skip] ++ changes ++ oops}, {Second, add([custom("a", 1)])}]
-      assert {:ok, draft} = Round.take(state(plugins), @input, @at)
-      assert [{1, _input, %{content: "hi"}}, {2, :custom, %{name: "a"}}] = written(draft)
     end
   end
 
@@ -1071,57 +1056,37 @@ defmodule Shifu.Kernel.RoundTest do
     defp lint, do: propose([call("lint")])
   end
 
-  describe "a plugin that may be skipped" do
-    defp skippable(script), do: {Watcher, [on_crash: :skip] ++ script}
-
-    test "is left out once it breaks on an entry" do
-      break = [apply_entry: fn _session, _entry -> raise "oops" end] ++ propose([call("deploy")])
-      plugins = [skippable(break), {Second, propose_first([call("lint")])}]
-
-      assert {:ok, draft} = Round.take(state(plugins), @input, @at)
-      assert [{1, :input_received, _data}] = written(draft)
-      assert [%PluginCrash{plugin: Watcher}] = crashes(draft)
-
-      assert {:idle, _idle, _draft} = Round.next(draft.state, @at)
-      assert {:ok, draft} = Round.take(draft.state, custom("x", nil), @at)
-      assert draft.notices == []
-    end
-
-    test "is left out once it breaks on what to do next" do
+  describe "a plugin that breaks" do
+    test "keeps the others from saying what to do next" do
       for answer <- [fn _session -> raise "oops" end, fn _session -> {:ok, :lint} end] do
-        plugins = [skippable(step(answer)), {Second, propose([call("lint")])}]
-
-        assert {:write, draft} = Round.next(state(plugins), @at)
-        assert [{1, :call_requested, %{source: Second}}] = written(draft)
-        assert Map.keys(draft.state.skipped) == [Watcher]
+        plugins = [{First, step(answer)}, {Second, propose([call("lint")])}]
+        assert {:idle, _idle, draft} = Round.next(state(plugins), @at)
+        assert [%PluginCrash{plugin: First, about: nil}] = crashes(draft)
       end
     end
 
-    test "leaves its assigns as they are" do
-      write = fn session, entry ->
-        if entry.position == 2, do: raise("oops"), else: assign(session, :lint, :ok)
+    test "says which kind of entry it was, and for a call the tool" do
+      break = [check_entry: fn _session, _entry -> raise "oops" end]
+      state = state([{First, break}], [call("lint")])
+
+      for {entry, about} <- [
+            {@input, :input_received},
+            {call("deploy"), {:call_requested, "deploy"}},
+            {Entry.call_finished(1, :ok, nil), {:call_finished, "lint"}}
+          ] do
+        assert {{:crash, %PluginCrash{about: ^about}}, _draft} = Round.take(state, entry, @at)
       end
-
-      state = state([skippable(apply_entry: write)], [@input])
-      assert {:ok, draft} = Round.take(state, custom("x", nil), @at)
-      assert draft.state.session.assigns == %{lint: :ok}
     end
 
-    test "can't prevent anything any more once it broke on that" do
-      checks = check(fn _session, _entry -> raise "oops" end)
-      plugins = [{First, [on_crash: :skip] ++ checks ++ propose_first([call("deploy")])}]
-      assert {:write, draft} = Round.next(state(plugins), @at)
-      assert [{1, :call_requested, %{tool: "deploy"}}] = written(draft)
-      assert [%PluginCrash{plugin: First}] = crashes(draft)
-    end
+    test "is not asked any more once it is skipped" do
+      oops = fn _session, _entry -> raise "oops" end
+      break = [check_entry: oops, apply_entry: oops] ++ propose_first([call("deploy")])
+      state = state([{Watcher, break}, {Second, propose([call("lint")])}])
+      crash = %PluginCrash{plugin: Watcher, callback: :check_entry, reason: :oops}
 
-    test "is not asked about a custom entry after it broke on the original" do
-      break = [apply_entry: fn _session, _entry -> raise "oops" end]
-      note = add([custom("a", nil)])
-
-      assert {:ok, draft} = Round.take(state([{First, note}, skippable(break)]), @input, @at)
-      assert [{1, :input_received, _input}, {2, :custom, _note}] = written(draft)
-      assert [%PluginCrash{plugin: Watcher}] = crashes(draft)
+      assert {:write, draft} = Round.next(State.skip(state, crash), @at)
+      assert [{1, :call_requested, %{source: Second}}] = written(draft)
+      assert draft.notices == []
     end
   end
 end

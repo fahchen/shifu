@@ -1,6 +1,8 @@
 defmodule Shifu.Examples.SlackBridge.ListenerTest do
   use Shifu.SessionCase, async: true
 
+  import ExUnit.CaptureLog
+
   alias Shifu.Chat
   alias Shifu.DefaultLoop
   alias Shifu.Examples.SlackBridge
@@ -62,5 +64,24 @@ defmodule Shifu.Examples.SlackBridge.ListenerTest do
     await(fn -> Chat.open(channel) == [] end)
     assert inputs(context) == ["m1"]
     assert_receive {:posted, "re: hello"}
+  end
+
+  test "leaves a message to the chat after a few tries", %{channel: channel} = context do
+    listener = {SlackBridge.Listener, agent: Shifu.agent("nobody"), slack: Chat, channel: channel}
+    pid = start_supervised!(listener)
+
+    log =
+      capture_log(fn ->
+        :ok = Chat.say(channel, "m1", "hello")
+        await(fn -> :sys.get_state(pid).waiting != %{} end)
+        # The chat goes on to send it, so this is the last try each time.
+        assert Chat.open(channel) == ["m1"]
+        message = %{id: "m2", text: "hi", channel: channel, from_me: false}
+        send(pid, {:again, message, 8})
+        await(fn -> not is_map_key(:sys.get_state(pid).waiting, "m2") end)
+      end)
+
+    assert log =~ "is left to the chat"
+    assert inputs(context) == []
   end
 end

@@ -18,6 +18,7 @@ defmodule Shifu.Kernel.OpenCall do
     * `worker` - runs the call, or keeps its result until that is written
     * `timer` - until the worker has taken too long, or, for a branch that was asked
       to end, until it is ended without its answer
+    * `kills` - how often its branch was killed as it started
     * `branch` - the name of the branch that the call opened. The worker is the
       supervisor of its processes.
   """
@@ -36,6 +37,7 @@ defmodule Shifu.Kernel.OpenCall do
     field :crash, PluginCrash.t()
     field :worker, {pid(), reference()}
     field :timer, reference()
+    field :kills, non_neg_integer(), default: 0
     field :branch, String.t()
   end
 

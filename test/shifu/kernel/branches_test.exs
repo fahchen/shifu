@@ -798,8 +798,8 @@ defmodule Shifu.Kernel.BranchesTest do
     killed = {:shutdown, {:failed_to_start_child, Shifu.Kernel.Branch, :killed}}
 
     for {reason, answer} <- [
-          {killed, :unavailable},
-          {:killed, :unavailable},
+          {killed, {:killed, killed}},
+          {:killed, {:killed, :killed}},
           {:no, {:error, :no}}
         ] do
       line = {context.id, inspect(reason)}
@@ -807,6 +807,21 @@ defmodule Shifu.Kernel.BranchesTest do
       {:ok, _pid} = GenServer.start_link(Answers, {:error, reason}, name: name)
       assert Branches.start(line, id: context.id, branch: "1") == answer
     end
+  end
+
+  test "a branch that is killed again and again has its call fail", context do
+    agent = open(context)
+    line = Names.whereis({:branch_supervisor, context.id})
+    name = {:branches, context.id}
+    branches = Names.whereis(name)
+    {id, _pid, _type, _modules} = List.keyfind(Supervisor.which_children(line), branches, 1)
+    :ok = Supervisor.terminate_child(line, id)
+    {:ok, _pid} = GenServer.start_link(Answers, {:error, :killed}, name: Names.via(name))
+
+    :ok = fork(agent, "f1", "hi")
+    await(fn -> outcome(context, "f1") end)
+    assert outcome(context, "f1") == {:error, {:exit, "killed"}}
+    assert %{state: :ready} = Shifu.status(agent)
   end
 
   test "a branch that is gone when it is taken back is started again", context do

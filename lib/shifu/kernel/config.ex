@@ -73,21 +73,30 @@ defmodule Shifu.Kernel.Config do
 
   defp plugin({module, opts}) when is_atom(module) and is_list(opts) do
     {own, opts} = Keyword.split(opts, [:as, :on_crash, :timeout, :init_timeout])
-    plugin = struct!(%PluginConfig{module: module, opts: opts}, own)
+    loaded? = Code.ensure_loaded?(module)
+    mark = Plugin.mark(module) || :skip
+    plugin = struct!(%PluginConfig{module: module, opts: opts, on_crash: mark}, own)
 
     cond do
-      not Code.ensure_loaded?(module) -> {:error, {:not_a_plugin, module}}
+      not loaded? -> {:error, {:not_a_plugin, module}}
       not Enum.any?(Plugin.callbacks(), &has?(plugin, &1)) -> {:error, {:no_callbacks, module}}
       not is_atom(plugin.as) -> {:error, {:invalid_option, module, {:as, plugin.as}}}
-      plugin.on_crash not in [:stop, :skip] -> invalid(plugin, :on_crash)
-      not timeout?(plugin.timeout) -> invalid(plugin, :timeout)
-      not timeout?(plugin.init_timeout) -> invalid(plugin, :init_timeout)
+      wrong = wrong_option(plugin) -> invalid(plugin, wrong)
       true -> {:ok, plugin}
     end
   end
 
   defp plugin(module) when is_atom(module), do: plugin({module, []})
   defp plugin(other), do: {:error, {:not_a_plugin, other}}
+
+  defp wrong_option(plugin) do
+    cond do
+      plugin.on_crash not in [:skip, :fail_run] -> :on_crash
+      not timeout?(plugin.timeout) -> :timeout
+      not timeout?(plugin.init_timeout) -> :init_timeout
+      true -> nil
+    end
+  end
 
   defp invalid(plugin, option),
     do: {:error, {:invalid_option, PluginConfig.id(plugin), {option, Map.fetch!(plugin, option)}}}

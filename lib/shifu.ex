@@ -40,6 +40,7 @@ defmodule Shifu do
   alias Shifu.Kernel.Crash
   alias Shifu.Kernel.EntryPipeline
   alias Shifu.Kernel.LineName
+  alias Shifu.Kernel.Names
   alias Shifu.Kernel.SessionSupervisor
   alias Shifu.Secrets.Ref
 
@@ -163,6 +164,24 @@ defmodule Shifu do
   """
   @spec close_session(String.t()) :: :ok | {:error, :not_found}
   def close_session(id), do: SessionSupervisor.close(id)
+
+  @doc """
+  Monitors a whole Session, as `Process.monitor/1` does a process.
+
+      {:ok, ref} = Shifu.monitor_session("s_1")
+
+  Once the Session has ended, for whatever reason, the caller gets
+  `{:DOWN, ref, :process, pid, reason}`: also if its processes crashed too often, when
+  nothing is left that could send a notice. The Tape stays, so the application can start
+  it again. If the storage is what broke, it had better wait a while first.
+  """
+  @spec monitor_session(String.t()) :: {:ok, reference()} | {:error, :not_found}
+  def monitor_session(id) do
+    case Names.whereis({:session, id}) do
+      nil -> {:error, :not_found}
+      pid -> {:ok, Process.monitor(pid)}
+    end
+  end
 
   @doc """
   Stands for the secret of that name, in the options of a plugin. `Shifu.Secrets`
@@ -657,6 +676,12 @@ defmodule Shifu do
   A `plugin` in here is its module, or `{module, alias}`, see `t:Shifu.Plugin.id/0`.
 
     * `{:plugin_crashed, crash}` - see `Shifu.PluginCrash`
+    * `{:plugin_failed, plugin}` - it broke with every try. It is skipped now, or the Run
+      fails, see `:on_crash` in `Shifu.Plugin`.
+    * `{:session_failed, reason}` - the Session ends right after this, because its
+      storage didn't work for a minute, `{:storage, reason}`, or `init` of a plugin broke
+      with every try after a restart, `{:plugin_crashed, plugin}`. If it ends because its
+      processes crash too often, there is no notice, see `monitor_session/1`.
     * `{:invalid_proposal, plugin, reason, entry}` - the plugin proposed something that
       isn't allowed, so all of its proposal was dropped and the next plugin was asked
     * `{:left_processes, plugin, callback}` - the callback returned and left processes that

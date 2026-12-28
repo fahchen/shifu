@@ -78,8 +78,6 @@ defmodule Shifu.Kernel.Draft do
   Applies an entry that has its position. One that is not on the path of the line
   changes nothing of the Session but its position and its IDs, and only plugins that
   see the whole Tape are shown it.
-
-  If a plugin crashes that may be skipped, that is what happens from here on.
   """
   @spec apply_entry(t(), State.step()) :: {:ok, t()} | {:crash, PluginCrash.t(), t()}
   def apply_entry(%__MODULE__{} = draft, {:off, entry}) do
@@ -112,26 +110,16 @@ defmodule Shifu.Kernel.Draft do
   @doc """
   Drops the group and goes back to `state`.
 
-  The plugins it skips stay skipped, and the notices stay.
+  The notices stay.
   """
   @spec drop(t(), State.t()) :: t()
-  def drop(%__MODULE__{} = draft, %State{} = state) do
-    %{draft | state: %{state | skipped: draft.state.skipped}, entries: [], requests: %{}}
-  end
+  def drop(%__MODULE__{} = draft, %State{} = state),
+    do: %{draft | state: state, entries: [], requests: %{}}
 
-  @doc """
-  Takes note of a crash. A plugin that may be skipped isn't asked again.
-  """
+  @doc "Takes note of a crash."
   @spec crashed(t(), PluginCrash.t()) :: t()
-  def crashed(%__MODULE__{} = draft, %PluginCrash{} = crash) do
-    draft = notify(draft, {:plugin_crashed, crash})
-    if skippable?(draft, crash), do: skip(draft, crash), else: draft
-  end
-
-  @doc "Whether the Session can go on without the plugin that crashed."
-  @spec skippable?(t(), PluginCrash.t()) :: boolean()
-  def skippable?(%__MODULE__{state: state}, %PluginCrash{plugin: id}),
-    do: Enum.any?(state.config.plugins, &(PluginConfig.id(&1) == id and &1.on_crash == :skip))
+  def crashed(%__MODULE__{} = draft, %PluginCrash{} = crash),
+    do: notify(draft, {:plugin_crashed, crash})
 
   defp apply_plugins(draft, _entry, []), do: {:ok, draft}
 
@@ -141,11 +129,7 @@ defmodule Shifu.Kernel.Draft do
         apply_plugins(%{draft | state: state}, entry, plugins)
 
       {:crash, crash} ->
-        draft = crashed(draft, crash)
-
-        if skippable?(draft, crash),
-          do: apply_plugins(draft, entry, plugins),
-          else: {:crash, crash, draft}
+        {:crash, crash, crashed(draft, crash)}
     end
   end
 
@@ -164,8 +148,6 @@ defmodule Shifu.Kernel.Draft do
 
   defp update_session(%{state: state} = draft, fun),
     do: %{draft | state: %{state | session: fun.(state.session)}}
-
-  defp skip(draft, crash), do: %{draft | state: State.skip(draft.state, crash)}
 
   @doc "Tells the application something, whether the group is written or not."
   @spec notify(t(), notice()) :: t()

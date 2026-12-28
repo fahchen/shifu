@@ -12,7 +12,7 @@ defmodule Shifu.Examples.AutoLint do
   remembers changes that the line has left.
   """
 
-  use Shifu.Plugin
+  use Shifu.Plugin, on_crash: :fail_run
 
   @impl Shifu.Plugin
   def init(_agent, opts) do

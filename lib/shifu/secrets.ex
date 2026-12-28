@@ -95,7 +95,7 @@ defmodule Shifu.Secrets do
   read the environment of the node: that takes a sandbox or another user.
   """
 
-  use Shifu.Plugin
+  use Shifu.Plugin, on_crash: :fail_run
 
   require Logger
 

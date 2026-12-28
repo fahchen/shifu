@@ -7,6 +7,7 @@ defmodule Shifu.Kernel.ConfigTest do
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginConfig
+  alias Shifu.Kernel.PluginList
   alias Shifu.Kernel.Plugins
   alias Shifu.PluginCrash
   alias Shifu.Tool
@@ -103,11 +104,32 @@ defmodule Shifu.Kernel.ConfigTest do
              %PluginConfig{
                module: Plain,
                opts: [],
-               on_crash: :stop,
+               on_crash: :skip,
                timeout: 5_000,
                init_timeout: 30_000
              }
            ]
+  end
+
+  defmodule Guard do
+    use Shifu.Plugin, on_crash: :fail_run
+
+    @impl Shifu.Plugin
+    def check_entry(_session, _entry), do: :ok
+  end
+
+  test "a plugin says whether it may be skipped, and the application has the last word" do
+    assert {:ok, config} = Config.new([Guard, {Guard, as: :other, on_crash: :skip}, Plain])
+    assert Enum.map(config.plugins, & &1.on_crash) == [:fail_run, :skip, :skip]
+  end
+
+  test "a list from before that has what it was" do
+    plugins = [{Lint, on_crash: :stop, level: 2}, {Plain, on_crash: :skip}, {Guard, []}]
+
+    assert PluginList.plugins(%{plugins: plugins, tools: %{}, branches: %{}, given: nil}) ==
+             [{Lint, on_crash: :fail_run, level: 2}, {Plain, on_crash: :skip}, {Guard, []}]
+
+    assert Config.new(plugins) == {:error, {:invalid_option, Lint, {:on_crash, :stop}}}
   end
 
   test "each callback is for the plugins that have it" do

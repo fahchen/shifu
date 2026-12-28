@@ -5,8 +5,8 @@ defmodule Shifu.Kernel.State do
     * `config` - the plugins and tools
     * `session` - the Session of a line as of the last entry on the Tape
     * `lines` - how the lines of the Tape are to each other, as of that entry
-    * `skipped` - the crash of each plugin with `on_crash: :skip` that had one.
-      They are not called any more until the Session is started again.
+    * `skipped` - the last crash of each plugin with `on_crash: :skip` that broke with
+      every try. They are not called any more until the line is started again.
     * `forked_at` - when the line was opened, if it is a branch
     * `ended` - how the last Run of the line ended, and where
   """

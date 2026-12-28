@@ -202,4 +202,11 @@ defmodule Shifu.PluginTest do
                Entry.custom("paused", 1, version: 2)
     end
   end
+
+  test "says what may be written after use Shifu.Plugin" do
+    for opts <- ["on_crash: :stop", "on_crsh: :skip"] do
+      code = "defmodule Shifu.PluginTest.Wrong do\n  use Shifu.Plugin, #{opts}\nend"
+      assert_raise ArgumentError, ~r/takes on_crash: :skip or/, fn -> Code.eval_string(code) end
+    end
+  end
 end
