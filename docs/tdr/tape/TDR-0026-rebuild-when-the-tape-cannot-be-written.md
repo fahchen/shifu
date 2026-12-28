@@ -3,7 +3,7 @@ id: TDR-0026
 title: 写不进 Tape 时，Agent 不退出，原地重建
 status: accepted
 date: 2026-12-26
-summary: 写入失败时，Agent 丢掉内存里的状态，从 Tape 重建，间隔越来越长。存储恢复之前不收新的输入，已经在跑的任务照跑，停止仍然有效。
+summary: 写入失败时，Agent 丢掉内存里的状态，从 Tape 重建，间隔越来越长。存储恢复之前不收新的输入，已经在跑的任务照跑，停止仍然有效。2026-12-28 起，连续坏满 1 分钟就放弃整个 Session，见 TDR-0041。
 ---
 
 ## Context
@@ -22,10 +22,12 @@ summary: 写入失败时，Agent 丢掉内存里的状态，从 Tape 重建，�
 
 选 1，2026-12-26 确定。停止在这期间也有效，这一点 2026-12-25 已经确定，见 [TDR-0012](../calls/TDR-0012-stop.md)。
 
+一直重建、没有上限，2026-12-28 被 [TDR-0041](../architecture/TDR-0041-every-retry-has-a-limit.md) 取代：连续坏满 1 分钟，放弃整个 Session。
+
 细则见[写入失败](../../architecture/kernel.md#写入失败)。
 
 ## Consequences
 
 - 发送方收到错误，要用同一个 ID 重发，见 [TDR-0006](TDR-0006-application-ids-for-deduplication.md)。
 - 内核自己得出的结果，比如超时，留在内存里，恢复后再写。
-- 两个节点误开同一个 Session 时，两边都不会退出，会一直抢写。Tape 不会乱，但两边都做不成事。
+- 两个节点误开同一个 Session 时，会一直抢写，写成过就重新算那 1 分钟，所以两边多半都不会退出。Tape 不会乱，但两边都做不成事。

@@ -19,6 +19,7 @@ Shifu.fork(agent, text, id: id)            # 开一条分支
 Shifu.add_plugin(agent, plugin)            # 运行时改插件列表，还有 update_plugin 和 remove_plugin
 Shifu.status(agent)                        # 在等什么，为什么，哪个插件坏了，有哪些没结束的调用，插件的进程怎样了
 Shifu.subscribe(agent, from_position)      # 接收新 Entry 和临时通知
+Shifu.monitor_session(session_id)          # 整个 Session 停下时收到 :DOWN
 ```
 
 - **回答。** 写入 Tape 之后才回复 `:ok`。`{:rejected, reason}` 表示重发也没用。`{:error, reason}` 表示不确定写没写，用同一个 ID 重发，不会写两次。（已定）
@@ -38,6 +39,7 @@ Shifu.subscribe(agent, from_position)      # 接收新 Entry 和临时通知
 - **rewind。** 有 Run 或调用没结束时是 `{:error, :busy}`，先停止。外面已经发生的事不会撤销。见 [rewind](branches.md#rewind)。
 - **订阅。** rewind 写的那一组照样发给订阅的人，丢开的不会收回。Entry 带位置，断开后从上次的位置接着读，不会漏。插件坏了、没检查过的结果和流式输出是临时通知，会漏。坏了的插件可以用 `status` 再查。Agent 重启后要重新订阅。（已定）
 - **就绪以前。** `status` 只有 `%{state: :starting, plugins: ...}`。发来的输入、Entry 和调用先排队，停止马上处理，见[进程](processes.md#就绪以后才开始服务)。读不了 Tape 时 `state` 是 `:rebuilding`。`plugins` 里每个插件是 `:no_processes`、`:starting`、`:running` 或 `:stopped`。订阅的人收到 `{:plugin_processes_started, plugin}`、`{:plugin_processes_failed, plugin, reason}` 和 `{:plugin_processes_stopped, plugin}`。（已定）
+- **Session 被放弃时。** 存储坏满 1 分钟，或进程反复崩溃，整个 Session 会停下，由应用再启动。用 `Shifu.monitor_session/1` 知道它停了，见[放弃 Session](processes.md#放弃-session)。（已定）
 - **`agent` 是注册名，不是 pid。** Agent 重启后仍然有效。（已定）
 
 ## 用它们做什么
