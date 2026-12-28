@@ -397,8 +397,8 @@ defmodule Shifu.Secrets do
 
   defp source(kind, name, source) do
     case Source.read(kind, source) do
-      {:error, :broken} ->
-        warn_broken(kind, name)
+      {:error, {_broken, what}} ->
+        warn_broken(kind, name, what)
         {:error, :unavailable}
 
       answer ->
@@ -467,8 +467,12 @@ defmodule Shifu.Secrets do
         Logger.warning("can't reach the source of the #{kind} #{inspect(name)}")
         []
 
-      {:error, :broken} ->
-        warn_broken(kind, name)
+      # That is no matter of waiting.
+      {:error, {:undefined, what}} ->
+        ["the #{kind} #{inspect(name)}, because #{what}"]
+
+      {:error, {:broken, what}} ->
+        warn_broken(kind, name, what)
         []
 
       _there_or_optional ->
@@ -476,6 +480,6 @@ defmodule Shifu.Secrets do
     end
   end
 
-  defp warn_broken(kind, name),
-    do: Logger.warning("the source of the #{kind} #{inspect(name)} broke")
+  defp warn_broken(kind, name, what),
+    do: Logger.warning("the source of the #{kind} #{inspect(name)} broke: #{what}")
 end
