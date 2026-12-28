@@ -14,10 +14,13 @@ defmodule Stress.Runs do
     :ok
   end
 
+  @typedoc "A call: its branch, `nil` for the main line, and its ID in it."
+  @type call :: {String.t() | nil, pos_integer()}
+
   @doc "A call starts to run."
   @spec started(Shifu.Tool.Context.t(), String.t()) :: :ok
   def started(context, tool) do
-    key = {context.session_id, context.call_id}
+    key = {context.session_id, {context.branch, context.call_id}}
     count = :ets.update_counter(__MODULE__, {:count, key}, 1, {{:count, key}, 0})
     if count > 1, do: :ets.insert(__MODULE__, {{:again, key}, tool})
     :ets.insert(__MODULE__, {{:run, key}, tool, self(), false})
@@ -27,12 +30,13 @@ defmodule Stress.Runs do
   @doc "Its function returns. The process may stay, to keep the result."
   @spec ended(Shifu.Tool.Context.t()) :: :ok
   def ended(context) do
-    :ets.update_element(__MODULE__, {:run, {context.session_id, context.call_id}}, {4, true})
+    key = {context.session_id, {context.branch, context.call_id}}
+    :ets.update_element(__MODULE__, {:run, key}, {4, true})
     :ok
   end
 
-  @doc "The calls of a Session that have run, as `{call_id, tool, pid, returned?}`."
-  @spec of(String.t()) :: [{pos_integer(), String.t(), pid(), boolean()}]
+  @doc "The calls of a Session that have run, as `{call, tool, pid, returned?}`."
+  @spec of(String.t()) :: [{call(), String.t(), pid(), boolean()}]
   def of(session_id) do
     spec = [
       {{{:run, {session_id, :"$1"}}, :"$2", :"$3", :"$4"}, [], [{{:"$1", :"$2", :"$3", :"$4"}}]}
@@ -42,20 +46,20 @@ defmodule Stress.Runs do
   end
 
   @doc "The calls of a Session that ran more than once."
-  @spec again(String.t()) :: [pos_integer()]
+  @spec again(String.t()) :: [call()]
   def again(session_id),
     do: :ets.select(__MODULE__, [{{{:again, {session_id, :"$1"}}, :_}, [], [:"$1"]}])
 
   @doc "Somebody asked to move this call to the background, which may or may not happen."
-  @spec moved(String.t(), pos_integer()) :: :ok
-  def moved(session_id, call_id) do
-    :ets.insert(__MODULE__, {{:moved, {session_id, call_id}}, true})
+  @spec moved(String.t(), call()) :: :ok
+  def moved(session_id, call) do
+    :ets.insert(__MODULE__, {{:moved, {session_id, call}}, true})
     :ok
   end
 
   @doc "Whether that was asked."
-  @spec moved?(String.t(), pos_integer()) :: boolean()
-  def moved?(session_id, call_id), do: :ets.member(__MODULE__, {:moved, {session_id, call_id}})
+  @spec moved?(String.t(), call()) :: boolean()
+  def moved?(session_id, call), do: :ets.member(__MODULE__, {:moved, {session_id, call}})
 
   @doc "Forgets a Session."
   @spec forget(String.t()) :: :ok
@@ -263,17 +267,24 @@ defmodule Stress.Workload do
   @spec counts() :: map()
   def counts, do: Map.new(:ets.tab2list(Stress.Counts))
 
-  @doc "Lets the users do that many things. Returns the IDs that were answered `:ok`."
-  @spec play(map(), pos_integer(), (map(), Shifu.agent(), term() -> :ok)) :: [term()]
+  @doc """
+  Lets the users do that many things, on the main line and on the branches that run.
+  Returns the IDs that were answered `:ok`. `stop` is called before each stop, with
+  the branch and the target.
+  """
+  @spec play(map(), pos_integer(), (map(), String.t() | nil, term() -> :ok)) :: [term()]
   def play(session, count, stop) do
     ensure(session)
 
     Enum.reduce(1..count, [], fn n, acked ->
       ensure(session)
       Process.sleep(:rand.uniform(session.options.pause) - 1)
-      what = pick(input: 8, call: 2, stop: 2, background: 1, assign: 1, rewind: 2)
+      what = pick(input: 8, call: 2, stop: 2, background: 1, assign: 1, rewind: 2, fork: 3)
       add(what, 1)
-      act(what, session, Shifu.agent(session.id), n, stop) ++ acked
+      agent = Shifu.agent(session.id)
+      done = act(what, session, agent, n, {line(agent), stop})
+      if :rand.uniform(3) == 1, do: compare(session, agent)
+      done ++ acked
     end)
   end
 
@@ -286,70 +297,184 @@ defmodule Stress.Workload do
     end)
   end
 
-  defp act(:input, session, agent, n, _stop) do
+  # Half of the things are done on a branch, while there is one.
+  defp line(agent) do
+    with %{branches: branches} when map_size(branches) > 0 <- Shifu.status(agent),
+         1 <- :rand.uniform(2) do
+      branches |> Map.keys() |> Enum.random()
+    else
+      _main -> nil
+    end
+  end
+
+  defp on(nil), do: []
+  defp on(branch), do: [branch: branch]
+
+  # The status of each line that is up to date against a replay up to where it is.
+  defp compare(session, agent) do
+    with %{state: :ready} = status <- Shifu.status(agent) do
+      lines = [{nil, status} | Map.to_list(Map.get(status, :branches, %{}))]
+      tree = Check.tree(tape(session))
+
+      for {branch, %{state: :ready, behind: 0} = of_line} <- lines,
+          do: compare_line(session, tree, branch, of_line)
+    end
+
+    :ok
+  end
+
+  defp compare_line(session, tree, branch, status) do
+    if problem = Check.differs(tree, branch, status),
+      do: broken(session, "the line #{inspect(branch)} #{problem}")
+
+    add(if(branch, do: :branches_compared, else: :main_compared), 1)
+  end
+
+  defp work, do: %{tool: Enum.random(@tools), background: :rand.uniform(4) == 1}
+
+  defp act(:input, session, agent, n, {branch, _stop}) do
     id = "i#{n}"
-    content = %{tool: Enum.random(@tools), background: :rand.uniform(4) == 1}
-    until_answered(session, {:input, id}, fn -> Stress.send_and_wait(agent, id, content) end)
-  end
+    content = work()
 
-  defp act(:call, session, agent, n, _stop) do
-    id = "c#{n}"
-    tool = Enum.random(@tools)
-    opts = [id: id, background: Enum.random([nil, true, false])]
-    until_answered(session, {:call, id}, fn -> Shifu.call(agent, tool, %{}, opts) end)
-  end
-
-  defp act(:stop, session, agent, n, stop) do
-    target = Enum.random([:run | open_calls(agent)])
-    stop.(session, agent, target)
-
-    until_answered(session, {:stop, "s#{n}", target}, fn ->
-      Shifu.stop(agent, "s#{n}", target)
+    until_answered(session, {:input, id}, branch, fn ->
+      Stress.send_and_wait(agent, id, content, on(branch))
     end)
   end
 
-  defp act(:background, session, agent, _n, _stop) do
-    with [_first | _more] = calls <- open_calls(agent) do
+  defp act(:call, session, agent, n, {branch, _stop}) do
+    id = "c#{n}"
+    tool = Enum.random(@tools)
+    opts = [id: id, background: Enum.random([nil, true, false])] ++ on(branch)
+    until_answered(session, {:call, id}, branch, fn -> Shifu.call(agent, tool, %{}, opts) end)
+  end
+
+  # A call of the line, which may be the one of a branch, or its Run.
+  defp act(:stop, session, agent, n, {branch, stop}) do
+    target = Enum.random([:run | open_calls(agent, branch)])
+    stop.(session, branch, target)
+
+    until_answered(session, {:stop, "s#{n}", branch, target}, branch, fn ->
+      Shifu.stop(agent, "s#{n}", target, %{}, on(branch))
+    end)
+  end
+
+  defp act(:background, session, agent, _n, {branch, _stop}) do
+    with [_first | _more] = calls <- open_calls(agent, branch) do
       call = Enum.random(calls)
-      Runs.moved(session.id, call)
-      Shifu.background(agent, call)
+      Runs.moved(session.id, {branch, call})
+      Shifu.background(agent, call, %{}, on(branch))
     end
 
     []
   end
 
-  defp act(:assign, session, agent, n, _stop) do
+  defp act(:assign, session, agent, n, {branch, _stop}) do
     entry = Entry.assigned(%{user: n})
 
-    until_answered(session, {:entry, "a#{n}"}, fn -> Shifu.append(agent, "a#{n}", entry) end)
+    until_answered(session, {:entry, "a#{n}"}, branch, fn ->
+      Shifu.append(agent, "a#{n}", entry, on(branch))
+    end)
   end
 
-  # Half of them once nothing is open, or nearly all would be `:busy`.
-  defp act(:rewind, session, agent, n, _stop) do
+  # Half of them once nothing is open, or nearly all would be `:busy`. A branch can't
+  # be rewound.
+  defp act(:rewind, session, agent, n, {branch, _stop}) do
     if :rand.uniform(2) == 1, do: idle(session, agent, 1_000)
+    target = rewind_target(session)
 
-    case Shifu.status(agent) do
-      %{position: position} ->
-        target = :rand.uniform(position + 1) - 1
+    until_answered(session, {:rewind, "r#{n}"}, branch, fn ->
+      Shifu.rewind(agent, "r#{n}", target, on(branch))
+    end)
+  end
 
-        until_answered(session, {:rewind, "r#{n}"}, fn ->
-          Shifu.rewind(agent, "r#{n}", target)
-        end)
+  # Blank or not, with plugins of its own or not, some with a time limit.
+  defp act(:fork, session, agent, n, {branch, _stop}) do
+    opts =
+      [id: "f#{n}", background: :rand.uniform(3) != 1] ++
+        on(branch) ++ from(session, branch) ++ limit() ++ plugins(session)
 
-      _not_there ->
+    text = work()
+
+    until_answered(session, {:call, "f#{n}"}, branch, fn -> Shifu.fork(agent, text, opts) end)
+  end
+
+  # From the end, from nothing, or from somewhere on the path of the line.
+  defp from(session, branch) do
+    case :rand.uniform(4) do
+      1 ->
+        [from: 0]
+
+      2 ->
+        tree = Check.tree(tape(session))
+
+        case Check.path(tree, Check.tip(tree, branch)) do
+          [] -> []
+          path -> [from: Enum.random(path).position]
+        end
+
+      _end ->
         []
     end
   end
 
-  defp open_calls(agent) do
-    case Shifu.status(agent) do
+  defp limit,
+    do: if(:rand.uniform(4) == 1, do: [timeout: :rand.uniform(1_500)], else: [])
+
+  # Shares all, some or none of the processes of the line it is from.
+  defp plugins(session) do
+    work = {Stress.Work, hang: session.options.hang}
+    a = {Stress.Procs, key: :a}
+    b = {Stress.Procs, as: :b, key: :b}
+
+    case :rand.uniform(8) do
+      1 -> [plugins: [work, a]]
+      2 -> [plugins: [{Stress.Work, hang: session.options.hang + 1}, a, b]]
+      3 -> [plugins: [work, a, {Stress.Procs, as: :b, key: :c}]]
+      _inherited -> []
+    end
+  end
+
+  # Where the main line has been, or the end of a branch that is over.
+  defp rewind_target(session) do
+    entries = tape(session)
+    main = for %{branch: nil, position: at} <- entries, do: at
+    tree = Check.tree(entries)
+    ended = for {branch, _outcome} <- ended(tree), do: Check.tip(tree, branch)
+
+    if ended != [] and :rand.uniform(4) == 1,
+      do: Enum.random(ended),
+      else: Enum.random([0 | main])
+  end
+
+  # The branches whose fork has an outcome, with it.
+  defp ended(tree) do
+    entries = Check.entries(tree)
+
+    forks =
+      for %{type: :call_requested, data: %{fork: true}} = entry <- entries, into: %{} do
+        {{entry.branch, entry.number}, child(entry.branch, entry.number)}
+      end
+
+    for %{type: :call_finished, data: data} = entry <- entries,
+        branch = forks[{entry.branch, data.call_id}],
+        Check.tip(tree, branch) > 0,
+        do: {branch, data.outcome}
+  end
+
+  @doc "The name of the branch that the call of a line opens."
+  @spec child(String.t() | nil, pos_integer()) :: String.t()
+  def child(nil, call_id), do: "#{call_id}"
+  def child(branch, call_id), do: "#{branch}/#{call_id}"
+
+  defp open_calls(agent, branch) do
+    case Shifu.status(agent, on(branch)) do
       %{calls: calls} -> Map.keys(calls)
       _not_there -> []
     end
   end
 
   # Sent again under the same ID until there is an answer. Returns it if it is `:ok`.
-  defp until_answered(session, id, send, deadline \\ nil) do
+  defp until_answered(session, id, branch, send, deadline \\ nil) do
     deadline = deadline || Stress.now() + @patience
     Watchdog.waiting("an answer to #{inspect(id)}")
 
@@ -358,7 +483,12 @@ defmodule Stress.Workload do
         Watchdog.progress()
         [id]
 
-      {:rejected, _reason} when elem(id, 0) == :stop ->
+      {:rejected, reason} = answer ->
+        if not fine?(reason, elem(id, 0), branch),
+          do: broken(session, "#{inspect(id)} answered #{inspect(answer)}")
+
+        Watchdog.progress()
+        add({:rejected, reason}, 1)
         []
 
       {:error, :busy} when elem(id, 0) == :rewind ->
@@ -370,18 +500,27 @@ defmodule Stress.Workload do
         broken(session, "#{inspect(id)} answered #{inspect(answer)}")
 
       {:error, _reason} = answer ->
-        if Stress.now() > deadline,
-          do: broken(session, "#{inspect(id)} still answers #{inspect(answer)}")
-
+        still_in_time(session, id, answer, deadline)
         add(:sent_again, 1)
         ensure(session)
         Process.sleep(10)
-        until_answered(session, id, send, deadline)
+        until_answered(session, id, branch, send, deadline)
 
       answer ->
         broken(session, "#{inspect(id)} answered #{inspect(answer)}")
     end
   end
+
+  defp still_in_time(session, id, answer, deadline) do
+    if Stress.now() > deadline,
+      do: broken(session, "#{inspect(id)} still answers #{inspect(answer)}")
+  end
+
+  # A stop of what has ended, a call of a tool that the list of the line lacks, which
+  # may be one taken over from a branch, and anything for a branch that has ended.
+  defp fine?(_reason, :stop, _branch), do: true
+  defp fine?(:not_registered, :call, _branch), do: true
+  defp fine?(reason, _op, branch), do: reason == :branch_finished and branch != nil
 
   defp idle(session, agent, left) do
     case Shifu.status(agent) do
@@ -423,6 +562,7 @@ defmodule Stress.Workload do
     status = settle(session, Stress.now() + @patience, 0)
     entries = tape(session)
     check(session, entries, status, acked)
+    no_branch_left(session)
 
     :ok = Shifu.close_session(session.id)
     ensure_started(session, Stress.now() + @patience)
@@ -432,6 +572,7 @@ defmodule Stress.Workload do
       do: broken(session, "opening it again wrote: the Tape had #{length(entries)} entries")
 
     check(session, entries, again, acked)
+    no_branch_left(session)
     :ok = Shifu.close_session(session.id)
 
     if Stress.await(fn -> registered(session.id) == [] end) != true,
@@ -439,7 +580,18 @@ defmodule Stress.Workload do
 
     add(:sessions, 1)
     add(:entries, length(entries))
-    add(:rewound, Enum.count(entries, &(&1.type == :branched)))
+    add(:branched, Enum.count(entries, &(&1.type == :branched)))
+    tree = Check.tree(entries)
+
+    for {branch, outcome} <- ended(tree) do
+      add({:fork_ended, outcome}, 1)
+      if String.contains?(branch, "/"), do: add(:nested_forks, 1)
+
+      # One that is given up writes nothing more.
+      if Check.replay(tree, Check.tip(tree, branch)).open != [],
+        do: add(:branches_left_with_open_calls, 1)
+    end
+
     Runs.forget(session.id)
     Watchdog.progress()
   end
@@ -447,8 +599,16 @@ defmodule Stress.Workload do
   # Those of `Shifu.Registry` that have the ID of the Session in their name.
   defp registered(id) do
     for key <- Registry.select(Shifu.Registry, [{{:"$1", :_, :_}, [], [:"$1"]}]),
-        elem(key, 1) == id,
+        Stress.of_session?(key, id),
         do: key
+  end
+
+  # At rest each fork has an outcome, so no branch may have a process.
+  defp no_branch_left(session) do
+    left = fn -> Enum.filter(registered(session.id), &match?({_id, _name}, elem(&1, 1))) end
+
+    if Stress.await(fn -> left.() == [] end) != true,
+      do: broken(session, "processes of ended branches are left: #{inspect(left.())}")
   end
 
   defp ensure_started(session, deadline) do
@@ -492,8 +652,8 @@ defmodule Stress.Workload do
   end
 
   defp at_rest?(%{state: :ready, behind: 0, run: nil, calls: calls, broken: []} = status, entries)
-       when map_size(calls) == 0,
-       do: status.position == length(entries) and uncalled(entries) == []
+       when map_size(calls) == 0 and not is_map_key(status, :branches),
+       do: at_end?(status, Check.tree(entries), length(entries)) and uncalled(entries) == []
 
   defp at_rest?(_status, _entries), do: false
 
@@ -510,12 +670,19 @@ defmodule Stress.Workload do
 
   defp nudge(_agent, _status, _round), do: :ok
 
+  # The `position` may be that of an entry of a branch, written after the last one of
+  # the main line.
+  defp at_end?(status, tree, length),
+    do: status.position >= Check.tip(tree, nil) and status.position <= length
+
   # The inputs on the last line that no call was made for.
   defp uncalled(entries) do
-    path = Check.path(List.to_tuple(entries), length(entries))
+    path = main_path(Check.tree(entries))
     inputs = for %{type: :input_received, data: %{input_id: id}} <- path, do: id
     inputs -- called(path)
   end
+
+  defp main_path(tree), do: Check.path(tree, Check.tip(tree, nil))
 
   defp called(path) do
     for %{type: :call_requested, data: %{source: Stress.Work} = data} <- path,
@@ -523,15 +690,15 @@ defmodule Stress.Workload do
   end
 
   defp check(session, entries, status, acked) do
-    replay = Check.replay(entries)
-    path = Check.path(List.to_tuple(entries), length(entries))
-    called = called(path)
+    tree = Check.tree(entries)
+    replay = Check.replay(tree, Check.tip(tree, nil))
+    called = called(main_path(tree))
 
     problem =
       Check.problem(entries) ||
-        lost(entries, acked) ||
-        ran(session, entries) ||
-        differs(status, entries, replay) ||
+        lost(Check.entries(tree), acked) ||
+        ran(session, Check.entries(tree)) ||
+        differs(status, tree, replay) ||
         if(called != Enum.uniq(called), do: "two calls for one input on the line")
 
     if problem, do: broken(session, problem)
@@ -542,7 +709,8 @@ defmodule Stress.Workload do
     written = MapSet.new(entries, &written/1)
 
     stops =
-      for %{type: :stop_requested, position: at, data: data} <- entries, do: {at, data.target}
+      for %{type: :stop_requested, data: data} = entry <- entries,
+          do: {entry.branch, entry.number, data.target}
 
     missing = Enum.reject(acked, &(&1 in written or covered?(&1, stops)))
     if missing != [], do: "answered :ok and not on the Tape: #{inspect(missing)}"
@@ -550,13 +718,19 @@ defmodule Stress.Workload do
 
   # A stop of a call that is being stopped already is `:ok` and isn't written: the
   # stop that is on the Tape, of the call or of the Run, is the one that counts.
-  defp covered?({:stop, _id, call_id}, stops) when is_integer(call_id),
-    do: Enum.any?(stops, fn {at, target} -> at > call_id and target in [call_id, :run] end)
+  defp covered?({:stop, _id, branch, call_id}, stops) when is_integer(call_id) do
+    Enum.any?(stops, fn {of, at, target} ->
+      of == branch and at > call_id and target in [call_id, :run]
+    end)
+  end
 
   defp covered?(_id, _stops), do: false
 
   defp written(%{type: :input_received, data: data}), do: {:input, data.input_id}
-  defp written(%{type: :stop_requested, data: data}), do: {:stop, data.stop_id, data.target}
+
+  defp written(%{type: :stop_requested, data: data} = entry),
+    do: {:stop, data.stop_id, entry.branch, data.target}
+
   defp written(%{type: :branched, data: data}), do: {:rewind, data.branch_id}
   defp written(%{type: :call_requested, data: %{source: {:app, id}}}), do: {:call, id}
   defp written(%{type: :assigned, data: data}), do: {:entry, data.entry_id}
@@ -565,8 +739,8 @@ defmodule Stress.Workload do
   # No call runs twice, and none that isn't on the Tape.
   defp ran(session, entries) do
     requested =
-      for %{type: :call_requested, position: id, data: data} <- entries, into: %{} do
-        {id, data.tool}
+      for %{type: :call_requested, data: data} = entry <- entries, into: %{} do
+        {{entry.branch, entry.number}, data.tool}
       end
 
     strangers =
@@ -581,7 +755,7 @@ defmodule Stress.Workload do
     end
   end
 
-  defp differs(status, entries, replay) do
+  defp differs(status, tree, replay) do
     cond do
       replay.open != [] ->
         "calls #{inspect(replay.open)} have no outcome on the last line"
@@ -589,8 +763,8 @@ defmodule Stress.Workload do
       replay.run? ->
         "the Run of the last line isn't finished"
 
-      status.position != length(entries) ->
-        "status is at #{status.position}, not at the end"
+      not at_end?(status, tree, tuple_size(tree.entries)) ->
+        "status is at #{status.position}, not at the end of the main line"
 
       status.run != nil or status.calls != %{} ->
         "status has something open"

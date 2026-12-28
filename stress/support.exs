@@ -107,14 +107,18 @@ defmodule Stress do
       Registry.count(Shifu.Registry) == 0
   end
 
-  @doc "Sends an input and waits for its answer."
-  @spec send_and_wait(Shifu.agent(), term(), term()) :: Shifu.reply()
-  def send_and_wait(agent, input_id, content) do
-    {:ok, ref} = Shifu.send_input(agent, input_id, content)
+  @doc "Sends an input and waits for its answer. `opts` as for `Shifu.send_input/5`."
+  @spec send_and_wait(Shifu.agent(), term(), term(), keyword()) :: Shifu.reply()
+  def send_and_wait(agent, input_id, content, opts \\ []) do
+    {:ok, ref} = Shifu.send_input(agent, input_id, content, %{}, opts)
     Shifu.await_reply(ref, 10_000)
   end
 
-  @doc "The process of the run of a call."
+  @doc "Whether a key of `Shifu.Registry` is of a Session, of any of its lines."
+  @spec of_session?(tuple(), String.t()) :: boolean()
+  def of_session?(key, id), do: match?(^id, elem(key, 1)) or match?({^id, _branch}, elem(key, 1))
+
+  @doc "The process of the run of a call of the main line."
   @spec worker(String.t(), pos_integer()) :: pid() | nil
   def worker(session_id, call_id), do: Names.whereis({:call, session_id, call_id})
 end
@@ -215,7 +219,7 @@ defmodule Stress.Watchdog do
     processes =
       for {key, process} <-
             Registry.select(Shifu.Registry, [{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}]),
-          elem(key, 1) == session_id,
+          Stress.of_session?(key, session_id),
           do: {key, process}
 
     for {name, process} <- [{"the script", pid} | processes], do: stacktrace(name, process)
@@ -242,30 +246,68 @@ end
 
 defmodule Stress.Check do
   @moduledoc """
-  What has to hold for a Tape of the main line, with rewinds.
+  What has to hold for a Tape, with rewinds and branches.
 
-  It reads the entries only, and shares no code with the kernel: the paths, the Run
-  and `assigns` are computed here once more. Without other lines the number of an
-  entry is its position, so `call_id` is compared with positions.
+  It reads the entries only, and shares no code with the kernel: the numbers, the
+  paths, the Run and `assigns` are computed here once more.
   """
 
+  @typedoc "The entries with their numbers, and the position each one goes on from."
+  @type tree :: %{entries: tuple(), parents: tuple()}
+
+  @doc "Reads a Tape."
+  @spec tree([Shifu.Entry.t()]) :: tree()
+  def tree(entries) do
+    start = {[], [], %{}, %{}, %{}}
+
+    {numbered, parents, _tips, _highest, _lines} =
+      Enum.reduce(entries, start, fn entry, {numbered, parents, tips, highest, lines} ->
+        {parent, number} = place(entry, tips, highest, lines)
+
+        {[%{entry | number: number} | numbered], [parent | parents],
+         Map.put(tips, entry.branch, entry.position), Map.put(highest, entry.branch, number),
+         Map.put(lines, entry.position, entry.branch)}
+      end)
+
+    %{
+      entries: numbered |> Enum.reverse() |> List.to_tuple(),
+      parents: parents |> Enum.reverse() |> List.to_tuple()
+    }
+  end
+
+  # A `:branched` entry counts on from the higher of its line and the one it is from.
+  defp place(%{type: :branched, branch: branch, data: %{from: from}}, _tips, highest, lines) do
+    other = if from > 0, do: Map.get(highest, lines[from], 0), else: 0
+    {from, max(Map.get(highest, branch, 0), other) + 1}
+  end
+
+  defp place(%{branch: branch}, tips, highest, _lines),
+    do: {Map.get(tips, branch, 0), Map.get(highest, branch, 0) + 1}
+
+  @doc "All entries, with their numbers."
+  @spec entries(tree()) :: [Shifu.Entry.t()]
+  def entries(tree), do: Tuple.to_list(tree.entries)
+
   @doc "The entries on the path that ends at `tip`."
-  @spec path(tuple(), non_neg_integer()) :: [Shifu.Entry.t()]
-  def path(all, tip), do: back(all, tip, [])
+  @spec path(tree(), non_neg_integer()) :: [Shifu.Entry.t()]
+  def path(tree, tip), do: back(tree, tip, [])
 
-  defp back(_all, 0, path), do: path
+  defp back(_tree, 0, path), do: path
 
-  defp back(all, position, path) do
-    case elem(all, position - 1) do
-      %{type: :branched, data: %{from: from}} = entry -> back(all, from, [entry | path])
-      entry -> back(all, position - 1, [entry | path])
-    end
+  defp back(tree, at, path),
+    do: back(tree, elem(tree.parents, at - 1), [elem(tree.entries, at - 1) | path])
+
+  @doc "The last position of a line, up to `upto` if that is given. 0 if there is none."
+  @spec tip(tree(), Shifu.Entry.branch(), non_neg_integer() | nil) :: non_neg_integer()
+  def tip(tree, branch, upto \\ nil) do
+    at = for %{branch: ^branch, position: at} <- entries(tree), at <= upto, do: at
+    List.last(at, 0)
   end
 
   @doc "What is wrong with the Tape, `nil` if nothing is."
   @spec problem([Shifu.Entry.t()]) :: String.t() | nil
   def problem(entries) do
-    positions(entries) || twice(entries) || lines(entries)
+    positions(entries) || twice(entries) || lines(tree(entries))
   end
 
   defp positions(entries) do
@@ -289,14 +331,11 @@ defmodule Stress.Check do
 
   defp id(_entry), do: nil
 
-  # Every line there has been: the last one, and those that a rewind has left.
-  defp lines(entries) do
-    all = List.to_tuple(entries)
-    left = for %{type: :branched, position: at} <- entries, do: at - 1
-
-    Enum.find_value([tuple_size(all) | left], fn tip ->
-      outcomes(path(all, tip), tip)
-    end)
+  # Every path there has been ends at an entry that nothing goes on from.
+  defp lines(tree) do
+    parents = MapSet.new(Tuple.to_list(tree.parents))
+    leaves = Enum.reject(1..tuple_size(tree.entries)//1, &(&1 in parents))
+    Enum.find_value(leaves, &outcomes(path(tree, &1), &1))
   end
 
   defp outcomes(path, tip) do
@@ -304,24 +343,28 @@ defmodule Stress.Check do
     if is_binary(result), do: result
   end
 
-  defp outcome(%{type: :call_requested, position: id}, calls, _tip),
+  defp outcome(%{type: :call_requested, number: id}, calls, _tip),
     do: {:cont, Map.put(calls, id, :open)}
 
   defp outcome(%{type: :call_finished, data: %{call_id: id}}, calls, tip) do
     case calls do
       %{^id => :open} -> {:cont, Map.put(calls, id, :done)}
-      %{^id => :done} -> {:halt, "call #{id} has two outcomes on the line to #{tip}"}
-      %{} -> {:halt, "call #{id} has an outcome on a line without it, to #{tip}"}
+      %{^id => :done} -> {:halt, "call #{id} has two outcomes on the path to #{tip}"}
+      %{} -> {:halt, "call #{id} has an outcome on a path without it, to #{tip}"}
     end
   end
 
   defp outcome(_entry, calls, _tip), do: {:cont, calls}
 
-  @doc "What a replay of the last line gives: the calls, whether a Run is open, `assigns`."
-  @spec replay([Shifu.Entry.t()]) :: %{open: [pos_integer()], run?: boolean(), assigns: map()}
-  def replay(entries) do
-    path = path(List.to_tuple(entries), length(entries))
-    requested = for %{type: :call_requested, position: id} <- path, do: id
+  @doc "What a replay up to `tip` gives: the open calls, whether a Run is open, `assigns`."
+  @spec replay(tree(), non_neg_integer()) :: %{
+          open: [pos_integer()],
+          run?: boolean(),
+          assigns: map()
+        }
+  def replay(tree, tip) do
+    path = path(tree, tip)
+    requested = for %{type: :call_requested, number: id} <- path, do: id
     finished = for %{type: :call_finished, data: %{call_id: id}} <- path, do: id
 
     assigns =
@@ -330,6 +373,29 @@ defmodule Stress.Check do
           do: (m -> Map.merge(m, data.assigns))
 
     %{open: requested -- finished, run?: run?(path), assigns: assigns}
+  end
+
+  # The `position` of a status may be that of an entry of another line.
+  @doc "How the status of a line differs from a replay up to where it is, `nil` if it doesn't."
+  @spec differs(tree(), Shifu.Entry.branch(), map()) :: String.t() | nil
+  def differs(tree, branch, status) do
+    replay = replay(tree, tip(tree, branch, status.position))
+    calls = status.calls |> Map.keys() |> Enum.sort()
+
+    cond do
+      calls != Enum.sort(replay.open) ->
+        "at #{status.position}: calls #{inspect(calls)}, a replay has #{inspect(replay.open)}"
+
+      status.run != nil != replay.run? ->
+        "at #{status.position}: run #{inspect(status.run)}, a replay says #{replay.run?}"
+
+      status.assigns != replay.assigns ->
+        "at #{status.position}: assigns #{inspect(status.assigns)}, " <>
+          "a replay gives #{inspect(replay.assigns)}"
+
+      true ->
+        nil
+    end
   end
 
   # An input that comes after a stop opens the next Run.
