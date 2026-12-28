@@ -212,10 +212,12 @@ defmodule Shifu.Kernel.Branch do
   end
 
   # A stop before there is anything to stop waits, or it would be what opens the line.
-  def handle_cast({:request, ref, {:stop, _entry} = request}, %{fork: %{}} = branch) do
-    if branch.runtime.kernel == nil or untold?(branch),
+  def handle_cast({:request, ref, {:stop, entry} = request}, %{fork: %{}} = branch) do
+    session = known(branch.runtime)
+
+    if session == nil or not told?(branch, session),
       do: {:noreply, put_off(branch, {:call, request, ref})},
-      else: {:noreply, stop_now(branch, elem(request, 1), ref)}
+      else: {:noreply, stop_now(branch, entry, ref)}
   end
 
   # The line that opened this branch, or its time limit, wants it to end.
@@ -581,9 +583,11 @@ defmodule Shifu.Kernel.Branch do
 
   # Whether it is a branch that doesn't have what it is told yet.
   defp untold?(%{fork: %{}, runtime: %{kernel: %{session: session}}} = branch),
-    do: not is_map_key(session.ids, {:input_received, told_id(branch)})
+    do: not told?(branch, session)
 
   defp untold?(_branch), do: false
+
+  defp told?(branch, session), do: is_map_key(session.ids, {:input_received, told_id(branch)})
 
   # The Session as far as it is known, also while it is computed again.
   defp known(%{kernel: %{session: session}}), do: session

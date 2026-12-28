@@ -157,6 +157,12 @@ defmodule Shifu.Kernel.Agent do
     {:reply, :ok, agent}
   end
 
+  # A stop never waits: not for the Tape, which may be out of reach, nor for what is
+  # being written.
+  defp call({:on, branch, {:stop, _entry} = request}, from, agent)
+       when is_map_key(agent.lines, branch),
+       do: {:noreply, hand_over(agent, branch, request, from)}
+
   # Whether there is such a branch is on the Tape.
   defp call({:on, branch, request}, from, agent),
     do: {:noreply, job(agent, {:route, branch, request, from})}

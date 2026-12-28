@@ -117,4 +117,22 @@ defmodule Shifu.BranchFailureTest do
     ends(model)
     assert await(fn -> outcome(context, "a") end) == {:cancelled, nil}
   end
+
+  test "a stop in a branch ends its calls and forks while the storage is down", context do
+    agent = open(context)
+    {model, branch} = running(context, agent, "a")
+    :ok = Shifu.fork(agent, "wait b", id: "b", from: 0, branch: branch, background: false)
+    assert_receive {:waiting, "b", below, _context}, 2_000
+    # The call of the fork is written, and the branch below has its word.
+    Enum.each([model, below], &Process.monitor/1)
+
+    break(context, agent, [:main, :branch], branch: branch)
+    assert Shifu.stop(agent, "s1", :run, %{}, branch: branch) == {:error, :rebuilding}
+    ends(model)
+    ends(below)
+
+    cut(context, [])
+    assert await(fn -> outcome(context, "b") end) == {:cancelled, nil}
+    assert await(fn -> outcome(context, "a") end) == {:cancelled, nil}
+  end
 end
