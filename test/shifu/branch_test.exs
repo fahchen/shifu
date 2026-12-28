@@ -144,7 +144,9 @@ defmodule Shifu.BranchTest do
       Process.exit(named(:branch, context), :kill)
     end)
 
-    assert Shifu.call(agent, "a", %{}, id: "c1") == {:error, :killed}
+    # `:restarted` if the next branch is there before the news of the end of this one.
+    assert {:error, reason} = Shifu.call(agent, "a", %{}, id: "c1")
+    assert reason in [:killed, :restarted]
     await(fn -> finished(context) == [{2, :unknown}] end)
     ready(agent)
     assert Shifu.call(agent, "a", %{}, id: "c1") == :ok
@@ -158,7 +160,8 @@ defmodule Shifu.BranchTest do
     assert_receive {:asking, _pipeline}
     kill(:branch, context)
 
-    assert Task.await(input, 1_000) == {:error, :killed}
+    assert {:error, reason} = Task.await(input, 1_000)
+    assert reason in [:killed, :restarted]
     ready(agent)
     assert send_and_wait(agent, "m1", "hi") == :ok
   end
