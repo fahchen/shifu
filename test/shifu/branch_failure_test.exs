@@ -40,6 +40,31 @@ defmodule Shifu.BranchFailureTest do
     defp cut?(opts, part), do: Agent.get(Keyword.fetch!(opts, :cut), &(part in &1))
   end
 
+  defmodule Unfinished do
+    @moduledoc "Has a branch call a tool for the last input, once the test lets it."
+    use Shifu.Plugin
+
+    @impl Shifu.Plugin
+    def init(_agent, opts), do: %{private: %{todo: false, test: opts[:test]}}
+
+    @impl Shifu.Plugin
+    def apply_entry(session, %{type: :input_received, data: %{content: "work"}}),
+      do: put_private(session, :todo, true)
+
+    def apply_entry(session, %{type: :call_requested, data: %{tool: "held"}}),
+      do: put_private(session, :todo, false)
+
+    def apply_entry(session, _entry), do: session
+
+    @impl Shifu.Plugin
+    def propose(%{branch: branch, private: %{todo: true, test: test}}) when branch != nil do
+      send(Shifu.Held.pid(test), {:proposing, self()})
+      receive(do: (:go_on -> {:ok, [call("held", %{})]}))
+    end
+
+    def propose(_session), do: :pass
+  end
+
   setup context do
     {:ok, cut} = Agent.start_link(fn -> [] end)
     {_adapter, opts} = context.storage
@@ -134,5 +159,26 @@ defmodule Shifu.BranchFailureTest do
     cut(context, [])
     assert await(fn -> outcome(context, "b") end) == {:cancelled, nil}
     assert await(fn -> outcome(context, "a") end) == {:cancelled, nil}
+  end
+
+  test "a branch ends what it has called before it was told what to do", context do
+    toolbox = Map.put(context.toolbox, "held", held(self(), "held"))
+    plugins = [{Unfinished, test: self()} | Forked.plugins()]
+    agent = start(context, plugins: plugins, toolbox: toolbox)
+    :ok = send_and_wait(agent, "m1", "work")
+    rest(context)
+
+    :ok = Shifu.fork(agent, "go on", id: "a")
+    assert_receive {:proposing, round}, 2_000
+    [{call, _fork}] = Map.to_list(Shifu.status(agent).calls)
+    :ok = Shifu.stop(agent, "s1", call)
+    send(round, :go_on)
+
+    assert await(fn -> outcome(context, "a") end) == {:cancelled, nil}
+    branch = line(context, name(context, "a"))
+    asked = for %{type: :call_requested, number: number} <- branch, do: number
+    ended = for %{type: :call_finished, data: data} <- branch, do: data.call_id
+    assert [_one] = asked
+    assert asked -- ended == []
   end
 end

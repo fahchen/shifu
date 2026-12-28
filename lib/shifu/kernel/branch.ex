@@ -568,7 +568,11 @@ defmodule Shifu.Kernel.Branch do
     end)
   end
 
-  defp tell(branch), do: report(branch, branch.closing || branch.runtime.refused)
+  # A plugin may have called something before the branch was told, which it ends first.
+  defp tell(%{closing: nil} = branch),
+    do: end_if_done(%{branch | closing: branch.runtime.refused})
+
+  defp tell(branch), do: end_if_done(branch)
 
   defp told({:ok, runtime}), do: runtime
 
@@ -616,7 +620,7 @@ defmodule Shifu.Kernel.Branch do
       branch.closing != nil and uncovered?(session, open) ->
         stop_all(branch)
 
-      session.run != nil or open != [] or not :queue.is_empty(branch.put_off) ->
+      session.run != nil or open != [] or waiting?(branch) ->
         branch
 
       branch.closing != nil ->
@@ -627,6 +631,11 @@ defmodule Shifu.Kernel.Branch do
         report(branch, conclusion(branch.runtime.kernel.ended))
     end
   end
+
+  # Whether something is still to be handled. Before a branch has its word, what the
+  # application sends waits for that.
+  defp waiting?(branch),
+    do: Enum.any?(:queue.to_list(branch.put_off), &(not waits?(branch, &1)))
 
   # What the Loop says of the Run that ended last.
   defp conclusion({_at, _reason, %{error: reason}}), do: {:error, reason}
