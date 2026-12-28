@@ -2,7 +2,7 @@ defmodule Shifu.Kernel.PluginChildren do
   @moduledoc """
   The processes one plugin brings along.
 
-  It starts without any, `Shifu.Kernel.PluginManager` adds them one by one. After too
+  It starts without any, `Shifu.Kernel.PluginStarter` adds them one by one. After too
   many crashes it gives up, and nobody starts it again.
   """
 

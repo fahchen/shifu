@@ -4,7 +4,8 @@ defmodule Shifu.Kernel.Plugins do
 
   `Shifu.Kernel.PluginManager` comes first and adds a `Shifu.Kernel.PluginChildren`
   for each plugin that has processes. So they are ended before it, and in the
-  reverse order of the plugins.
+  reverse order of the plugins. Last comes the `Shifu.Kernel.PluginStarter` of the plugin
+  whose processes are being started, so it is ended first.
   """
 
   use Supervisor

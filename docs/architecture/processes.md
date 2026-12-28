@@ -17,8 +17,9 @@ Shifu.Supervisor                rest_for_one
             │   └─ EntryPipeline        temporary，带着 Entry 问一轮插件
             ├─ Plugins                  one_for_one
             │   ├─ PluginManager        问 init，启动和停止插件的进程
-            │   └─ PluginChildren       temporary，每个带进程的插件一个
-            │       └─ 插件自带的进程
+            │   ├─ PluginChildren       temporary，每个带进程的插件一个
+            │   │   └─ 插件自带的进程
+            │   └─ PluginStarter        temporary，正在启动一个插件的进程时才有
             ├─ ToolRunners
             │   └─ ToolRunner           temporary，一个调用一个
             └─ Branches                 装分支
@@ -46,6 +47,7 @@ Shifu.Supervisor                rest_for_one
 | `EntryPipeline` | 问完一轮就结束 | 让 Entry 依次经过每个插件，提出下一条，恢复时补看旧的。只算出要写什么，自己不写 |
 | `ToolRunner` | 一个调用一个 | 跑工具，留着结果，等写进 Tape 才退出 |
 | `PluginManager` | 协调插件，每条线一个 | 问 `init`，留着结果，让每个插件启动和停止自己的进程，告诉 `Branch` 它们怎样了 |
+| `PluginStarter` | 启动完一个插件的进程就结束 | 算 `child_spec`，先停变了的，再启动新的 |
 
 - **写入的顺序只由 `Agent` 排。** 两个进程同时编位置，就会写乱。（已定）
 - **Entry、通知和流式输出都从 `Agent` 发给订阅的人。** 分开发的话，可能先看到结局，后看到输出。（已定）
@@ -93,7 +95,7 @@ Shifu.Supervisor                rest_for_one
   | `:stopped` | 停了，或 `child_spec` 写坏了 | `Plugins` 重启、改它的选项，或 Session 重开时，回到 `:starting` |
 
 - **一个插件的进程，有一个起不来就全停。** 其余的也不留。（已定）
-- **每个插件自己启动它的进程。** `PluginManager` 为每个插件开一个临时的进程，`child_spec` 在那里面算，子进程也在那里面启动，所以写坏的或卡住的只影响这一个插件，`PluginManager` 一直能响应。仍然按列表的顺序，一个好了才轮到下一个。（已定，[TDR-0043](../tdr/plugins/TDR-0043-each-plugin-starts-its-own-processes.md)）
+- **每个插件自己启动它的进程。** `PluginManager` 为每个插件开一个临时的进程，`child_spec` 在那里面算，子进程也在那里面启动，所以写坏的或卡住的只影响这一个插件，`PluginManager` 一直能响应。仍然按列表的顺序，一个好了才轮到下一个，最多等 `init_timeout`，默认 30 秒，超时就停这个插件（提案）。（已定，[TDR-0043](../tdr/plugins/TDR-0043-each-plugin-starts-its-own-processes.md)）
 - **`Plugins` 重启时，这条线回到 `:starting`。** 正在跑的工具不停，新的先不开始。（已定）
 - **自己的进程里不能等就绪。** 插件的进程在启动时等 Session 的回答，两边就会互相等。这样的事放到它的 `handle_continue` 里。（已定）
 
@@ -221,5 +223,5 @@ rewind 和 fork 接在第 3 步后面，见[那里的顺序](branches.md#实现�
 出错后的上限接在最后，每一步一个 PR，写着已实现的才有：
 
 1. **几处小的。**（已实现） 分支开不起来就记 `error`，存储适配器崩溃时写调用栈，工具崩溃时链接的进程一起结束，密钥来源的错误写出类型。
-2. **每个插件自己启动它的进程。**
+2. **每个插件自己启动它的进程。**（已实现）
 3. **重试的上限。** 存储 1 分钟，回调和 `init` 5 次，插件上的标记，放弃前的通知和 `Shifu.monitor_session/1`。

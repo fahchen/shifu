@@ -161,6 +161,10 @@ The first version. Nothing is released yet.
   that calls a function that doesn't exist fails the start of the Session.
 - **A tool that crashes takes along what it was linked to**, as a process of its own
   would. Those processes used to go on until the call was written.
+- **Each plugin starts its own processes.** A child spec that is wrong stops only that
+  plugin, with `{:plugin_processes_failed, plugin, reason}`. It used to fail the start of
+  the Session. The processes of a plugin have its `:init_timeout` to start, and one that
+  hangs no longer keeps `Shifu.close_session/1` waiting.
 - **A branch that can't be started is an `:error` of its call** right away. It used to be
   tried again for ever.
 

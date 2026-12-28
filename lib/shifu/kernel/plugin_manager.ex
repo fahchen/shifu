@@ -1,15 +1,16 @@
 defmodule Shifu.Kernel.PluginManager do
   @moduledoc """
-  Says which plugins a Session has, asks them what they bring, and starts their
-  processes.
+  Says which plugins a Session has, asks them what they bring, and has their processes
+  started.
 
   The list comes from the Tape or from the application, see
   `Shifu.Kernel.PluginList`. So it first has the `Shifu.Kernel.TapeWriter` read the
   one on the Tape. It asks `init` one plugin after the other, each in a
   `Shifu.Kernel.EntryPipeline`, and keeps what came of it, for a branch or an agent
-  that starts again. Then it starts the processes, plugin by plugin. They may take
-  their time, and may call the agent while they start. So it, the agent and the
-  branch only send messages to each other, and none waits for another.
+  that starts again. Then each plugin has its processes started, one plugin after the
+  other, by a `Shifu.Kernel.PluginStarter` of its own. They may take their time, and may
+  call the agent while they start. So it, the agent and the branch only send messages to
+  each other, and none waits for another.
 
   ## Branches
 
@@ -47,6 +48,7 @@ defmodule Shifu.Kernel.PluginManager do
   alias Shifu.Kernel.PluginChildren
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.PluginList
+  alias Shifu.Kernel.PluginStarter
   alias Shifu.Kernel.Requests
   alias Shifu.Kernel.Setup
   alias Shifu.Plugin
@@ -91,7 +93,9 @@ defmodule Shifu.Kernel.PluginManager do
       * `queue` - the changes that wait
       * `outcomes` - of the processes that were started
       * `started` - the processes of each plugin that has some running
-      * `left` - the plugins whose processes are still to be started
+      * `left` - the plugins whose processes are still to be started, first the one that
+        is at it
+      * `starter` - who does that, and its monitor
       * `awaited` - the monitor of processes that are still ending, whose names the
         next to be started takes
     """
@@ -116,8 +120,9 @@ defmodule Shifu.Kernel.PluginManager do
     field :change, {reference(), Setup.t()}
     field :queue, :queue.queue({reference(), PluginList.change()}), default: :queue.new()
     field :outcomes, %{optional(Plugin.id()) => outcome()}, default: %{}
-    field :started, %{optional(Plugin.id()) => [Supervisor.child_spec()]}, default: %{}
-    field :left, [{Plugin.id(), [Supervisor.child_spec()]}], default: []
+    field :started, %{optional(Plugin.id()) => [PluginStarter.child()]}, default: %{}
+    field :left, [{Plugin.id(), [term()]}], default: []
+    field :starter, {pid(), reference()}
     field :awaited, reference()
   end
 
@@ -154,9 +159,10 @@ defmodule Shifu.Kernel.PluginManager do
     tell_branch(state, {:plugin_manager, self()})
     tell_agent(state, {:plugin_manager, self()})
 
-    for {id, _pid, _type, _modules} <- Supervisor.which_children(plugins(state)),
-        id != __MODULE__,
-        do: Supervisor.terminate_child(plugins(state), id)
+    left = for {id, _pid, _type, _modules} <- Supervisor.which_children(plugins(state)), do: id
+    # One that starts something first: until it is ended, what it starts can't be.
+    {starters, others} = Enum.split_with(left -- [__MODULE__], &match?({PluginStarter, _id}, &1))
+    for id <- starters ++ others, do: Supervisor.terminate_child(plugins(state), id)
 
     :ok = EntryPipeline.end_orphans(pipelines(state))
     {:noreply, read(state)}
@@ -256,25 +262,27 @@ defmodule Shifu.Kernel.PluginManager do
     {:noreply, state}
   end
 
+  def handle_cast({:processes, starter, result}, %{starter: {starter, monitor}} = state) do
+    Process.demonitor(monitor, [:flush])
+    {:noreply, processes_started(state, result)}
+  end
+
   def handle_cast(message, state), do: {:noreply, news(state, message)}
 
   @impl GenServer
   def handle_info(:retry, state), do: {:noreply, read(%{state | result: nil})}
 
-  def handle_info(:start, %{left: [{plugin, children} | left]} = state) do
+  def handle_info(:start, %{left: [{plugin, children} | _left]} = state) do
     case ending(state, plugin, children) do
-      nil ->
-        {outcome, state} = start(state, plugin, children)
-        keys = MapSet.union(state.keys, MapSet.new(Names.children(line(state))))
-        outcomes = Map.put(state.outcomes, plugin, outcome)
-        state = publish(%{state | left: left, outcomes: outcomes, keys: keys})
-        tell_branch(state, {:plugin, plugin, outcome})
-        {:noreply, state |> start_next() |> next_change()}
-
-      supervisor ->
-        {:noreply, %{state | awaited: Process.monitor(supervisor)}}
+      nil when children == [] -> {:noreply, processes_started(state, {:ok, self(), []})}
+      nil -> {:noreply, start(state, plugin, children)}
+      supervisor -> {:noreply, %{state | awaited: Process.monitor(supervisor)}}
     end
   end
+
+  # Without a word of what came of it.
+  def handle_info({:DOWN, monitor, :process, pid, reason}, %{starter: {pid, monitor}} = state),
+    do: {:noreply, processes_started(state, {:error, reason})}
 
   def handle_info({:DOWN, awaited, :process, _pid, _reason}, %{awaited: awaited} = state),
     do: {:noreply, start_next(%{state | awaited: nil})}
@@ -666,34 +674,43 @@ defmodule Shifu.Kernel.PluginManager do
       do: Names.whereis({:plugin, line(state), plugin})
   end
 
-  # Processes that are as they were go on. The others are ended first, in the reverse
-  # order, because their names may be taken again.
-  defp start(state, plugin, []), do: {{:started, self()}, stop(state, plugin)}
-
   defp start(state, plugin, children) do
     # Only one that this manager started is used again: the name of one that is on its
     # way down may still be taken.
-    running = Map.get(state.started, plugin, [])
+    there = if state.started[plugin], do: Names.whereis({:plugin, line(state), plugin})
+    config = Enum.find(state.setup.state.config.plugins, &(PluginConfig.id(&1) == plugin))
 
-    supervisor =
-      case running != [] and Names.whereis({:plugin, line(state), plugin}) do
-        supervisor when is_pid(supervisor) -> supervisor
-        _none -> start_supervisor(state, plugin)
+    job = %{
+      manager: self(),
+      supervisor: there || start_supervisor(state, plugin),
+      timeout: config.init_timeout,
+      running: if(there, do: state.started[plugin], else: []),
+      children: children
+    }
+
+    {:ok, starter} = Supervisor.start_child(plugins(state), {PluginStarter, job})
+    %{state | starter: {starter, Process.monitor(starter)}}
+  end
+
+  defp processes_started(%{left: [{plugin, _children} | left]} = state, result) do
+    {outcome, state} =
+      case result do
+        {:ok, manager, []} ->
+          {{:started, manager}, stop(state, plugin)}
+
+        {:ok, supervisor, children} ->
+          {{:started, supervisor}, put_in(state.started[plugin], children)}
+
+        {:error, reason} ->
+          # None of them without the others.
+          {{:failed, Crash.without_args(reason)}, stop(state, plugin)}
       end
 
-    for child <- Enum.reverse(running -- children) do
-      _gone = Supervisor.terminate_child(supervisor, child.id)
-      _gone = Supervisor.delete_child(supervisor, child.id)
-    end
-
-    case start_all(children -- running, supervisor) do
-      :ok ->
-        {{:started, supervisor}, put_in(state.started[plugin], children)}
-
-      {:error, reason} ->
-        # None of them without the others.
-        {{:failed, Crash.without_args(reason)}, stop(state, plugin)}
-    end
+    keys = MapSet.union(state.keys, MapSet.new(Names.children(line(state))))
+    outcomes = Map.put(state.outcomes, plugin, outcome)
+    state = publish(%{state | starter: nil, left: left, outcomes: outcomes, keys: keys})
+    tell_branch(state, {:plugin, plugin, outcome})
+    state |> start_next() |> next_change()
   end
 
   defp start_supervisor(state, plugin) do
@@ -705,20 +722,6 @@ defmodule Shifu.Kernel.PluginManager do
   defp stop(state, plugin) do
     _gone = Supervisor.terminate_child(plugins(state), plugin)
     %{state | started: Map.delete(state.started, plugin)}
-  end
-
-  defp start_all([], _supervisor), do: :ok
-
-  defp start_all([child | later], supervisor) do
-    case Supervisor.start_child(supervisor, child) do
-      # That is what the child itself answered, for instance because its name is taken.
-      {:error, {:already_started, _pid} = reason} -> {:error, reason}
-      {:error, {reason, _child}} -> {:error, reason}
-      _started -> start_all(later, supervisor)
-    end
-  catch
-    # Those that were there crashed too often.
-    :exit, {reason, _call} -> {:error, reason}
   end
 
   # So the status says which plugins the Session waits for.
