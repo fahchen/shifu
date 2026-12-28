@@ -489,6 +489,12 @@ defmodule Shifu.Kernel.Runtime do
     end)
   end
 
+  # A new manager may have brought another list while the Tape was being read. What
+  # was read has nothing of what its new plugins start with.
+  defp loaded(%{initial: %{config: %{plugins: now}}} = runtime, state, _entries, then)
+       when state.config.plugins != now,
+       do: rebuild(runtime, then)
+
   defp loaded(runtime, state, entries, then) do
     state = current(state, runtime.initial)
     runtime = %{runtime | kernel: state, last: nil, behind: nil, idle: @idle, steps: 0}

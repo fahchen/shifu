@@ -147,6 +147,56 @@ defmodule Shifu.PluginChangeFaultTest do
     end
   end
 
+  test "a state that was read for the list from before is read again", context do
+    test = self()
+    agent = running(context, [])
+
+    init = fn _agent ->
+      send(test, {:init, self()})
+      receive(do: (:go_on -> %{private: %{count: 0}}))
+    end
+
+    adding = Task.async(fn -> Shifu.add_plugin(agent, Held.name({Brings, parts: init})) end)
+    assert_receive {:init, first}
+
+    # The list is written, but whoever asked for that doesn't hear of it.
+    FaultyTape.break(context.faults, :append, fn id, at, entries, opts ->
+      send(test, {:writing, self()})
+      receive(do: (:go_on -> :ok))
+      :ok = Tape.Memory.append(id, at, entries, opts)
+      exit(:timeout)
+    end)
+
+    send(first, :go_on)
+    assert_receive {:writing, writer}
+
+    for _read <- 1..3 do
+      FaultyTape.break(context.faults, :read, fn _id, _from, _opts ->
+        send(test, {:reading, self()})
+        receive(do: (:go_on -> :ok))
+      end)
+    end
+
+    # The next manager reads the new list, and is at `init` while the branch has the
+    # Tape read for the old one.
+    kill(context, :plugin_manager)
+    assert Task.await(adding) == {:error, :restarted}
+    send(writer, :go_on)
+    assert_receive {:reading, writer}, 2_000
+    send(writer, :go_on)
+    assert_receive {:init, second}, 2_000
+    assert_receive {:reading, writer}, 2_000
+    send(writer, :go_on)
+    assert_receive {:reading, writer}, 2_000
+    send(second, :go_on)
+    line = Names.whereis({:branch, context.id})
+    await(fn -> :sys.get_state(line).answered? end)
+    send(writer, :go_on)
+
+    settled(context, agent)
+    assert rest(context).runtime.kernel.session.private == %{Brings => %{count: 0}}
+  end
+
   test "a change that the kernel isn't there for is refused", context do
     agent = running(context, [])
     plugins = Names.whereis({:plugins, context.id})
