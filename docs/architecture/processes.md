@@ -74,13 +74,13 @@ Shifu.Supervisor                rest_for_one
 都准备好，这条线才开始处理：（已定）
 
 1. `Agent` 先启动，等着。
-2. `PluginManager` 向 `Agent` 要插件列表，问完所有插件的 `init`。这时 `start_session` 返回。有一个失败，就返回那个错误，Session 结束。以后列表[存进 Tape](plugin-list.md)了，`Agent` 要先读到它。
+2. `PluginManager` 让 `TapeWriter` 读出 Tape 上的[插件列表](plugin-list.md)，和应用给的比过后，问完所有插件的 `init`。这时 `start_session` 返回。读不了 Tape 或有一个插件失败，就返回那个错误，Session 结束。
 3. `Branch` 恢复这条线的状态。
 4. 每个插件的进程都启动过一遍。起不来的记成 `:stopped`，通知应用，不挡住别的。（提案）
 5. `Branch` 从 `:starting` 变成 `:ready`，开始处理。
 
 - **之前发来的输入先排队，** 就绪了再按顺序处理。`status` 和停止一直能用。（已定）状态还没恢复时，停止先记在内存里，恢复后最先写，和存储坏了时一样。（提案）
-- **只在启动时排队。** 启动时读不了 Tape，或就绪以后存储坏了，照旧回错误，见[写入失败](kernel.md#写入失败)。（提案）
+- **只在启动时排队。** 列表读到以后恢复状态时读不了 Tape，或就绪以后存储坏了，照旧回错误，见[写入失败](kernel.md#写入失败)。（提案）
 - **等 `init` 的是启动 Session 的进程，不是监督树。** 整棵树马上启动完，之后才开始问，所以一个慢的插件不会挡住别的 Session。放在应用自己的 Supervisor 下时，排在后面的进程仍然等它问完。（提案）
 - **`Branch` 记着每个插件的进程怎样了，** `status` 的 `plugins` 里看得到。不带进程的单独标出来。（已定）
 
@@ -122,6 +122,11 @@ Shifu.Supervisor                rest_for_one
 | 插件的进程反复崩溃 | 那个插件 | 放弃它的 `PluginChildren`，记 `:stopped`，通知应用。Session 照常 |
 | `Branch` 反复崩溃 | 那条线，连同它的工具 | 主线整套重启，还不行就放弃 Session。分支直接放弃，开它的调用记 `error`（提案） |
 | `Registry` | 这个节点上所有 Session | 由应用重新启动 |
+
+**上一批还没退完，新的等着。** `Plugins` 或 `BranchSupervisor` 被强行结束时，下面的进程还在按各自的时限退出，名字也还占着。同一个插件的两批进程不能同时在跑，所以：
+
+- 新的 `PluginManager` 启动插件的进程前，等旧的 `PluginChildren` 退完。它不阻塞，Session 停在 `:starting`。（提案）
+- `BranchSupervisor` 重启前，等旧的 `ToolRunners`、`Plugins`、`EntryPipelines` 退完，不然名字冲突会用完重启次数，Session 就没了。每个最多等 5 秒，超时就强行结束。（提案）
 
 **重启次数合在一起算。** `Agent`、`TapeWriter` 和主线的 `BranchSupervisor` 在同一层，5 秒内一共超过 3 次，就放弃这个 Session。
 

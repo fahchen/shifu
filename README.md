@@ -100,6 +100,15 @@ what you send waits.
 Everything that happened is in `tapes/s_1.jsonl`. So the Session can be closed, or its
 node can go down, and the same `Shifu.start_session/1` goes on where it was.
 
+The plugins, their options and their order are on the Tape as well, so
+`Shifu.start_session(id: "s_1", tape: tape)` is enough then. While the Session runs,
+`Shifu.add_plugin/3`, `Shifu.update_plugin/3` and `Shifu.remove_plugin/2` change them.
+Because of that, options may not hold anonymous functions or pids.
+
+`Shifu.rewind(agent, id, position)` takes the Session back to an earlier entry:
+`Shifu.status(agent).position` before an input is where to go to send it differently.
+What has happened outside, such as a changed file, stays.
+
 For a service with a key, give it a name with `Shifu.Secrets`, and the provider the
 reference. The value is read for each request, is taken out of what is written to the
 Tape, and is never in the options. A key itself is refused, because options show up in

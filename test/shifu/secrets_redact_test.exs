@@ -103,9 +103,10 @@ defmodule Shifu.SecretsRedactTest do
     end)
   end
 
+  # Without the lists of plugins, see `entries/1`.
   defp on_tape(context) do
     {:ok, entries} = Tape.read(context.tape)
-    entries
+    Enum.reject(entries, &(&1.type == :configured))
   end
 
   defp run_over(agent), do: await(fn -> match?(%{run: nil}, Shifu.status(agent)) end)
@@ -215,7 +216,7 @@ defmodule Shifu.SecretsRedactTest do
       @behaviour Shifu.Model.Provider
 
       @impl Shifu.Model.Provider
-      def init(opts), do: opts[:text]
+      def init(opts), do: System.fetch_env!(opts[:env])
 
       @impl Shifu.Model.Provider
       def request(_request, _emit, text) do
@@ -225,7 +226,7 @@ defmodule Shifu.SecretsRedactTest do
     end
 
     test "of the answer of the model, which isn't refused for it", context do
-      model = {Shifu.Model, provider: {Echoes, text: @token}}
+      model = {Shifu.Model, provider: {Echoes, env: @env}}
       agent = session(context, %{"hold" => holding(self())}, more: [model])
       call(agent, "hold", "c1")
       assert_receive {:holding, held}
@@ -307,7 +308,7 @@ defmodule Shifu.SecretsRedactTest do
       call(agent, "hold", "c1")
       assert_receive {:holding, held}
 
-      :ok = Shifu.background(agent, 1)
+      :ok = Shifu.background(agent, 2)
       run_over(agent)
       assert map_size(kept(context)) == 1
 
@@ -566,8 +567,8 @@ defmodule Shifu.SecretsRedactTest do
       agent = session(context, %{"stream" => piece})
       call(agent, "stream", "c1")
 
-      assert_receive {:shifu, _id, {:notice, {:output, 1, "nothing read"}}}
-      assert_receive {:shifu, _id, {:notice, {:output, 1, "line with " <> @placeholder}}}
+      assert_receive {:shifu, _id, {:notice, {:output, 2, "nothing read"}}}
+      assert_receive {:shifu, _id, {:notice, {:output, 2, "line with " <> @placeholder}}}
     end
 
     test "hidden_env/1 keeps the variables of secrets from a command", context do
@@ -610,14 +611,14 @@ defmodule Shifu.SecretsRedactTest do
       at = ~U[2026-01-01 00:00:00Z]
 
       term = %{
-        "made-up" => {1, :ok, [~c"made-up" | "made-up"]},
+        "made-up" => {2, :ok, [~c"made-up" | "made-up"]},
         :at => at,
         :error => %RuntimeError{message: "made-up"},
         :set => MapSet.new(["made-up"])
       }
 
       assert Redaction.redact(term, secrets) == %{
-               "[secret:a]" => {1, :ok, [~c"made-up" | "[secret:a]"]},
+               "[secret:a]" => {2, :ok, [~c"made-up" | "[secret:a]"]},
                :at => at,
                :error => %RuntimeError{message: "[secret:a]"},
                :set => MapSet.new(["[secret:a]"])

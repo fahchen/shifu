@@ -91,7 +91,8 @@ defmodule Shifu.Kernel.DraftTest do
   test "entries that are on the Tape keep their positions and times" do
     entries = for id <- 1..2, do: Entry.put_position(@input, id, ~U[2020-01-01 00:00:00Z])
     assert {:ok, caught_up} = Draft.catch_up(draft([]), entries)
-    assert Draft.entries(caught_up) == entries
+    # With the numbers that the Tape doesn't hold.
+    assert Draft.entries(caught_up) == Enum.map(entries, &%{&1 | number: &1.position})
 
     draft = draft([{Counter, apply_entry: &oops/2}])
     assert {:crash, %PluginCrash{}, %Draft{notices: [_only_one]}} = Draft.catch_up(draft, entries)

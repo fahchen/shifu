@@ -6,7 +6,8 @@ defmodule Shifu.Examples.Builds.Watcher do
   over at any time. It hears of a call once its outcome is written:
 
     * `:ok` - the value says which build it is
-    * `:cancelled` - if there is a build nevertheless, it is stopped
+    * `:cancelled` - if there is a build nevertheless, it is stopped. With
+      `:branched` as its value nothing is done: only that line has left the call
     * anything else - if there is a build nevertheless, it is taken over
 
   The service finds those by the idempotency key of the call.
@@ -92,12 +93,14 @@ defmodule Shifu.Examples.Builds.Watcher do
   end
 
   defp handle(%{type: :call_requested, data: %{tool: "start_build"}} = entry, _id, state),
-    do: %{state | starting: MapSet.put(state.starting, entry.position)}
+    do: %{state | starting: MapSet.put(state.starting, {entry.branch, entry.number})}
 
-  defp handle(%{type: :call_finished, data: %{call_id: call_id} = data}, id, state) do
-    if call_id in state.starting do
-      started(data, Context.idempotency_key(id, call_id), state.service)
-      %{state | starting: MapSet.delete(state.starting, call_id)}
+  defp handle(%{type: :call_finished, data: data, branch: branch}, id, state) do
+    call = {branch, data.call_id}
+
+    if call in state.starting do
+      started(data, Context.idempotency_key(id, data.call_id, branch), state.service)
+      %{state | starting: MapSet.delete(state.starting, call)}
     else
       state
     end
@@ -106,6 +109,9 @@ defmodule Shifu.Examples.Builds.Watcher do
   defp handle(_entry, _id, state), do: state
 
   defp started(%{outcome: :denied}, _key, _service), do: :ok
+
+  # The line has left the call, which is not to say that the build should end.
+  defp started(%{outcome: :cancelled, value: :branched}, _key, _service), do: :ok
 
   defp started(%{outcome: :ok, value: %{build: build}}, _key, {module, account}),
     do: module.watch(account, build)

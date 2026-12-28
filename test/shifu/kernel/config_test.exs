@@ -38,22 +38,54 @@ defmodule Shifu.Kernel.ConfigTest do
 
   # What the manager of a Session tells its agent, which is this process.
   defp started(plugins, tools \\ %{}) do
-    with {:ok, config} <- Config.new(plugins) do
+    with {:ok, _config} <- Config.new(plugins) do
       id = "config #{System.unique_integer([:positive])}"
       {:ok, _owner} = Registry.register(Shifu.Registry, {:agent, id}, nil)
       name = Names.via({:entry_pipelines, id})
       start_supervised!({Task.Supervisor, name: name}, id: {:entry_pipelines, id})
-      start_supervised!({Plugins, id}, id: {:plugins, id})
+      server = start_supervised!(Shifu.Tape.Memory, id: {:tapes, id})
+      tape = Shifu.Tape.new(id, {Shifu.Tape.Memory, server: server})
+      start_supervised!({Shifu.Kernel.TapeWriter, id: id, tape: tape}, id: {:writer, id})
+
+      {:ok, given} = Shifu.Kernel.PluginList.given(plugins: plugins, tools: tools)
+      given = Shifu.Held.name(given)
+      start_supervised!({Plugins, {id, fn -> given end}}, id: {:plugins, id})
 
       assert_receive {:"$gen_cast", {:plugin_manager, manager}}
       assert manager == Names.whereis({:plugin_manager, id})
-      GenServer.cast(manager, {:config, config, tools})
       # A child that names no module is looked for on the whole code path, which takes
       # seconds while the other tests keep the code server busy.
-      assert_receive {:"$gen_cast", {:setup, ^manager, result, false}}, 10_000
+      result =
+        receive do
+          {:"$gen_cast", {:setup, ^manager, result, false}} -> result
+        after
+          10_000 -> flunk("nothing from the manager\n#{diagnosis(manager, name)}")
+        end
 
       with {:ok, setup} <- result, do: {:ok, setup.state, setup.children}
     end
+  end
+
+  # Where the manager and those it may wait for are, so that one failure is enough
+  # to tell whether the search is slow or a message was lost.
+  defp diagnosis(manager, pipelines) do
+    parts =
+      [manager: manager] ++
+        for(name <- [:code_server, :erl_prim_loader], do: {name, Process.whereis(name)}) ++
+        for pid <- Task.Supervisor.children(pipelines), do: {:pipeline, pid}
+
+    at =
+      for {part, pid} <- parts,
+          do: {part, Process.info(pid, [:status, :message_queue_len, :current_stacktrace])}
+
+    state =
+      try do
+        :sys.get_state(manager, 30_000)
+      catch
+        :exit, _reason -> :no_answer
+      end
+
+    inspect(%{at: at, state: state}, pretty: true, limit: :infinity)
   end
 
   test "plugins keep their order, and the kernel's options are not passed on to them" do

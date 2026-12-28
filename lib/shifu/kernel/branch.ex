@@ -18,6 +18,16 @@ defmodule Shifu.Kernel.Branch do
   `Shifu.Kernel.PluginManager` does both and tells this process, which keeps track of
   how the processes are doing.
 
+  ## A change of the plugins
+
+  The manager asks what the new list brings, and hands that over. This process writes
+  the list between two rounds. Once the Tape has it, it takes over what the manager
+  prepared and computes the Session again, as after a restart. Calls that run go on.
+  Until the processes of new plugins are up, none proposes and no call starts.
+
+  Whatever fails on the way, the Tape says which list counts: this process looks at it
+  after each read, and tells the manager.
+
   A tool runner or the processes of a plugin that are gone may have broken, or the
   line is closing, and the reason doesn't tell. So this process first asks the
   `Shifu.Kernel.BranchSupervisor`, which answers only if it isn't closing. Until
@@ -53,6 +63,7 @@ defmodule Shifu.Kernel.Branch do
   alias Shifu.Kernel.Agent
   alias Shifu.Kernel.CallFlow
   alias Shifu.Kernel.Calls
+  alias Shifu.Kernel.Config
   alias Shifu.Kernel.Crash
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginConfig
@@ -66,6 +77,7 @@ defmodule Shifu.Kernel.Branch do
   alias Shifu.Kernel.State
   alias Shifu.Kernel.Status
   alias Shifu.Plugin
+  alias Shifu.Session
 
   @typep message :: {:call, term(), Runtime.from()} | {:cast, term()} | {:info, term()}
 
@@ -81,6 +93,9 @@ defmodule Shifu.Kernel.Branch do
       * `plugins` - how the processes of each are doing
       * `monitors` - the supervisor of each whose processes run
       * `asked` - the questions about what is gone that aren't answered yet
+      * `changes` - who waits for a change the manager hasn't handed over yet
+      * `draining` - the tools of each plugin that is gone, whose processes stay while
+        one of these runs
     """
 
     field :runtime, Runtime.t(), enforce: true
@@ -93,13 +108,14 @@ defmodule Shifu.Kernel.Branch do
     field :plugins, %{optional(Plugin.id()) => PluginState.t()}, enforce: true
     field :monitors, %{optional(reference()) => Plugin.id()}, default: %{}
     field :asked, :gen_server.request_id_collection(), enforce: true
+    field :changes, MapSet.t(), default: MapSet.new()
+    field :draining, %{optional(Plugin.id()) => [String.t()]}, default: %{}
   end
 
   @doc """
   Starts the process.
 
     * `:id` - of the Session
-    * `:config` - returns its plugins, without their tools
     * `:snapshot_every` - number of entries between two snapshots
     * `:max_proposals` - how many in a row, without a message in between
     * `:hibernate_after` - milliseconds without a message
@@ -114,11 +130,11 @@ defmodule Shifu.Kernel.Branch do
   @impl GenServer
   def init(opts) do
     session_id = Keyword.fetch!(opts, :id)
-    config = Keyword.fetch!(opts, :config).()
-    ids = Enum.map(config.plugins, &PluginConfig.id/1)
+    # Until the manager of plugins says which there are.
+    {:ok, config} = Config.new([])
 
     runtime = %Runtime{
-      initial: State.new(config, session_id, Map.new(ids, &{&1, %{}})),
+      initial: State.new(config, session_id, %{}),
       requests: Requests.new(session_id),
       calls: %Calls{session_id: session_id, tools: %{}},
       snapshot_every: Keyword.fetch!(opts, :snapshot_every),
@@ -127,7 +143,7 @@ defmodule Shifu.Kernel.Branch do
 
     branch = %__MODULE__{
       runtime: runtime,
-      plugins: Map.new(ids, &{&1, :starting}),
+      plugins: %{},
       asked: :gen_server.reqids_new()
     }
 
@@ -151,20 +167,51 @@ defmodule Shifu.Kernel.Branch do
         %{runtime: %{round: round, storing: nil}} = branch
       )
       when round != nil,
-      do: {:noreply, branch |> update(&Rounds.stop(&1, entry, ref)) |> catch_up()}
+      do: {:noreply, branch |> update(&Rounds.stop(&1, entry, ref)) |> settle()}
 
   def handle_cast({:request, ref, {:stop, entry}}, branch) do
     stop = &Runtime.stop(%{&1 | steps: 0}, entry, ref, fn runtime -> runtime end)
-    {:noreply, branch |> update(stop) |> catch_up()}
+    {:noreply, branch |> update(stop) |> settle()}
+  end
+
+  # The manager asks the plugins while this goes on.
+  def handle_cast({:request, ref, {:configure, change}}, branch) do
+    case Names.whereis({:plugin_manager, Runtime.session_id(branch.runtime)}) do
+      nil ->
+        Runtime.reply(branch.runtime, ref, {:error, :restarting})
+        {:noreply, branch}
+
+      manager ->
+        :ok = GenServer.cast(manager, {:change, ref, change})
+        {:noreply, %{branch | changes: MapSet.put(branch.changes, ref)}}
+    end
   end
 
   def handle_cast({:request, ref, request}, branch),
     do: {:noreply, arrived(branch, {:call, request, ref})}
 
+  def handle_cast({:refused, ref, reason}, branch) do
+    Runtime.reply(branch.runtime, ref, {:error, reason})
+    {:noreply, %{branch | changes: MapSet.delete(branch.changes, ref)}}
+  end
+
+  # A rewind that the branch before this one was asked for: the agent has told whoever
+  # sent it that it failed, so it must not be written.
+  def handle_cast({:change, _manager, {_ref, %{branch: asked}} = from, _setup}, branch)
+      when asked != self() do
+    tell_manager(branch, {:not_written, from})
+    {:noreply, branch}
+  end
+
+  def handle_cast({:change, _manager, ref, setup}, branch) do
+    branch = %{branch | changes: MapSet.delete(branch.changes, ref)}
+    {:noreply, arrived(branch, {:change, {ref, setup}})}
+  end
+
   # From the agent: what it reads for its subscribers didn't work.
   def handle_cast({:storage_failed, reason}, %{runtime: %{storing: nil, kernel: %{}}} = branch) do
     fail = &Runtime.give_up_state(&1, "read the Tape", reason)
-    {:noreply, branch |> update(fail) |> catch_up()}
+    {:noreply, branch |> update(fail) |> settle()}
   end
 
   def handle_cast({:storage_failed, _reason}, branch), do: {:noreply, branch}
@@ -174,9 +221,30 @@ defmodule Shifu.Kernel.Branch do
   def handle_cast({:plugin_manager, _pid}, branch) do
     Enum.each(Map.keys(branch.monitors), &Process.demonitor(&1, [:flush]))
     plugins = Map.new(branch.plugins, fn {plugin, _state} -> {plugin, :starting} end)
-    branch = %{branch | answered?: false, plugins: plugins, monitors: %{}}
-    {:noreply, update(branch, &Rounds.park(%{&1 | starting?: true}))}
+
+    # A change that waits for its turn goes, too.
+    put_off = :queue.to_list(branch.put_off)
+    queued = for {:change, {ref, _setup}} <- put_off, do: ref
+    put_off = :queue.from_list(Enum.reject(put_off, &match?({:change, _change}, &1)))
+    branch = %{branch | put_off: put_off}
+
+    # Nobody else knows of the changes the one before had.
+    waiting =
+      case branch.runtime.change do
+        %{from: from} -> [from]
+        nil -> []
+      end
+
+    for ref <- Enum.concat([waiting, queued, branch.changes]),
+        do: Runtime.reply(branch.runtime, ref, {:error, :restarted})
+
+    branch = %{branch | answered?: false, plugins: plugins, monitors: %{}, changes: MapSet.new()}
+    {:noreply, update(branch, &Rounds.park(%{&1 | starting?: true, change: nil}))}
   end
+
+  # The list is known, and its plugins are being asked.
+  def handle_cast({:plugins, ids}, branch),
+    do: {:noreply, %{branch | plugins: Map.new(ids, &{&1, :starting})}}
 
   # A branch that started again may be told twice.
   def handle_cast({:setup, _manager, _result, _again?}, %{answered?: true} = branch),
@@ -217,7 +285,7 @@ defmodule Shifu.Kernel.Branch do
   end
 
   def handle_info(:resume_round, branch),
-    do: {:noreply, branch |> update(&Rounds.resume/1) |> catch_up()}
+    do: {:noreply, branch |> update(&Rounds.resume/1) |> settle()}
 
   # At once, also while something else goes on.
   def handle_info({:run_timeout, pid}, branch),
@@ -273,7 +341,122 @@ defmodule Shifu.Kernel.Branch do
   end
 
   # Goes on with what waited for the storage.
-  defp settle(branch), do: branch |> ready() |> catch_up()
+  defp settle(branch), do: branch |> follow_tape() |> ready() |> catch_up()
+
+  # Looks at which list of plugins the Tape has, once nothing is being written.
+  defp follow_tape(%{runtime: %{kernel: %{}, storing: nil, round: nil}} = branch),
+    do: branch |> ask_to_rewind() |> conclude() |> drain()
+
+  defp follow_tape(branch), do: branch
+
+  # The manager gets the plugins that come back ready, one change at a time.
+  defp ask_to_rewind(%{runtime: %{asking: {from, list}}} = branch) do
+    branch = put_in(branch.runtime.asking, nil)
+
+    case Names.whereis({:plugin_manager, Runtime.session_id(branch.runtime)}) do
+      nil ->
+        Runtime.reply(branch.runtime, from, {:error, :restarting})
+        branch
+
+      manager ->
+        :ok = GenServer.cast(manager, {:change, from, {:rewind, list}})
+        %{branch | changes: MapSet.put(branch.changes, from)}
+    end
+  end
+
+  defp ask_to_rewind(branch), do: branch
+
+  defp conclude(%{runtime: %{change: %{} = change, kernel: kernel}} = branch) do
+    branch = put_in(branch.runtime.change, nil)
+
+    if written?(change, kernel.session),
+      do: adopt(branch, change),
+      else: drop(branch, change)
+  end
+
+  defp conclude(%{answered?: true, runtime: %{list: {data, base}, kernel: kernel}} = branch) do
+    case kernel.session.configured do
+      on_tape when on_tape in [data, base] ->
+        branch
+
+      # One that was still being written when the manager read the Tape.
+      on_tape ->
+        tell_manager(branch, {:tape_has, on_tape})
+        branch = %{branch | answered?: false}
+        update(branch, &%{&1 | starting?: true})
+    end
+  end
+
+  defp conclude(branch), do: branch
+
+  defp written?(%{from: {_ref, rewind}}, session),
+    do: Session.find_duplicate(session, rewind.entry) != nil
+
+  defp written?(%{setup: setup}, session), do: session.configured == setup.data
+
+  defp drop(branch, %{from: from, refused: reason}) do
+    Runtime.reply(branch.runtime, from, {:error, reason || :not_written})
+    tell_manager(branch, {:not_written, from})
+    branch
+  end
+
+  defp adopt(branch, %{from: from, setup: setup}) do
+    ids = Enum.map(setup.state.config.plugins, &PluginConfig.id/1)
+    gone = Map.keys(branch.plugins) -- ids
+
+    {unwatched, monitors} =
+      Enum.split_with(branch.monitors, fn {_monitor, plugin} ->
+        plugin in gone or plugin in setup.restart
+      end)
+
+    Enum.each(unwatched, fn {monitor, _plugin} -> Process.demonitor(monitor, [:flush]) end)
+
+    plugins =
+      Map.new(ids, fn id ->
+        case branch.plugins do
+          %{^id => state} -> {id, if(id in setup.restart, do: processes(setup, id), else: state)}
+          _new -> {id, processes(setup, id)}
+        end
+      end)
+
+    branch = %{branch | plugins: plugins, monitors: Map.new(monitors), draining: setup.draining}
+    Runtime.reply(branch.runtime, from, :ok)
+    tell_manager(branch, {:written, setup.data})
+
+    branch
+    |> update(&Runtime.set_up(%{&1 | crash: nil}, %{setup | base: setup.data}))
+    |> hold()
+    |> update(&read_tape/1)
+    |> settle()
+  end
+
+  defp processes(setup, plugin),
+    do: PluginState.new(List.keymember?(setup.children, plugin, 0))
+
+  # Until new processes are up, nothing is proposed and no call starts.
+  defp hold(branch),
+    do: put_in(branch.runtime.holding?, :starting in Map.values(branch.plugins))
+
+  # The processes of a plugin that is gone stay as long as one of its tools runs.
+  defp drain(%{draining: draining} = branch) when map_size(draining) == 0, do: branch
+
+  defp drain(branch) do
+    %{calls: calls, kernel: %{session: session}} = branch.runtime
+
+    running =
+      for {id, %{status: status}} <- calls.open, status != :requested, do: session.calls[id].tool
+
+    {done, left} =
+      Enum.split_with(branch.draining, fn {_plugin, tools} -> tools -- running == tools end)
+
+    Enum.each(done, fn {plugin, _tools} -> tell_manager(branch, {:drained, plugin}) end)
+    %{branch | draining: Map.new(left)}
+  end
+
+  defp tell_manager(branch, message) do
+    name = Names.via({:plugin_manager, Runtime.session_id(branch.runtime)})
+    :ok = GenServer.cast(name, message)
+  end
 
   defp asked(branch, message) do
     case :gen_server.check_response(message, branch.asked, true) do
@@ -351,7 +534,7 @@ defmodule Shifu.Kernel.Branch do
 
   defp arrived(branch, {_kind, content} = message) do
     case Crash.private(fn -> Rounds.news(branch.runtime, content) end) do
-      {:ok, runtime} -> catch_up(%{branch | runtime: runtime})
+      {:ok, runtime} -> settle(%{branch | runtime: runtime})
       :none -> put_off(branch, message)
     end
   end
@@ -391,18 +574,25 @@ defmodule Shifu.Kernel.Branch do
   # Kept while it is handled, see `start_over/1`.
   defp take_up(branch, message), do: handle(%{branch | current: message}, message)
 
+  defp handle(%{runtime: %{kernel: nil}} = branch, {:change, {from, _setup}}),
+    do: drop(branch, %{from: from, refused: :rebuilding})
+
+  defp handle(branch, {:change, {from, setup}}),
+    do: branch |> message(&Runtime.change(&1, from, setup)) |> follow_tape()
+
   defp handle(%{runtime: %{kernel: nil} = runtime} = branch, {:call, _request, from}) do
     Runtime.reply(runtime, from, {:error, :rebuilding})
     branch
   end
 
-  defp handle(branch, {:call, request, from}) do
+  defp handle(branch, {:call, {:rewind, entry}, from}) do
     message(branch, fn runtime ->
-      request(request, runtime, fn {reply, runtime} ->
-        Runtime.reply(runtime, from, reply)
-        %{runtime | replied: from}
-      end)
+      Runtime.look_back(runtime, entry, from, &answer(&1, from))
     end)
+  end
+
+  defp handle(branch, {:call, request, from}) do
+    message(branch, fn runtime -> request(request, runtime, &answer(&1, from)) end)
   end
 
   # If the Session is being computed again, workers report once more after that.
@@ -412,7 +602,9 @@ defmodule Shifu.Kernel.Branch do
   defp handle(branch, {:info, :try_again}), do: update(branch, &Runtime.advance/1)
   defp handle(branch, {:info, :wake}), do: message(branch, &Runtime.advance/1)
   defp handle(branch, {:info, :ask_later}), do: message(branch, &Runtime.ask_again/1)
-  defp handle(branch, {:info, :advance}), do: update(branch, &step(%{&1 | advancing?: false}))
+
+  defp handle(branch, {:info, :advance}),
+    do: branch |> update(&step(%{&1 | advancing?: false})) |> follow_tape()
 
   defp handle(branch, {:info, {:gone, pid, reason}}),
     do: message(branch, &CallFlow.down(&1, pid, reason))
@@ -420,6 +612,11 @@ defmodule Shifu.Kernel.Branch do
   # From a round that was ended, or an adapter that ran into a timeout and got its
   # answer after that.
   defp handle(branch, _late), do: branch
+
+  defp answer({reply, runtime}, from) do
+    Runtime.reply(runtime, from, reply)
+    %{runtime | replied: from}
+  end
 
   defp request({:take, entry}, runtime, then), do: Runtime.take(runtime, entry, then)
 
@@ -432,12 +629,28 @@ defmodule Shifu.Kernel.Branch do
 
   defp set_up(branch, %Setup{} = setup) do
     plugins =
-      Map.new(branch.plugins, fn {plugin, _state} ->
-        {plugin, PluginState.new(List.keymember?(setup.children, plugin, 0))}
+      Map.new(setup.state.config.plugins, fn plugin ->
+        id = PluginConfig.id(plugin)
+        {id, processes(setup, id)}
       end)
 
-    branch = %{branch | answered?: true, set_up?: true, plugins: plugins}
-    branch |> update(&Runtime.set_up(&1, setup)) |> rebuild()
+    # The state at hand may be of another list.
+    %{data: data} = setup
+    other? = branch.runtime.kernel != nil and not match?({^data, _base}, branch.runtime.list)
+
+    branch = %{
+      branch
+      | answered?: true,
+        set_up?: true,
+        plugins: plugins,
+        draining: setup.draining
+    }
+
+    branch = update(branch, &Runtime.set_up(&1, setup))
+
+    if other?,
+      do: branch |> update(&read_tape/1) |> settle(),
+      else: rebuild(branch)
   end
 
   # Reads the Tape, if that is what is to be done: once the plugins have said what
@@ -511,7 +724,14 @@ defmodule Shifu.Kernel.Branch do
 
   # It may have been the last one that the others wait for.
   defp tell(branch, notice),
-    do: branch |> update(&Runtime.notify(&1, notice)) |> ready()
+    do: branch |> update(&Runtime.notify(&1, notice)) |> ready() |> unhold()
+
+  defp unhold(%{runtime: %{holding?: true}} = branch) do
+    branch = hold(branch)
+    if branch.runtime.holding?, do: branch, else: update(branch, &Runtime.advance/1)
+  end
+
+  defp unhold(branch), do: branch
 
   # What to do next. Calls come first: one that ends may be what a plugin waits
   # for.
@@ -519,7 +739,7 @@ defmodule Shifu.Kernel.Branch do
   defp step(%{kernel: nil} = runtime), do: runtime
 
   # What is stopped ends without the plugins, so also before they are ready.
-  defp step(%{starting?: true} = runtime) do
+  defp step(%{starting?: starting?, holding?: holding?} = runtime) when starting? or holding? do
     runtime
     |> stop_waiting()
     |> CallFlow.end_stopped(fn runtime ->

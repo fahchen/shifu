@@ -44,6 +44,7 @@ defmodule Shifu.Tool.Context do
   typed_structor do
     field :session_id, String.t(), enforce: true
     field :call_id, Entry.call_id(), enforce: true
+    field :branch, Entry.branch()
     field :agent, Shifu.agent(), enforce: true
     field :session, Session.t(), enforce: true
     field :emit, (term() -> :ok), enforce: true
@@ -56,10 +57,20 @@ defmodule Shifu.Tool.Context do
   goes on there can be found by it.
   """
   @spec idempotency_key(t()) :: String.t()
-  def idempotency_key(%__MODULE__{session_id: session_id, call_id: call_id}),
-    do: idempotency_key(session_id, call_id)
+  def idempotency_key(%__MODULE__{} = context),
+    do: idempotency_key(context.session_id, context.call_id, context.branch)
 
-  @doc "The same key, for who only knows of the call from the Tape."
-  @spec idempotency_key(String.t(), Entry.call_id()) :: String.t()
-  def idempotency_key(session_id, call_id), do: "#{session_id}:#{call_id}"
+  @doc """
+  The same key, for who only knows of the call from the Tape. `branch` is that of its
+  entry.
+
+      iex> Shifu.Tool.Context.idempotency_key("s_1", 7)
+      "s_1:7"
+      iex> Shifu.Tool.Context.idempotency_key("s_1", 7, "3/5")
+      "s_1:7@3/5"
+  """
+  @spec idempotency_key(String.t(), Entry.call_id(), Entry.branch()) :: String.t()
+  def idempotency_key(session_id, call_id, branch \\ nil)
+  def idempotency_key(session_id, call_id, nil), do: "#{session_id}:#{call_id}"
+  def idempotency_key(session_id, call_id, branch), do: "#{session_id}:#{call_id}@#{branch}"
 end

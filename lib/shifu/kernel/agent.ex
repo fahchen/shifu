@@ -33,13 +33,12 @@ defmodule Shifu.Kernel.Agent do
   alias Shifu.Kernel.Crash
   alias Shifu.Kernel.Index
   alias Shifu.Kernel.Limits
+  alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
-  alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.Requests
   alias Shifu.Kernel.State
   alias Shifu.Kernel.Subscribers
   alias Shifu.Kernel.TapeWriter
-  alias Shifu.Plugin
 
   @typep job ::
            {:write, reference(), non_neg_integer(), [Entry.t()]}
@@ -51,7 +50,6 @@ defmodule Shifu.Kernel.Agent do
   typed_structor do
     @typedoc """
       * `initial` - the state for an empty Tape, which the index is computed with
-      * `choice` - which plugin a tool is from if several bring it
       * `waiter` - who waits until the plugins have said what they bring
       * `answered?` - they have, to the manager that runs now
       * `set_up?` - they have at least once
@@ -66,7 +64,6 @@ defmodule Shifu.Kernel.Agent do
     """
 
     field :initial, State.t(), enforce: true
-    field :choice, %{optional(String.t()) => Plugin.id()}, enforce: true
     field :waiter, reference()
     field :answered?, boolean(), default: false
     field :set_up?, boolean(), default: false
@@ -87,8 +84,6 @@ defmodule Shifu.Kernel.Agent do
   Starts the process.
 
     * `:id` - of the Session
-    * `:config` - its plugins, without their tools
-    * `:tools` - which plugin a tool is from if several bring it
     * `:storage_timeout` - milliseconds the storage has for one request
     * `:waiter` - an alias that is told how asking the plugins went
     * `:hibernate_after` - milliseconds without a message
@@ -103,12 +98,11 @@ defmodule Shifu.Kernel.Agent do
   @impl GenServer
   def init(opts) do
     session_id = Keyword.fetch!(opts, :id)
-    %Config{} = config = Keyword.fetch!(opts, :config)
-    private = Map.new(config.plugins, &{PluginConfig.id(&1), %{}})
+    # Until the manager of plugins says which there are.
+    {:ok, config} = Config.new([])
 
     agent = %__MODULE__{
-      initial: State.new(config, session_id, private),
-      choice: Keyword.fetch!(opts, :tools),
+      initial: State.new(config, session_id, %{}),
       waiter: opts[:waiter],
       subscribers: Subscribers.new(session_id),
       requests: Requests.new(session_id),
@@ -117,7 +111,7 @@ defmodule Shifu.Kernel.Agent do
 
     # A manager that is there already doesn't say hello again.
     with pid when pid != nil <- Names.whereis({:plugin_manager, session_id}),
-         do: configure(agent, pid)
+         do: GenServer.cast(pid, :tell_agent)
 
     {:ok, agent}
   end
@@ -154,19 +148,19 @@ defmodule Shifu.Kernel.Agent do
 
   # From the manager of plugins.
 
-  defp cast({:plugin_manager, pid}, agent) do
-    configure(agent, pid)
-    {:noreply, %{agent | answered?: false}}
-  end
+  defp cast({:plugin_manager, _pid}, agent), do: {:noreply, %{agent | answered?: false}}
+
+  # The index is computed with what a snapshot of the branch was made with.
+  defp cast({:list, initial}, agent), do: {:noreply, %{agent | initial: initial}}
 
   # An agent that started again may be told twice.
   defp cast({:setup, _manager, _result, _again?}, %{answered?: true} = agent),
     do: {:noreply, agent}
 
-  defp cast({:setup, _manager, {:ok, _setup}, _again?}, agent) do
+  defp cast({:setup, _manager, {:ok, setup}, _again?}, agent) do
     # Whoever waits for init doesn't wait for the Tape.
     if agent.waiter, do: send(agent.waiter, {agent.waiter, :ok})
-    {:noreply, %{agent | answered?: true, set_up?: true}}
+    {:noreply, %{agent | initial: setup.state, answered?: true, set_up?: true}}
   end
 
   # A Session that never worked ends. One that did stays, and asks again.
@@ -275,9 +269,6 @@ defmodule Shifu.Kernel.Agent do
 
   defp timed_out(%{expired?: true}, {:error, _killed}), do: {:error, :storage_timeout}
   defp timed_out(_limits, answer), do: answer
-
-  defp configure(agent, manager),
-    do: GenServer.cast(manager, {:config, agent.initial.config, agent.choice})
 
   defp give_up(agent, reason) do
     if agent.waiter, do: send(agent.waiter, {agent.waiter, {:error, reason}})
@@ -400,7 +391,15 @@ defmodule Shifu.Kernel.Agent do
     %{agent | index: nil}
   end
 
+  # The index was forgotten meanwhile, so nobody can number them. The subscriber is
+  # still behind, and gets them once it is there again.
+  defp done(%{index: nil} = agent, {:read, from}, {:ok, _entries}) do
+    if from, do: GenServer.reply(from, :ok)
+    agent
+  end
+
   defp done(agent, {:read, from}, {:ok, entries}) do
+    {entries, _lines} = Lines.fill(agent.index.lines, entries)
     subscribers = Subscribers.send_entries(agent.subscribers, entries)
     if from, do: GenServer.reply(from, :ok)
     %{agent | subscribers: subscribers}

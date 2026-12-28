@@ -41,13 +41,13 @@ defmodule Shifu.SecretsModelTest do
 
     @impl Shifu.Model.Provider
     def init(opts) do
-      send(opts[:test], {:init, opts})
+      send(Shifu.Held.pid(opts[:test]), {:init, opts})
       opts
     end
 
     @impl Shifu.Model.Provider
     def request(_request, _emit, opts) do
-      send(opts[:test], {:key, opts[:api_key] && opts[:api_key].()})
+      send(Shifu.Held.pid(opts[:test]), {:key, opts[:api_key] && opts[:api_key].()})
       {:ok, %{text: "hi", tools: []}}
     end
   end
@@ -102,9 +102,10 @@ defmodule Shifu.SecretsModelTest do
     data
   end
 
+  # Without the lists of plugins, see `entries/1`.
   defp on_tape(context) do
     {:ok, entries} = Tape.read(context.tape)
-    entries
+    Enum.reject(entries, &(&1.type == :configured))
   end
 
   defp refute_on_tape(context, value) do
@@ -129,7 +130,7 @@ defmodule Shifu.SecretsModelTest do
       assert_receive {:request, 1, %{headers: headers}}
       assert headers[unquote(header)] == [unquote(sent)]
 
-      assert %{data: %{args: %{for: 1, name: "key"}}} =
+      assert %{data: %{args: %{for: 2, name: "key"}}} =
                Enum.find(on_tape(context), &match?(%{data: %{tool: "read_secret"}}, &1))
 
       refute_on_tape(context, @key)
@@ -321,7 +322,11 @@ defmodule Shifu.SecretsModelTest do
     plugins = [model(FakeService.start([]), api_key: Shifu.secret("key"))]
 
     assert {:error, {:missing_tool, "read_secret", _who}} =
-             Shifu.start_session(id: context.id, tape: context.storage, plugins: plugins)
+             Shifu.start_session(
+               id: context.id,
+               tape: context.storage,
+               plugins: Shifu.Held.name(plugins)
+             )
   end
 
   test "refuses a key that is written into the headers, without saying it", context do
@@ -332,7 +337,11 @@ defmodule Shifu.SecretsModelTest do
       plugins = [{Secrets, []}, model(FakeService.start([]), [headers: headers], provider)]
 
       assert {:error, reason} =
-               Shifu.start_session(id: context.id, tape: context.storage, plugins: plugins)
+               Shifu.start_session(
+                 id: context.id,
+                 tape: context.storage,
+                 plugins: Shifu.Held.name(plugins)
+               )
 
       assert %Shifu.PluginCrash{reason: %ArgumentError{message: text}} = reason
       assert text =~ inspect(name)

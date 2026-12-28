@@ -1,7 +1,8 @@
 defmodule Shifu.Examples.Backup do
   @moduledoc """
   Runs `"backup"` before the model gets to change files with `"edit_file"`, and
-  brings that tool. The option `:save` is a function that makes one.
+  brings that tool. The option `:save` is a named function, such as
+  `&MyApp.save/0`, that makes one.
 
   A call that is held isn't on the Tape, so this learns from the answer of the
   model what it wants. An `"edit_file"` that another plugin proposes by itself
@@ -43,7 +44,7 @@ defmodule Shifu.Examples.Backup do
   end
 
   def apply_entry(%{plugin: me} = session, %{type: :call_requested, data: %{source: me}} = entry),
-    do: put_private(session, :backup, {:running, entry.position})
+    do: put_private(session, :backup, {:running, entry.number})
 
   # One that hasn't started is not needed any more.
   def apply_entry(session, %{type: :stop_requested, data: %{target: :run}}) do

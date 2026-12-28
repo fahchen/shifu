@@ -34,11 +34,13 @@ defmodule Shifu.World do
     * `:late` - whether the model answers just when a stop comes in
   """
 
-  import Shifu.SessionCase, only: [send_and_wait: 3, without_delay: 1]
+  import ExUnit.Assertions, only: [flunk: 1]
+  import Shifu.SessionCase, only: [await: 1, send_and_wait: 3, without_delay: 1]
 
   alias Shifu.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Examples.Compaction
+  alias Shifu.Held
   alias Shifu.Kernel.Names
   alias Shifu.Session.Call
   alias Shifu.Tape
@@ -104,7 +106,9 @@ defmodule Shifu.World do
     names = tools |> Map.delete("model") |> Map.keys()
 
     session
-    |> Keyword.update!(:plugins, &Enum.concat(without_delay(&1), [{Toolbox, tools: tools}]))
+    |> Keyword.update!(:plugins, fn plugins ->
+      plugins |> without_delay() |> Enum.concat([{Toolbox, tools: tools}]) |> Held.name()
+    end)
     |> Keyword.put(:tools, Map.new(names, &{&1, Toolbox}))
   end
 
@@ -180,16 +184,27 @@ defmodule Shifu.World do
 
   # It leaves once the result is on the Tape, or because its node died.
   defp left(worker, monitor, ask_again) do
-    receive do
-      {:DOWN, ^monitor, :process, ^worker, _reason} -> :ok
-    after
-      50 ->
-        ask_again.()
-        left(worker, monitor, ask_again)
-    end
+    gone =
+      Enum.find_value(1..200, fn _try ->
+        receive do
+          {:DOWN, ^monitor, :process, ^worker, _reason} -> true
+        after
+          50 ->
+            _asked = ask_again.()
+            nil
+        end
+      end)
+
+    gone || flunk("the result of #{inspect(worker)} was never written")
   end
 
   defp turns(world) do
+    status = Enum.find_value(1..1_000, fn _turn -> turn(world) end)
+    status || flunk("something could still happen after 1000 turns")
+  end
+
+  # The status once nothing can happen any more.
+  defp turn(world) do
     status = settle(world)
 
     case events(world, status) do
@@ -199,7 +214,7 @@ defmodule Shifu.World do
       events ->
         events |> Enum.random() |> happen(world)
         if :rand.uniform(3) == 1, do: hurry(events, world)
-        turns(world)
+        nil
     end
   end
 
@@ -388,8 +403,12 @@ defmodule Shifu.World do
 
   defp sets(result, _id, _world), do: result
 
+  @doc false
   # The stop is first in the queue of the branch, and the answer is right behind.
-  defp answer_after(world, stop) do
+  # Public, so that a test can ask for it in a Session that is gone: only a kill in
+  # time would get there otherwise.
+  @spec answer_after(map(), (-> term())) :: term()
+  def answer_after(world, stop) do
     branch = Names.whereis({:branch, world.id})
     %{calls: calls} = Shifu.status(world.agent)
     entries = entries(world)
@@ -404,12 +423,15 @@ defmodule Shifu.World do
     :ok = :sys.resume(branch)
     Task.await(task)
   catch
-    _kind, _broken -> :ok
+    # What was waited for and never came is a failure, not a broken world.
+    _kind, broken when not is_struct(broken, ExUnit.AssertionError) -> :ok
   end
 
   defp queued(branch, count) do
-    {:message_queue_len, waiting} = Process.info(branch, :message_queue_len)
-    if waiting < count, do: queued(branch, count)
+    await(fn ->
+      {:message_queue_len, waiting} = Process.info(branch, :message_queue_len)
+      waiting >= count
+    end)
   end
 
   defp tell(agent, {:input, number}),
@@ -436,11 +458,21 @@ defmodule Shifu.World do
     do: Shifu.append(agent, "compact #{number}", Compaction.compact())
 
   # Without an answer it may or may not have arrived, so it is sent again.
-  defp send_until(world, fun, left \\ 2_000) when left > 0 do
-    with {:error, _reason} <- fun.() do
-      if rem(left, 10) == 0, do: mend(world)
-      restart(world)
-      send_until(world, fun, left - 1)
+  defp send_until(world, fun) do
+    answered = Enum.find_value(1..2_000, &attempt(world, fun, &1))
+    {:answered, answer} = answered || flunk("never got an answer: #{inspect(fun)}")
+    answer
+  end
+
+  defp attempt(world, fun, try) do
+    case fun.() do
+      {:error, _reason} ->
+        if rem(try, 10) == 1, do: mend(world)
+        restart(world)
+        nil
+
+      answer ->
+        {:answered, answer}
     end
   end
 
@@ -456,17 +488,22 @@ defmodule Shifu.World do
 
   # Waits until the Session has done what it can by itself, and returns its
   # status.
-  defp settle(world, left \\ 2_000) when left > 0 do
-    # The same before and after, or something came in between.
+  defp settle(world) do
+    status = Enum.find_value(1..2_000, &settled(world, &1))
+    status || flunk("the Session never settled: #{inspect(Shifu.status(world.agent))}")
+  end
+
+  # The same before and after, or something came in between.
+  defp settled(world, try) do
     with %{state: :ready, broken: []} = status <- Shifu.status(world.agent),
          true <- quiet?(world),
          ^status <- Shifu.status(world.agent) do
       status
     else
       _busy ->
-        if rem(left, 10) == 0, do: mend(world)
+        if rem(try, 10) == 1, do: mend(world)
         restart(world)
-        settle(world, left - 1)
+        nil
     end
   end
 

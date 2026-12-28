@@ -58,20 +58,20 @@ defmodule Shifu.BackgroundCallTest do
     test "are in the background and others aren't, whatever the tool says", context do
       agent = run(context, [[background: true], [background: false], []], background: true)
 
-      assert %{type: :call_requested, data: %{background: true}} = entry(2)
-      assert %{type: :call_deferred, data: %{call_id: 2}} = entry(3)
-      assert %{type: :call_requested, data: %{background: false}} = entry(4)
-      assert %{type: :call_requested, data: %{background: true}} = entry(5)
-      assert %{type: :call_deferred, data: %{call_id: 5}} = entry(6)
-      for id <- [2, 4, 5], do: running(id)
+      assert %{type: :call_requested, data: %{background: true}} = entry(3)
+      assert %{type: :call_deferred, data: %{call_id: 3}} = entry(4)
+      assert %{type: :call_requested, data: %{background: false}} = entry(5)
+      assert %{type: :call_requested, data: %{background: true}} = entry(6)
+      assert %{type: :call_deferred, data: %{call_id: 6}} = entry(7)
+      for id <- [3, 5, 6], do: running(id)
 
       # The Run only waits for the one in the foreground, and a stop only ends that.
       await(fn -> match?(%{wait: :calls, run: %{}}, Shifu.status(agent)) end)
       assert Shifu.stop(agent, "s1", :run) == :ok
-      assert %{data: %{call_id: 4, outcome: :cancelled}} = entry(8)
-      assert %{type: :run_finished} = entry(9)
+      assert %{data: %{call_id: 5, outcome: :cancelled}} = entry(9)
+      assert %{type: :run_finished} = entry(10)
       assert %{run: nil, calls: calls} = Shifu.status(agent)
-      assert Map.keys(calls) == [2, 5]
+      assert Map.keys(calls) == [3, 6]
     end
   end
 
@@ -79,42 +79,42 @@ defmodule Shifu.BackgroundCallTest do
     setup context, do: %{agent: run(context, [[background: true]], [])}
 
     test "ends if it is stopped itself", %{agent: agent} do
-      worker = running(2)
+      worker = running(3)
       monitor = Process.monitor(worker)
-      assert %{type: :run_finished} = entry(4)
+      assert %{type: :run_finished} = entry(5)
 
-      assert Shifu.stop(agent, "s1", 2) == :ok
+      assert Shifu.stop(agent, "s1", 3) == :ok
       assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}
-      assert %{data: %{call_id: 2, outcome: :cancelled}} = entry(6)
+      assert %{data: %{call_id: 3, outcome: :cancelled}} = entry(7)
     end
 
     test "goes on if the agent crashes", %{agent: agent} = context do
-      worker = running(2)
-      assert %{type: :run_finished} = entry(4)
+      worker = running(3)
+      assert %{type: :run_finished} = entry(5)
 
       crash(context)
-      :ok = Shifu.subscribe(agent, 5)
+      :ok = Shifu.subscribe(agent, 6)
       send(worker, {:return, {:ok, "up"}})
-      assert %{data: %{call_id: 2, outcome: :ok, value: "up"}} = entry(5)
+      assert %{data: %{call_id: 3, outcome: :ok, value: "up"}} = entry(6)
     end
 
     test "is lost if the Session is closed", context do
-      running(2)
-      assert %{type: :run_finished} = entry(4)
+      running(3)
+      assert %{type: :run_finished} = entry(5)
 
       :ok = Shifu.close_session(context.id)
       start_again(context, plugins: [{Caller, calls: []}], toolbox: %{"server" => [run: waits()]})
       await(fn -> length(entries(context)) == 5 end)
-      assert %{data: %{call_id: 2, outcome: :unknown, value: :lost}} = List.last(entries(context))
+      assert %{data: %{call_id: 3, outcome: :unknown, value: :lost}} = List.last(entries(context))
       refute_received {:running, _id, _pid}
     end
   end
 
   test "it has no more time than the tool allows", context do
     run(context, [[background: true]], timeout: 20)
-    running(2)
-    assert %{type: :run_finished} = entry(4)
-    assert %{data: %{call_id: 2, outcome: :error, value: :timeout}} = entry(5)
+    running(3)
+    assert %{type: :run_finished} = entry(5)
+    assert %{data: %{call_id: 3, outcome: :error, value: :timeout}} = entry(6)
   end
 
   test "the application starts one, and the Run doesn't wait for it", context do
@@ -123,14 +123,14 @@ defmodule Shifu.BackgroundCallTest do
     :ok = Shifu.subscribe(agent)
 
     assert Shifu.call(agent, "server", %{}, id: "c1", background: true) == :ok
-    worker = running(1)
-    assert %{type: :run_finished} = entry(3)
+    worker = running(2)
+    assert %{type: :run_finished} = entry(4)
     # The second one isn't written, whatever it says.
     assert Shifu.call(agent, "server", %{}, id: "c1", background: false) == :ok
     assert Shifu.stop(agent, "s1", :run) == :ok
 
     send(worker, {:return, {:ok, "up"}})
-    assert %{data: %{call_id: 1, outcome: :ok, value: "up"}} = entry(5)
+    assert %{data: %{call_id: 2, outcome: :ok, value: "up"}} = entry(6)
   end
 
   test "the model isn't asked about one that says so", context do
@@ -169,11 +169,11 @@ defmodule Shifu.BackgroundCallTest do
       )
 
     assert send_and_wait(agent, "m1", "start the server") == :ok
-    server = running(4)
+    server = running(5)
 
     # The model goes on at once, and hears of the server later.
     assert_receive {:asked, [{:running, nil}]}, 2_000
-    send(running(8), {:return, {:ok, "a.ex"}})
+    send(running(9), {:return, {:ok, "a.ex"}})
     assert_receive {:asked, [{:running, nil}, {:ok, "a.ex"}]}, 2_000
     await(fn -> Shifu.status(agent).run == nil end)
 

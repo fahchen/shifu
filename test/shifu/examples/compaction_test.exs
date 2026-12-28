@@ -238,7 +238,7 @@ defmodule Shifu.Examples.CompactionTest do
     say(context, agent, "one")
 
     # Positions: the input, a request, its answer, a search and its result.
-    :ok = Shifu.append(agent, "s1", DefaultLoop.compacted(5, "mine"))
+    :ok = Shifu.append(agent, "s1", DefaultLoop.compacted(6, "mine"))
     after_it = ["mine", "answer 2", "found 2", "answer 3", "found 3", "answer 4"]
     assert conversation(agent) == after_it
 

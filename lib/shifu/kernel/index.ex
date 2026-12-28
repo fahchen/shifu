@@ -10,20 +10,26 @@ defmodule Shifu.Kernel.Index do
   use TypedStructor
 
   alias Shifu.Entry
+  alias Shifu.Kernel.Lines
+  alias Shifu.Kernel.State
   alias Shifu.Session
 
   typed_structor do
-    @typedoc "`open` - calls without an outcome, unless they are over already"
+    @typedoc """
+      * `lines` - of the Tape, to number what is read for subscribers
+      * `open` - calls without an outcome, unless they are over already
+    """
     field :position, non_neg_integer(), enforce: true
+    field :lines, Lines.t(), enforce: true
     field :ids, %{optional({Entry.type(), term()}) => Entry.position()}, enforce: true
     field :open, MapSet.t(Entry.call_id()), enforce: true
   end
 
-  @doc "The index of a Tape that leads to this Session."
-  @spec of(Session.t()) :: t()
-  def of(%Session{} = session) do
+  @doc "The index of a Tape that leads to this state."
+  @spec of(State.t()) :: t()
+  def of(%State{session: session, lines: lines}) do
     open = for {id, %{outcome: nil}} <- session.calls, into: MapSet.new(), do: id
-    %__MODULE__{position: session.position, ids: session.ids, open: open}
+    %__MODULE__{position: session.position, lines: lines, ids: session.ids, open: open}
   end
 
   @doc "The index once these entries are written too."
@@ -40,17 +46,19 @@ defmodule Shifu.Kernel.Index do
   def open?(%__MODULE__{open: open}, call_id), do: MapSet.member?(open, call_id)
 
   defp entry(index, %Entry{position: position} = entry) do
+    {entry, lines} = Lines.add(index.lines, entry)
+
     ids =
       case Session.id_key(entry) do
         nil -> index.ids
         key -> Map.put_new(index.ids, key, position)
       end
 
-    calls(%{index | position: position, ids: ids}, entry)
+    calls(%{index | position: position, lines: lines, ids: ids}, entry)
   end
 
-  defp calls(index, %Entry{type: :call_requested, position: position}),
-    do: %{index | open: MapSet.put(index.open, position)}
+  defp calls(index, %Entry{type: :call_requested, number: id}),
+    do: %{index | open: MapSet.put(index.open, id)}
 
   defp calls(index, %Entry{type: :call_finished, data: %{call_id: id}}), do: close(index, id)
   defp calls(index, %Entry{}), do: index

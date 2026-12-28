@@ -59,20 +59,15 @@ defmodule Shifu.Secrets.Keeper do
           [{String.t(), (-> binary())}]
   def values(keeper, ids), do: GenServer.call(keeper, {:values, ids})
 
-  @doc "The environment variables that secrets come from."
-  @spec env(GenServer.name()) :: [String.t()]
-  def env(keeper), do: GenServer.call(keeper, :env)
-
   @impl GenServer
   def init(opts) do
     Process.flag(:sensitive, true)
 
     # `waiting`, by key: who waits, the answer and the process of the read while that
-    # goes on, and the call that waits now. `kept`, by the position of the read.
-    # `seen` is the last position of the Session that `follower` has told of.
+    # goes on, and the call that waits now. `kept`, by the number of the read.
+    # `seen` is the last number of the main line that `follower` has told of.
     state = %{
       agent: Keyword.fetch!(opts, :agent),
-      env: Keyword.fetch!(opts, :env),
       waiting: %{},
       kept: %{},
       seen: nil,
@@ -129,11 +124,12 @@ defmodule Shifu.Secrets.Keeper do
     {:reply, for({_id, %{name: name, value: value}} <- kept, do: {name, value}), state}
   end
 
-  def handle_call(:env, _from, state), do: {:reply, state.env, state}
-
   @impl GenServer
-  def handle_info({:written, follower, entry}, %{follower: follower} = state) do
-    state = %{state | seen: entry.position, kept: Scope.written(state.kept, entry)}
+  # Another line has numbers of its own, and reads of its own.
+  def handle_info({:written, follower, %{branch: nil} = entry}, %{follower: follower} = state) do
+    # One that nobody has numbered has the number of its position.
+    entry = %{entry | number: entry.number || entry.position}
+    state = %{state | seen: entry.number, kept: Scope.written(state.kept, entry)}
     if state.kept == %{}, do: {:noreply, unfollow(state)}, else: {:noreply, state}
   end
 
@@ -200,6 +196,7 @@ defmodule Shifu.Secrets.Keeper do
       else: state
   end
 
+  # A number is never above the position of its entry, so nothing is missed.
   defp follow(state, from) do
     {:ok, follower} = Follower.start_link(state.agent, from)
     %{state | follower: follower, seen: from - 1}

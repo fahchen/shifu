@@ -19,6 +19,9 @@ defmodule Shifu.Examples.Budget do
 
       :ok = Shifu.append(agent, {:budget, id}, Entry.custom("budget_reset", nil))
       {:ok, ref} = Shifu.send_input(agent, id, text)
+
+  What was spent stays spent: it looks at the whole Tape, so a rewind doesn't take
+  anything off the count.
   """
 
   use Shifu.Plugin
@@ -26,7 +29,9 @@ defmodule Shifu.Examples.Budget do
   @impl Shifu.Plugin
   def init(_agent, opts) do
     tools = Keyword.get(opts, :tools, ["model"])
-    %{private: %{used: 0, max: Keyword.fetch!(opts, :max), tools: tools}}
+    # `counted` has the calls that count and have no outcome yet.
+    private = %{used: 0, max: Keyword.fetch!(opts, :max), tools: tools, counted: MapSet.new()}
+    %{private: private, whole_tape: true}
   end
 
   @impl Shifu.Plugin
@@ -37,16 +42,28 @@ defmodule Shifu.Examples.Budget do
   end
 
   @impl Shifu.Plugin
-  def apply_entry(session, %{type: :call_requested, data: %{tool: tool}}),
-    do: count(session, tool, 1)
+  def apply_entry(session, %{type: :call_requested, data: %{tool: tool}} = entry) do
+    %{used: used, tools: tools, counted: counted} = session.private
 
-  # It was never sent. Its request was written along with this.
-  def apply_entry(session, %{type: :call_finished, data: %{outcome: :denied, call_id: id}}),
-    do: count(session, session.calls[id].tool, -1)
+    if tool in tools do
+      counted = MapSet.put(counted, {entry.branch, entry.number})
+      session |> put_private(:used, used + 1) |> put_private(:counted, counted)
+    else
+      session
+    end
+  end
+
+  def apply_entry(session, %{type: :call_finished, data: data} = entry) do
+    %{used: used, counted: counted} = session.private
+    call = {entry.branch, data.call_id}
+    # One that was denied was never sent. Its request was written along with this.
+    refund = if data.outcome == :denied and call in counted, do: 1, else: 0
+
+    session
+    |> put_private(:used, used - refund)
+    |> put_private(:counted, MapSet.delete(counted, call))
+  end
 
   def apply_entry(session, %{type: :custom, data: %{by: :app, name: "budget_reset"}}),
     do: put_private(session, :used, 0)
-
-  defp count(%{private: %{used: used, tools: tools}} = session, tool, number),
-    do: if(tool in tools, do: put_private(session, :used, used + number), else: session)
 end

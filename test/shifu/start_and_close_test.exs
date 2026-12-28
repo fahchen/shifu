@@ -33,7 +33,8 @@ defmodule Shifu.StartAndCloseTest do
     pid
   end
 
-  defp options(context, plugins), do: [id: context.id, tape: context.storage, plugins: plugins]
+  defp options(context, plugins),
+    do: [id: context.id, tape: context.storage, plugins: Shifu.Held.name(plugins)]
 
   defp session(context), do: Names.whereis({:session, context.id})
 
@@ -189,6 +190,9 @@ defmodule Shifu.StartAndCloseTest do
     test "is all that start_session waits for, not the Tape", context do
       test = self()
 
+      # The first read is for the list of plugins, which start_session does wait for.
+      FaultyTape.break(context.faults, :load_snapshot, fn _id, _opts -> :ok end)
+
       FaultyTape.break(context.faults, :load_snapshot, fn _id, _opts ->
         send(test, {:reading, self()})
         receive(do: (:go_on -> :ok))
@@ -235,6 +239,13 @@ defmodule Shifu.StartAndCloseTest do
       options = options(context, [{First, init: gated(self())}])
       starting = Task.async(fn -> Shifu.start_session(options) end)
       _init = asked()
+      # Closed before the caller watches it, the reason would be lost.
+      session = Names.whereis({:session, context.id})
+
+      await(fn ->
+        {:process, session} in elem(Process.info(starting.pid, :monitors), 1)
+      end)
+
       assert Shifu.close_session(context.id) == :ok
       assert Task.await(starting) == {:error, :shutdown}
     end
@@ -372,7 +383,7 @@ defmodule Shifu.StartAndCloseTest do
     end
 
     defp once(entry) do
-      fn session -> if session.position == 0, do: {:ok, [entry]}, else: :pass end
+      fn session -> if session.position == 1, do: {:ok, [entry]}, else: :pass end
     end
 
     defp child(context, plugin) do
@@ -595,7 +606,7 @@ defmodule Shifu.StartAndCloseTest do
 
       crash(context)
       assert child(context, Starting) == child
-      assert Names.whereis({:call, context.id, 1}) == runner
+      assert Names.whereis({:call, context.id, 2}) == runner
       send(runner, :go_on)
 
       await(fn -> length(entries(context)) == 2 end)
@@ -809,7 +820,7 @@ defmodule Shifu.StartAndCloseTest do
 
       propose = fn session ->
         calls = [call.("finishes"), call.("breaks"), call.("late")]
-        if session.position == 0, do: {:ok, calls}, else: :pass
+        if session.position == 1, do: {:ok, calls}, else: :pass
       end
 
       test = self()
@@ -956,7 +967,7 @@ defmodule Shifu.StartAndCloseTest do
       assert_receive {:DOWN, ^monitor, :process, ^session, :shutdown}
 
       start_again(context, [])
-      assert %{position: 1} = Shifu.status(agent)
+      assert %{position: 2} = Shifu.status(agent)
       assert [%Entry{type: :input_received}] = entries(context)
     end
   end

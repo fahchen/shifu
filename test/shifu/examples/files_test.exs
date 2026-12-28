@@ -84,7 +84,7 @@ defmodule Shifu.Examples.FilesTest do
   end
 
   # Two calls, so ten groups: the input, three times the model, and the end.
-  for what <- [:agent, :session], group <- 1..11 do
+  for what <- [:agent, :session], group <- 1..12 do
     test "the model finds out what is in the directory: #{what} dies after group #{group}",
          context do
       FaultyTape.after_group(context.faults, unquote(group), fn -> die(unquote(what)) end)

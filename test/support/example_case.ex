@@ -15,7 +15,7 @@ defmodule Shifu.ExampleCase do
 
   # A Session of a scenario has between 5 and 40 groups. What breaks later than
   # its last one breaks nothing.
-  @appends 16
+  @appends 17
 
   # What else happens differs from seed to seed.
   @seeds 3
@@ -91,7 +91,6 @@ defmodule Shifu.ExampleCase do
     arrived(Names.whereis({:branch, id}))
   end
 
-  defp arrived(branch) do
-    if :sys.get_state(branch).runtime.stops == [], do: arrived(branch)
-  end
+  defp arrived(branch),
+    do: SessionCase.await(fn -> :sys.get_state(branch).runtime.stops != [] end)
 end

@@ -17,6 +17,7 @@ defmodule Shifu.Kernel.Draft do
   use TypedStructor
 
   alias Shifu.Entry
+  alias Shifu.Kernel.Lines
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.State
   alias Shifu.Plugin
@@ -48,15 +49,22 @@ defmodule Shifu.Kernel.Draft do
   @spec next_position(t()) :: Entry.position()
   def next_position(%__MODULE__{state: state}), do: state.session.position + 1
 
+  @doc "The number the next entry of the line gets."
+  @spec next_number(t()) :: Entry.line_number()
+  def next_number(%__MODULE__{state: state}),
+    do: Lines.next_number(state.lines, state.session.branch)
+
   @doc "Adds an entry to the group, unless a plugin crashes on it, see `apply_entry/2`."
   @spec put(t(), Entry.t()) :: {:ok, t()} | {:crash, PluginCrash.t(), t()}
-  def put(%__MODULE__{} = draft, %Entry{} = entry),
-    do: apply_entry(draft, Entry.put_position(entry, next_position(draft), draft.written_at))
+  def put(%__MODULE__{} = draft, %Entry{} = entry) do
+    entry = %{entry | branch: draft.state.session.branch}
+    apply_entry(draft, Entry.put_position(entry, next_position(draft), draft.written_at))
+  end
 
   @doc """
   Applies entries that are on the Tape already, one after the other.
   """
-  @spec catch_up(t(), [Entry.t()]) :: {:ok, t()} | {:crash, PluginCrash.t(), t()}
+  @spec catch_up(t(), [State.step()]) :: {:ok, t()} | {:crash, PluginCrash.t(), t()}
   def catch_up(%__MODULE__{} = draft, entries) do
     Enum.reduce_while(entries, {:ok, draft}, fn entry, {:ok, draft} ->
       case apply_entry(draft, entry) do
@@ -67,15 +75,37 @@ defmodule Shifu.Kernel.Draft do
   end
 
   @doc """
-  Applies an entry that has its position.
+  Applies an entry that has its position. One that is not on the path of the line
+  changes nothing of the Session but its position and its IDs, and only plugins that
+  see the whole Tape are shown it.
 
   If a plugin crashes that may be skipped, that is what happens from here on.
   """
-  @spec apply_entry(t(), Entry.t()) :: {:ok, t()} | {:crash, PluginCrash.t(), t()}
+  @spec apply_entry(t(), State.step()) :: {:ok, t()} | {:crash, PluginCrash.t(), t()}
+  def apply_entry(%__MODULE__{} = draft, {:off, entry}) do
+    {entry, draft} = number(draft, entry)
+    draft = update_session(draft, &Session.skip(&1, entry))
+    whole = draft.state.config.whole_tape
+
+    plugins =
+      draft.state
+      |> State.plugins(:apply_entry)
+      |> Enum.filter(&(PluginConfig.id(&1) in whole))
+
+    apply_plugins(draft, entry, plugins)
+  end
+
   def apply_entry(%__MODULE__{} = draft, %Entry{} = entry) do
-    draft
-    |> record(entry)
-    |> apply_plugins(entry, State.plugins(draft.state, :apply_entry))
+    {entry, draft} = number(draft, entry)
+    draft = update_session(draft, &Session.record(&1, entry))
+
+    with {:ok, draft} <- apply_plugins(draft, entry, State.plugins(draft.state, :apply_entry)),
+         do: {:ok, finish(draft, entry)}
+  end
+
+  defp number(%{state: state} = draft, entry) do
+    {entry, lines} = Lines.add(state.lines, entry)
+    {entry, %{draft | state: %{state | lines: lines}}}
   end
 
   @doc """
@@ -102,7 +132,7 @@ defmodule Shifu.Kernel.Draft do
   def skippable?(%__MODULE__{state: state}, %PluginCrash{plugin: id}),
     do: Enum.any?(state.config.plugins, &(PluginConfig.id(&1) == id and &1.on_crash == :skip))
 
-  defp apply_plugins(draft, entry, []), do: {:ok, finish(draft, entry)}
+  defp apply_plugins(draft, _entry, []), do: {:ok, draft}
 
   defp apply_plugins(draft, entry, [plugin | plugins]) do
     case State.apply_entry(draft.state, plugin, entry) do
@@ -118,16 +148,13 @@ defmodule Shifu.Kernel.Draft do
     end
   end
 
-  defp record(draft, entry),
-    do: update_session(draft, &Session.record(&1, entry))
-
   defp finish(draft, entry) do
     draft = update_session(draft, &Session.prune(&1, entry))
     %{draft | entries: [entry | draft.entries], requests: requests(draft, entry)}
   end
 
-  defp requests(draft, %Entry{type: :call_requested, position: position}),
-    do: Map.put(draft.requests, position, draft.state.session)
+  defp requests(draft, %Entry{type: :call_requested, number: id}),
+    do: Map.put(draft.requests, id, draft.state.session)
 
   defp requests(draft, %Entry{type: :call_finished, data: data}),
     do: Map.delete(draft.requests, data.call_id)

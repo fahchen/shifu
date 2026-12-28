@@ -35,6 +35,8 @@ defmodule Shifu.Kernel.Rules do
     stop_requested: [:meta, :stop_id, :target],
     run_finished: [:meta, :reason],
     assigned: [:assigns, :beside, :by, :entry_id, :meta],
+    configured: [:branches, :given, :meta, :plugins, :tools],
+    branched: [:branch_id, :from, :meta],
     custom: [:beside, :by, :data, :entry_id, :meta, :name]
   }
 

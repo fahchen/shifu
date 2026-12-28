@@ -24,8 +24,6 @@ defmodule Shifu.Kernel.ToolRunnerTest do
     result
   end
 
-  defp wait_until(fun), do: if(fun.(), do: :ok, else: wait_until(fun))
-
   test "is found by its name, and keeps the result until it is written", %{name: name} do
     test = self()
 
@@ -231,7 +229,11 @@ defmodule Shifu.Kernel.ToolRunnerTest do
       assert report(pid) == {:ok, 1, []}
       :ok = :sys.suspend(pid)
       halt = Task.async(fn -> ToolRunner.halt(supervisor, name) end)
-      wait_until(fn -> Process.info(pid, :message_queue_len) == {:message_queue_len, 1} end)
+
+      Shifu.SessionCase.await(fn ->
+        Process.info(pid, :message_queue_len) == {:message_queue_len, 1}
+      end)
+
       Process.exit(pid, :kill)
       assert Task.await(halt) == :gone
     end

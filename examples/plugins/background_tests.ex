@@ -1,7 +1,8 @@
 defmodule Shifu.Examples.BackgroundTests do
   @moduledoc """
   Runs `"run_tests"` in the background after files were changed, and brings that
-  tool. The option `:test` is a function that runs them.
+  tool. The option `:test` is a named function, such as
+  `&MyApp.test/0`, that runs them.
 
   The model doesn't wait for them. If something changes while they run, they are
   stopped and started again. Tests the model asked for are left alone.
@@ -27,7 +28,7 @@ defmodule Shifu.Examples.BackgroundTests do
 
   @impl Shifu.Plugin
   def apply_entry(%{plugin: me} = session, %{type: :call_requested, data: %{source: me}} = entry),
-    do: session |> put_private(:id, entry.position) |> put_private(:needed, false)
+    do: session |> put_private(:id, entry.number) |> put_private(:needed, false)
 
   def apply_entry(session, %{type: :call_finished, data: %{call_id: id}}) do
     call = session.calls[id]

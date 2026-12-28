@@ -11,6 +11,19 @@ The first version. Nothing is released yet.
 
 ### Added
 
+- **Lines on one Tape.** A new kind of entry, `:branched` (version 2), says from which
+  position a line goes on. Entries have a `branch`, `nil` for the main line, and a
+  `number` in their line, which the kernel fills in and which is not on the Tape.
+- **`Shifu.rewind/3`.** A Session goes back to an earlier position of its Tape: the
+  conversation, the plugins' state, `assigns` and the list of plugins. It writes a
+  `:branched` entry, and what was open there as `:cancelled` with `:branched`.
+- **Plugins that look at the whole Tape.** `init` may return `whole_tape: true`, and a
+  rewind doesn't take that plugin's state back. `Shifu.Examples.Budget` and
+  `Shifu.Examples.AutoLint` do.
+- **The list of plugins is on the Tape.** A new kind of entry, `:configured`, holds the
+  plugins with their options and order, `:tools` and the new `:branches`. A Session can
+  be opened again without `:plugins`. `Shifu.add_plugin/3`, `Shifu.update_plugin/3` and
+  `Shifu.remove_plugin/2` change the list while it runs.
 - **References in the options of the model.** The `:api_key` and header values of a
   provider under `Shifu.Model`, and `:model_params`, may hold `Shifu.secret/1` and
   `Shifu.variable/1`. They are read for each request. `Shifu.Examples.Vault` is a
@@ -27,6 +40,27 @@ The first version. Nothing is released yet.
   from a command.
 
 ### Changed
+
+- **Breaking: what points at an entry is its number.** `call_id`, `run.started_at`,
+  `source` and the positions that `Shifu.DefaultLoop` keeps are numbers in the line.
+  A plugin that keeps a note of an entry keeps `entry.number`, not `entry.position`.
+  Without a `:branched` entry the two are the same.
+- **Adapters.** What an adapter is given has a `branch`, which it has to give back, and
+  a `number` that is `nil`. An entry read without a `branch` is on the main line.
+  A snapshot is a map with a `:position`. An optional `load_snapshot/3` gives the
+  latest one that covers no more than a position; `Shifu.Tape.Memory` now keeps the
+  last ten. Older snapshots are not used.
+- **Breaking: options have to be storable.** Anonymous functions, pids, references and
+  ports in the options of a plugin fail the start with
+  `{:error, {:unstorable_option, plugin, option}}`. Use a named function such as
+  `&MyApp.key/0`.
+- **Breaking: positions shift by one.** A new Tape begins with `:configured`, so the
+  first input is at position 2. Plugins get to see that entry in `apply_entry/2`, which
+  has to have a clause for any entry. An older Shifu refuses such a Tape.
+- **Breaking: without `:plugins` a Session has those on its Tape**, not none. A Tape
+  from before has to be opened with `:plugins` once, else it is
+  `{:error, :no_plugin_list}`.
+- **`start_session` needs the Tape.** If it can't be read, it returns the error.
 
 - **Breaking: a key may not be written into `:headers`.** The providers of Shifu
   refuse a value in `authorization`, `x-api-key`, `api-key`, `x-goog-api-key`,

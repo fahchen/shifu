@@ -40,7 +40,7 @@ defmodule Shifu.RoundsTest do
 
     case callback do
       :propose ->
-        [propose: fn session -> if session.position == 0, do: :pass, else: fun.(nil) end]
+        [propose: fn session -> if session.position == 1, do: :pass, else: fun.(nil) end]
 
       :apply_entry ->
         [apply_entry: fn session, _entry -> fun.(session) end]
@@ -103,7 +103,7 @@ defmodule Shifu.RoundsTest do
         end
 
         # Not before the test listens.
-        propose = fn session -> if session.position == 0, do: :pass, else: leave.(:pass) end
+        propose = fn session -> if session.position == 1, do: :pass, else: leave.(:pass) end
 
         script =
           case unquote(callback) do
@@ -216,11 +216,11 @@ defmodule Shifu.RoundsTest do
 
       assert {:error, %PluginCrash{}} = send_and_wait(agent, "m2", "hi")
       assert Shifu.stop(agent, "s2", :run) == :ok
-      assert Shifu.status(agent).assigns == %{seen: 1}
+      assert Shifu.status(agent).assigns == %{seen: 2}
 
       # Nothing happens, it is just asked again after a while.
       set(broken, false)
-      await(fn -> Shifu.status(agent).assigns == %{seen: 4} end)
+      await(fn -> Shifu.status(agent).assigns == %{seen: 5} end)
       assert Shifu.status(agent).broken == []
       assert send_and_wait(agent, "m2", "hi") == :ok
     end
@@ -231,7 +231,7 @@ defmodule Shifu.RoundsTest do
 
       scripts = [
         propose: fn session ->
-          if session.position == 2, do: agent_of_break.()
+          if session.position == 3, do: agent_of_break.()
           :pass
         end,
         check_entry: fn _session, entry ->
@@ -304,7 +304,7 @@ defmodule Shifu.RoundsTest do
       rounds = Names.whereis({:entry_pipelines, id})
       1 = :erlang.trace(rounds, true, [:procs])
       :ok = send_and_wait(agent, "m1", "hi")
-      assert_receive {:shifu, ^id, {:entry, %Entry{position: 1}}}, 2_000
+      assert_receive {:shifu, ^id, {:entry, %Entry{position: 2}}}, 2_000
       _state = rest(context)
       1 = :erlang.trace(rounds, false, [:procs])
       _delivered = :erlang.trace_delivered(rounds)
@@ -366,7 +366,7 @@ defmodule Shifu.RoundsTest do
 
       input = Task.async(fn -> send_and_wait(agent, "m2", "hi") end)
       first = hanging()
-      assert %{position: 1, state: :ready} = Shifu.status(agent)
+      assert %{position: 2, state: :ready} = Shifu.status(agent)
 
       # Nothing asks the plugin here.
       assert Shifu.stop(agent, "s1", :run) == :ok
@@ -477,7 +477,7 @@ defmodule Shifu.RoundsTest do
       await(fn -> List.last(types(context)) == :run_finished end)
       finished = for %{type: :call_finished, data: data} <- entries(context), do: data
 
-      assert [%{call_id: 2, outcome: :cancelled}, %{call_id: 3, outcome: :ok, value: "b"}] =
+      assert [%{call_id: 3, outcome: :cancelled}, %{call_id: 4, outcome: :ok, value: "b"}] =
                finished
     end
 
@@ -514,7 +514,7 @@ defmodule Shifu.RoundsTest do
       send(hanging(), :go_on)
       await(fn -> :run_finished in types(context) end)
       finished = for %{type: :call_finished, data: data} <- entries(context), do: data
-      assert [%{call_id: 2, outcome: :ok, value: "a"}] = finished
+      assert [%{call_id: 3, outcome: :ok, value: "a"}] = finished
     end
 
     test "a result is not lost either if its worker is gone when the stop comes", context do
@@ -551,7 +551,7 @@ defmodule Shifu.RoundsTest do
       send(hanging(), :go_on)
       await(fn -> :run_finished in types(context) end)
       finished = for %{type: :call_finished, data: data} <- entries(context), do: data
-      assert [%{call_id: 2, outcome: :ok, value: "a"}] = finished
+      assert [%{call_id: 3, outcome: :ok, value: "a"}] = finished
     end
 
     test "a stop ends a call that is written, but didn't start yet", context do
@@ -581,7 +581,7 @@ defmodule Shifu.RoundsTest do
       hanging()
       assert Shifu.stop(agent, "s1", :run) == :ok
       await(fn -> length(entries(context)) == 4 end)
-      assert %{data: %{call_id: 2, outcome: :cancelled}} = List.last(entries(context))
+      assert %{data: %{call_id: 3, outcome: :cancelled}} = List.last(entries(context))
 
       send(hanging(), :go_on)
       await(fn -> :run_finished in types(context) end)
@@ -600,7 +600,7 @@ defmodule Shifu.RoundsTest do
       spawn(fn -> send_and_wait(agent, "m1", "hi") end)
       first = hanging()
       crash(context)
-      assert %{position: 0} = Shifu.status(agent)
+      assert %{position: 1} = Shifu.status(agent)
       refute Process.alive?(first)
       refute_received {:hanging, _pid}
     end
@@ -645,7 +645,7 @@ defmodule Shifu.RoundsTest do
           toolbox: %{"a" => tool}
         )
 
-      :ok = Shifu.subscribe(agent, 3)
+      :ok = Shifu.subscribe(agent, 4)
       :ok = send_and_wait(agent, "m1", "hi")
       hanging()
       agent
@@ -664,7 +664,7 @@ defmodule Shifu.RoundsTest do
       send(hanging(), :go_on)
       denied = %{was: :ok, reason: {:plugin_crashed, Bad}}
       assert ended(context) == [result_denied: denied]
-      assert_receive {:shifu, _id, {:notice, {:unchecked_result, 2, {:ok, "secret"}}}}
+      assert_receive {:shifu, _id, {:notice, {:unchecked_result, 3, {:ok, "secret"}}}}
     end
 
     defp with_hanging(fun) do
@@ -710,7 +710,7 @@ defmodule Shifu.RoundsTest do
       on_exit(fn -> :persistent_term.erase({context.id, :hang}) end)
       crash(context)
       hanging()
-      assert %{position: 3, behind: 3, assigns: %{}} = Shifu.status(agent)
+      assert %{position: 4, behind: 4, assigns: %{}} = Shifu.status(agent)
 
       # A Tape that fails meanwhile is read again.
       input = Task.async(fn -> send_and_wait(agent, 4, "hi") end)
@@ -722,7 +722,7 @@ defmodule Shifu.RoundsTest do
       assert Shifu.stop(agent, "s1", :run) == :ok
       assert Task.await(input) in [:ok, {:error, :rebuilding}]
       await(fn -> :run_finished in types(context) end)
-      await(fn -> Shifu.status(agent).assigns == %{seen: length(types(context))} end)
+      await(fn -> Shifu.status(agent).assigns == %{seen: length(types(context)) + 1} end)
     end
 
     test "a plugin that breaks on the Tape holds up everything but a stop", context do
@@ -762,7 +762,7 @@ defmodule Shifu.RoundsTest do
     end
 
     propose = fn session ->
-      if session.run != nil and session.position < 3,
+      if session.run != nil and session.position < 4,
         do: {:ok, [custom("note", nil)]},
         else: :pass
     end

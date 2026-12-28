@@ -43,7 +43,7 @@ defmodule Shifu.Examples.SlackBridge do
 
     session
     |> put_private(:queue, rest)
-    |> put_private(:sending, {entry.position, text, tries + 1})
+    |> put_private(:sending, {entry.number, text, tries + 1})
   end
 
   # What isn't posted by now is not posted any more.
@@ -54,8 +54,14 @@ defmodule Shifu.Examples.SlackBridge do
     call = session.calls[id]
 
     case session.private.sending do
-      {^id, text, tries} -> sent(session, call, failed?(data), {text, tries})
-      _other -> if answer?(call, data), do: enqueue(session, data.value.text), else: session
+      {^id, text, tries} ->
+        sent(session, call, failed?(data), {text, tries})
+
+      # The answer of a branch is for the line that opened it.
+      _other ->
+        if session.branch == nil and answer?(call, data),
+          do: enqueue(session, data.value.text),
+          else: session
     end
   end
 

@@ -15,6 +15,7 @@ Session 是从 Tape 算出来的当前状态，插件的状态也在上面，像
            mode: :foreground, stopping: false, meta: %{}, outcome: :ok}
   },
   ids: ...,                                 # 收过的 ID，用来去重
+  configured: %{},                          # Tape 上最新的插件列表，见下面
   tools: %{                                 # 模型能要求的工具
     "edit_file" => %{description: "...", input_schema: %{...}, output_schema: %{...}}
   },
@@ -40,11 +41,18 @@ Session 是从 Tape 算出来的当前状态，插件的状态也在上面，像
 
 应用一条 Entry 时，内核先放好 `assigns` 的新值，更新 `run` 和 `calls`，再按配置的顺序调用各插件的 `apply_entry`，最后才清掉不再需要的调用。所以 `apply_entry` 总能用调用 ID 查到是哪个工具。
 
+## 看整条 Tape 的插件
+
+Session 从这条线的路径算出来，rewind 以后 `assigns`、`private`、`calls` 一起退。`init` 返回 `whole_tape: true` 的插件例外：它的 `apply_entry` 按 Tape 的顺序看到每一条，包括丢开的和别的线的，`private` 不退。传给它的 Session 仍是自己这条线的，所以别处的调用要用 `{entry.branch, entry.number}` 自己记；它在这时改的 `assigns` 算在这条线上。见 [branches.md](branches.md#看整条-tape-的插件)。
+
 ## 内核的字段
+
+- **`branch` 和 `position`。** `branch` 是这个 Session 的线，主线是 `nil`。`position` 是看到的 Tape 上最后一条的位置，别的线的也算。
 
 - **`run`。** 只有两个位置，都从 Entry 算出来：`stopped_at` 是最近一次停止，`started_at` 是 Run 的开始，停止之后来了输入就移到那条输入。写入 `run_finished` 时，`started_at` 比 `stopped_at` 晚，就从那里开始下一个 Run。插件用 `stopping?(session)` 问是不是正在停。（已定）
 - **`calls`。** 没结束的调用，以及当前 Run 里已经结束的。还在跑的，`outcome` 是 `nil`。（已定）参数也在里面，因为启动要用。（已定）
 - **`ids`。** 见[去重](tape.md#去重)。
+- **`configured`。** Tape 上最新的[插件列表](plugin-list.md)，连同选项。和别的状态一样从 Tape 算出来。
 - **`tools`。** 没有标 `internal` 的工具的名字、说明和两个 schema。来自插件的配置，不在 Tape 上，也不存进 Snapshot。（已定）
 
 ## 改 `assigns`

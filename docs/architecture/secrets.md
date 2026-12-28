@@ -179,7 +179,7 @@ end
 [插件列表](plugin-list.md)连同选项一起存。引用和来源都是普通数据，所以 Tape 上看得到密钥的名字、环境变量名和 vault 的键，看不到值。重启后照着列表恢复，值重新去取。
 
 - **运行时加名字。** `Shifu.update_plugin` 会问 `init`，所以新名字当场就查，缺了就报错，什么都不变。
-- **去掉 `Shifu.Secrets`。** 还有插件在 `required_tools` 里要它的工具，就不能去掉。没有的话，去掉以后没有人遮，先等 Run 结束。
+- **去掉 `Shifu.Secrets`。** 还有插件在 `required_tools` 里要它的工具，就不能去掉。没有的话，去掉以后没有人遮，当前 Run 读过密钥时返回 `{:error, :busy}`，Run 结束后再去掉。
 - **直接写进选项的密钥，Shifu 认不出来。** `Shifu.Model` 拒绝直接写的 `api_key`，也拒绝直接写在 `authorization`、`x-api-key` 这类请求头里的值，见[请求](model.md#请求)。别的地方认不出来。
 - **rewind 退列表，不退值。** 名字和来源跟着退，加回来的先问 `init`。值仍然用时现取。
 

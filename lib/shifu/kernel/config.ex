@@ -5,6 +5,8 @@ defmodule Shifu.Kernel.Config do
     * `plugins` - in the order they are asked
     * `pipeline` - for each callback the plugins that have it, in the same order
     * `tools` - by name, with the schemas ready to check values
+    * `whole_tape` - the plugins that are shown the entries of every line, which is
+      known once they have said what they bring
   """
 
   use TypedStructor
@@ -19,6 +21,7 @@ defmodule Shifu.Kernel.Config do
     field :plugins, [PluginConfig.t()], enforce: true
     field :pipeline, %{required(atom()) => [PluginConfig.t()]}, enforce: true
     field :tools, %{optional(String.t()) => tool()}, default: %{}
+    field :whole_tape, [Plugin.id()], default: []
   end
 
   @typedoc "A tool, the schema of its input and that of its output."

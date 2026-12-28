@@ -202,6 +202,10 @@ defmodule Shifu.Kernel.Round do
     do: {:ok, %{entry | data: %{data | stop_id: nil}}}
 
   defp owned(_entry, :call_finished, _plugin_id), do: {:error, :not_a_plugins_result}
+
+  defp owned(_entry, type, _plugin_id) when type in [:configured, :branched],
+    do: {:error, :only_the_kernel}
+
   defp owned(entry, _type, _plugin_id), do: {:ok, entry}
 
   defp from_app(%Entry{type: type, data: data} = entry) when type in [:custom, :assigned],

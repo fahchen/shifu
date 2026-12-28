@@ -7,6 +7,7 @@ defmodule Shifu.SessionCase do
 
   alias Shifu.DefaultLoop
   alias Shifu.FaultyTape
+  alias Shifu.Held
   alias Shifu.Kernel.Names
   alias Shifu.Tape
   alias Shifu.Toolbox
@@ -36,20 +37,32 @@ defmodule Shifu.SessionCase do
   @spec start(map(), keyword()) :: Shifu.agent()
   def start(context, opts \\ []) do
     {:ok, agent} = Shifu.start_session(options(context, opts))
-    started(agent)
+    started(context, agent)
   end
 
   # Until the processes of plugins are there, the Session does nothing yet.
-  defp started(agent) do
+  defp started(context, agent) do
     await(fn -> not match?(%{state: :starting}, Shifu.status(agent)) end)
+
+    # Nor has it written its list of plugins, which a fault set up after this mustn't
+    # hit.
+    await(fn -> listed?(context) or match?(%{state: :rebuilding}, Shifu.status(agent)) end)
     agent
+  end
+
+  # Read past the faults, and whatever else the test has done to the storage.
+  defp listed?(context) do
+    {module, opts} = context.storage
+    under = if opts[:server], do: Tape.Memory, else: Keyword.get(opts, :adapter, module)
+    {:ok, entries} = under.read(context.id, 1, opts)
+    Enum.any?(entries, &(&1.type == :configured))
   end
 
   defp options(context, opts) do
     {toolbox, opts} = Keyword.pop(opts, :toolbox, %{})
     {plugins, opts} = Keyword.pop(opts, :plugins, [])
     plugins = Enum.concat(plugins, [{Toolbox, tools: toolbox}])
-    [id: context.id, tape: context.storage, plugins: without_delay(plugins)] ++ opts
+    [id: context.id, tape: context.storage, plugins: Held.name(without_delay(plugins))] ++ opts
   end
 
   @doc "Sends an input and waits for its answer."
@@ -74,7 +87,7 @@ defmodule Shifu.SessionCase do
   def start_again(context, opts) do
     options = options(context, opts)
     await(fn -> match?({:ok, _pid}, Shifu.start_session(options)) end)
-    started(Shifu.agent(context.id))
+    started(context, Shifu.agent(context.id))
   end
 
   @doc "The process that owns the Session of the test."
@@ -125,7 +138,7 @@ defmodule Shifu.SessionCase do
     pid = pid(context)
     Process.exit(pid, :kill)
     await(fn -> pid(context) not in [nil, pid] end)
-    _agent = started(Shifu.agent(context.id))
+    _agent = started(context, Shifu.agent(context.id))
     # The branch has read the Tape for the new agent, or found that it can't.
     await(fn ->
       %{runtime: runtime} = :sys.get_state(branch(context))
@@ -170,24 +183,33 @@ defmodule Shifu.SessionCase do
   @doc """
   Waits until the function returns something that is true, and returns that.
 
-  Fails with a `FunctionClauseError` once it has waited for too long.
+  Fails once it has waited for too long, and says for which function.
   """
   @spec await((-> term()), non_neg_integer()) :: term()
-  def await(fun, left \\ 400) when left > 0 do
-    with nothing when nothing in [nil, false] <- fun.() do
-      Process.sleep(5)
-      await(fun, left - 1)
-    end
+  def await(fun, tries \\ 400) do
+    found = Enum.find_value(1..tries, fn _try -> fun.() || pause() end)
+    found || ExUnit.Assertions.flunk("waited too long for #{inspect(fun)}")
   end
 
-  @doc "What is on the Tape."
+  defp pause do
+    Process.sleep(5)
+    nil
+  end
+
+  @doc """
+  What is on the Tape, without the lists of plugins. `Shifu.PluginListTest` is about
+  those.
+
+  The positions of the entries are those on the Tape. A list takes one of its own, so
+  the first of these is at 2 on a new Tape.
+  """
   @spec entries(map()) :: [Shifu.Entry.t()]
   def entries(context) do
     {:ok, entries} = Tape.Memory.read(context.id, 1, elem(context.storage, 1))
-    entries
+    Enum.reject(entries, &(&1.type == :configured))
   end
 
-  @doc "The types of the entries on the Tape."
+  @doc "The types of those entries."
   @spec types(map()) :: [atom()]
   def types(context), do: Enum.map(entries(context), & &1.type)
 end

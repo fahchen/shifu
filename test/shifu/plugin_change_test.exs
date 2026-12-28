@@ -1,0 +1,381 @@
+defmodule Shifu.PluginChangeTest do
+  @moduledoc "The list of plugins on the Tape: changes while the Session runs."
+
+  use Shifu.SessionCase, async: true
+
+  import Shifu.Listed
+
+  alias Shifu.FaultyTape
+  alias Shifu.Held
+  alias Shifu.Listed.Counter
+  alias Shifu.PluginCrash
+  alias Shifu.Secrets
+  alias Shifu.Tool
+  alias Shifu.Toolbox
+
+  defmodule Step do
+    use Shifu.Scripted
+  end
+
+  # Brings the parts that its option returns.
+  defmodule Brings do
+    use Shifu.Plugin
+
+    @impl Shifu.Plugin
+    def init(agent, opts), do: opts[:parts].(agent)
+  end
+
+  defmodule Needs do
+    use Shifu.Plugin
+
+    @impl Shifu.Plugin
+    def init(_agent, _opts), do: %{required_tools: ["read_secret"]}
+  end
+
+  defp running(context, plugins) do
+    {:ok, agent} = open(context, plugins: plugins)
+    agent
+  end
+
+  defp changed(context, result) do
+    assert result == :ok
+    _state = rest(context)
+    await(fn -> Shifu.Listed.caught_up?(Shifu.agent(context.id)) end)
+    :ok
+  end
+
+  # A tool that tells the test when it runs, and waits for what to return.
+  defp waits(test \\ self()) do
+    fn _args, context ->
+      send(test, {:running, context.call_id, self()})
+      receive(do: ({:return, value} -> {:ok, value}))
+    end
+  end
+
+  defp toolbox(tools, as \\ nil), do: {Toolbox, [tools: tools] ++ if(as, do: [as: as], else: [])}
+
+  describe "a change that works" do
+    test "adds, updates and removes, with the state of a start with that list", context do
+      agent = running(context, [Counter])
+      :ok = send_and_wait(agent, "m1", "hi")
+
+      changed(context, Shifu.add_plugin(agent, {Counter, as: :a, step: 10}, before: Counter))
+      assert lists(context) == [[Counter], [{Counter, :a}, Counter]]
+      # The one that comes later has the last word.
+      assert Shifu.status(agent).assigns == %{counted: 1}
+
+      changed(context, Shifu.update_plugin(agent, Counter, step: 4))
+      assert Shifu.status(agent).assigns == %{counted: 4}
+
+      :ok = send_and_wait(agent, "m2", "hi")
+      assert Shifu.status(agent).assigns == %{counted: 8}
+
+      changed(context, Shifu.update_plugin(agent, {Counter, :a}, step: 2))
+      changed(context, Shifu.remove_plugin(agent, Counter))
+      assert List.last(lists(context)) == [{Counter, :a}]
+      :ok = send_and_wait(agent, "m3", "hi")
+      assert Shifu.status(agent).assigns == %{counted: 6}
+
+      status = Shifu.status(agent)
+      :ok = Shifu.close_session(context.id)
+      {:ok, agent} = open(context)
+      assert Shifu.status(agent) == status
+    end
+
+    test "is made one after the other", context do
+      agent = running(context, [])
+
+      results =
+        [:a, :b, :c, :d, :e]
+        |> Enum.map(&Task.async(fn -> Shifu.add_plugin(agent, {Counter, as: &1}) end))
+        |> Task.await_many()
+
+      assert results == List.duplicate(:ok, 5)
+      assert length(List.last(lists(context))) == 5
+    end
+
+    test "waits for the Tape to be written", context do
+      test = self()
+      agent = running(context, [])
+      _state = rest(context)
+
+      FaultyTape.break(context.faults, :append, fn _id, _at, _entries, _opts ->
+        send(test, {:writing, self()})
+        receive(do: (:go_on -> :ok))
+      end)
+
+      adding = Task.async(fn -> Shifu.add_plugin(agent, Counter) end)
+      assert_receive {:writing, writer}
+      assert Task.yield(adding, 20) == nil
+      send(writer, :go_on)
+      assert Task.await(adding) == :ok
+    end
+
+    test "leaves calls that run, and a new tool is there for the next", context do
+      agent = running(context, [Held.name(toolbox(%{"a" => [run: waits()]}))])
+      :ok = Shifu.call(agent, "a", %{}, id: "1")
+      assert_receive {:running, _id, a}
+
+      echo = toolbox(%{"b" => [run: &__MODULE__.echo/2]}, :more)
+      changed(context, Shifu.add_plugin(agent, echo))
+      :ok = Shifu.call(agent, "b", %{}, id: "2")
+      send(a, {:return, "done"})
+
+      await(fn -> Enum.count(types(context), &(&1 == :call_finished)) == 2 end)
+    end
+  end
+
+  def echo(args, _context), do: {:ok, args}
+
+  describe "a change that doesn't work" do
+    test "says why, writes nothing and leaves the list in use", context do
+      tools = %{"a" => [run: &__MODULE__.echo/2]}
+      agent = running(context, [toolbox(tools), Counter])
+      :ok = send_and_wait(agent, "m1", "hi")
+
+      assert Shifu.add_plugin(agent, Counter) == {:error, {:duplicate_plugin, Counter}}
+
+      assert {:error, {:duplicate_tool, "a", [Toolbox, {Toolbox, :b}]}} =
+               Shifu.add_plugin(agent, toolbox(tools, :b))
+
+      assert Shifu.add_plugin(agent, Needs) ==
+               {:error, {:missing_tool, "read_secret", Needs}}
+
+      oops = fn _agent -> raise "oops" end
+
+      assert {:error, %PluginCrash{plugin: Brings, callback: :init}} =
+               Shifu.add_plugin(agent, Held.name({Brings, parts: oops}))
+
+      assert Shifu.add_plugin(agent, {Brings, parts: fn _agent -> %{} end}) ==
+               {:error, {:unstorable_option, Brings, :parts}}
+
+      missing = {:error, {:no_such_plugin, Needs}}
+      assert Shifu.add_plugin(agent, {Counter, as: :x}, before: Needs) == missing
+      assert Shifu.update_plugin(agent, Needs, []) == missing
+      assert Shifu.remove_plugin(agent, Needs) == missing
+
+      assert Shifu.update_plugin(agent, Counter, as: :x) ==
+               {:error, {:invalid_option, Counter, {:as, :x}}}
+
+      assert lists(context) == [[Toolbox, Counter]]
+      assert :ok = Shifu.call(agent, "a", %{}, id: "1")
+      :ok = send_and_wait(agent, "m2", "hi")
+      assert Shifu.status(agent).assigns == %{counted: 2}
+    end
+
+    test "says so if the Tape can't be written", context do
+      agent = running(context, [])
+      _state = rest(context)
+      FaultyTape.break(context.faults, :append, :error)
+
+      assert Shifu.add_plugin(agent, Counter) == {:error, :not_written}
+      _state = rest(context)
+      changed(context, Shifu.add_plugin(agent, Counter))
+      assert lists(context) == [[], [Counter]]
+    end
+
+    test "is there all the same if only the answer of the write got lost", context do
+      agent = running(context, [])
+      _state = rest(context)
+      FaultyTape.break(context.faults, :append, :lost_answer)
+
+      assert Shifu.add_plugin(agent, Counter) == :ok
+      assert lists(context) == [[], [Counter]]
+    end
+
+    test "while the Tape can't be read is refused", context do
+      agent = running(context, [])
+      _state = rest(context)
+
+      for _time <- 1..3, do: FaultyTape.break(context.faults, :read, :error)
+      FaultyTape.break(context.faults, :append, :error)
+      assert {:error, _reason} = send_and_wait(agent, "m1", "hi")
+      assert Shifu.add_plugin(agent, Counter) == {:error, :rebuilding}
+      await(fn -> match?(%{state: :ready}, Shifu.status(agent)) end)
+      assert lists(context) == [[]]
+    end
+  end
+
+  describe "a plugin that is taken out" do
+    test "has its processes until its running tool is done", context do
+      test = self()
+
+      parts = fn agent ->
+        send(test, :init)
+
+        %{
+          tools: [%Tool{name: "slow", run: waits(test), input_schema: %{}, output_schema: %{}}],
+          children: [
+            %{id: :keep, start: {Agent, :start_link, [Map, :new, [], [name: name(agent)]]}}
+          ]
+        }
+      end
+
+      agent = running(context, [Held.name({Brings, parts: parts})])
+      await(fn -> match?(%{plugins: %{Brings => :running}}, Shifu.status(agent)) end)
+      child = GenServer.whereis(name(agent))
+      :ok = Shifu.call(agent, "slow", %{}, id: "1")
+      assert_receive {:running, id, tool}
+
+      changed(context, Shifu.remove_plugin(agent, Brings))
+      assert Process.alive?(child)
+      assert Shifu.call(agent, "slow", %{}, id: "2") == {:rejected, :not_registered}
+
+      monitor = Process.monitor(child)
+      send(tool, {:return, "done"})
+      assert_receive {:DOWN, ^monitor, :process, ^child, _reason}
+
+      assert %{data: %{call_id: ^id, outcome: :ok, value: "done"}} =
+               Enum.find(entries(context), &(&1.type == :call_finished))
+    end
+
+    test "has a call of its tool that did not start denied", context do
+      test = self()
+      agent = running(context, [toolbox(%{"a" => [run: &__MODULE__.echo/2]})])
+      _state = rest(context)
+
+      FaultyTape.break(context.faults, :append, fn _id, _at, _entries, _opts ->
+        send(test, {:writing, self()})
+        receive(do: (:go_on -> :ok))
+      end)
+
+      call = Task.async(fn -> Shifu.call(agent, "a", %{}, id: "1") end)
+      assert_receive {:writing, writer}
+      remove = Task.async(fn -> Shifu.remove_plugin(agent, Toolbox) end)
+      await(fn -> :queue.len(:sys.get_state(branch(context)).put_off) == 1 end)
+      send(writer, :go_on)
+
+      assert Task.await(call) == :ok
+      assert Task.await(remove) == :ok
+      await(fn -> :call_finished in types(context) end)
+
+      assert %{data: %{outcome: :denied, value: :not_registered}} =
+               Enum.find(entries(context), &(&1.type == :call_finished))
+    end
+  end
+
+  defp name(agent), do: Shifu.Plugin.name(agent, :keep)
+
+  @doc "Starts a process once the test says so."
+  def start_slowly({:via, _registry, _name} = test) do
+    send(Held.pid(test), {:starting, self()})
+    receive(do: (:go_on -> Agent.start_link(fn -> nil end)))
+  end
+
+  describe "a plugin with processes that is added" do
+    test "has nothing proposed and no call started until they are up", context do
+      test = self()
+
+      parts = fn _agent ->
+        %{
+          tools: [%Tool{name: "b", run: waits(test), input_schema: %{}, output_schema: %{}}],
+          children: [%{id: :slow, start: {__MODULE__, :start_slowly, [Held.name(test)]}}]
+        }
+      end
+
+      proposes = fn session ->
+        send(test, {:proposes, session.position})
+        :pass
+      end
+
+      agent = running(context, [Held.name({Step, propose: proposes})])
+      :ok = Shifu.add_plugin(agent, Held.name({Brings, parts: parts}))
+      assert_receive {:starting, starting}
+      assert %{plugins: %{Brings => :starting}} = Shifu.status(agent)
+
+      # The rest goes on: it is written, a call waits, and a stop works.
+      :ok = send_and_wait(agent, "m1", "hi")
+      :ok = Shifu.call(agent, "b", %{}, id: "1")
+      :ok = Shifu.call(agent, "b", %{}, id: "2")
+      _state = rest(context)
+      flush()
+      assert :ok = Shifu.stop(agent, "s1", List.last(entries(context)).position)
+      refute_received {:running, _id, _tool}
+      refute_received {:proposes, _position}
+
+      send(starting, :go_on)
+      assert_receive {:running, _id, tool}
+      assert_receive {:proposes, _position}
+      send(tool, {:return, 1})
+      await(fn -> match?(%{plugins: %{Brings => :running}}, Shifu.status(agent)) end)
+    end
+  end
+
+  defp flush do
+    receive do
+      {:proposes, _position} -> flush()
+    after
+      0 -> :ok
+    end
+  end
+
+  describe "after a change" do
+    test "a new agent and branch use the list on the Tape", context do
+      agent = running(context, [])
+      changed(context, Shifu.add_plugin(agent, Counter))
+      :ok = send_and_wait(agent, "m1", "hi")
+
+      crash(context)
+      crash_branch(context)
+      _state = rest(context)
+      assert %{plugins: %{Counter => :no_processes}, assigns: %{counted: 1}} = Shifu.status(agent)
+      assert length(lists(context)) == 2
+    end
+  end
+
+  describe "Shifu.Secrets" do
+    defp secrets(more \\ []) do
+      {Secrets, [secrets: %{"a" => {__MODULE__, :a}}] ++ more}
+    end
+
+    @behaviour Shifu.Secrets.Source
+    @impl Shifu.Secrets.Source
+    def fetch(:a), do: {:ok, "value-of-a"}
+    def fetch(:b), do: {:ok, "value-of-b"}
+
+    defp reads(context, more \\ []) do
+      test = self()
+
+      use_it = fn _args, tool ->
+        {:ok, value} = Secrets.fetch(tool, Shifu.secret("a"))
+        send(test, {:read, self()})
+        receive(do: (:go_on -> {:ok, value}))
+      end
+
+      tools = %{"use" => [run: use_it]}
+      agent = running(context, [secrets() | more] ++ [Held.name(toolbox(tools))])
+      :ok = Shifu.call(agent, "use", %{}, id: "1")
+      assert_receive {:read, tool}
+      {agent, tool}
+    end
+
+    test "keeps what the Run has read through a change of its options", context do
+      {agent, tool} = reads(context)
+      more = %{"a" => {__MODULE__, :a}, "b" => {__MODULE__, :b}}
+      changed(context, Shifu.update_plugin(agent, Secrets, secrets: more))
+      send(tool, :go_on)
+
+      await(fn -> Enum.count(types(context), &(&1 == :call_finished)) == 2 end)
+      refute inspect(entries(context)) =~ "value-of-a"
+    end
+
+    test "can't be taken out, or stop redacting, while the Run has read", context do
+      {agent, tool} = reads(context)
+      assert Shifu.remove_plugin(agent, Secrets) == {:error, :busy}
+      assert Shifu.update_plugin(agent, Secrets, redact: false) == {:error, :busy}
+
+      send(tool, :go_on)
+      await(fn -> Enum.count(types(context), &(&1 == :call_finished)) == 2 end)
+      :ok = Shifu.stop(agent, "s1", :run)
+      await(fn -> :run_finished in types(context) end)
+      changed(context, Shifu.remove_plugin(agent, Secrets))
+    end
+
+    test "can't be taken out while a plugin needs it", context do
+      agent = running(context, [secrets(), Needs])
+
+      assert Shifu.remove_plugin(agent, Secrets) ==
+               {:error, {:missing_tool, "read_secret", Needs}}
+    end
+  end
+end

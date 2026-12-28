@@ -186,8 +186,8 @@ defmodule Shifu.DefaultLoop do
   @typedoc """
   One message of the conversation.
 
-  `position` is the entry it comes from. `source` says who asked for a call:
-  `{position, index}` is a tool of the answer at that position, counted from 1,
+  `position` is the number of the entry it comes from, see `Shifu.Entry`. `source`
+  says who asked for a call: `{position, index}` is a tool of the answer at that position, counted from 1,
   `{:app, id}` is the application, and a `t:Shifu.Plugin.id/0` is a plugin. The
   model knows nothing of a call it did not ask for, so the tool has to describe
   such a result in words. `note` explains what `content` means to the model, if
@@ -296,9 +296,10 @@ defmodule Shifu.DefaultLoop do
   # Private state:
   #
   #   :todo       calls the model asked for that are not created yet
-  #   :news       positions of the entries the model has not seen
-  #   :seen       position of the last request that succeeded
-  #   :retracted  positions of inputs to remove once no request is running
+  #   :news       numbers of the entries the model has not seen
+  #   :seen       number of the last request that succeeded
+  #   :inputs     the number of each input that has an ID, by that
+  #   :retracted  numbers of inputs to remove once no request is running
   #   :failures   how many requests failed in a row
   #   :failed_at  when the last one did
   #   :delay      how many milliseconds to wait from then on
@@ -311,6 +312,7 @@ defmodule Shifu.DefaultLoop do
       todo: [],
       news: [],
       seen: 0,
+      inputs: %{},
       retracted: [],
       failures: 0,
       failed_at: nil,
@@ -335,6 +337,7 @@ defmodule Shifu.DefaultLoop do
     session
     |> say(entry, %{role: :user, content: data.content})
     |> add_news(entry)
+    |> note_input(data.input_id, entry.number)
     |> put_private(:repeats, %{})
   end
 
@@ -389,12 +392,12 @@ defmodule Shifu.DefaultLoop do
     do: put_private(session, :failures, 0)
 
   def apply_entry(session, %{type: :custom, data: %{name: @retract_input, data: %{input_id: id}}}) do
-    case session.ids[{:input_received, id}] do
+    case session.private.inputs[id] do
       nil ->
         session
 
-      position ->
-        session = put_private(session, :retracted, [position | session.private.retracted])
+      number ->
+        session = put_private(session, :retracted, [number | session.private.retracted])
         if request_running?(session), do: session, else: remove_retracted(session)
     end
   end
@@ -402,7 +405,7 @@ defmodule Shifu.DefaultLoop do
   def apply_entry(session, %{
         type: :custom,
         data: %{name: @compacted, data: %{upto: upto, summary: summary}},
-        position: since
+        number: since
       })
       when is_integer(upto) and is_binary(summary) do
     {old, rest} = split_messages(session, min(upto, session.private.seen))
@@ -593,9 +596,9 @@ defmodule Shifu.DefaultLoop do
 
   defp count_repeats(session, _call), do: session
 
-  defp tool_calls(%{position: position, data: %{value: %{tools: tools}}}) do
+  defp tool_calls(%{number: number, data: %{value: %{tools: tools}}}) do
     for {tool, index} <- Enum.with_index(tools, 1),
-        do: call(tool.name, tool.args, source: {position, index})
+        do: call(tool.name, tool.args, source: {number, index})
   end
 
   # Models expect a result for every tool they asked for, also for one that never
@@ -675,7 +678,7 @@ defmodule Shifu.DefaultLoop do
   defp messages(session), do: Map.get(session.assigns, :messages, [])
 
   defp say(session, entry, message) do
-    message = Map.put(message, :position, entry.position)
+    message = Map.put(message, :position, entry.number)
     # Everyone reads the conversation oldest first, and it stays short enough to
     # be sent to a model.
     # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
@@ -683,5 +686,12 @@ defmodule Shifu.DefaultLoop do
   end
 
   defp add_news(session, entry),
-    do: put_private(session, :news, [entry.position | session.private.news])
+    do: put_private(session, :news, [entry.number | session.private.news])
+
+  # To find it again when the application takes it back. `ids` of the Session has
+  # its position, which is the same only while there are no branches.
+  defp note_input(session, nil, _number), do: session
+
+  defp note_input(session, id, number),
+    do: put_private(session, :inputs, Map.put(session.private.inputs, id, number))
 end

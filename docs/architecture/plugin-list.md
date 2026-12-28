@@ -1,6 +1,6 @@
 # 插件列表
 
-用哪些插件、什么选项、什么顺序，都写在 Tape 上，运行时能改。**设计已定，还没有实现。** 现在的代码只在启动时收一份列表，见[插件](plugins.md)。
+用哪些插件、什么选项、什么顺序，都写在 Tape 上，运行时能改。**一条线的部分已经写好：** 存在 Tape 上、选项要能存、运行时改。[每条线各有一份](#每条线各有一份)和按分支改（`branch:` 选项）跟着分支一起做，还没有写。回调和顺序见[插件](plugins.md)。
 
 ## 存在 Tape 上
 
@@ -20,23 +20,26 @@ Shifu.start_session(id: "s_1", tape: tape)
 ```
 
 - **重开时又写了 `plugins`。** 和上次启动时写的一样，就用 Tape 上的，运行时改过的都还在。不一样，说明应用改了配置，就换成新写的，再记一条 `configured`。（提案）
-- **只有内核写它，不问别的插件。** 插件在 `apply_entry` 里看得到。（提案）
-- **旧的 Tape 上没有。** 重开时要写 `plugins`，从那里起记下来。rewind 到更早的位置，路径上没有列表，就用现在的。（提案）
+- **只有内核写它，不问别的插件。** 插件在 `apply_entry` 里看得到，插件提议它会被当成坏了的提议。新 Tape 的第一条就是它，所以第一个输入在位置 2。（提案）
+- **写着什么。** `plugins` 是按顺序的 `{模块, 选项}`，还有 `tools`、`branches`，和 `given`：应用最近一次给的这三样。`given` 单独存，因为列表在运行时会变，要靠它看出应用有没有改配置。它的 `version` 是 2，旧版本的 Shifu 读到会报错。
+- **旧的 Tape 上没有。** 重开时要写 `plugins`，从那里起记下来。不写就是 `{:error, :no_plugin_list}`。空的 Tape 不写 `plugins`，就是没有插件。rewind 到更早的位置，路径上没有列表，就用现在的，并写进新的路径。（提案）
+- **启动时要读得到 Tape。** 读不到就不知道列表，`start_session` 返回 `{:error, reason}`，最晚等到 `:storage_timeout`，不留下 Session。
+- **`tools` 和 `branches` 跟着 `plugins`。** 只写它们不写 `plugins` 是 `{:error, {:needs_plugins, option}}`。三样里有一样和上次不同，就算改了配置。`branches` 现在只检查、存下来。
 - **Agent 重启后，** 以 Tape 上的为准，不用启动时的参数。（提案）
 
 ## 选项要能存
 
 - **能写的。** 普通数据，和 `&MyApp.key/0` 这样的具名函数。
-- **匿名函数、pid 和 `make_ref/0` 给的引用不能写。** 匿名函数重新编译后就失效。写了，启动失败，说出是哪个插件的哪个选项。所以 `api_key: fn -> ... end` 要改成具名函数。（提案）
+- **匿名函数、pid 和 `make_ref/0` 给的引用不能写。** 匿名函数重新编译后就失效。写了，启动失败，原因是 `{:unstorable_option, plugin, option}`，说出是哪个插件的哪个选项，不说值。端口也一样。所以 `api_key: fn -> ... end` 要改成具名函数。（提案）
 - **密钥只写名字或取它的函数，不写值。** 名字怎么起，见[密钥和变量](secrets.md)。直接写了值，Shifu 认不出来，会存进 Tape，订阅的人也看得到。
-- **模块后来改名或删了。** 重开时报错，应用写一份新的列表就能打开。
+- **模块后来改名或删了。** 重开时报错，原因是 `{:not_a_plugin, module}`，应用写一份新的列表就能打开。
 
 ## 运行时改
 
 ```elixir
 :ok = Shifu.add_plugin(agent, {WebSearch, site: "hexdocs.pm"}, before: DefaultLoop)
 :ok = Shifu.update_plugin(agent, WebSearch, site: "elixir-lang.org")
-:ok = Shifu.remove_plugin(agent, WebSearch, branch: "21")
+:ok = Shifu.remove_plugin(agent, WebSearch)
 ```
 
 能加、能改、能去掉。（已定）步骤：（提案）
@@ -46,7 +49,13 @@ Shifu.start_session(id: "s_1", tape: tape)
 3. 在两轮之间写入 `configured`，从下一轮起用新的。
 4. 启动它自带的进程。起来之前，用到它的线不提议，也不启动工具。
 
-- **正在跑的调用不受影响。** 去掉的插件，它的工具先跑完，自带的进程再停。（提案）
+- **返回什么。** `:ok` 表示新列表已经在 Tape 上。重复、重名的工具、缺 `required_tools`、`init` 出错等，和启动时的原因一样，什么都不变。`:rebuilding`、`:restarted` 和 `{:no_reply, reason}` 表示不知道写没写。
+- **一次做一个。** 后面的排队，在那时的列表上做。问 `init` 的时候 Session 照常工作。
+- **中途崩溃。** 只会是旧的列表或新的，以 Tape 上的为准：问 `init` 时崩溃，什么都没写；写的时候崩溃，写进去了就是新的。`PluginManager` 重启后先读 Tape。
+- **正在跑的调用不受影响。** 去掉的插件，它的工具先跑完，自带的进程再停。（提案）还没启动的调用，工具没了就记 `denied`，原因是 `:not_registered`。
+- **改选项时。** 子进程的定义没变的接着跑，变了的结束后重新启动，不等它的工具。
+- **`Shifu.Secrets`。** 改选项时，存着读过的值的进程不动。当前 Run 读过密钥时，去掉它或关掉 `redact` 返回 `{:error, :busy}`，过后再试。
+- **插件在 Tape 上的内容处坏掉时，** 改不了列表，返回它的 `Shifu.PluginCrash`。关掉 Session，带新的 `plugins` 打开。
 - **去掉的插件，状态也没了。** 它写成 `assigned` 的值还在，那是 Tape 上的。
 - **只能由应用改。** 模型没有这样的工具。
 

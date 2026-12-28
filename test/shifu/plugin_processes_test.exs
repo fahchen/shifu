@@ -27,6 +27,65 @@ defmodule Shifu.PluginProcessesTest do
   defp now(agent, some),
     do: await(fn -> same?(some, Shifu.status(agent).plugins) end)
 
+  describe "a process that takes long to end" do
+    defp slow(context) do
+      agent = start(context, plugins: [{Shifu.SlowToEnd, test: self()}])
+      assert_receive {:started, old}
+      %{agent: agent, old: old}
+    end
+
+    defp end_it(old, part, context) do
+      pid = Names.whereis({part, context.id})
+      monitor = Process.monitor(pid)
+      Process.exit(pid, :kill)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, _reason}
+      assert_receive {:ending, ^old}
+    end
+
+    test "is waited for by the manager of a new supervisor of plugins", context do
+      %{agent: agent, old: old} = slow(context)
+      end_it(old, :plugins, context)
+
+      await(fn -> match?(%{state: :starting}, Shifu.status(agent)) end)
+      manager = Names.whereis({:plugin_manager, context.id})
+      await(fn -> :sys.get_state(manager).awaited != nil end)
+      refute_received {:started, _new}
+
+      send(old, :end)
+      assert_receive {:started, new}
+      assert new != old
+      now(agent, %{Shifu.SlowToEnd => :running})
+      assert Names.whereis({:plugin_manager, context.id}) == manager
+    end
+
+    test "is waited for before the line is started again", context do
+      %{agent: agent, old: old} = slow(context)
+      session = Names.whereis({:session, context.id})
+      end_it(old, :branch_supervisor, context)
+      refute_received {:started, _new}
+
+      send(old, :end)
+      assert_receive {:started, _new}
+      now(agent, %{Shifu.SlowToEnd => :running})
+      assert Names.whereis({:session, context.id}) == session
+    end
+
+    # Takes the 5 seconds that are waited.
+    test "holds up the line only for so long", context do
+      %{agent: agent, old: old} = slow(context)
+      session = Names.whereis({:session, context.id})
+      plugins = Names.whereis({:plugins, context.id})
+      monitor = Process.monitor(plugins)
+      end_it(old, :branch_supervisor, context)
+      assert_receive {:DOWN, ^monitor, :process, ^plugins, :killed}, 6_000
+
+      send(old, :end)
+      assert_receive {:started, _new}
+      now(agent, %{Shifu.SlowToEnd => :running})
+      assert Names.whereis({:session, context.id}) == session
+    end
+  end
+
   test "each plugin is listed, and one that doesn't start holds up nothing", context do
     test = self()
 
@@ -39,7 +98,11 @@ defmodule Shifu.PluginProcessesTest do
     plugins = [Finisher, Echo, {Starting, fun: [first, Starting.waits(self())]}]
 
     {:ok, agent} =
-      Shifu.start_session(id: context.id, tape: context.storage, plugins: plugins)
+      Shifu.start_session(
+        id: context.id,
+        tape: context.storage,
+        plugins: Shifu.Held.name(plugins)
+      )
 
     assert_receive {:starting, one}
     assert %{state: :starting, plugins: during} = Shifu.status(agent)
@@ -69,7 +132,14 @@ defmodule Shifu.PluginProcessesTest do
 
   test "are told to subscribers once they are there", context do
     plugins = [{Starting, fun: Starting.waits(self())}, Echo]
-    {:ok, agent} = Shifu.start_session(id: context.id, tape: context.storage, plugins: plugins)
+
+    {:ok, agent} =
+      Shifu.start_session(
+        id: context.id,
+        tape: context.storage,
+        plugins: Shifu.Held.name(plugins)
+      )
+
     assert_receive {:starting, one}
     assert Shifu.subscribe(agent) == :ok
     send(one, :go_on)
@@ -110,7 +180,14 @@ defmodule Shifu.PluginProcessesTest do
 
   test "that give up while others still start are stopped", context do
     plugins = [{Starting, fun: quiet()}, {Starting, as: :slow, fun: Starting.waits(self())}]
-    {:ok, agent} = Shifu.start_session(id: context.id, tape: context.storage, plugins: plugins)
+
+    {:ok, agent} =
+      Shifu.start_session(
+        id: context.id,
+        tape: context.storage,
+        plugins: Shifu.Held.name(plugins)
+      )
+
     assert_receive {:starting, one}
     supervisor = Names.whereis({:plugin, context.id, Starting})
     Process.exit(supervisor, :kill)

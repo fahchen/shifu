@@ -10,6 +10,7 @@ defmodule Shifu.Kernel.Setup do
 
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.PluginConfig
+  alias Shifu.Kernel.PluginList
   alias Shifu.Kernel.State
   alias Shifu.Plugin
   alias Shifu.PluginCrash
@@ -18,16 +19,29 @@ defmodule Shifu.Kernel.Setup do
     @typedoc """
       * `state` - for an empty Tape
       * `children` - the processes of each plugin that has any
+      * `parts` - what each plugin brought, to not ask it again when others change
+      * `data` - the list of plugins all of this is from
+      * `base` - the list on the Tape that `data` is to replace, `data` itself if it
+        is there
+      * `restart` - after a change, the plugins whose processes are not those from
+        before
+      * `draining` - the tools of each plugin that is gone and has processes, which
+        stay while one of these runs
     """
 
     field :state, State.t(), enforce: true
     field :children, [{Plugin.id(), [Supervisor.child_spec()]}], enforce: true
+    field :parts, [part()], default: []
+    field :data, PluginList.t()
+    field :base, PluginList.t()
+    field :restart, [Plugin.id()], default: []
+    field :draining, %{optional(Plugin.id()) => [String.t()]}, default: %{}
   end
 
   @typedoc "What one plugin brings."
   @type part :: {Plugin.id(), map()}
 
-  @parts [:tools, :private, :children, :required_tools]
+  @parts [:tools, :private, :children, :required_tools, :whole_tape]
 
   @doc "Checks what `init` of a plugin answered."
   @spec part(PluginConfig.t(), {:ok, term()} | {:crash, PluginCrash.t()}) ::
@@ -53,8 +67,17 @@ defmodule Shifu.Kernel.Setup do
 
       nothing = Map.new(config.plugins, &{PluginConfig.id(&1), %{}})
       private = Map.merge(nothing, Map.new(pick(parts, :private, %{})))
-      {:ok, %__MODULE__{state: State.new(config, id, private), children: children}}
+      state = State.new(config, id, private)
+      whole = for {plugin, true} <- pick(parts, :whole_tape, false), do: plugin
+      state = put_in(state.config.whole_tape, whole)
+      {:ok, %__MODULE__{state: state, children: children, parts: parts}}
     end
+  end
+
+  @doc "The names of the tools that a plugin brought."
+  @spec tool_names(t(), Plugin.id()) :: [String.t()]
+  def tool_names(%__MODULE__{parts: parts}, plugin) do
+    for {^plugin, brought} <- parts, tool <- Map.get(brought, :tools, []), do: tool.name
   end
 
   defp required(config, required_tools) do
@@ -71,10 +94,10 @@ defmodule Shifu.Kernel.Setup do
   end
 
   defp check(plugin, %{} = parts) when not is_struct(parts) do
-    lists = Enum.map(@parts -- [:private], &Map.get(parts, &1, []))
+    lists = Enum.map(@parts -- [:private, :whole_tape], &Map.get(parts, &1, []))
 
     if Map.keys(parts) -- @parts == [] and is_map(Map.get(parts, :private, %{})) and
-         Enum.all?(lists, &is_list/1),
+         is_boolean(Map.get(parts, :whole_tape, false)) and Enum.all?(lists, &is_list/1),
        do: check_children(plugin, parts),
        else: PluginConfig.wrong_answer(plugin, :init, {:invalid_answer, parts})
   end

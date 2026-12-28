@@ -198,7 +198,7 @@ defmodule Shifu.TapeWriterTest do
       assert send_and_wait(agent, "m1", "hi") == :ok
       assert send_and_wait(agent, "m2", "hi") == :ok
 
-      assert [%{position: 1, data: %{input_id: "m1"}}, %{position: 2}] = entries(context)
+      assert [%{position: 2, data: %{input_id: "m1"}}, %{position: 3}] = entries(context)
       before = Shifu.status(agent)
       crash(context)
       ready(context)
@@ -224,7 +224,7 @@ defmodule Shifu.TapeWriterTest do
       hang_snapshot(context)
 
       assert send_and_wait(agent, "m1", "hi") == :ok
-      assert %{state: :ready, position: 1} = Shifu.status(agent)
+      assert %{state: :ready, position: 2} = Shifu.status(agent)
       new_writer(context, writer)
       ready(context)
       assert send_and_wait(agent, "m2", "hi") == :ok
@@ -297,7 +297,11 @@ defmodule Shifu.TapeWriterTest do
     plugins = [{Starting, fun: Starting.waits(self())}]
 
     {:ok, agent} =
-      Shifu.start_session(id: context.id, tape: context.storage, plugins: plugins)
+      Shifu.start_session(
+        id: context.id,
+        tape: context.storage,
+        plugins: Shifu.Held.name(plugins)
+      )
 
     assert_receive {:starting, child}
     await(fn -> :sys.get_state(branch(context)).runtime.kernel end)
@@ -310,7 +314,7 @@ defmodule Shifu.TapeWriterTest do
     # One that has to wait for the plugins, and one that doesn't, behind it.
     input = Task.async(fn -> send_and_wait(agent, "m2", "hi") end)
     await(fn -> put_off(context) == 1 end)
-    another = Task.async(fn -> Shifu.subscribe(agent, 2) end)
+    another = Task.async(fn -> Shifu.subscribe(agent, 3) end)
     await(fn -> :queue.len(:sys.get_state(pid(context)).jobs) == 1 end)
     send(reader, :go_on)
 
@@ -329,7 +333,7 @@ defmodule Shifu.TapeWriterTest do
       Process.exit(pid(context), :kill)
       reader = held()
       monitor = Process.monitor(tool)
-      stop = Task.async(fn -> Shifu.stop(Shifu.agent(context.id), "s1", 2) end)
+      stop = Task.async(fn -> Shifu.stop(Shifu.agent(context.id), "s1", 3) end)
       assert_receive {:DOWN, ^monitor, :process, ^tool, :killed}, 2_000
       assert Task.yield(stop, 20) == nil
       %{reader: reader, stop: stop}
@@ -360,7 +364,7 @@ defmodule Shifu.TapeWriterTest do
 
       input = Task.async(fn -> send_and_wait(agent, "m2", "more") end)
       await(fn -> put_off(context) == 1 end)
-      call = Task.async(fn -> Shifu.stop(agent, "s1", 2) end)
+      call = Task.async(fn -> Shifu.stop(agent, "s1", 3) end)
       await(fn -> stops(context) == 1 end)
       run = Task.async(fn -> Shifu.stop(agent, "s2", :run) end)
       await(fn -> stops(context) == 2 end)
@@ -371,7 +375,7 @@ defmodule Shifu.TapeWriterTest do
       end)
 
       # Neither has to wait for anything, and no call with that ID is open.
-      missing = Task.async(fn -> Shifu.stop(agent, "s3", 99) end)
+      missing = Task.async(fn -> Shifu.stop(agent, "s3", 100) end)
       await(fn -> stops(context) == 3 end)
       # What a round would wait for is put off as well.
       send(branch(context), :resume_round)
@@ -421,7 +425,8 @@ defmodule Shifu.TapeWriterTest do
 
       _state = rest(context)
       calls = log |> Agent.get(& &1) |> Enum.reverse()
-      assert calls == Enum.flat_map(1..20, fn _id -> [:in, :out] end)
+      # The list of plugins and the twenty inputs.
+      assert calls == Enum.flat_map(1..21, fn _id -> [:in, :out] end)
     end
   end
 
@@ -433,7 +438,7 @@ defmodule Shifu.TapeWriterTest do
     crash(context)
     writer = writer(context)
     ready(context)
-    assert %{position: 10} = Shifu.status(agent)
+    assert %{position: 11} = Shifu.status(agent)
 
     assert Shifu.subscribe(agent) == :ok
     for position <- 1..10, do: assert_received({:shifu, _id, {:entry, %{position: ^position}}})
@@ -459,6 +464,8 @@ defmodule Shifu.TapeWriterTest do
   test "a call that is lost is written again if that fails", context do
     {_agent, _tool} = running(context)
     :ok = Shifu.close_session(context.id)
+    # The new list of plugins comes first.
+    FaultyTape.break(context.faults, :append, fn _id, _at, _entries, _opts -> :ok end)
     FaultyTape.break(context.faults, :append, :error)
     start(context)
 

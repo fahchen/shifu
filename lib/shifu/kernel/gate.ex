@@ -49,7 +49,7 @@ defmodule Shifu.Kernel.Gate do
 
     with :ok <- registered(state, entry),
          {:ok, [prepared | rest] = group} <-
-           prepare(state, entry, added, Draft.next_position(draft)),
+           prepare(state, entry, added, Draft.next_number(draft)),
          :ok <- valid_args(state, prepared),
          :ok <- check(state, group) do
       put_all(draft, [prepared | background(draft, prepared) ++ rest])
@@ -73,19 +73,19 @@ defmodule Shifu.Kernel.Gate do
   defp registered(_state, _entry), do: :ok
 
   # What is added comes right after the entry it was added to, before what is left.
-  @spec prepare(State.t(), Entry.t(), [Entry.t()], Entry.position()) ::
+  @spec prepare(State.t(), Entry.t(), [Entry.t()], Entry.line_number()) ::
           {:ok, prepared()} | {:crash, PluginCrash.t()}
-  defp prepare(state, entry, added, position),
-    do: prepare_all(state, [{entry, added}], position, 0, [])
+  defp prepare(state, entry, added, number),
+    do: prepare_all(state, [{entry, added}], number, 0, [])
 
-  defp prepare_all(_state, [], _position, _count, done), do: {:ok, Enum.reverse(done)}
+  defp prepare_all(_state, [], _number, _count, done), do: {:ok, Enum.reverse(done)}
 
-  defp prepare_all(state, [{entry, added} | left], position, count, done) do
+  defp prepare_all(state, [{entry, added} | left], number, count, done) do
     with {:ok, entry, added, count} <- prepare_one(state, entry, added, count),
          {:ok, entry} <- revise(state, entry) do
-      added = Enum.map(added, &{put_in(&1.data.beside, position), []})
-      position = position + if(background?(entry), do: 2, else: 1)
-      prepare_all(state, added ++ left, position, count, [entry | done])
+      added = Enum.map(added, &{put_in(&1.data.beside, number), []})
+      number = number + if(background?(entry), do: 2, else: 1)
+      prepare_all(state, added ++ left, number, count, [entry | done])
     end
   end
 
@@ -221,7 +221,7 @@ defmodule Shifu.Kernel.Gate do
 
   defp background(draft, entry) do
     if background?(entry),
-      do: [Entry.call_deferred(Draft.next_position(draft))],
+      do: [Entry.call_deferred(Draft.next_number(draft))],
       else: []
   end
 
@@ -234,8 +234,8 @@ defmodule Shifu.Kernel.Gate do
 
   # What was added doesn't come along: it may hold what was denied.
   defp deny(draft, %Entry{type: :call_requested} = entry, reason) do
-    position = Draft.next_position(draft)
-    put_all(draft, [entry, Entry.call_finished(position, :denied, reason)])
+    id = Draft.next_number(draft)
+    put_all(draft, [entry, Entry.call_finished(id, :denied, reason)])
   end
 
   defp deny(draft, %Entry{type: :call_finished, data: %{outcome: outcome} = data}, reason)

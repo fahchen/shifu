@@ -86,7 +86,7 @@ defmodule Shifu.AliasTest do
       )
 
     assert Shifu.assign(agent, :mode, :plan) == :ok
-    await(fn -> match?(%{behind: 0, position: 6}, Shifu.status(agent)) end)
+    await(fn -> match?(%{behind: 0, position: 7}, Shifu.status(agent)) end)
     assert who(context) == [{:note, Notes, "code"}, {:call, Notes, "code"}]
     assert send_and_wait(agent, "m2", "hi") == :ok
     await(fn -> length(entries(context)) == 13 end)

@@ -22,7 +22,9 @@ defmodule Shifu.Tape do
     * Any other error, a timeout or a crash means that the group may or may not
       have been written. The caller reads the Tape again to find out.
     * Entries and snapshots come back equal to what was written. They hold
-      plain data, which includes tuples, atoms and structs.
+      plain data, which includes tuples, atoms and structs. That includes `branch`
+      of an entry. An adapter written before there was one may leave it out, and an
+      entry without it is on the main line.
     * A Session that was never written to has an empty Tape and no snapshot.
   """
 
@@ -39,7 +41,10 @@ defmodule Shifu.Tape do
   @typedoc "How storage is configured. The options go to every callback."
   @type spec :: module() | {module(), keyword()}
 
-  @typedoc "What the kernel stores as a snapshot. An adapter doesn't look inside."
+  @typedoc """
+  What the kernel stores as a snapshot, a map with the `:position` of the last entry it
+  covers. An adapter looks at no more than that.
+  """
   @type snapshot :: term()
 
   @doc "Appends a group after `expected`, the last position or 0 for an empty Tape."
@@ -78,7 +83,22 @@ defmodule Shifu.Tape do
   @callback read_part(session_id :: String.t(), from :: Entry.position(), opts :: keyword()) ::
               {:ok, [Entry.t()], :more | :done} | {:error, term()}
 
-  @optional_callbacks read_part: 3
+  @doc """
+  Reads the latest snapshot that covers no more than the position `at_most`, `nil` if
+  there is none.
+
+  Optional. A rewind goes back to an earlier position, and an adapter that keeps
+  several snapshots doesn't need to read the whole Tape for that. Without it only the
+  one of `c:load_snapshot/2` is looked at.
+  """
+  @callback load_snapshot(
+              session_id :: String.t(),
+              at_most :: Entry.position(),
+              opts :: keyword()
+            ) ::
+              {:ok, snapshot() | nil} | {:error, term()}
+
+  @optional_callbacks read_part: 3, load_snapshot: 3
 
   @doc "The Tape of a Session."
   @spec new(String.t(), spec()) :: t()
@@ -110,6 +130,8 @@ defmodule Shifu.Tape do
               inspect(unknown.version)
     end
 
+    # A number is not on the Tape: it follows from what is there.
+    entries = Enum.map(entries, &%{&1 | number: nil})
     tape.adapter.append(tape.session_id, expected, entries, tape.opts)
   end
 
@@ -129,7 +151,7 @@ defmodule Shifu.Tape do
   def read(%__MODULE__{} = tape, from \\ 1) when is_integer(from) and from > 0 do
     with {:ok, entries} <- tape.adapter.read(tape.session_id, from, tape.opts),
          :ok <- readable(entries, from),
-         do: {:ok, entries}
+         do: {:ok, Enum.map(entries, &complete/1)}
   end
 
   @doc """
@@ -140,15 +162,21 @@ defmodule Shifu.Tape do
   @spec read_part(t(), Entry.position()) ::
           {:ok, [Entry.t()], :more | :done} | {:error, term()}
   def read_part(%__MODULE__{} = tape, from) when is_integer(from) and from > 0 do
-    if Code.ensure_loaded?(tape.adapter) and function_exported?(tape.adapter, :read_part, 3) do
+    if optional?(tape, :read_part) do
       with {:ok, entries, more} <- tape.adapter.read_part(tape.session_id, from, tape.opts),
            :ok <- not_empty(entries, more, from),
            :ok <- readable(entries, from),
-           do: {:ok, entries, more}
+           do: {:ok, Enum.map(entries, &complete/1), more}
     else
       with {:ok, entries} <- read(tape, from), do: {:ok, entries, :done}
     end
   end
+
+  defp optional?(tape, callback),
+    do: Code.ensure_loaded?(tape.adapter) and function_exported?(tape.adapter, callback, 3)
+
+  # An adapter may give back entries as they were before they had these fields.
+  defp complete(entry), do: entry |> Map.put_new(:branch, nil) |> Map.put(:number, nil)
 
   # It would be asked for the same again and again.
   defp not_empty([], :more, from), do: {:error, {:empty_part, from}}
@@ -170,10 +198,27 @@ defmodule Shifu.Tape do
   def save_snapshot(%__MODULE__{} = tape, snapshot),
     do: tape.adapter.save_snapshot(tape.session_id, snapshot, tape.opts)
 
-  @doc "Reads the snapshot that was kept, `nil` if there is none."
-  @spec load_snapshot(t()) :: {:ok, snapshot() | nil} | {:error, term()}
-  def load_snapshot(%__MODULE__{} = tape),
-    do: tape.adapter.load_snapshot(tape.session_id, tape.opts)
+  @doc """
+  Reads the snapshot that was kept, `nil` if there is none. With `at_most`, one that
+  covers no more than that position.
+  """
+  @spec load_snapshot(t(), Entry.position() | nil) :: {:ok, snapshot() | nil} | {:error, term()}
+  def load_snapshot(%__MODULE__{} = tape, at_most \\ nil) do
+    cond do
+      at_most == nil ->
+        tape.adapter.load_snapshot(tape.session_id, tape.opts)
+
+      optional?(tape, :load_snapshot) ->
+        tape.adapter.load_snapshot(tape.session_id, at_most, tape.opts)
+
+      true ->
+        with {:ok, snapshot} <- load_snapshot(tape),
+             do: {:ok, if(covers_at_most?(snapshot, at_most), do: snapshot)}
+    end
+  end
+
+  defp covers_at_most?(%{position: position}, at_most), do: position <= at_most
+  defp covers_at_most?(_none, _at_most), do: false
 
   # The first position that should be there and isn't.
   defp misplaced(entries, from) do
