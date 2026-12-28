@@ -15,7 +15,9 @@ defmodule Shifu.Kernel.Lines do
 
   It also keeps what concerns all lines together: which calls have no outcome, and
   which branches there are. A branch is named after the call that opened it, and it
-  is finished once that call is.
+  is finished once that call is, with all the branches below it. None of their calls
+  counts as open then: one that was given up may have some without an outcome, which
+  nobody is left to write.
   """
 
   use TypedStructor
@@ -85,12 +87,29 @@ defmodule Shifu.Kernel.Lines do
     name = child(branch, id)
     lines = %{lines | open: MapSet.delete(lines.open, call(branch, id))}
 
-    if is_map_key(lines.branches, name),
-      do: put_in(lines.branches[name], :finished),
-      else: lines
+    if is_map_key(lines.branches, name), do: finish(lines, name), else: lines
   end
 
   defp calls(lines, %Entry{}), do: lines
+
+  defp finish(lines, name) do
+    below? = &(&1 == name or String.starts_with?(&1, name <> "/"))
+
+    branches =
+      Map.new(lines.branches, fn {branch, how} ->
+        {branch, if(below?.(branch), do: :finished, else: how)}
+      end)
+
+    lines = %{lines | branches: branches}
+    %{lines | open: MapSet.reject(lines.open, &finished?(lines, &1))}
+  end
+
+  @doc "Whether a call is of a branch that is finished."
+  @spec finished?(t(), call()) :: boolean()
+  def finished?(%__MODULE__{branches: branches}, {branch, _call_id}),
+    do: branches[branch] == :finished
+
+  def finished?(%__MODULE__{}, _of_the_main_line), do: false
 
   @doc """
   Fills in the numbers of entries in the order of the Tape, and takes those that

@@ -583,18 +583,36 @@ defmodule Stress.Workload do
     add(:branched, Enum.count(entries, &(&1.type == :branched)))
     tree = Check.tree(entries)
 
-    for {branch, outcome} <- ended(tree) do
+    ended = ended(tree)
+
+    for {branch, outcome} <- ended do
       add({:fork_ended, outcome}, 1)
       if String.contains?(branch, "/"), do: add(:nested_forks, 1)
-
-      # One that is given up writes nothing more.
-      if Check.replay(tree, Check.tip(tree, branch)).open != [],
-        do: add(:branches_left_with_open_calls, 1)
     end
+
+    left_open(session, tree, ended)
 
     Runs.forget(session.id)
     Watchdog.progress()
   end
+
+  # One that is given up writes nothing more, and takes those below it along. Only
+  # then may a branch that is over have a call without an outcome.
+  defp left_open(session, tree, ended) do
+    branches = Enum.uniq(for %{branch: branch} <- Check.entries(tree), branch, do: branch)
+
+    for branch <- branches,
+        over = Enum.filter(ended, fn {above, _outcome} -> within?(branch, above) end),
+        over != [],
+        Check.replay(tree, Check.tip(tree, branch)).open != [] do
+      add(:branches_left_with_open_calls, 1)
+
+      if not Enum.any?(over, &match?({_above, :error}, &1)),
+        do: broken(session, "the branch #{branch} ended with calls open: #{inspect(over)}")
+    end
+  end
+
+  defp within?(branch, above), do: branch == above or String.starts_with?(branch, above <> "/")
 
   # Those of `Shifu.Registry` that have the ID of the Session in their name.
   defp registered(id) do

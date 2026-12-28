@@ -477,7 +477,9 @@ defmodule Shifu.Kernel.Agent do
   # Another line may have written meanwhile, which is fine unless it has used an ID
   # that the group has too.
   defp start(%{index: index} = agent, {:write, branch, ref, tip, entries}) do
-    if Lines.tip(index.lines, branch) == tip and not Enum.any?(entries, &used?(index, &1)) do
+    # One of a branch that is finished is about to end, and may not leave a call open.
+    if index.lines.branches[branch] != :finished and Lines.tip(index.lines, branch) == tip and
+         not Enum.any?(entries, &used?(index, &1)) do
       entries =
         entries
         |> Enum.with_index(index.position + 1)
