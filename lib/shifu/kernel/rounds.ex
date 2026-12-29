@@ -16,7 +16,7 @@ defmodule Shifu.Kernel.Rounds do
   being restarted.
 
   If a plugin takes the task down, the round also starts over, and that callback
-  isn't called again. So a hard crash ends up in the same place as an exception.
+  isn't asked about an entry of that kind again. So a hard crash ends up in the same place as an exception.
   """
 
   use TypedStructor
@@ -104,7 +104,8 @@ defmodule Shifu.Kernel.Rounds do
   defp attempt(%{kernel: state} = runtime, %{job: job} = round) do
     now = Runtime.now()
     supervisor = Names.via({:entry_pipelines, Runtime.line(runtime)})
-    task = EntryPipeline.start(supervisor, fn -> job.(state, now) end, round.known)
+    watched = Map.keys(runtime.tries)
+    task = EntryPipeline.start(supervisor, fn -> job.(state, now) end, round.known, watched)
     %{runtime | round: %{round | task: task}}
   catch
     # The supervisor of the tasks isn't there.
@@ -153,10 +154,12 @@ defmodule Shifu.Kernel.Rounds do
       when task != nil do
     case EntryPipeline.news(round.task, message) do
       {:done, result, notices} ->
-        {:ok, %{runtime | round: nil} |> tell(result, notices) |> finish(round, result)}
+        {worked, notices} = Enum.split_with(notices, &match?({:worked, _key}, &1))
+        runtime = Runtime.worked(%{runtime | round: nil}, worked(worked, result))
+        {:ok, runtime |> tell(result, notices) |> finish(round, result)}
 
       {:crash, crash} ->
-        known = Map.put(round.known, {crash.plugin, crash.callback}, crash)
+        known = Map.put(round.known, {crash.plugin, crash.callback, crash.about}, crash)
         {:ok, attempt(runtime, %{round | known: known})}
 
       {:goes_on, task} ->
@@ -165,6 +168,15 @@ defmodule Shifu.Kernel.Rounds do
       :none ->
         :none
     end
+  end
+
+  # Not if it broke in the same round, on another entry of the kind.
+  defp worked(notices, {_answer, draft}) do
+    broke =
+      for {:plugin_crashed, crash} <- draft.notices,
+          do: {crash.plugin, crash.callback, crash.about}
+
+    for({:worked, key} <- notices, do: key) -- broke
   end
 
   # These entries are old. What a plugin does with them has been told before.

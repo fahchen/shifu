@@ -91,6 +91,19 @@ defmodule Shifu.Kernel.PluginList do
   def decide(given, _on_tape, _position), do: {:ok, Map.put(given, :given, given)}
 
   @doc """
+  The plugins of a list. One that was written while `:on_crash` could be `:stop` has it
+  as `:fail_run`: what such a plugin guards doesn't go on without it either.
+  """
+  @spec plugins(t()) :: [spec()]
+  def plugins(%{plugins: plugins}) do
+    for {module, opts} <- plugins do
+      if opts[:on_crash] == :stop,
+        do: {module, Keyword.put(opts, :on_crash, :fail_run)},
+        else: {module, opts}
+    end
+  end
+
+  @doc """
   The list after a change. Whether it works is for whoever asks the plugins to find
   out.
   """

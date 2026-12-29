@@ -15,18 +15,20 @@ defmodule Shifu.Kernel.Branches do
   The supervisor of a branch, which is started unless it is there. `opts` are those of
   `Shifu.Kernel.BranchSupervisor.start_link/1`, `parent` the line it is under.
 
-  It is `:unavailable` while the supervisor of the branches is away, and if somebody
-  killed the branch as it started. Another error would be the same with the next try:
-  the supervisor of the branch has waited for whatever was still ending.
+  It is `:unavailable` while the supervisor of the branches is away, and `{:killed,
+  reason}` if somebody killed the branch as it started, which may go well the next time.
+  Another error would be the same again: the supervisor of the branch has waited for
+  whatever was still ending.
   """
-  @spec start(Names.line(), keyword()) :: {:ok, pid()} | {:error, term()} | :unavailable
+  @spec start(Names.line(), keyword()) ::
+          {:ok, pid()} | {:error, term()} | {:killed, term()} | :unavailable
   def start(parent, opts) do
     spec = Supervisor.child_spec({BranchSupervisor, opts}, restart: :temporary)
 
     case DynamicSupervisor.start_child(Names.via({:branches, parent}), spec) do
       {:ok, pid} -> {:ok, pid}
       {:error, {:already_started, pid}} -> {:ok, pid}
-      {:error, reason} -> if killed?(reason), do: :unavailable, else: {:error, reason}
+      {:error, reason} -> {if(killed?(reason), do: :killed, else: :error), reason}
     end
   catch
     :exit, _not_there -> :unavailable

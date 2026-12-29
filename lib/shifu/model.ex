@@ -98,7 +98,7 @@ defmodule Shifu.Model do
   is denied with `{:changed_after, plugin}`. Configure this plugin first then.
   """
 
-  use Shifu.Plugin
+  use Shifu.Plugin, on_crash: :fail_run
 
   alias Shifu.DefaultLoop
   alias Shifu.Model.Conversation

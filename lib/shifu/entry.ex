@@ -314,6 +314,14 @@ defmodule Shifu.Entry do
   end
 
   @doc false
+  # The stop of a Run that fails because a plugin broke with every try.
+  @spec stop_failed(Shifu.Plugin.id()) :: t()
+  def stop_failed(plugin) do
+    stop = stop_requested(:run, nil)
+    %{stop | data: Map.put(stop.data, :failed, plugin)}
+  end
+
+  @doc false
   # Where a line goes on from, which only the kernel writes.
   @spec branched(non_neg_integer(), term(), map()) :: t()
   def branched(from, branch_id, meta \\ %{}) do

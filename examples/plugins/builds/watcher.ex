@@ -12,14 +12,21 @@ defmodule Shifu.Examples.Builds.Watcher do
 
   The service finds those by the idempotency key of the call.
 
-  The result is an input with the ID `{:build, build}`, so it counts once.
+  The result is an input with the ID `{:build, build}`, so it counts once. If it can't be
+  written after a few tries, this process crashes: its supervisor starts another one,
+  which learns of all builds again, or gives up.
   """
 
   use GenServer
 
   alias Shifu.Tool.Context
 
+  # Until the agent is there.
   @pause 20
+  # Until a result that may not have been written is sent again, twice as long each time.
+  # All of it is less than half a minute.
+  @first_pause 100
+  @tries 8
 
   @doc "Watches the builds of the Session of `:agent` at `:service`."
   @spec start_link(keyword()) :: GenServer.on_start()
@@ -50,16 +57,16 @@ defmodule Shifu.Examples.Builds.Watcher do
 
   def handle_info(:subscribe, state), do: {:noreply, subscribe(state)}
 
-  def handle_info({:build, build, result}, state) do
-    text = "Build #{build} is over: #{result}"
-    {:ok, ref} = Shifu.send_input(state.agent, {:build, build}, text)
-    {:noreply, put_in(state.waiting[ref], {build, result})}
-  end
+  def handle_info({:build, build, result}, state),
+    do: {:noreply, send_on(build, result, 1, state)}
+
+  def handle_info({:again, build, result, tries}, state),
+    do: {:noreply, send_on(build, result, tries, state)}
 
   def handle_info(message, state) do
     case Enum.find_value(state.waiting, &answer(message, &1)) do
       nil -> {:noreply, state}
-      {ref, reply} -> {:noreply, answered(reply, ref, state)}
+      {ref, reply} -> answered(reply, ref, state)
     end
   end
 
@@ -70,14 +77,29 @@ defmodule Shifu.Examples.Builds.Watcher do
     end
   end
 
+  defp send_on(build, result, tries, state) do
+    text = "Build #{build} is over: #{result}"
+    {:ok, ref} = Shifu.send_input(state.agent, {:build, build}, text)
+    put_in(state.waiting[ref], {build, result, tries})
+  end
+
   # One that may not have been written is sent again, under the same ID.
   defp answered(reply, ref, state) do
-    {{build, result}, waiting} = Map.pop!(state.waiting, ref)
+    {{build, result, tries}, waiting} = Map.pop!(state.waiting, ref)
+    state = %{state | waiting: waiting}
 
-    if match?({:error, _reason}, reply),
-      do: Process.send_after(self(), {:build, build, result}, @pause)
+    case reply do
+      {:error, reason} when tries == @tries ->
+        {:stop, {:not_written, build, reason}, state}
 
-    %{state | waiting: waiting}
+      {:error, _reason} ->
+        pause = @first_pause * Integer.pow(2, tries - 1)
+        Process.send_after(self(), {:again, build, result, tries + 1}, pause)
+        {:noreply, state}
+
+      _written_or_refused ->
+        {:noreply, state}
+    end
   end
 
   defp subscribe(state) do

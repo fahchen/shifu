@@ -29,10 +29,16 @@ defmodule Shifu.Kernel.Agent do
   the order of the Tape. After any error the index is forgotten, and read again when
   a line asks for the position. `Shifu.Kernel.Limits` ends a writer that takes too
   long, for whoever asked it.
+
+  The lines try again by themselves. If that goes on for a minute, this process tells
+  the subscribers `{:session_failed, reason}` and has the whole Session end. It does the
+  same if the manager of plugins can't get the plugins of the main line to work.
   """
 
   use GenServer
   use TypedStructor
+
+  require Logger
 
   alias Shifu.Entry
   alias Shifu.Kernel.Config
@@ -57,6 +63,11 @@ defmodule Shifu.Kernel.Agent do
            | {:read, GenServer.from() | nil}
            | :index
 
+  # In milliseconds. The storage has worked again if nothing failed for so long.
+  @quiet 15_000
+  # Then a Session whose storage doesn't work is given up.
+  @given_up_after 60_000
+
   typed_structor do
     @typedoc """
       * `initial` - the state for an empty Tape, which the index is computed with
@@ -70,6 +81,9 @@ defmodule Shifu.Kernel.Agent do
       * `positions` - the references with which lines ask for the position
       * `busy` - what the writer does for this process
       * `jobs` - what waits for that
+      * `down` - since when the storage doesn't work, and when it failed last, in
+        monotonic milliseconds
+      * `given_up?` - this process has the Session end
     """
 
     field :initial, State.t(), enforce: true
@@ -87,6 +101,8 @@ defmodule Shifu.Kernel.Agent do
     field :busy, busy()
     field :jobs, :queue.queue(job()), default: :queue.new()
     field :requests, Requests.t(), enforce: true
+    field :down, {integer(), integer()}
+    field :given_up?, boolean(), default: false
     field :limits, Limits.t(), enforce: true
   end
 
@@ -194,6 +210,12 @@ defmodule Shifu.Kernel.Agent do
 
     {:noreply, agent}
   end
+
+  # Its plugins can't be had with the last try either.
+  defp cast({:give_up, reason}, agent), do: {:noreply, session_failed(agent, reason)}
+
+  # From a line, or a manager of plugins, that couldn't read or write.
+  defp cast({:storage_failed, reason}, agent), do: {:noreply, down(agent, reason)}
 
   # From the branch.
 
@@ -306,6 +328,37 @@ defmodule Shifu.Kernel.Agent do
 
   defp timed_out(%{expired?: true}, {:error, _killed}), do: {:error, :storage_timeout}
   defp timed_out(_limits, answer), do: answer
+
+  # Who is still there hears of it before that ends. Once is enough, also if more goes
+  # wrong while it does.
+  defp session_failed(%{given_up?: true} = agent, _reason), do: agent
+
+  defp session_failed(agent, reason) do
+    Logger.error("the shifu Session #{agent.initial.session.id} is given up: #{inspect(reason)}")
+
+    notify(agent, nil, {:session_failed, reason})
+    give_up(agent, reason)
+    %{agent | given_up?: true}
+  end
+
+  # The lines try again and again. This process knows of all of them, so it is the one
+  # that says when it is enough. A group that was written shows that it works again, and
+  # so does a while without an error, not counting how long one request may take.
+  defp down(agent, reason) do
+    now = System.monotonic_time(:millisecond)
+
+    since =
+      case agent.down do
+        {since, last} -> if now - last < quiet(agent.limits.timeout), do: since, else: now
+        nil -> now
+      end
+
+    agent = %{agent | down: {since, now}}
+    if now - since >= @given_up_after, do: session_failed(agent, {:storage, reason}), else: agent
+  end
+
+  defp quiet(:infinity), do: @quiet
+  defp quiet(timeout), do: @quiet + timeout
 
   defp give_up(agent, reason) do
     if agent.waiter, do: send(agent.waiter, {agent.waiter, {:error, reason}})
@@ -519,7 +572,7 @@ defmodule Shifu.Kernel.Agent do
     agent = %{agent | subscribers: subscribers, index: Index.add(agent.index, entries)}
     pass_on(agent, branch, entries)
     answer_line(agent, branch, ref, {:ok, hd(entries).position})
-    refuse_finished(agent)
+    refuse_finished(%{agent | down: nil})
   end
 
   # They may be on the Tape in spite of the error.
@@ -530,7 +583,7 @@ defmodule Shifu.Kernel.Agent do
         line != branch,
         do: GenServer.cast(pid, {:storage_failed, reason})
 
-    %{agent | index: nil}
+    down(%{agent | index: nil}, reason)
   end
 
   # The index was forgotten meanwhile, so nobody can number them. The subscriber is
@@ -577,6 +630,6 @@ defmodule Shifu.Kernel.Agent do
       GenServer.reply(from, {:error, reason})
     end)
 
-    %{agent | positions: [], jobs: :queue.from_list(jobs)}
+    down(%{agent | positions: [], jobs: :queue.from_list(jobs)}, reason)
   end
 end

@@ -106,8 +106,31 @@ defmodule Shifu.Plugin do
   the same process, and only one round at a time. A callback that raises, exits,
   takes its process down or takes too long counts as a crash. Nothing is written
   then and no new call starts. The plugin is asked again when something happens,
-  or after a while. A stop still works. It cuts a round short, and what the round
-  was about is asked again after the stop.
+  or after a while: 0.2, 0.4, 0.8, 1.6 and 3.2 seconds later. A stop still works. It cuts
+  a round short, and what the round was about is asked again after the stop.
+
+  A plugin that breaks then too, about 6 seconds after the first time, is given up, and
+  the application gets `{:plugin_failed, plugin}`. The plugin says what comes next:
+
+      use Shifu.Plugin, on_crash: :fail_run
+
+    * `:skip`, the default: the Session goes on without it. None of its callbacks is
+      called any more until the line is started again or the plugin is configured
+      differently.
+    * `:fail_run`: the Run fails. It is stopped, and ends with the reason `:plugin_failed`
+      and `{:plugin_crashed, plugin}` as `:error` in its `meta`. The next input has the
+      plugin asked again. Without an open Run there is nothing to fail, and whoever sent
+      something gets the crash as the answer.
+
+  **A plugin that guards something has to be `:fail_run`.** What is skipped checks nothing
+  any more: without the one that asks for approval, calls run unapproved, and without the
+  one that takes out secrets, they are on the Tape for good. So is one that others can't
+  do without, such as the one that ends the Run. If a plugin has `c:check_entry/2` or
+  `c:revise_entry/2` and nobody has said which it is, there is a warning at the start.
+
+  What is counted is one callback with one kind of entry, for a call that of one tool,
+  until it works again. So a plugin that breaks on every `delete_files` is given up,
+  also while everything else works.
 
   `c:apply_entry/2` must depend on nothing but its arguments: the state is
   computed again from the Tape after a restart, and also for entries that may
@@ -129,11 +152,9 @@ defmodule Shifu.Plugin do
     * `:init_timeout` - the same for `c:init/2`, 30000 by default. Nothing waits for it
       but the start of the Session. After that the processes in `:children` have as long
       to start, all together.
-    * `:on_crash` - with `:skip` the Session goes on without the plugin once it
-      crashes, until the agent restarts. What the plugin checks is not checked any
-      more then: without the one that asks for approval, calls run unapproved.
-      `assigns` it wrote stay as they are, so a plugin that waits for them to
-      change may wait forever. Whether that is safe is up to the application.
+    * `:on_crash` - `:skip` or `:fail_run`, in place of what the plugin says itself, see
+      above. `assigns` of a plugin that is skipped stay as they are, so one that waits
+      for them to change may wait forever. Whether that is safe is up to the application.
 
   `c:init/2` doesn't get these, so a plugin needs other names for options of its own.
 
@@ -226,8 +247,10 @@ defmodule Shifu.Plugin do
 
   @doc """
   Says what the plugin brings along. Asked when the Session starts. If it crashes or
-  takes too long, the Session doesn't start. It is asked again if the process that asks
-  has to be restarted, and then tried until it works.
+  takes too long, the Session doesn't start. It is asked again if all processes of the
+  line have to be restarted, and then up to 5 times if it breaks. After that `:on_crash`
+  counts: the line goes on without the plugin, or is given up. For the main line that is
+  the whole Session.
   """
   @callback init(Shifu.agent(), opts :: keyword()) :: parts()
 
@@ -353,13 +376,33 @@ defmodule Shifu.Plugin do
   def callbacks, do: @callbacks
 
   @doc false
-  defmacro __using__(_opts) do
+  defmacro __using__(opts) do
+    mark = mark!(opts)
+
     quote do
       @behaviour Shifu.Plugin
       @before_compile Shifu.Plugin
       import Shifu.Plugin
+
+      @doc false
+      def __on_crash__, do: unquote(mark)
     end
   end
+
+  defp mark!([]), do: nil
+  defp mark!(on_crash: mark) when mark in [:skip, :fail_run], do: mark
+
+  defp mark!(other) do
+    raise ArgumentError,
+          "use Shifu.Plugin takes on_crash: :skip or on_crash: :fail_run, got: " <>
+            Macro.to_string(other)
+  end
+
+  @doc false
+  # What a loaded module says of itself, `nil` if nothing.
+  @spec mark(module()) :: :skip | :fail_run | nil
+  def mark(module),
+    do: if(function_exported?(module, :__on_crash__, 0), do: module.__on_crash__())
 
   # Without a line, or they would count as untested code of the plugin. Generated,
   # because a plugin may have clauses that cover everything.

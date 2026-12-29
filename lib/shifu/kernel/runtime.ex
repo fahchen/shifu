@@ -43,7 +43,11 @@ defmodule Shifu.Kernel.Runtime do
   ## Plugins may break
 
   Then nothing is written, and they are asked again: when something happens, and
-  after a while even if nothing does.
+  after a while even if nothing does, up to 5 times. Each callback counts by itself,
+  and each kind of entry it is asked about, until it works. If it breaks then too, the
+  application is told, and `:on_crash` of the plugin says what comes next: it is
+  skipped from here on, or the Run fails. Without an open Run nothing is there to fail,
+  so nobody is asked again until something happens.
   """
 
   use TypedStructor
@@ -53,6 +57,7 @@ defmodule Shifu.Kernel.Runtime do
   alias Shifu.Entry
   alias Shifu.Kernel.Calls
   alias Shifu.Kernel.Draft
+  alias Shifu.Kernel.EntryPipeline
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.ModelRewind
   alias Shifu.Kernel.Names
@@ -68,9 +73,10 @@ defmodule Shifu.Kernel.Runtime do
   alias Shifu.Session
 
   @max_delay 5_000
-  # Between two tries to have a plugin work again.
+  # Until a plugin that broke is asked again, twice as long each time.
   @first_retry 200
-  @last_retry 60_000
+  # After the first crash.
+  @retries 5
   @idle %{held: [], wait: nil, after: nil}
   # Who has a say in what comes from outside.
   @from_outside [:prepare_entry, :revise_entry, :check_entry, :apply_entry]
@@ -95,8 +101,10 @@ defmodule Shifu.Kernel.Runtime do
       * `kernel` - the state now, `nil` as long as the Tape can't be read
       * `behind` - `nil`, or the state plugins have last seen and the entries since
       * `crash` - how a plugin broke in the last round, `nil` if none did
-      * `later` - a timer, until plugins are asked again after a crash
-      * `crashes` - how often that was, since the last group that was written
+      * `later` - a timer, until plugins are asked again after a crash, and when it is
+        due in monotonic milliseconds
+      * `tries` - what broke and hasn't worked since: how often, and when the next try
+        is due. `:over` after the last one.
       * `round` - what plugins are being asked right now, `nil` if nothing is
       * `wake` - a timer, until plugins are asked again because one wanted that
       * `idle` - why nothing was written the last time plugins were asked
@@ -131,10 +139,10 @@ defmodule Shifu.Kernel.Runtime do
     field :max_proposals, pos_integer() | :infinity, enforce: true
     field :behind, {State.t(), [Entry.t()]}
     field :crash, PluginCrash.t()
-    field :later, reference()
+    field :later, {reference(), integer()}
     field :round, Rounds.t()
     field :wake, reference()
-    field :crashes, non_neg_integer(), default: 0
+    field :tries, %{optional(EntryPipeline.key()) => tries()}, default: %{}
     field :snapshot_position, non_neg_integer(), default: 0
     field :idle, Round.idle(), default: @idle
     field :steps, non_neg_integer(), default: 0
@@ -175,6 +183,8 @@ defmodule Shifu.Kernel.Runtime do
   runtime.
   """
   @type storing :: %{ref: reference(), entries: [Entry.t()], then: (term(), t() -> t())}
+
+  @type tries :: {count :: pos_integer(), due :: integer()} | :over
 
   @typedoc "`refused` says why it can't be written."
   @type change :: %{from: from(), setup: Setup.t(), refused: term()}
@@ -246,19 +256,33 @@ defmodule Shifu.Kernel.Runtime do
   @doc """
   Takes over what plugins brought.
 
-  A state that is there already keeps what it got from the Tape.
+  A state that is there already keeps what it got from the Tape. A plugin that is
+  skipped stays so, unless it is configured in another way now or it was `init` that
+  broke. What broke before counts from the start again.
   """
   @spec set_up(t(), Setup.t()) :: t()
   def set_up(%__MODULE__{} = runtime, %Setup{state: state, data: data, base: base}) do
-    state = put_in(state.session.branch, runtime.branch)
+    %{config: %{plugins: before}, skipped: skipped} = runtime.initial
+
+    kept =
+      for plugin <- state.config.plugins,
+          plugin in before,
+          %{callback: callback} = crash when callback != :init <-
+            [skipped[PluginConfig.id(plugin)]],
+          into: state.skipped,
+          do: {crash.plugin, crash}
+
+    state = %{put_in(state.session.branch, runtime.branch) | skipped: kept}
 
     kernel =
       with %State{session: session} = kernel <- runtime.kernel do
-        %{kernel | config: state.config, session: %{session | tools: state.session.tools}}
+        session = %{session | tools: state.session.tools}
+        %{kernel | config: state.config, skipped: kept, session: session}
       end
 
     calls = %{runtime.calls | tools: state.config.tools}
-    %{runtime | initial: state, kernel: kernel, calls: calls, list: data && {data, base}}
+    list = data && {data, base}
+    %{runtime | initial: state, kernel: kernel, calls: calls, list: list, tries: %{}}
   end
 
   @doc """
@@ -735,7 +759,7 @@ defmodule Shifu.Kernel.Runtime do
     if Names.whereis({:tool_runners, line(runtime)}) do
       store(runtime, request, entries, fn
         {:ok, first}, runtime ->
-          wrote(%{runtime | failures: 0, crashes: 0}, first, keep, then)
+          wrote(%{runtime | failures: 0}, first, keep, then)
 
         {:stale, _position}, runtime ->
           %{lose_state(runtime) | stale?: true}
@@ -873,13 +897,12 @@ defmodule Shifu.Kernel.Runtime do
   """
   @spec agent_gone(t()) :: t()
   def agent_gone(%__MODULE__{} = runtime) do
-    if runtime.later, do: Process.cancel_timer(runtime.later)
-    runtime = Rounds.park(%{runtime | agent: nil, stops: []})
+    runtime = Rounds.park(%{cancel_later(runtime) | agent: nil, stops: []})
     # A change that was not yet at the Tape goes with the round.
     runtime = if runtime.change, do: refuse(runtime, :interrupted), else: runtime
     # As after a restart, nothing is known of the Session before.
     runtime = %{runtime | inbox: []}
-    %{lose_state(runtime) | round: nil, storing: nil, last: nil, later: nil, crash: nil}
+    %{lose_state(runtime) | round: nil, storing: nil, last: nil, crash: nil}
   end
 
   # They may be on the Tape in spite of the error. So a call that was to move to the
@@ -905,36 +928,116 @@ defmodule Shifu.Kernel.Runtime do
 
   @doc "Takes note of a draft in which a plugin broke on what is on the Tape."
   @spec stay_behind(t(), Draft.t()) :: t()
-  def stay_behind(%__MODULE__{behind: {_seen, entries}} = runtime, %Draft{state: seen} = draft) do
-    kernel = %{runtime.kernel | skipped: seen.skipped}
-    noted(%{runtime | kernel: kernel, behind: {seen, entries}}, draft)
-  end
+  def stay_behind(%__MODULE__{behind: {_seen, entries}} = runtime, %Draft{state: seen} = draft),
+    do: noted(%{runtime | behind: {seen, entries}}, draft)
 
-  defp noted(runtime, %Draft{notices: notices, state: %State{skipped: skipped}}) do
+  defp noted(runtime, %Draft{notices: notices}) do
     runtime = notices |> Enum.reverse() |> Enum.reduce(runtime, &notify(&2, &1))
+    crashes = for {:plugin_crashed, crash} <- notices, do: crash
 
-    crashes =
-      for {:plugin_crashed, crash} <- notices, not is_map_key(skipped, crash.plugin), do: crash
-
-    crash = List.first(crashes)
-    if crash, do: ask_later(%{runtime | crash: crash}), else: %{runtime | crash: nil}
+    crashes
+    |> Enum.uniq_by(&key_of/1)
+    |> Enum.reduce(%{runtime | crash: List.first(crashes)}, &count/2)
   end
 
-  # Less and less often, until something is written again.
-  defp ask_later(%{later: nil} = runtime) do
-    delay = min(@first_retry * Integer.pow(2, min(runtime.crashes, 10)), @last_retry)
-    later = Process.send_after(self(), :ask_later, delay)
-    %{runtime | later: later, crashes: runtime.crashes + 1}
+  defp key_of(%PluginCrash{} = crash), do: {crash.plugin, crash.callback, crash.about}
+
+  # Something may happen before the next try is due, and break it again. That doesn't
+  # count, or a few messages in a row would use up all tries.
+  defp count(crash, runtime) do
+    case runtime.tries[key_of(crash)] do
+      nil ->
+        try_later(runtime, crash, 1)
+
+      :over ->
+        if fails?(runtime), do: try_later(runtime, crash, 1), else: runtime
+
+      {count, due} ->
+        if monotonic() < due, do: later(runtime, due), else: count(crash, runtime, count)
+    end
   end
 
-  defp ask_later(runtime), do: runtime
+  defp count(crash, runtime, count) when count < @retries,
+    do: try_later(runtime, crash, count + 1)
+
+  defp count(crash, runtime, _all), do: over(runtime, crash)
+
+  defp try_later(runtime, crash, count) do
+    due = monotonic() + @first_retry * Integer.pow(2, count - 1)
+    later(put_in(runtime.tries[key_of(crash)], {count, due}), due)
+  end
+
+  defp later(%{later: {_timer, earlier}} = runtime, due) when earlier <= due, do: runtime
+
+  defp later(runtime, due) do
+    timer = Process.send_after(self(), :ask_later, max(due - monotonic(), 0))
+    %{cancel_later(runtime) | later: {timer, due}}
+  end
+
+  defp cancel_later(%{later: nil} = runtime), do: runtime
+
+  defp cancel_later(%{later: {timer, _due}} = runtime) do
+    _left = Process.cancel_timer(timer)
+    %{runtime | later: nil}
+  end
+
+  defp monotonic, do: System.monotonic_time(:millisecond)
+
+  # Whether there is a Run that can fail.
+  defp fails?(%{kernel: %{session: %{run: %{stopped_at: nil}}}}), do: true
+  defp fails?(_runtime), do: false
+
+  defp over(%{initial: %{config: config}} = runtime, %{plugin: id} = crash) do
+    runtime = notify(put_in(runtime.tries[key_of(crash)], :over), {:plugin_failed, id})
+
+    case Enum.find(config.plugins, &(PluginConfig.id(&1) == id)) do
+      %{on_crash: :skip} -> without(runtime, crash)
+      # Only the branch can stop its Run, and not while a round goes on.
+      %{on_crash: :fail_run} -> fail(runtime, id, run_of(runtime))
+    end
+  end
+
+  defp fail(runtime, id, run) do
+    send(self(), {:plugin_failed, id, run})
+
+    # A branch that hasn't been told yet tries that whenever nothing else goes on, so it
+    # has to know before that message arrives.
+    if runtime.branch != nil and run == nil,
+      do: %{runtime | refused: {:error, {:plugin_crashed, id}}},
+      else: runtime
+  end
+
+  @doc """
+  What tells the open Run from another one, `nil` if there is none that isn't being
+  stopped.
+  """
+  @spec run_of(t()) :: Entry.line_number() | nil
+  def run_of(%__MODULE__{} = runtime),
+    do: if(fails?(runtime), do: runtime.kernel.session.run.started_at)
+
+  # Also when the state is computed again, as long as the plugin is configured this way.
+  defp without(%{initial: initial, kernel: kernel} = runtime, %{plugin: id} = crash) do
+    behind = with {seen, entries} <- runtime.behind, do: {State.skip(seen, crash), entries}
+    left = Map.reject(runtime.tries, &match?({{^id, _callback, _about}, _tries}, &1))
+
+    ask_again(%{
+      runtime
+      | initial: State.skip(initial, crash),
+        kernel: State.skip(kernel, crash),
+        behind: behind,
+        tries: left,
+        crash: nil
+    })
+  end
+
+  @doc "Takes note that callbacks which broke before have worked."
+  @spec worked(t(), [EntryPipeline.key()]) :: t()
+  def worked(%__MODULE__{} = runtime, keys),
+    do: %{runtime | tries: Map.drop(runtime.tries, keys)}
 
   @doc "Has the plugins asked again now."
   @spec ask_again(t()) :: t()
-  def ask_again(%__MODULE__{later: later} = runtime) do
-    if later, do: Process.cancel_timer(later)
-    advance(%{runtime | later: nil})
-  end
+  def ask_again(%__MODULE__{} = runtime), do: runtime |> cancel_later() |> advance()
 
   @doc "Tells the subscribers something that is not on the Tape."
   @spec notify(t(), term()) :: t()
@@ -967,6 +1070,8 @@ defmodule Shifu.Kernel.Runtime do
   @spec storage_failed(t(), String.t(), term()) :: t()
   def storage_failed(%__MODULE__{} = runtime, what, reason) do
     warn(runtime, "can't #{what}", reason)
+    # It gives the Session up if that goes on for too long.
+    if runtime.agent, do: GenServer.cast(runtime.agent, {:storage_failed, reason})
     Process.send_after(self(), :rebuild, delay(runtime.failures))
     %{forget(runtime, reason) | failures: runtime.failures + 1}
   end

@@ -24,7 +24,7 @@ defmodule Shifu.Examples.Budget do
   anything off the count.
   """
 
-  use Shifu.Plugin
+  use Shifu.Plugin, on_crash: :fail_run
 
   @impl Shifu.Plugin
   def init(_agent, opts) do

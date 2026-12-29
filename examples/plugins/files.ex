@@ -7,7 +7,7 @@ defmodule Shifu.Examples.Files do
   what became of one can look.
   """
 
-  use Shifu.Plugin
+  use Shifu.Plugin, on_crash: :fail_run
 
   alias Shifu.Tool
 

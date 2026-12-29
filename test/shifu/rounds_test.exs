@@ -182,7 +182,7 @@ defmodule Shifu.RoundsTest do
       assert message =~ "waits for it"
     end
 
-    test "is skipped if it may be, also after it took its process down", context do
+    test "is skipped in the end, also after it took its process down", context do
       for {way, index} <- Enum.with_index([:raise, :kill, :loop]), callback <- @callbacks do
         context = %{context | id: "#{context.id} #{index} #{callback}"}
         on_exit(fn -> Shifu.close_session(context.id) end)
@@ -191,9 +191,13 @@ defmodule Shifu.RoundsTest do
         agent =
           start(context, plugins: [{Bad, [on_crash: :skip, timeout: timeout(way)] ++ script}])
 
-        assert send_and_wait(agent, "m1", "hi") == :ok
-        await(fn -> match?([%PluginCrash{plugin: Bad}], Shifu.status(agent).broken) end)
-        assert send_and_wait(agent, "m2", "hi") == :ok
+        for n <- 1..6 do
+          _answer = send_and_wait(agent, "m#{n}", "hi")
+          _state = next_try(context)
+        end
+
+        assert [%PluginCrash{plugin: Bad}] = Shifu.status(agent).broken
+        assert send_and_wait(agent, "m7", "hi") == :ok
       end
     end
 
@@ -337,6 +341,12 @@ defmodule Shifu.RoundsTest do
     test "is not started for one that is skipped either", context do
       check = fn _session, _entry -> raise "oops" end
       agent = start(context, plugins: [{Checker, on_crash: :skip, check_entry: check}])
+
+      for _try <- 1..6 do
+        {:error, %PluginCrash{}} = send_and_wait(agent, "m1", "hi")
+        _state = next_try(context)
+      end
+
       :ok = send_and_wait(agent, "m1", "hi")
       rounds = Names.whereis({:entry_pipelines, context.id})
       1 = :erlang.trace(rounds, true, [:procs])

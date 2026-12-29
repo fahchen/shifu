@@ -6,7 +6,10 @@ defmodule Shifu.Kernel.StorageTest do
   alias Shifu.Entry
   alias Shifu.FaultyTape
   alias Shifu.Kernel.Draft
+  alias Shifu.Kernel.PluginConfig
+  alias Shifu.Kernel.State
   alias Shifu.Kernel.Storage
+  alias Shifu.PluginCrash
   alias Shifu.SetupHelper
   alias Shifu.Tape
 
@@ -121,10 +124,12 @@ defmodule Shifu.Kernel.StorageTest do
   end
 
   test "nothing is stored once a plugin is skipped", %{tape: tape} do
-    state = initial(on_crash: :skip, apply_entry: fn _session, _entry -> raise "oops" end)
-    broken = force(state, Entry.input_received("m1", "hi")).state
+    [plugin] = initial().config.plugins
+    crash = %PluginCrash{plugin: PluginConfig.id(plugin), callback: :apply_entry, reason: :oops}
+    skipped = State.skip(initial(), crash)
+    state = force(skipped, Entry.input_received("m1", "hi")).state
 
-    assert Storage.save_snapshot(tape, broken) == :ok
+    assert Storage.save_snapshot(tape, state) == :ok
     assert Tape.load_snapshot(tape) == {:ok, nil}
   end
 

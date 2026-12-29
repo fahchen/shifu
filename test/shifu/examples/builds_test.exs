@@ -187,4 +187,18 @@ defmodule Shifu.Examples.BuildsTest do
     idle(context, 2)
     assert results(context) == ["Build 1 is over: green"]
   end
+
+  test "a watcher that can't pass on a result crashes, and the next one does", context do
+    :ok = send_and_wait(context.agent, "m1", "build main")
+    idle(context, 1)
+    :ok = BuildService.finish(context.service, 1, "green")
+    idle(context, 2)
+    watcher = watcher(context)
+    monitor = Process.monitor(watcher)
+    FaultyTape.break(context.faults, :append, :error)
+    send(watcher, {:again, 7, "red", 8})
+    assert_receive {:DOWN, ^monitor, :process, ^watcher, {:not_written, 7, :broken}}
+    await(fn -> Shifu.status(context.agent).plugins[Builds] == :running end)
+    await(fn -> watcher(context) not in [watcher, :restarting] end)
+  end
 end

@@ -148,6 +148,32 @@ defmodule Shifu.SessionCase do
     :ok
   end
 
+  @doc """
+  Has what broke tried again now, as if the pause before that was over, and waits until
+  that is done.
+  """
+  @spec next_try(map()) :: Shifu.Kernel.Branch.t()
+  def next_try(context) do
+    :ok = try_now(branch(context))
+    rest(context)
+  end
+
+  @doc "The same for a branch process, without waiting for what comes of it."
+  @spec try_now(pid()) :: :ok
+  def try_now(branch) do
+    now = System.monotonic_time(:millisecond)
+    :sys.replace_state(branch, &update_in(&1.runtime.tries, fn tries -> due(tries, now) end))
+    send(branch, :ask_later)
+    :ok
+  end
+
+  defp due(tries, now) do
+    Map.new(tries, fn
+      {key, {count, _due}} -> {key, {count, now}}
+      over -> over
+    end)
+  end
+
   @doc "Kills the branch and waits until the next one has read the Tape."
   @spec crash_branch(map()) :: :ok
   def crash_branch(context) do

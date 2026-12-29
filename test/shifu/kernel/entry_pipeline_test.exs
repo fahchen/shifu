@@ -13,8 +13,8 @@ defmodule Shifu.Kernel.EntryPipelineTest do
     end
   end
 
-  defp enter(timeout, callback \\ :map),
-    do: EntryPipeline.enter(%PluginConfig{module: Enum, timeout: timeout}, callback)
+  defp enter(timeout, callback \\ :map, about \\ nil),
+    do: EntryPipeline.enter(%PluginConfig{module: Enum, timeout: timeout}, callback, about)
 
   defp start(fun, known \\ %{}) do
     supervisor = start_supervised!(Task.Supervisor, id: make_ref())
@@ -73,8 +73,35 @@ defmodule Shifu.Kernel.EntryPipelineTest do
 
   test "doesn't enter a callback again that broke before" do
     crash = %PluginCrash{plugin: Enum, callback: :map, reason: :timeout}
-    task = start(fn -> {enter(20), enter(20, :each)} end, %{{Enum, :map} => crash})
-    assert await(task) == {:done, {{:crash, crash}, :ok}, []}
+    known = %{{Enum, :map, nil} => crash}
+    task = start(fn -> {enter(20), enter(20, :each), enter(20, :map, :custom)} end, known)
+    assert await(task) == {:done, {{:crash, crash}, :ok, :ok}, []}
+  end
+
+  test "says what a crash was about" do
+    task =
+      start(fn ->
+        :ok = enter(5_000, :map, {:call_requested, "lint"})
+        Process.exit(self(), :kill)
+      end)
+
+    assert {:crash, %PluginCrash{about: {:call_requested, "lint"}}} = await(task)
+  end
+
+  test "says what has worked, if somebody waits for that" do
+    supervisor = start_supervised!(Task.Supervisor)
+    plugin = %PluginConfig{module: Enum}
+
+    worked = fn ->
+      :ok = EntryPipeline.worked(plugin, :map, :custom)
+      EntryPipeline.worked(plugin, :each, nil)
+    end
+
+    task = EntryPipeline.start(supervisor, worked, %{}, [{Enum, :map, :custom}])
+    assert await(task) == {:done, :ok, [worked: {Enum, :map, :custom}]}
+    # Outside of a task nobody does.
+    assert worked.() == :ok
+    assert EntryPipeline.about() == nil
   end
 
   test "a callback may not leave a linked process behind" do
@@ -104,7 +131,7 @@ defmodule Shifu.Kernel.EntryPipelineTest do
 
   test "has nothing to say about other messages" do
     task = start(fn -> receive do: (:go -> :done) end)
-    late = {EntryPipeline, make_ref(), {%PluginConfig{module: Enum}, :map}}
+    late = {EntryPipeline, make_ref(), {%PluginConfig{module: Enum}, :map, nil}}
 
     for message <- [:wake, late, {make_ref(), {:done, []}}, {:timeout, make_ref(), EntryPipeline}],
         do: assert(EntryPipeline.news(task, message) == :none)

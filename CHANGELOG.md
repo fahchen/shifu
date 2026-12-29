@@ -83,6 +83,13 @@ The first version. Nothing is released yet.
   and can be in the background, where they outlive a Run: every call of a tool, or a
   single one. `Shifu.call/4` lets the application start a tool the way a model or a
   plugin does. Nothing is run a second time without being asked for.
+- **Every retry has a limit.** A plugin that breaks is asked again 5 times, within about 6
+  seconds. The application gets `{:plugin_crashed, crash}` each time and then
+  `{:plugin_failed, plugin}`. A plugin says with `use Shifu.Plugin, on_crash: :fail_run`
+  that its Run fails then, which ends with `:plugin_failed`. Without that it is skipped.
+  `init` is tried 5 times after a restart. A Session whose storage doesn't work for a
+  minute ends, and says `{:session_failed, reason}` before that. `Shifu.monitor_session/1`
+  monitors a whole Session, whatever it ends of.
 - **Plugins.** `Shifu.Plugin` has six callbacks, all of them optional, to propose what
   comes next, to change or refuse what gets written, and to keep state. They run
   outside the agent with a time limit. A plugin can be configured more than once,
@@ -100,6 +107,11 @@ The first version. Nothing is released yet.
 
 ### Changed
 
+- **Breaking: `:on_crash` of a plugin is `:skip` or `:fail_run`**, and `:skip` by default.
+  Before, a plugin that broke was asked again without an end, `:stop`, or skipped at its
+  first crash. **A plugin that guards something has to say `on_crash: :fail_run`**, or
+  what it guards goes on without it once it has broken 6 times in a row. On a Tape from
+  before, `:stop` counts as `:fail_run`.
 - **Breaking: what points at an entry is its number.** `call_id`, `run.started_at`,
   `source` and the positions that `Shifu.DefaultLoop` keeps are numbers in the line.
   A plugin that keeps a note of an entry keeps `entry.number`, not `entry.position`.

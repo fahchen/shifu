@@ -32,7 +32,17 @@ defmodule Shifu.Kernel.PluginManager do
   what is on the Tape is what counts, also after whatever broke in between.
 
   The agent knows who waits for the start, and the branch for a change. A manager that
-  starts again ends what the one before it left, reads the Tape and asks anew.
+  starts again ends what the one before it left and reads the Tape. The branch still
+  has what the plugins brought, so they aren't asked again.
+
+  ## Trying again
+
+  If the branch is new too, every plugin is asked anew. There is no start to fail any
+  more, so one that breaks then is asked again, 5 times in all, and the application
+  hears of each. After that `:on_crash` of the plugin counts: the line goes on without
+  it, or is given up. For the main line that is the Session, see `Shifu.Kernel.Agent`,
+  and for a branch the call that opened it. A Tape that can't be read doesn't count for
+  that: the agent knows how long that goes on.
   """
 
   use GenServer
@@ -51,11 +61,15 @@ defmodule Shifu.Kernel.PluginManager do
   alias Shifu.Kernel.PluginStarter
   alias Shifu.Kernel.Requests
   alias Shifu.Kernel.Setup
+  alias Shifu.Kernel.State
   alias Shifu.Plugin
+  alias Shifu.PluginCrash
 
-  # Between two tries to ask again after a restart.
+  # Until a plugin whose `init` broke is asked again, twice as long each time.
   @first_retry 200
-  @last_retry 60_000
+  @tries 5
+  # Until the Tape is read again, at most.
+  @last_retry 5_000
 
   @typedoc "What became of the processes of a plugin."
   @type outcome :: {:started, pid()} | {:failed, term()}
@@ -88,7 +102,16 @@ defmodule Shifu.Kernel.PluginManager do
         it brought, and the task
       * `setup` - what the Session has now
       * `result` - of the start, once that is there
-      * `retrying?` - that failed, and it goes on to ask until it works
+      * `retrying?` - that failed, though the line has worked before
+      * `brought` - the plugins and parts that the branch still has, `:unknown` until it
+        has said so
+      * `read` - what was on the Tape, while this waits for that
+      * `unread?` - the Tape couldn't be read the last time
+      * `tries` - how often what went wrong did: the `init` of each plugin, `:setup` for
+        what they bring together, `:tape` for the Tape
+      * `broke` - the plugin whose `init` broke last
+      * `given_up` - why, once the last try has failed: `{:gone, reason}`
+      * `without` - the crash of each plugin that the line goes on without
       * `change` - asked and on its way to the Tape
       * `queue` - the changes that wait
       * `outcomes` - of the processes that were started
@@ -116,7 +139,13 @@ defmodule Shifu.Kernel.PluginManager do
     field :base, PluginList.t()
     field :result, {:ok, Setup.t()} | {:error, term()}
     field :retrying?, boolean(), default: false
-    field :delay, pos_integer(), default: @first_retry
+    field :brought, {[PluginConfig.t()], [Setup.part()]} | :unknown, default: :unknown
+    field :read, {:ok, PluginList.t() | nil, non_neg_integer()} | {:error, term()}
+    field :unread?, boolean(), default: false
+    field :tries, %{optional(Plugin.id() | :setup | :tape) => pos_integer()}, default: %{}
+    field :broke, PluginConfig.t()
+    field :given_up, {:gone, term()}
+    field :without, %{optional(PluginConfig.t()) => PluginCrash.t()}, default: %{}
     field :change, {reference(), Setup.t()}
     field :queue, :queue.queue({reference(), PluginList.change()}), default: :queue.new()
     field :outcomes, %{optional(Plugin.id()) => outcome()}, default: %{}
@@ -159,6 +188,10 @@ defmodule Shifu.Kernel.PluginManager do
     tell_branch(state, {:plugin_manager, self()})
     tell_agent(state, {:plugin_manager, self()})
 
+    # One that starts after this asks what this knows.
+    state =
+      if Names.whereis({:branch, line(state)}), do: state, else: %{state | brought: {[], []}}
+
     left = for {id, _pid, _type, _modules} <- Supervisor.which_children(plugins(state)), do: id
     # One that starts something first: until it is ended, what it starts can't be.
     {starters, others} = Enum.split_with(left -- [__MODULE__], &match?({PluginStarter, _id}, &1))
@@ -175,7 +208,7 @@ defmodule Shifu.Kernel.PluginManager do
     Process.monitor(pid)
     all = for plugin <- state.setup.state.config.plugins, do: PluginConfig.id(plugin)
     state = put_in(state.sharers[pid], all)
-    inherited = {state.setup.state.config.plugins, state.setup.parts}
+    inherited = {state.setup.state.config.plugins, state.setup.parts, state.without}
     {:reply, {:ok, state.setup.data, inherited}, tell_parent(state)}
   end
 
@@ -191,10 +224,23 @@ defmodule Shifu.Kernel.PluginManager do
     {:noreply, state}
   end
 
+  def handle_cast(:tell_agent, %{given_up: {:gone, reason}} = state),
+    do: {:noreply, give_up(state, reason)}
+
   # The answer is on its way.
   def handle_cast(:tell_agent, state), do: {:noreply, state}
 
+  def handle_cast({:brought, brought}, %{brought: :unknown} = state),
+    do: {:noreply, go_on(%{state | brought: brought})}
+
+  # The one that was there when this manager started was gone before it could answer, and
+  # a new one was first.
+  def handle_cast({:brought, _late}, state), do: {:noreply, state}
+
   # From a branch process that started.
+  def handle_cast({:tell_branch, _pid} = message, %{brought: :unknown} = state),
+    do: handle_cast(message, go_on(%{state | brought: {[], []}}))
+
   def handle_cast({:tell_branch, pid}, %{result: result, retrying?: false} = state)
       when result != nil do
     GenServer.cast(pid, {:setup, self(), current(state), false})
@@ -209,6 +255,9 @@ defmodule Shifu.Kernel.PluginManager do
 
     {:noreply, state}
   end
+
+  def handle_cast({:tell_branch, _pid}, %{given_up: {:gone, reason}} = state),
+    do: {:noreply, give_up(state, reason)}
 
   def handle_cast({:tell_branch, pid}, state) do
     with %{job: {:load, config, _data, _base}} <- state,
@@ -267,7 +316,18 @@ defmodule Shifu.Kernel.PluginManager do
     {:noreply, processes_started(state, result)}
   end
 
-  def handle_cast(message, state), do: {:noreply, news(state, message)}
+  # Of a change or a starter that is over.
+  def handle_cast({late, _what}, state) when late in [:written, :not_written],
+    do: {:noreply, state}
+
+  def handle_cast({:processes, _starter, _result}, state), do: {:noreply, state}
+
+  # From the task that asks `init`.
+  def handle_cast({EntryPipeline, _id, _news} = message, state),
+    do: {:noreply, news(state, message)}
+
+  # Only the kernel casts to this, so that is a bug in it.
+  def handle_cast(_unknown, state), do: {:stop, {:bad_cast, __MODULE__}, state}
 
   @impl GenServer
   def handle_info(:retry, state), do: {:noreply, read(%{state | result: nil})}
@@ -300,7 +360,7 @@ defmodule Shifu.Kernel.PluginManager do
   def handle_info(message, state) do
     case Requests.answer(state.requests, message) do
       {:ok, :configured, answer, requests} ->
-        {:noreply, on_tape(%{state | requests: requests}, answer)}
+        {:noreply, go_on(%{state | requests: requests, read: answer})}
 
       :none ->
         {:noreply, news(state, message)}
@@ -322,6 +382,13 @@ defmodule Shifu.Kernel.PluginManager do
     %{state | requests: Requests.ask(state.requests, {:configured, state.branch}, :configured)}
   end
 
+  # With both answers.
+  defp go_on(%{read: read, brought: brought} = state) when read == nil or brought == :unknown,
+    do: state
+
+  defp go_on(%{read: read} = state),
+    do: on_tape(%{state | read: nil, unread?: match?({:error, _reason}, read)}, read)
+
   defp on_tape(%{branch: branch} = state, {:ok, on_tape, _position}) when branch != nil,
     do: inherit(state, on_tape)
 
@@ -333,8 +400,8 @@ defmodule Shifu.Kernel.PluginManager do
   end
 
   # A branch doesn't end because the Tape can't be read just now.
-  defp on_tape(%{branch: branch} = state, {:error, _reason}) when branch != nil,
-    do: retry(state)
+  defp on_tape(%{branch: branch} = state, {:error, reason}) when branch != nil,
+    do: retry(%{state | result: {:error, reason}})
 
   # Only the agent kills the writer, and it does that when its time is over.
   defp on_tape(state, {:error, :killed}), do: started(state, {:error, :storage_timeout})
@@ -344,7 +411,9 @@ defmodule Shifu.Kernel.PluginManager do
   defp inherit(state, on_tape) do
     case share(state) do
       {:ok, pid, data, inherited} ->
-        state = %{state | parent: state.parent || Process.monitor(pid), inherited: inherited}
+        {plugins, parts, without} = inherited
+        state = %{state | inherited: {plugins, parts}, without: Map.merge(state.without, without)}
+        state = %{state | parent: state.parent || Process.monitor(pid)}
 
         case list(state, on_tape, data) do
           {:ok, list} -> prepare(%{state | base: on_tape}, :load, list, list)
@@ -400,7 +469,7 @@ defmodule Shifu.Kernel.PluginManager do
 
   # Asks what a list brings. `base` is what is on the Tape now.
   defp prepare(state, job, data, base) do
-    case Config.new(data.plugins) do
+    case Config.new(PluginList.plugins(data)) do
       {:ok, config} ->
         if job == :load, do: tell_branch(state, which(config))
         ask(%{state | job: {job, config, data, base}}, config.pipeline.init, [])
@@ -414,23 +483,39 @@ defmodule Shifu.Kernel.PluginManager do
     result =
       with {:ok, setup} <- Setup.finish(config, state.id, Enum.reverse(parts), data.tools),
            :ok <- PluginList.storable(data),
-           do: {:ok, %{setup | data: data, base: base}}
+           do: {:ok, %{setup | state: skip(state, setup.state), data: data, base: base}}
 
     prepared(%{state | job: nil, asking: nil}, job, result)
   end
 
   # One that is as it was has nothing new to say.
   defp ask(state, [plugin | later], parts) do
-    case known(state, plugin) do
+    case known(state, plugin) || left_out(state, plugin) do
       nil -> ask_init(state, plugin, later, parts)
       part -> ask(state, later, [part | parts])
     end
   end
 
+  # Without its tools, its state and its processes. A change that names it once more has
+  # it asked.
+  defp left_out(%{job: {:load, _config, _data, _base}, without: without}, plugin)
+       when is_map_key(without, plugin),
+       do: {PluginConfig.id(plugin), %{}}
+
+  defp left_out(_state, _plugin), do: nil
+
+  defp skip(state, setup_state) do
+    for plugin <- setup_state.config.plugins,
+        crash = state.without[plugin],
+        reduce: setup_state,
+        do: (setup_state -> State.skip(setup_state, crash))
+  end
+
   defp known(%{job: {{:change, _from}, _config, _data, _base}, setup: setup}, plugin),
     do: part_of({setup.state.config.plugins, setup.parts}, plugin)
 
-  defp known(state, plugin), do: part_of(state.inherited, plugin)
+  defp known(state, plugin),
+    do: part_of(state.inherited, plugin) || part_of(state.brought, plugin)
 
   defp part_of({plugins, parts}, plugin) do
     if plugin in plugins, do: List.keyfind(parts, PluginConfig.id(plugin), 0)
@@ -461,13 +546,19 @@ defmodule Shifu.Kernel.PluginManager do
     warn(notices)
 
     case Setup.part(plugin, answer) do
-      {:ok, part} -> ask(state, later, [part | parts])
-      {:crash, crash} -> failed(state, crash)
+      {:ok, part} ->
+        ask(%{state | without: Map.delete(state.without, plugin)}, later, [part | parts])
+
+      {:crash, crash} ->
+        failed(state, crash)
     end
   end
 
-  defp failed(%{job: {job, _config, _data, _base}} = state, crash),
-    do: prepared(%{state | job: nil, asking: nil}, job, {:error, crash})
+  defp failed(
+         %{job: {job, _config, _data, _base}, asking: {plugin, _later, _parts, _task}} = state,
+         crash
+       ),
+       do: prepared(%{state | job: nil, asking: nil, broke: plugin}, job, {:error, crash})
 
   # Those it shares are running already, so only the others are started here.
   defp prepared(%{branch: branch} = state, :load, {:ok, setup}) when branch != nil do
@@ -485,6 +576,7 @@ defmodule Shifu.Kernel.PluginManager do
 
   defp prepared(state, {:change, from}, {:ok, setup}) do
     before = state.setup
+    warn_unmarked(setup, before.state.config.plugins)
     kept = for plugin <- setup.state.config.plugins, do: PluginConfig.id(plugin)
 
     restart =
@@ -538,6 +630,8 @@ defmodule Shifu.Kernel.PluginManager do
     state = %{state | result: result}
 
     with {:ok, setup} <- result do
+      {others, _parts} = state.inherited
+      warn_unmarked(setup, others)
       if setup.state.config.pipeline.propose == [], do: warn_no_propose(state)
     end
 
@@ -568,10 +662,55 @@ defmodule Shifu.Kernel.PluginManager do
     end
   end
 
-  defp retry(state) do
-    Process.send_after(self(), :retry, state.delay)
-    %{state | retrying?: true, delay: min(state.delay * 2, @last_retry)}
+  # Only what went wrong this time is counted, as it may hide another one.
+  defp retry(%{result: {:error, reason}} = state) do
+    what = what(state, reason)
+    count = Map.get(state.tries, what, 0) + 1
+    state = %{state | retrying?: true, tries: Map.put(state.tries, what, count)}
+    if is_struct(reason, PluginCrash), do: notify(state, {:plugin_crashed, reason})
+    delay = @first_retry * Integer.pow(2, min(count, 10) - 1)
+
+    cond do
+      what == :tape ->
+        :ok = GenServer.cast(Names.via({:agent, state.id}), {:storage_failed, reason})
+        ask_later(state, min(delay, @last_retry))
+
+      count < @tries ->
+        ask_later(state, delay)
+
+      true ->
+        over(state, reason)
+    end
   end
+
+  defp what(%{unread?: true}, _reason), do: :tape
+  defp what(_state, %PluginCrash{plugin: plugin}), do: plugin
+  defp what(_state, _reason), do: :setup
+
+  defp ask_later(state, delay) do
+    Process.send_after(self(), :retry, delay)
+    state
+  end
+
+  # The list is asked for once more, so whatever needs the plugin is found out.
+  defp over(state, %PluginCrash{plugin: id} = crash) do
+    notify(state, {:plugin_failed, id})
+
+    if state.broke.on_crash == :skip,
+      do: ask_later(%{state | without: Map.put(state.without, state.broke, crash)}, 0),
+      else: give_up(state, {:plugin_crashed, id})
+  end
+
+  defp over(state, reason), do: give_up(state, reason)
+
+  # By way of the branch also on the main line, so whoever follows the Session hears first
+  # what broke. A branch or an agent that starts meanwhile asks, and gets it again.
+  defp give_up(state, reason) do
+    tell_branch(state, {:give_up, reason})
+    %{state | given_up: {:gone, reason}}
+  end
+
+  defp notify(state, notice), do: tell_branch(state, {:notice, notice})
 
   # What a branch or an agent that started again is told.
   defp current(state), do: if(state.setup, do: {:ok, state.setup}, else: state.result)
@@ -644,6 +783,24 @@ defmodule Shifu.Kernel.PluginManager do
       Logger.warning(
         "#{inspect(plugin)}.init left linked processes, which were ended. " <>
           "Those that have to stay belong in :children"
+      )
+    end
+  end
+
+  # Whether it may be skipped is for whoever wrote it to say, or for the application.
+  defp warn_unmarked(setup, known) do
+    marked = for {module, opts} <- setup.data.plugins, opts[:on_crash], do: {module, opts[:as]}
+
+    for %{module: module, as: as} = plugin <- setup.state.config.plugins,
+        plugin not in known,
+        {module, as} not in marked,
+        Plugin.mark(module) == nil,
+        function_exported?(module, :check_entry, 2) or
+          function_exported?(module, :revise_entry, 2) do
+      Logger.warning(
+        "#{inspect(PluginConfig.id(plugin))} checks or revises entries, and is skipped if " <>
+          "it keeps crashing. Say so with on_crash: :skip, or have the Run fail with " <>
+          "on_crash: :fail_run"
       )
     end
   end

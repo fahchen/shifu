@@ -7,7 +7,7 @@ defmodule Shifu.Examples.Guard do
   denied as a whole.
   """
 
-  use Shifu.Plugin
+  use Shifu.Plugin, on_crash: :fail_run
 
   @impl Shifu.Plugin
   def check_entry(_session, %{type: :call_finished, data: data}), do: check(data.value)

@@ -114,7 +114,7 @@ defmodule Shifu.DefaultLoop do
     * background calls that were stopped
   """
 
-  use Shifu.Plugin
+  use Shifu.Plugin, on_crash: :fail_run
 
   require Logger
 

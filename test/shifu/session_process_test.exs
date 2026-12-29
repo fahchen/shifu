@@ -175,6 +175,26 @@ defmodule Shifu.SessionProcessTest do
       refute log =~ "whisper"
     end
 
+    test "such as a message that nobody handles, isn't passed over", context do
+      agent = start(context, plugins: [{First, key: "whisper option"}])
+
+      for name <- [:branch, :plugin_manager] do
+        old = Names.whereis({name, context.id})
+
+        log =
+          capture_log(fn ->
+            GenServer.cast(old, {:unknown, "whisper message"})
+            await(fn -> Names.whereis({name, context.id}) not in [nil, old] end)
+            await(fn -> match?(%{state: :ready}, Shifu.status(agent)) end)
+          end)
+
+        assert log =~ "bad cast"
+        refute log =~ "whisper"
+      end
+
+      assert send_and_wait(agent, "m1", "hi") == :ok
+    end
+
     test "can be looked for without them, also while the Tape can't be read", context do
       agent = start(context, plugins: [{First, key: "secret option"}])
       _state = rest(context)
@@ -468,9 +488,15 @@ defmodule Shifu.SessionProcessTest do
         capture_log(fn ->
           agent = start(context, plugins: plugins)
           assert Shifu.subscribe(agent) == :ok
-          assert send_and_wait(agent, "m1", "hi") == :ok
-          assert_receive {:shifu, _id, {:notice, {:plugin_crashed, %PluginCrash{} = crash}}}
-          assert crash.plugin == {First, :docs}
+
+          for _try <- 1..6 do
+            assert {:error, %PluginCrash{}} = send_and_wait(agent, "m1", "hi")
+            assert_receive {:shifu, _id, {:notice, {:plugin_crashed, %PluginCrash{} = crash}}}
+            assert crash.plugin == {First, :docs}
+            _state = next_try(context)
+          end
+
+          assert_receive {:shifu, _id, {:notice, {:plugin_failed, {First, :docs}}}}
           assert [%PluginCrash{plugin: {First, :docs}}] = Shifu.status(agent).broken
           assert send_and_wait(agent, "m2", "hi") == :ok
           refute_received {:shifu, _id, {:notice, _notice}}

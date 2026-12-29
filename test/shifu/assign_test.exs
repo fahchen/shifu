@@ -218,6 +218,8 @@ defmodule Shifu.AssignTest do
         {First, prepare_entry: break, on_crash: :skip}
       ])
 
+      await(fn -> rest(context).runtime.tries != %{} end)
+      for _try <- 1..5, do: next_try(context)
       finished(context)
       assert assigns(context) == %{a: 1}
     end

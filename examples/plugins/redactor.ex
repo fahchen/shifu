@@ -20,7 +20,7 @@ defmodule Shifu.Examples.Redactor do
   plugin doesn't keep them: its state is stored with every snapshot.
   """
 
-  use Shifu.Plugin
+  use Shifu.Plugin, on_crash: :fail_run
 
   @impl Shifu.Plugin
   def init(_agent, opts), do: %{private: %{secrets: opts[:secrets]}}

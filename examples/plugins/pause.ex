@@ -6,7 +6,7 @@ defmodule Shifu.Examples.Pause do
   application appends a custom entry called `"paused"` or `"resumed"`.
   """
 
-  use Shifu.Plugin
+  use Shifu.Plugin, on_crash: :fail_run
 
   @impl Shifu.Plugin
   def init(_agent, _opts), do: %{private: %{paused: false}}

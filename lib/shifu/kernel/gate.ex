@@ -54,16 +54,10 @@ defmodule Shifu.Kernel.Gate do
          :ok <- check(state, group) do
       put_all(draft, [prepared | background(draft, prepared) ++ rest])
     else
-      {:crash, crash} -> crashed(draft, crash, &put(&1, entry, added))
+      {:crash, crash} -> {:crash, crash, Draft.crashed(draft, crash)}
       {:hold, reason, prepared} -> {:hold, reason, prepared}
       {:deny, reason, prepared} -> deny(draft, prepared, reason)
     end
-  end
-
-  # Without a plugin that may be skipped, the entry starts from the beginning.
-  defp crashed(draft, crash, again) do
-    crashed = Draft.crashed(draft, crash)
-    if Draft.skippable?(draft, crash), do: again.(crashed), else: {:crash, crash, crashed}
   end
 
   # A call that opens a branch is of the kernel, not of a tool.
