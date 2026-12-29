@@ -132,7 +132,7 @@ Shifu.Supervisor                rest_for_one
 **上一批还没退完，新的等着。** `Plugins` 或 `BranchSupervisor` 被强行结束时，下面的进程还在按各自的时限退出，名字也还占着。同一个插件的两批进程不能同时在跑，所以：
 
 - 新的 `PluginManager` 启动插件的进程前，等旧的 `PluginChildren` 退完。它不阻塞，Session 停在 `:starting`。（已定）
-- `BranchSupervisor` 重启前，等旧的 `ToolRunners`、`Plugins`、`EntryPipelines` 退完，不然名字冲突会用完重启次数，Session 就没了。每个最多等 5 秒，超时就强行结束。（已定）
+- `BranchSupervisor` 重启前，等旧的 `Branches`、`ToolRunners`、`Plugins`、`EntryPipelines` 和 `Branch` 退完，不然名字冲突会用完重启次数，Session 就没了。每个最多等 5 秒，超时就强行结束。（已定）
 
 **重启次数合在一起算。** `Agent`、`TapeWriter` 和主线的 `BranchSupervisor` 在同一层，5 秒内一共超过 3 次，就[放弃这个 Session](#放弃-session)。
 
