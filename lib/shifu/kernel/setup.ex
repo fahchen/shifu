@@ -18,7 +18,8 @@ defmodule Shifu.Kernel.Setup do
   typed_structor do
     @typedoc """
       * `state` - for an empty Tape
-      * `children` - the processes of each plugin that has any
+      * `children` - the processes of each plugin that has any, as its `init` names them:
+        `Shifu.Kernel.PluginStarter` asks for their child specs
       * `parts` - what each plugin brought, to not ask it again when others change
       * `data` - the list of plugins all of this is from
       * `base` - the list on the Tape that `data` is to replace, `data` itself if it
@@ -30,7 +31,7 @@ defmodule Shifu.Kernel.Setup do
     """
 
     field :state, State.t(), enforce: true
-    field :children, [{Plugin.id(), [Supervisor.child_spec()]}], enforce: true
+    field :children, [{Plugin.id(), [term()]}], enforce: true
     field :parts, [part()], default: []
     field :data, PluginList.t()
     field :base, PluginList.t()
@@ -98,24 +99,12 @@ defmodule Shifu.Kernel.Setup do
 
     if Map.keys(parts) -- @parts == [] and is_map(Map.get(parts, :private, %{})) and
          is_boolean(Map.get(parts, :whole_tape, false)) and Enum.all?(lists, &is_list/1),
-       do: check_children(plugin, parts),
+       do: {:ok, parts},
        else: PluginConfig.wrong_answer(plugin, :init, {:invalid_answer, parts})
   end
 
   defp check(plugin, other),
     do: PluginConfig.wrong_answer(plugin, :init, {:invalid_answer, other})
-
-  # They start later, when nobody waits for the answer any more.
-  defp check_children(plugin, parts) do
-    children = parts |> Map.get(:children, []) |> Enum.map(&Supervisor.child_spec(&1, []))
-
-    case :supervisor.check_childspecs(children, :never) do
-      :ok -> {:ok, Map.put(parts, :children, children)}
-      {:error, reason} -> PluginConfig.wrong_answer(plugin, :init, {:invalid_children, reason})
-    end
-  rescue
-    error -> PluginConfig.wrong_answer(plugin, :init, {:invalid_children, error})
-  end
 
   defp pick(parts, key, default),
     do: for({plugin, brought} <- parts, do: {plugin, Map.get(brought, key, default)})

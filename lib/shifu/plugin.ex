@@ -127,7 +127,8 @@ defmodule Shifu.Plugin do
     * `:as` - an alias, to have the same plugin more than once, see below
     * `:timeout` - how many milliseconds a callback may take, 5000 by default
     * `:init_timeout` - the same for `c:init/2`, 30000 by default. Nothing waits for it
-      but the start of the Session.
+      but the start of the Session. After that the processes in `:children` have as long
+      to start, all together.
     * `:on_crash` - with `:skip` the Session goes on without the plugin once it
       crashes, until the agent restarts. What the plugin checks is not checked any
       more then: without the one that asks for approval, calls run unapproved.
@@ -185,7 +186,11 @@ defmodule Shifu.Plugin do
       under a supervisor of their own and outlive a restart of the agent. Use
       `name/2` to find them. They start after `Shifu.start_session/1` has returned,
       plugin by plugin, and no plugin is asked before all of them have. So one of them
-      must not wait for the Session while it starts, but in its `handle_continue`.
+      must not wait for the Session while it starts, but in its `handle_continue`. If one
+      doesn't start, or its child spec is wrong, none of the plugin runs, and the
+      application gets `:plugin_processes_failed`. The Session goes on. A change of the
+      options ends the processes that aren't as before, and only then asks for the new
+      child specs.
     * `:required_tools` - names of tools that it calls and that another plugin
       brings. If one is missing, the Session doesn't start.
     * `:whole_tape` - `true` for a plugin whose state is about what has happened,

@@ -41,4 +41,5 @@ summary: child_spec 不再在 PluginManager 里算。每个插件用一个临时
 
 - 应用要看 `{:plugin_processes_failed, plugin, reason}` 或 `status`，才知道 `child_spec` 写坏了。
 - 改选项时 `update_plugin` 回 `:ok`，只表示新列表写进了 Tape。
-- 关闭时正在启动的那个插件马上结束，不等它。
+- 关闭时正在启动的那个插件马上结束，不等它。监督进程在启动子进程时谁也不理，所以由 `PluginStarter` 强行结束它。
+- 卡住的插件会挡住后面的，所以启动它的全部进程最多用 `init_timeout`，默认 30 秒，和问 `init` 一样，超时就停这个插件（提案）。

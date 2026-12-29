@@ -670,8 +670,8 @@ defmodule Shifu do
     * `{:output, call_id, chunk}` - what a tool streams while it runs. None comes
       after the entry with the outcome.
     * `{:plugin_processes_started, plugin}` - all of them run
-    * `{:plugin_processes_failed, plugin, reason}` - one of them didn't start, so none
-      runs
+    * `{:plugin_processes_failed, plugin, reason}` - one of them didn't start, or not in
+      time, or has a wrong child spec, so none runs
     * `{:plugin_processes_stopped, plugin}` - they crashed too often
     * `{:too_many_steps, number}` - plugins keep proposing entries without
       anything else happening. They are asked again after the next message.
