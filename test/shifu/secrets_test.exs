@@ -398,11 +398,52 @@ defmodule Shifu.SecretsTest do
                {:error, {:missing_tool, "read_secret", Needs}}
     end
 
+    test "a source that calls what isn't there, the start fails", context do
+      # What it calls is missing, such as the client of a vault.
+      client = Function.capture(Missing.Client, :read, 1)
+      calls = fn -> client.("made-up-argument") end
+
+      token = Function.capture(Missing, :token, 0)
+
+      for source <- [token, {Vault, vault(calls)}, {token, optional: true}] do
+        log =
+          capture_log(fn ->
+            opts = [id: context.id, tape: context.storage]
+            plugins = [{Secrets, secrets: %{"a" => source}}]
+            assert {:error, crash} = Shifu.start_session([plugins: plugins] ++ opts)
+
+            assert Exception.message(crash.reason) =~
+                     ~s(not there: the secret "a", because Missing.)
+
+            assert Exception.message(crash.reason) =~ "is undefined"
+          end)
+
+        refute log =~ "made-up-argument"
+      end
+    end
+
+    test "a source that is gone while the Session runs counts as unavailable", context do
+      vault = vault(gives("made-up"))
+      agent = session(context, [secrets: %{"a" => {Vault, vault}}], [Shifu.secret("a")])
+      change(vault, Function.capture(Missing, :token, 0))
+
+      log =
+        capture_log(fn ->
+          open_issue(agent)
+          assert_receive {:fetched, [error: {:secret_unavailable, "a"}]}
+          finished(2)
+        end)
+
+      assert log =~ ~s(the source of the secret "a" broke: Missing.token/0 is undefined)
+    end
+
     test "a source that breaks leaves its message neither in the log nor on the Tape", context do
       leak = "made-up-leak-7d31"
       linked = fn -> Task.await(Task.async(fn -> raise leak end)) end
+      answers = [fn -> raise leak end, fn -> {:weird, leak} end, fn -> throw(leak) end]
+      kinds = ["RuntimeError", "an answer it can't have", "throw"]
 
-      for {answer, number} <- Enum.with_index([fn -> raise leak end, fn -> {:weird, leak} end]) do
+      for {answer, number} <- Enum.with_index(answers) do
         context = %{context | id: "#{context.id} #{number}"}
         context = %{context | tape: Tape.new(context.id, context.storage)}
         vault = vault(answer)
@@ -416,7 +457,7 @@ defmodule Shifu.SecretsTest do
             finished(2)
           end)
 
-        assert log =~ ~s(the source of the secret "a" broke)
+        assert log =~ ~s(the source of the secret "a" broke: #{Enum.at(kinds, number)}\n)
         refute log =~ leak
         {:ok, entries} = Tape.read(context.tape)
         refute inspect(entries) =~ leak

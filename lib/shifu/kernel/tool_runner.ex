@@ -13,6 +13,9 @@ defmodule Shifu.Kernel.ToolRunner do
   that ending the one ends the other, whatever the function traps. It may receive
   messages of its own, so nothing is sent to a worker while that runs. How far it
   is stands beside its name. Messages that the function leaves behind are dropped.
+
+  If the function breaks, this process goes on, because it has that to report. So it
+  ends what the function was linked to, as the end of a process of its own would.
   """
 
   use GenServer, restart: :temporary
@@ -174,13 +177,32 @@ defmodule Shifu.Kernel.ToolRunner do
 
   # Caught here and not left to the monitor, so that the reason isn't lost if the
   # branch is restarting.
-  defp run(job) do
+  defp run(job), do: run(job, linked())
+
+  defp run(job, own) do
     job.run.()
   catch
     kind, reason ->
       text = Crash.text(kind, reason, __STACKTRACE__)
       trace = Exception.format_stacktrace(Crash.without_args(__STACKTRACE__))
       Logger.error("the call #{inspect(job.name)} broke: #{text}\n#{trace}")
+      end_all(linked() -- own, exit_reason(kind, reason, Crash.without_args(__STACKTRACE__)))
       {:error, {:exit, text}, []}
   end
+
+  # Before the function runs that is its supervisor, and the registry with its name.
+  defp linked, do: self() |> Process.info(:links) |> elem(1)
+
+  # One that traps exits gets a message instead, and an end that is `:normal` ends
+  # nobody, both as with any other process.
+  defp end_all(linked, reason) do
+    for one <- linked do
+      Process.unlink(one)
+      :erlang.exit(one, reason)
+    end
+  end
+
+  defp exit_reason(:exit, reason, _stacktrace), do: reason
+  defp exit_reason(:error, reason, stacktrace), do: {reason, stacktrace}
+  defp exit_reason(:throw, value, stacktrace), do: {{:nocatch, value}, stacktrace}
 end

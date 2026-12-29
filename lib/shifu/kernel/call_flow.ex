@@ -104,8 +104,15 @@ defmodule Shifu.Kernel.CallFlow do
 
   defp start(runtime, open, %{fork: true} = call, later, then) do
     case Calls.fork(runtime.calls, open, call) do
-      {:ok, calls} -> work_on(later, %{runtime | calls: calls}, then)
-      :unavailable -> Runtime.try_again(runtime)
+      {:ok, calls} ->
+        work_on(later, %{runtime | calls: calls}, then)
+
+      {:error, reason} ->
+        runtime = finished(runtime, open, ToolRunner.crashed(reason))
+        write_result(runtime, runtime.calls.open[open.id], &work_on(later, &1, then))
+
+      :unavailable ->
+        Runtime.try_again(runtime)
     end
   end
 

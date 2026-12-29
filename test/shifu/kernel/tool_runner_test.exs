@@ -13,10 +13,12 @@ defmodule Shifu.Kernel.ToolRunnerTest do
   end
 
   defp start(name, run, deadline \\ :infinity) do
-    job = %{branch: self(), name: name, run: run, deadline: deadline}
-    {:ok, pid} = start_supervised({ToolRunner, job})
+    {:ok, pid} = start_supervised({ToolRunner, job(name, run, deadline)})
     pid
   end
+
+  defp job(name, run, deadline \\ :infinity),
+    do: %{branch: self(), name: name, run: run, deadline: deadline}
 
   # What a cast looks like to a process that isn't a GenServer.
   defp report(pid) do
@@ -75,6 +77,73 @@ defmodule Shifu.Kernel.ToolRunnerTest do
     assert ToolRunner.begin(pid) == :ok
     assert report(pid) == {:error, {:exit, "** (RuntimeError) oops"}, []}
     assert Process.alive?(pid)
+  end
+
+  describe "what the work was linked to ends when it breaks" do
+    test "with the reason it broke for", %{name: name} do
+      test = self()
+
+      ways = [
+        {fn -> raise "oops" end, &match?({%RuntimeError{message: "oops"}, [_call | _calls]}, &1)},
+        {fn -> throw(:oops) end, &match?({{:nocatch, :oops}, [_call | _calls]}, &1)},
+        {fn -> exit(:oops) end, &(&1 == :oops)}
+      ]
+
+      for {{break, reason?}, number} <- Enum.with_index(ways) do
+        run = fn ->
+          send(test, {:helper, spawn_link(fn -> Process.sleep(:infinity) end)})
+          receive(do: (:go_on -> break.()))
+        end
+
+        child = {ToolRunner, job(put_elem(name, 2, number), run)}
+        {:ok, pid} = start_supervised(child, id: number)
+        assert ToolRunner.begin(pid) == :ok
+        assert_receive {:helper, helper}
+        monitor = Process.monitor(helper)
+        send(pid, :go_on)
+
+        assert_receive {:DOWN, ^monitor, :process, ^helper, reason}
+        assert reason?.(reason)
+        assert {:error, {:exit, _text}, []} = report(pid)
+        # What it was linked to before is left alone: its supervisor, and the registry.
+        assert ToolRunner.find(put_elem(name, 2, number)) == {pid, {:infinity, :done}}
+      end
+    end
+
+    test "unless it traps exits, or the end is a normal one", %{name: name} do
+      test = self()
+
+      run = fn ->
+        traps =
+          spawn_link(fn ->
+            Process.flag(:trap_exit, true)
+            send(test, :ready)
+            receive(do: ({:EXIT, _from, reason} -> send(test, {:told, reason})))
+          end)
+
+        send(test, {:traps, traps})
+        receive(do: (:go_on -> exit(:oops)))
+      end
+
+      pid = start(name, run)
+      assert ToolRunner.begin(pid) == :ok
+      assert_receive :ready
+      send(pid, :go_on)
+      assert_receive {:told, :oops}
+      assert {:error, {:exit, _text}, []} = report(pid)
+
+      run = fn ->
+        send(test, {:left, spawn_link(fn -> Process.sleep(:infinity) end)})
+        exit(:normal)
+      end
+
+      {:ok, pid} = start_supervised({ToolRunner, job(put_elem(name, 2, 3), run)}, id: :second)
+      assert ToolRunner.begin(pid) == :ok
+      assert {:error, {:exit, _text}, []} = report(pid)
+      assert_receive {:left, left}
+      assert Process.alive?(left)
+      Process.exit(left, :kill)
+    end
   end
 
   test "runs the work once, even if two agents have it begin", %{name: name} do

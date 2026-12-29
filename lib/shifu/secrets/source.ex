@@ -19,8 +19,10 @@ defmodule Shifu.Secrets.Source do
   well, and answers the same way.
 
   A source has 5 seconds. One that takes longer, raises or answers something else
-  counts as `:unavailable`, and only the name of the secret is logged: a message of
-  an exception may hold the value. A secret has to be a binary. An empty one counts
+  counts as `:unavailable`, and only the name of the secret and the kind of error are
+  logged, such as `RuntimeError`: a message of an exception may hold the value. When
+  the plugin starts, a function that doesn't exist is an error, since waiting won't
+  help. A secret has to be a binary. An empty one counts
   as `:not_found`, since it can't be taken out of anything.
   """
 
@@ -34,9 +36,12 @@ defmodule Shifu.Secrets.Source do
           | {:function, (-> term())}
           | {:value, term()}
 
-  # `:broken` is a source that raised or answered something else, to be logged.
+  # `:broken` is a source that raised or answered something else, `:undefined` one that
+  # calls a function that isn't there. What they say is for the log and holds no value.
   @typedoc false
-  @type answer :: {:ok, term()} | {:error, :not_found | :unavailable | :broken}
+  @type answer ::
+          {:ok, term()}
+          | {:error, :not_found | :unavailable | {:broken | :undefined, String.t()}}
 
   # In milliseconds, as for the check at the start.
   @limit 5_000
@@ -113,8 +118,9 @@ defmodule Shifu.Secrets.Source do
       {:ok, answer} ->
         answer
 
+      # Something it was linked to took it down.
       {:exit, _reason} ->
-        {:error, :broken}
+        {:error, {:broken, "exit"}}
 
       nil ->
         if Process.alive?(caller) and System.monotonic_time(:millisecond) < deadline,
@@ -133,11 +139,17 @@ defmodule Shifu.Secrets.Source do
       {:ok, ""} -> {:error, :not_found}
       {:ok, value} when kind == :variable or is_binary(value) -> {:ok, value}
       {:error, reason} when reason in [:not_found, :unavailable] -> {:error, reason}
-      _other -> {:error, :broken}
+      _other -> {:error, {:broken, "an answer it can't have"}}
     end
   catch
-    _kind, _reason -> {:error, :broken}
+    :error, reason -> {:error, error(Exception.normalize(:error, reason, __STACKTRACE__))}
+    kind, _reason -> {:error, {:broken, Atom.to_string(kind)}}
   end
+
+  defp error(%UndefinedFunctionError{module: module, function: function, arity: arity}),
+    do: {:undefined, "#{inspect(module)}.#{function}/#{arity} is undefined"}
+
+  defp error(%error{}), do: {:broken, inspect(error)}
 
   defp value({:env, name}) do
     case System.get_env(name) do
