@@ -133,7 +133,7 @@ Run 怎样开始和结束、消息怎样排队，见 [Run 和输入](runs.md)。
 | `Plugin` | `Thread` 重启它，最多再试 5 次，间隔和回调一样（已定）。它的 Task 和自带的进程一起停，等着的 Run 收到失败（提案） |
 | 插件自带的一个进程 | 按它自己写的方式重启。5 秒内超过 3 次就放弃，记 `:stopped`，通知应用（已定） |
 | `Run` | `Thread` 收到 `:DOWN`，补写 `run_finished`，`status` 是 `:aborted`，不自动重开（已定）。它在等的前台调用一起停，记 `error`（提案） |
-| `Thread` | 后面的全部停掉，再从 Tape 恢复。正在跑的调用记 `unknown`，不自动重跑。没结束的 Run 补成 `:aborted`（已定） |
+| `Thread` | 后面的全部停掉，再从 Tape 恢复。正在跑的调用记 `unknown`，不自动重跑，开起来的 fork 接着做。没结束的 Run 补成 `:aborted`，已经写下停止的补成 `:cancelled`（已定） |
 | `Plugins`、`Workers` 或 `Forks` | 排在它后面的一起重来。`Thread` 还在，像刚恢复一样，重新启动插件，补写没有结局的调用和 Run（提案） |
 | 写不进 Tape | `Thread` 隔一会儿再试，满 1 分钟放弃整个 Session，见[写入失败](kernel.md#写入失败)（已定） |
 | `Registry` | 这个节点上的 Session 全停，由应用重新启动（已定） |

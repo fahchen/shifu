@@ -19,7 +19,9 @@ Run 3  带着结果请求模型 → “修好了”
 
 ### 开始和结束
 
-每个 Run 写一条 `run_started` 和一条 `run_finished`，一一对应，都由 `Thread` 写。（已定）
+每个 Run 写一条 `run_started` 和一条 `run_finished`，都由 `Thread` 写。（已定）
+
+**什么时候一一对应。** Session 打开并恢复完以后，除了正在跑的那个，每条 `run_started` 都有自己的 `run_finished`。在那之前，每条线的最后一个 Run 可能没有结束，因为 `Thread` 崩溃时自己什么都写不了，要等[恢复](kernel.md#恢复)来补。[被放弃的 fork](forks.md#进程) 不再恢复，所以可能一直缺着。
 
 | `kind` | 开它做什么 |
 | --- | --- |
@@ -32,7 +34,7 @@ Run 3  带着结果请求模型 → “修好了”
 | `:completed` | 正常跑完 | `nil` |
 | `:cancelled` | 有人要求停止 | `:stopped`。换到别的地方接着写时是 `:forked` 或 `:rewound`，见 [fork 和 rewind](forks.md) |
 | `:failed` | 出错了 | 比如 `{:model_failed, reason}`，或 `{:plugin_crashed, plugin}` |
-| `:aborted` | 进程没了，来不及自己结束，由 `Thread` 补写 | `:run_crashed` 或 `:restarted` |
+| `:aborted` | 进程没了，来不及自己结束，也没有人要求停止，由 `Thread` 补写 | `:run_crashed` 或 `:restarted` |
 
 三种 `kind` 和四种 `status` 已定，`reason` 的写法是（提案）。
 
@@ -65,7 +67,9 @@ main 21  run_finished  run: {"main", 19}, status: :aborted, reason: :restarted
 - **Run 失败，** `status` 是 `:failed`。（已定）
 - **Run 自己崩溃，** `reason` 是 `:run_crashed`。不自动重开。（已定）
 
-`Thread` 崩溃或节点重启不算在里面：没结束的 Run 补成 `:aborted`，调用记 `unknown`，然后照常看上面 4 步。模型没看过的输入和 `unknown` 的结局还在，所以 Loop 会开新的 Run 接着做，由模型决定要不要再跑一次。（提案）
+崩溃前已经写下停止的 Run，恢复时补成 `:cancelled`，也照“停止”这一条，不接着开。（已定）
+
+别的 `Thread` 崩溃或节点重启不算在里面：没结束的 Run 补成 `:aborted`，调用记 `unknown`，然后照常看上面 4 步。模型没看过的输入和 `unknown` 的结局还在，所以 Loop 会开新的 Run 接着做，由模型决定要不要再跑一次。（提案）
 
 ### 里面怎样走
 

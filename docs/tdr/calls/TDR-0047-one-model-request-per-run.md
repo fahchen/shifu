@@ -26,7 +26,7 @@ summary: 工具跑完再请求模型，是下一个 Run。每个 Run 在 Tape �
 
 **Tape 上写什么**
 
-1. **一条开始，一条结束，一一对应。** 看 Tape 就知道每个 Run 为什么开、怎样结束。崩溃的由 `Thread` 补写结束。
+1. **一条开始，一条结束，一一对应。** 看 Tape 就知道每个 Run 为什么开、怎样结束。崩溃的由 `Thread` 恢复时补写结束，在那之前最后一个可能缺着。
 2. **只写开始，状态从别的 Entry 推算。** 少写一条。但读的人要会推算。
 
 ## Decision
@@ -34,7 +34,7 @@ summary: 工具跑完再请求模型，是下一个 Run。每个 Run 在 Tape �
 都选 1，2026-12-31 确定。
 
 - 三种 Run：`:model` 请求模型，`:call` 只跑工具，`:wait` 等一个转到前台的调用。应用直接跑的工具也算 Run。
-- 四种结束：`:completed`、`:cancelled`、`:failed`、`:aborted`。进程没了、来不及自己结束的，由 `Thread` 写 `:aborted`。
+- 四种结束：`:completed`、`:cancelled`、`:failed`、`:aborted`。进程没了、来不及自己结束的，由 `Thread` 写 `:aborted`。已经写下停止的写 `:cancelled`，之后也不接着开。
 - 停止和 `:failed` 之后，不接着开下一个。
 - 后台调用还在跑，也算空闲。
 - 模型对话里的一条叫 `message`：用户的话、迟到的结果，或一次回答加上它要的工具的结果。

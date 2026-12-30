@@ -50,7 +50,7 @@ fork 或 rewind 从调用还没结束的地方接着写时，新的路径上记 
 | 等它的 Run 崩溃了 | `error` | `:run_crashed`（提案） |
 | 返回 `{:unknown, reason}` | `unknown` | `reason` |
 | 返回 `{:unknown, reason}`，但插件拒绝它 | `unknown` | `{:denied, reason}`，是插件的原因 |
-| `Thread` 或节点重启，没人看到它怎样结束 | `unknown` | `:lost` |
+| `Thread` 或节点重启，没人看到它怎样结束。已经开起来的 [fork](forks.md#带回结论) 不算 | `unknown` | `:lost` |
 | 停止，进程被结束 | `cancelled` | 无 |
 | 模型或插件要的调用，参数不对，没有这个工具，或别的插件拒绝启动 | `denied` | 原因 |
 | 插件拒绝结果 | `result_denied` | `%{was: :ok \| :error, reason: reason}`，不含结果本身 |
