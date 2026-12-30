@@ -1,10 +1,12 @@
 ---
 id: TDR-0033
 title: 用线上的编号作调用 ID
-status: accepted
+status: superseded
 date: 2026-12-27
 summary: 每条线各编各的号，call_id 是 call_requested 在这条线上的编号。没有分支时，它和 Tape 上的位置一样。幂等键多合成一个分支。
 ---
+
+被 [TDR-0046](../tape/TDR-0046-each-line-writes-its-own.md) 取代：Entry 只剩一种位置，就是线加编号，调用 ID 也用它。
 
 ## Context
 

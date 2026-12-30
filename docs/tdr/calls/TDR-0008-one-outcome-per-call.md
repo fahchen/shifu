@@ -35,6 +35,7 @@ summary: call_finished 写下后不再改。六种结局：ok、error、denied�
 ## Consequences
 
 - 模型分得清“没启动”“做了但结果不能看”和“失败了”。上面的例子里，改了以后只发布 1 次。
+- 重试几次，也只有最后一个结局，见 [TDR-0049](TDR-0049-retry-by-kind.md)。
 - `error` 和 `cancelled` 都可能已经做了一部分。确定没做成时，工具要在原因里说清楚。
-- 内核不替工具去查做没做成，要不要再试由 Loop 决定，见 [TDR-0023](../loop/TDR-0023-the-model-decides-after-a-failure.md)。
+- 内核不替工具去查做没做成。要不要再做一次由模型决定，见 [TDR-0049](TDR-0049-retry-by-kind.md)。
 - 停止会结束进程，所以调用有了结局之后，不会再有迟到的结果，见 [TDR-0012](TDR-0012-stop.md)。

@@ -1,10 +1,12 @@
 ---
 id: TDR-0013
 title: Agent 崩溃时，本地任务接着跑
-status: accepted
+status: superseded
 date: 2026-12-23
 summary: Agent 崩溃只重启 Agent，正在跑的调用不停，重启后按调用 ID 找回。只有节点重启才会丢，丢了记 unknown。
 ---
+
+被 [TDR-0044](../architecture/TDR-0044-one-thread-per-line.md) 取代：`Thread` 崩溃时，正在跑的全部停掉，从 Tape 重来。
 
 ## Context
 
@@ -25,7 +27,7 @@ summary: Agent 崩溃只重启 Agent，正在跑的调用不停，重启后按�
 
 节点重启后找不到进程的，记 `unknown`，内容是 `:lost`。
 
-结构见[进程结构](../../architecture/kernel.md#进程结构)，步骤见[崩溃恢复](../../architecture/kernel.md#崩溃恢复)。
+结构见[进程结构](../../architecture/processes.md)，步骤见[崩溃恢复](../../architecture/kernel.md#恢复)。
 
 ## Consequences
 

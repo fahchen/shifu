@@ -3,7 +3,7 @@ id: TDR-0018
 title: 工具、插件和应用都能改 assigns，但要经过 Tape
 status: accepted
 date: 2026-12-25
-summary: 加一种 Entry，叫 assigned。工具随结果带上新值，插件提议或附加，应用直接写。它走一遍全部插件，由内核放进 assigns，记下是谁写的。任何键都没有主人。代码在 PR #14，已合并。
+summary: 加一种 Entry，叫 assigned。工具随结果带上新值，插件提议或附加，应用直接写。它走一遍全部插件，由内核放进 assigns，记下是谁写的。任何键都没有主人。
 ---
 
 ## Context

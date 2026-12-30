@@ -3,7 +3,7 @@ id: TDR-0030
 title: 单个调用用自己的 background 指定后台，内核在写入前补全
 status: accepted
 date: 2026-12-27
-summary: call_requested 多一个字段 background。不写就照工具的默认，由内核在问插件之前补成 true 或 false。插件和应用直接写，模型用工具自己的参数选，由带来工具的插件转过去。Tape 的版本仍是 1。
+summary: call_requested 多一个字段 background。不写就照工具的默认，由内核在问插件之前补成 true 或 false。插件和应用直接写，模型用工具自己的参数选，由带来工具的插件转过去。
 ---
 
 ## Context
@@ -14,7 +14,7 @@ summary: call_requested 多一个字段 background。不写就照工具的默认
 
 **写在哪里**
 
-1. **调用自己的字段，`background`。** 内核、插件和 Tape 上看到的是同一个东西，插件能改能拒绝。代价是 `call_requested` 多一个键，旧 Tape 上没有。
+1. **调用自己的字段，`background`。** 内核、插件和 Tape 上看到的是同一个东西，插件能改能拒绝。代价是 `call_requested` 多一个键。
 2. **写在 `meta` 里。** 结构不变。但内核从不读 `meta`，它是给插件和应用的。开了这个口子，写错的键也没人发现。
 3. **工具的 `background` 可以是一个函数，看参数决定。** Tape 完全不用动。但只有写工具的人能决定，插件和应用只能靠塞参数。
 
@@ -31,12 +31,10 @@ summary: call_requested 多一个字段 background。不写就照工具的默认
 - 是 `true` 时，内核照旧在同一组里写 `call_deferred`。之后和别的后台调用没有区别。
 - 插件能在 `prepare_entry` 和 `revise_entry` 里改它，在 `check_entry` 里拒绝。工具没有单独的“不许后台”开关。
 - 默认 Loop 拒绝在后台的模型请求，不然它会一直发新的。
-- Tape 的版本不变。调用在不在后台，仍然只看 `call_deferred`，重放时不读 `background`。所以旧 Tape 照样能读，旧代码读新 Tape，算出来的 Session 也一样。
+- 调用在不在后台，只看 `call_deferred` 和 `call_awaited`，重放时不读 `background`。
 
 规则见[前台和后台](../../architecture/calls.md#前台和后台)。
 
 ## Consequences
 
-- 看 `call_requested` 的插件，读旧 Tape 时要用 `data[:background]`，和以前加 `meta` 时一样。
 - 一启动就在后台的调用，插件只在 `call_requested` 上看得到，`call_deferred` 不另外问，和工具写 `background: true` 时一样。
-- 以前在 `Shifu.Plugin.call` 里写 `background: true`，会进 `meta`，没有作用。现在有用了。

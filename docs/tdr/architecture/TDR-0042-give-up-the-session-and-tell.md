@@ -9,8 +9,8 @@ summary: 存储坏满 1 分钟，或进程反复崩溃，就放弃整个 Session
 ## Context
 
 - 重试有了上限（[TDR-0041](TDR-0041-every-retry-has-a-limit.md)），到了就要放弃整个 Session。
-- 现在 Session 停下时，订阅的人什么都收不到。`agent` 是注册名，应用拿不到能监视的 pid。
-- 放弃有两种：内核自己放弃时，`Agent` 还在。进程反复崩溃、由 supervisor 放弃时，已经没有进程能发通知。
+- 原来 Session 停下时，订阅的人什么都收不到。应用拿到的是 Session 的 ID，没有能监视的 pid。
+- 放弃有两种：内核自己放弃时，`Thread` 还在。进程反复崩溃、由 supervisor 放弃时，已经没有进程能发通知。
 
 ## Options
 

@@ -3,7 +3,7 @@ id: TDR-0007
 title: 文件存储用 JSON Lines，每行带 Erlang term，以 term 为准
 status: accepted
 date: 2026-12-25
-summary: Shifu.Tape.Jsonl 一行一条 Entry，有给人看的 JSON 字段和压缩过的 Erlang term。读的时候只认 term。编码和解码只在这种存储里，内核不知道 JSON。Snapshot 写进同一个文件，文件又长了上一份那么大才写新的。
+summary: Shifu.Tape.Jsonl 一行一条 Entry，有给人看的 JSON 字段和压缩过的 Erlang term。读的时候只认 term。编码和解码只在这种存储里，内核不知道 JSON。每条线一个文件，Snapshot 写进同一个文件，文件又长了上一份那么大才写新的。
 ---
 
 ## Context
@@ -23,12 +23,12 @@ summary: Shifu.Tape.Jsonl 一行一条 Entry，有给人看的 JSON 字段和压
 
 **Snapshot 放在哪里**
 
-1. **同一个文件里的一行。** 一个 Session 一个文件。代价是旧的会一直留在文件里。
-2. **单独一个文件，只留最新的。** 省空间，但一个 Session 有两个文件要一起管。
+1. **同一个文件里的一行。** 一条线一个文件。代价是旧的会一直留在文件里。
+2. **单独一个文件，只留最新的。** 省空间，但一条线有两个文件要一起管。
 
 ## Decision
 
-都选 1，2026-12-25 确定。3 曾经选过，同一天改成 1。
+都选 1，2026-12-25 确定。3 曾经选过，同一天改成 1。一份 Tape 一个目录、每条线一个文件，2026-12-31 确定，见 [TDR-0046](TDR-0046-each-line-writes-its-own.md)。
 
 - 编码和解码是 `Shifu.Tape.Jsonl` 的私有函数。以后别的存储自己决定怎么转换。
 - 校验放在一组的最后一行，没有它整组不算。

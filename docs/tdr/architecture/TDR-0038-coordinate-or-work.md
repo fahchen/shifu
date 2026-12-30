@@ -1,10 +1,12 @@
 ---
 id: TDR-0038
 title: 按 Session 组织进程，协调和干活分开
-status: accepted
+status: superseded
 date: 2026-12-27
 summary: 外面只放所有 Session 共用的。Agent 和 Branch 只保存状态、排先后，从不跑可能慢或会崩溃的代码。读写 Tape、问插件、跑工具各有专门的进程，按处理的对象取名。代价是一组 Entry 多过两个进程。
 ---
+
+被 [TDR-0044](TDR-0044-one-thread-per-line.md) 取代：协调、保存状态和写 Tape 合成一个 `Thread`。
 
 ## Context
 

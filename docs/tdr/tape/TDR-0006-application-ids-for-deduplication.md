@@ -8,7 +8,7 @@ summary: 输入、停止和自定义 Entry 由应用给 ID，同一个 ID 只写
 
 ## Context
 
-应用没收到回复时，不知道写没写成，只能重发（[TDR-0003](TDR-0003-log-of-facts-without-cursor.md)）。没有 ID 的话，同一句话会写两遍。停止更危险：重发的停止会误停期间新来的消息，或后来自动开始的 Run。
+应用没收到结果时，不知道写没写成，只能重发（[TDR-0003](TDR-0003-log-of-facts-without-cursor.md)）。没有 ID 的话，同一句话会写两遍。停止更危险：重发的停止会误停后来才开始的 Run。
 
 ## Options
 

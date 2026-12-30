@@ -1,10 +1,12 @@
 ---
 id: TDR-0036
 title: 密钥和变量统一起名字，由一个插件用时读取，只遮当前 Run 读过的
-status: accepted
+status: superseded
 date: 2026-12-27
 summary: Shifu.Secrets 给密钥和变量起名字，别的插件只写名字。每次用时去调来源，Shifu 不缓存，也不规定新值什么时候生效。写入前只遮当前 Run 读过的密钥，可以关。内核不动。代价是日志和流式输出遮不到。
 ---
+
+被 [TDR-0050](TDR-0050-redact-until-idle.md) 取代：读过的密钥遮到空闲为止。
 
 ## Context
 
