@@ -1,5 +1,5 @@
 defmodule Shifu.SecretsTest do
-  use Shifu.SessionCase, async: true
+  use Shifu.SessionCase, async: false
 
   import ExUnit.CaptureLog
 

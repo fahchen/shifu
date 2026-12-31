@@ -101,16 +101,11 @@ defmodule Shifu.ForkPluginsTest do
     def handle_cast(answer, {test, _earlier}), do: {:noreply, {test, answer}}
   end
 
-  @env "SHIFU_FORK_PLUGINS_TEST_SECRET"
-  @other_env "SHIFU_FORK_PLUGINS_TEST_OTHER"
   @token "made-up-token-of-main"
   @other "made-up-token-of-a-fork"
 
-  setup_all do
-    # Only the tests of this module read them.
-    System.put_env(@env, @token)
-    System.put_env(@other_env, @other)
-  end
+  def secret, do: {:ok, @token}
+  def other_secret, do: {:ok, @other}
 
   setup do
     test = self()
@@ -701,8 +696,8 @@ defmodule Shifu.ForkPluginsTest do
     end
 
     context = %{context | toolbox: Map.put(context.toolbox, "fetch", run: fetch)}
-    session = open(context, plugins: [{Secrets, secrets: %{"token" => {:env, @env}}}])
-    own = list(context, [{Secrets, secrets: %{"token" => {:env, @other_env}}}])
+    session = open(context, plugins: [{Secrets, secrets: %{"token" => &__MODULE__.secret/0}}])
+    own = list(context, [{Secrets, secrets: %{"token" => &__MODULE__.other_secret/0}}])
     {_tool, _held, first} = running(context, session, "a", plugins: own)
     %{session: session, line: first, key: Names.line(context.id, first)}
   end
@@ -769,8 +764,8 @@ defmodule Shifu.ForkPluginsTest do
     end
 
     context = %{context | toolbox: Map.put(context.toolbox, "echo", run: echo)}
-    session = open(context, plugins: [{Secrets, secrets: %{"token" => {:env, @env}}}])
-    own = list(context, [{Secrets, secrets: %{"token" => {:env, @other_env}}}])
+    session = open(context, plugins: [{Secrets, secrets: %{"token" => &__MODULE__.secret/0}}])
+    own = list(context, [{Secrets, secrets: %{"token" => &__MODULE__.other_secret/0}}])
     {_tool, _held, first} = running(context, session, "a", plugins: own)
 
     :ok = push_and_wait(session, {:call, "echo", %{}}, id: "c1", line: first)

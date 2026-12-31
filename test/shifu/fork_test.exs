@@ -46,13 +46,9 @@ defmodule Shifu.ForkTest do
     end
   end
 
-  @env "SHIFU_FORK_TEST_SECRET"
   @token "made-up-token-of-a-fork"
 
-  setup_all do
-    # Only the tests of this module read it.
-    System.put_env(@env, @token)
-  end
+  def secret, do: {:ok, @token}
 
   setup do
     test = self()
@@ -497,7 +493,7 @@ defmodule Shifu.ForkTest do
     end
 
     context = %{context | toolbox: Map.put(context.toolbox, "echo", run: echo)}
-    session = open(context, plugins: [{Secrets, secrets: %{"token" => {:env, @env}}}])
+    session = open(context, plugins: [{Secrets, secrets: %{"token" => &__MODULE__.secret/0}}])
     :ok = Shifu.assign(session, :test, context.owner)
     {_tool, _held, first} = running(context, session, "a")
 
@@ -527,7 +523,7 @@ defmodule Shifu.ForkTest do
     end
 
     context = %{context | toolbox: Map.put(context.toolbox, "late", run: late)}
-    session = open(context, plugins: [{Secrets, secrets: %{"token" => {:env, @env}}}])
+    session = open(context, plugins: [{Secrets, secrets: %{"token" => &__MODULE__.secret/0}}])
     :ok = push_and_wait(session, {:call, "late", %{}}, id: "c1", background: true)
     assert_receive {:holding, call, id}
 
