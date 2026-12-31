@@ -228,7 +228,7 @@ defmodule Shifu.PluginProcessesTest do
         assert %{state: :ready} = Shifu.status(session)
       end)
 
-    assert log =~ "plugin_processes_failed"
+    assert log =~ "#{context.id}: {:plugin_processes_failed, #{inspect(Starting)}, "
   end
 
   test "don't take the process of another Session for their own", context do
@@ -249,7 +249,7 @@ defmodule Shifu.PluginProcessesTest do
         now(session, %{Starting => :stopped})
       end)
 
-    assert log =~ "plugin_processes_failed"
+    assert log =~ "#{context.id}: {:plugin_processes_failed, #{inspect(Starting)}, "
     assert log =~ ":function_clause"
     refute log =~ "whisper of a child"
   end
