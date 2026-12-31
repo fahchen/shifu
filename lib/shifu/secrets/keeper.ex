@@ -4,8 +4,9 @@ defmodule Shifu.Secrets.Keeper do
   # that very read, so that the value never is the result of a call.
   #
   # It also has the value of each secret that still has to be taken out of entries,
-  # for that and for nothing else. While it has one, a `Shifu.Secrets.Follower` tells
-  # it what is written, so it knows when to drop it.
+  # for that and for nothing else. While it has one, or an answer waits, a
+  # `Shifu.Secrets.Follower` tells it what is written. So it knows when to drop the one,
+  # and to give the other only once the read is on the Tape.
   #
   # Values are inside functions everywhere in here and on the way: none shows up
   # when a state, a message or an exit reason is printed.
@@ -24,7 +25,6 @@ defmodule Shifu.Secrets.Keeper do
 
   @typedoc "A secret that has to be taken out from now on, and the read that got it."
   @type kept :: %{
-          id: Entry.call_id(),
           name: String.t(),
           value: (-> binary()),
           holder: Entry.call_id() | nil,
@@ -46,14 +46,20 @@ defmodule Shifu.Secrets.Keeper do
   @spec await(GenServer.name(), term()) :: answer() | :pending | :gone
   def await(keeper, key), do: GenServer.call(keeper, {:await, key}, :infinity)
 
-  @doc "The answer if it is there, and stops waiting for it."
-  @spec take(GenServer.name(), term()) :: answer() | :none
+  @doc """
+  The answer if it is there, and stops waiting for it. `:pending` if there is one, and what
+  became of the read is yet to be heard of.
+  """
+  @spec take(GenServer.name(), term()) :: answer() | :pending | :none
   def take(keeper, key), do: GenServer.call(keeper, {:take, key})
 
-  @doc "Passes on what a read got, and first keeps what has to be taken out."
-  @spec deliver(GenServer.name(), term(), answer(), kept() | nil) :: :ok
-  def deliver(keeper, key, answer, kept),
-    do: GenServer.call(keeper, {:deliver, key, answer, kept})
+  @doc """
+  Passes on what the read with that key and that call ID got, and first keeps what has to
+  be taken out.
+  """
+  @spec deliver(GenServer.name(), term(), Entry.call_id(), answer(), kept() | nil) :: :ok
+  def deliver(keeper, key, id, answer, kept),
+    do: GenServer.call(keeper, {:deliver, key, id, answer, kept})
 
   @doc "The secrets that those reads got, or all that are kept for a line."
   @spec values(GenServer.name(), [Entry.call_id()] | {:all, Entry.line()}) ::
@@ -64,8 +70,8 @@ defmodule Shifu.Secrets.Keeper do
   def init(opts) do
     Process.flag(:sensitive, true)
 
-    # `waiting`, by key: who waits, the answer and the process of the read while that
-    # goes on, and the call that waits now. `kept`, by the read. `follower` tells of what
+    # `waiting`, by key: who waits, the answer, the read until its outcome is written,
+    # and the call that waits now. `kept`, by the read. `follower` tells of what
     # is written, and `seen` is the last number of each line that it has told of, or that
     # it started after.
     state = %{
@@ -81,13 +87,13 @@ defmodule Shifu.Secrets.Keeper do
 
   @impl GenServer
   def handle_call({:expect, key}, {pid, _tag}, state) do
-    waiter = %{pid: pid, monitor: Process.monitor(pid), answer: nil, reader: nil, from: nil}
+    waiter = %{pid: pid, monitor: Process.monitor(pid), answer: nil, read: nil, from: nil}
     {:reply, :ok, put_in(state.waiting[key], waiter)}
   end
 
   def handle_call({:await, key}, {pid, _tag} = from, state) do
     case state.waiting do
-      %{^key => %{pid: ^pid, reader: nil, answer: answer}} when answer != nil ->
+      %{^key => %{pid: ^pid, read: nil, answer: answer}} when answer != nil ->
         {:reply, answer, forget(state, key)}
 
       %{^key => %{pid: ^pid} = waiter} ->
@@ -101,24 +107,19 @@ defmodule Shifu.Secrets.Keeper do
 
   def handle_call({:take, key}, {pid, _tag}, state) do
     case state.waiting do
+      %{^key => %{pid: ^pid, read: id}} when id != nil -> {:reply, :pending, state}
       %{^key => %{pid: ^pid, answer: answer}} -> {:reply, answer || :none, forget(state, key)}
       _not_for_this_one -> {:reply, :none, state}
     end
   end
 
-  # The process of a call ends once its outcome is on the Tape, so the answer waits
-  # for that.
-  def handle_call({:deliver, key, answer, kept}, {reader, _tag}, state) do
-    state = keep(state, kept)
+  def handle_call({:deliver, key, id, answer, kept}, _from, state) do
+    kept = if kept, do: Map.put(state.kept, id, kept), else: state.kept
 
-    case state.waiting do
-      %{^key => waiter} ->
-        waiter = %{waiter | answer: answer, reader: Process.monitor(reader)}
-        {:reply, :ok, put_in(state.waiting[key], waiter)}
+    waiting =
+      Map.replace_lazy(state.waiting, key, &%{&1 | answer: answer, read: id})
 
-      _nobody_waits ->
-        {:reply, :ok, state}
-    end
+    {:reply, :ok, from_there(%{state | kept: kept, waiting: waiting}, id)}
   end
 
   def handle_call({:values, which}, _from, state) do
@@ -134,8 +135,8 @@ defmodule Shifu.Secrets.Keeper do
   @impl GenServer
   def handle_info({:written, follower, entry}, %{follower: follower} = state) do
     seen = Map.put(state.seen, entry.line, entry.number)
-    state = %{state | seen: seen, kept: written(state.kept, entry)}
-    if state.kept == %{}, do: {:noreply, unfollow(state)}, else: {:noreply, state}
+    state = answer(%{state | seen: seen, kept: written(state.kept, entry)}, entry)
+    if reads(state) == [], do: {:noreply, unfollow(state)}, else: {:noreply, state}
   end
 
   def handle_info({:tick, key, from}, state) do
@@ -149,11 +150,10 @@ defmodule Shifu.Secrets.Keeper do
     end
   end
 
-  def handle_info({:DOWN, monitor, :process, _pid, reason}, state) do
-    case Enum.find(state.waiting, fn {_key, waiter} -> waiter.reader == monitor end) do
-      {key, waiter} -> {:noreply, over(state, key, waiter, reason)}
-      nil -> {:noreply, gone(state, monitor)}
-    end
+  # Who waited.
+  def handle_info({:DOWN, monitor, :process, _pid, _reason}, state) do
+    waiting = Map.reject(state.waiting, fn {_key, waiter} -> waiter.monitor == monitor end)
+    {:noreply, %{state | waiting: waiting}}
   end
 
   # From a follower that was stopped meanwhile.
@@ -177,44 +177,49 @@ defmodule Shifu.Secrets.Keeper do
     Map.merge(others, Scope.written(before, entry))
   end
 
-  # One that was ended otherwise never got its outcome written this way.
-  defp over(state, key, waiter, reason) do
-    answer = if reason == :normal, do: waiter.answer
-    waiter = %{waiter | reader: nil, answer: answer}
-    state = put_in(state.waiting[key], waiter)
+  # The outcome of a read. One that was ended has no value for anybody.
+  defp answer(state, %{type: :call_finished, data: %{call_id: id, outcome: outcome}}) do
+    case Enum.find(state.waiting, fn {_key, waiter} -> waiter.read == id end) do
+      {key, waiter} ->
+        answer = if outcome not in [:cancelled, :unknown], do: waiter.answer
+        over(state, key, %{waiter | read: nil, answer: answer})
 
-    if answer != nil and waiter.from != nil do
-      GenServer.reply(waiter.from, answer)
-      forget(state, key)
-    else
-      state
+      nil ->
+        state
     end
   end
 
-  # Who waited.
-  defp gone(state, monitor) do
-    waiting = Map.reject(state.waiting, fn {_key, waiter} -> waiter.monitor == monitor end)
-    %{state | waiting: waiting}
+  defp answer(state, _another), do: state
+
+  # Whoever waits looks for itself before long if there is none.
+  defp over(state, key, %{from: from, answer: answer}) when from != nil and answer != nil do
+    GenServer.reply(from, answer)
+    forget(state, key)
   end
 
-  # Entries from the read on say when it can be dropped. One that was asked for
-  # before what has been heard of needs those once more.
-  defp keep(state, nil), do: state
+  defp over(state, key, waiter), do: put_in(state.waiting[key], waiter)
 
-  defp keep(state, %{id: id} = kept) do
-    state = put_in(state.kept[id], kept)
-    if told?(state, id), do: follow(unfollow(state)), else: state
+  # Entries from the read on say what becomes of it. One that was asked for before what has
+  # been heard of needs those once more.
+  defp from_there(state, id) do
+    if id in reads(state) and told?(state, id), do: follow(unfollow(state)), else: state
+  end
+
+  # Those of which more has to be heard.
+  defp reads(%{kept: kept, waiting: waiting}) do
+    unwritten = for {_key, %{read: id}} when id != nil <- waiting, do: id
+    Map.keys(kept) ++ unwritten
   end
 
   # Whether an entry that says something about the read may have been missed.
   defp told?(%{follower: nil}, _id), do: true
   defp told?(%{seen: seen}, {line, number}), do: number <= Map.get(seen, line, number)
 
-  # From the first read of each line on that is kept, and of the other lines only what
+  # From the first of those reads of each line on, and of the other lines only what
   # comes from now on. To hear of an entry twice does no harm.
   defp follow(state) do
     seen =
-      Enum.reduce(Map.keys(state.kept), %{}, fn {line, number}, seen ->
+      Enum.reduce(reads(state), %{}, fn {line, number}, seen ->
         Map.update(seen, line, number - 1, &min(&1, number - 1))
       end)
 

@@ -512,6 +512,23 @@ defmodule Shifu.SecretsRedactTest do
       await(fn -> kept(context) == %{} end)
     end
 
+    test "gives a value once it has heard that the read is written, however late", context do
+      session = session(context, %{"hold" => holding(self())})
+      call(session, "hold", "c1")
+      assert_receive {:holding, _held}
+      %{follower: follower} = :sys.get_state(keeper(context))
+      :ok = :sys.suspend(follower)
+
+      fetch = fn -> Secrets.fetch(Shifu.thread(session), Shifu.secret("github")) end
+      reading = Task.async(fetch)
+      reads = fn -> for %{data: %{value: @placeholder}} = entry <- on_tape(context), do: entry end
+      await(fn -> length(reads.()) == 2 end)
+      # The Session says by now that the read is over.
+      assert Task.yield(reading, 100) == nil
+      :ok = :sys.resume(follower)
+      assert Task.await(reading) == {:ok, @token}
+    end
+
     defp alone(context) do
       name = {:global, {__MODULE__, context.id}}
       opts = [name: name, thread: Shifu.thread(context.id), env: []]
@@ -525,14 +542,13 @@ defmodule Shifu.SecretsRedactTest do
 
     defp read_at(keeper, id, holder \\ nil) do
       kept = %{
-        id: id,
         name: "a",
         value: fn -> "made-up" end,
         holder: holder,
         background?: holder != nil
       }
 
-      Secrets.Keeper.deliver(keeper, :nobody, {:ok, kept.value}, kept)
+      Secrets.Keeper.deliver(keeper, :nobody, id, {:ok, kept.value}, kept)
     end
 
     test "asks again for what it has heard of before a read got to it", context do
