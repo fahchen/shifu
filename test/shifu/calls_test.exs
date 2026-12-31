@@ -5,6 +5,7 @@ defmodule Shifu.CallsTest do
   alias Shifu.Entry
   alias Shifu.FaultyTape
   alias Shifu.Kernel.Calls
+  alias Shifu.Kernel.Execution
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.OpenCall
   alias Shifu.Kernel.Runtime
@@ -117,7 +118,7 @@ defmodule Shifu.CallsTest do
       assert Shifu.stop(session, "s1", {"main", 3}) == :ok
       assert outcome({"main", 6}) == {{"main", 3}, :cancelled, nil}
       :ok = emit.("two")
-      :ok = GenServer.call(Shifu.thread(session), {:output, {"main", 100}, "of no call"})
+      :ok = GenServer.call(Shifu.thread(session), {:output, {"main", 100}, 1, "of no call"})
       # Not the status: that is answered before what came earlier.
       _state = rest(context)
       refute_received {:shifu, _id, {:notice, {:output, _call_id, _piece}}}
@@ -180,10 +181,10 @@ defmodule Shifu.CallsTest do
       session =
         run(context, [{"a", []}], %{"a" => [run: emits]}, plugins: [{Gate, check_entry: slow}])
 
-      await(fn -> Names.whereis({:call, context.id, {"main", 3}}) end)
+      await(fn -> worker(context, {"main", 3}) end)
       sent = Task.async(fn -> Shifu.append(session, "c1", Shifu.Plugin.custom("note", nil)) end)
       assert_receive {:asked, asked}
-      send(Names.whereis({:call, context.id, {"main", 3}}), {:emit, "half"})
+      send(worker(context, {"main", 3}), {:emit, "half"})
       assert notice(:output) == {:output, {"main", 3}, "half"}
 
       send(asked, :go_on)
@@ -207,15 +208,18 @@ defmodule Shifu.CallsTest do
 
     test "is known to the agent as long as it has no outcome", context do
       run(context, [{"lint", []}, {"none", []}], %{"lint" => [run: waits()]})
-      worker = running({"main", 3})
+      running({"main", 3})
       assert outcome({"main", 5}) == {{"main", 4}, :denied, :not_registered}
+      plugin = plugin(context, Shifu.Toolbox)
 
       assert %Shifu.Kernel.Branch{runtime: %Runtime{calls: %Calls{open: open}}} =
                :sys.get_state(branch(context))
 
       assert %Shifu.Kernel.Agent{subscribers: followers} = :sys.get_state(pid(context))
 
-      assert %{{"main", 3} => %OpenCall{status: :running, worker: {^worker, _monitor}}} = open
+      assert %{{"main", 3} => %OpenCall{status: :running, plugin: {^plugin, Shifu.Toolbox}}} =
+               open
+
       assert map_size(open) == 1
       assert %Subscribers{seen: seen} = followers
       assert seen == %{self() => %{"main" => 5}}
@@ -360,23 +364,24 @@ defmodule Shifu.CallsTest do
       worker = running({"main", 3})
       assert outcome({"main", 4}) == {{"main", 3}, :error, :timeout}
       refute Process.alive?(worker)
-      # As if it had been on its way.
-      send(branch(context), {:run_timeout, worker})
+      # As if they had been on their way.
+      send(plugin(context, Shifu.Toolbox), {:timeout, make_ref(), Execution})
+      GenServer.cast(plugin(context, Shifu.Toolbox), {:cancel, {"main", 3}})
       assert %{type: :run_finished} = entry({"main", 5})
     end
 
     test "keeps a result that was there just before", context do
       session = run(context, [{"deploy", []}], %{"deploy" => [run: waits(), timeout: 60_000]})
       worker = running({"main", 3})
-      suspend(context)
-      send(branch(context), {:run_timeout, worker})
+      plugin = plugin(context, Shifu.Toolbox)
+      %{executions: %{{"main", 3} => %{timer: timer}}} = :sys.get_state(plugin)
+      :ok = :sys.suspend(plugin)
+      send(plugin, {:timeout, timer, Execution})
       send(worker, {:return, {:ok, "it is up"}})
-
-      await(fn ->
-        Process.info(branch(context), :message_queue_len) == {:message_queue_len, 2}
-      end)
-
-      :sys.resume(branch(context))
+      queue = fn -> plugin |> Process.info(:message_queue_len) |> elem(1) end
+      # The result, and the end of the task.
+      await(fn -> queue.() == 3 end)
+      :ok = :sys.resume(plugin)
       assert outcome({"main", 4}) == {{"main", 3}, :ok, "it is up"}
       assert Shifu.status(session).calls == %{}
     end
@@ -391,6 +396,165 @@ defmodule Shifu.CallsTest do
       assert outcome({"main", 4}) == {{"main", 3}, :error, :timeout}
       assert System.monotonic_time(:millisecond) - started < 900
       refute Process.alive?(worker)
+    end
+  end
+
+  describe "a call that fails" do
+    # Fails that often, and tells the test of each try.
+    defp fails(times, reason \\ :down) do
+      test = self()
+      tries = start_supervised!({Agent, fn -> 0 end}, id: make_ref())
+
+      fn _args, context ->
+        try = Agent.get_and_update(tries, &{&1 + 1, &1 + 1})
+        send(test, {:try, try, context})
+        if try <= times, do: {:error, reason}, else: {:ok, try}
+      end
+    end
+
+    test "runs once if its tool doesn't say otherwise", context do
+      run(context, [{"read", []}], %{"read" => [run: fails(1)]})
+      assert outcome({"main", 4}) == {{"main", 3}, :error, :down}
+      assert %{type: :run_finished} = entry({"main", 5})
+      assert_received {:try, 1, _context}
+      refute_received {:try, 2, _context}
+      refute_received {:shifu, _id, {:notice, {:retrying, _call_id, _reason}}}
+    end
+
+    test "is tried again, and stays one call with one outcome", context do
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          tool = [run: fails(2, "hunter2"), max_retries: 3, retry_delay: 1]
+          session = run(context, [{"read", []}], %{"read" => tool})
+          for _time <- 1..2, do: assert(notice(:retrying) == {:retrying, {"main", 3}, "hunter2"})
+          assert outcome({"main", 4}) == {{"main", 3}, :ok, 3}
+          assert %{type: :run_finished} = entry({"main", 5})
+          assert Shifu.status(session).calls == %{}
+        end)
+
+      assert [:input_received, :call_requested, :call_finished, :run_finished] == types(context)
+      refute_received {:try, 4, _context}
+      # No plugin has checked the reason.
+      assert log =~ "is tried again"
+      refute log =~ "hunter2"
+
+      # To a service it is the same request.
+      assert_received {:try, 1, one}
+      assert_received {:try, 2, two}
+      assert Context.idempotency_key(one) == Context.idempotency_key(two)
+    end
+
+    test "has the last failure for its outcome", context do
+      tool = [run: waits(), timeout: 30, max_retries: 2, retry_delay: 1]
+      run(context, [{"read", []}], %{"read" => tool})
+      send(running({"main", 3}), {:raise, "oops"})
+      Process.exit(running({"main", 3}), :kill)
+      running({"main", 3})
+      assert notice(:retrying) == {:retrying, {"main", 3}, {:exit, "** (RuntimeError) oops"}}
+      assert notice(:retrying) == {:retrying, {"main", 3}, {:exit, "killed"}}
+      assert outcome({"main", 4}) == {{"main", 3}, :error, :timeout}
+    end
+
+    test "shows no more output of a try once that is over", context do
+      test = self()
+
+      run = fn _args, context ->
+        send(test, {:emit, self(), context.emit})
+        receive(do: ({:return, result} -> result))
+      end
+
+      tool = [run: run, max_retries: 1, retry_delay: 1]
+      run(context, [{"read", []}], %{"read" => tool})
+      assert_receive {:emit, one, emit}
+      :ok = emit.("one")
+      assert notice(:output) == {:output, {"main", 3}, "one"}
+      send(one, {:return, {:error, :down}})
+      notice(:retrying)
+
+      assert_receive {:emit, two, emit_again}
+      # From a process that the first one has left.
+      :ok = emit.("late")
+      :ok = emit_again.("two")
+      assert notice(:output) == {:output, {"main", 3}, "two"}
+      send(two, {:return, :ok})
+      assert outcome({"main", 4}) == {{"main", 3}, :ok, nil}
+    end
+
+    test "is stopped at once while it waits for the next try", context do
+      tool = [run: fails(1), max_retries: 1, retry_delay: 60_000]
+      session = run(context, [{"read", []}], %{"read" => tool})
+      notice(:retrying)
+      assert %{wait: :calls, calls: %{{"main", 3} => _waits}} = Shifu.status(session)
+      assert Shifu.stop(session, "s1", :run) == :ok
+      assert %{type: :stop_requested} = entry({"main", 4})
+      assert outcome({"main", 5}) == {{"main", 3}, :cancelled, nil}
+      assert %{type: :run_finished, data: %{reason: :stopped}} = entry({"main", 6})
+      refute_received {:try, 2, _context}
+    end
+
+    test "is tried again as well after a crash of the supervisor of its tasks", context do
+      tool = [run: waits(), max_retries: 1, retry_delay: 1]
+      run(context, [{"read", []}], %{"read" => tool})
+      one = running({"main", 3})
+      workers = Names.whereis({:workers, context.id})
+      Process.exit(workers, :kill)
+      two = running({"main", 3})
+      assert two != one
+      await(fn -> not Process.alive?(one) end)
+      send(two, {:return, {:ok, 2}})
+      assert outcome({"main", 4}) == {{"main", 3}, :ok, 2}
+    end
+  end
+
+  describe "if the process of a plugin breaks" do
+    defp brings(name, run) do
+      tool = %Shifu.Tool{name: name, input_schema: %{}, run: run, background: true}
+      {Gate, init: fn _thread -> %{tools: [tool]} end}
+    end
+
+    test "the calls of its tools have failed, and those of others go on", context do
+      calls = [{"tests", []}, {"lint", []}, {"build", []}]
+      tools = %{"lint" => [run: waits(), max_retries: 5], "build" => [run: waits()]}
+      session = run(context, calls, tools, plugins: [brings("tests", waits())])
+      tests = running({"main", 3})
+      lint = running({"main", 5})
+      build = running({"main", 6})
+      crash_plugin(context, Shifu.Toolbox)
+
+      crashed = {:plugin_crashed, Shifu.Toolbox}
+      assert outcome({"main", 7}) == {{"main", 5}, :error, crashed}
+      assert outcome({"main", 8}) == {{"main", 6}, :error, crashed}
+      for worker <- [lint, build], do: await(fn -> not Process.alive?(worker) end)
+      assert %{type: :run_finished} = entry({"main", 9})
+
+      send(tests, {:return, {:ok, "green"}})
+      assert outcome({"main", 10}) == {{"main", 3}, :ok, "green"}
+      assert Shifu.status(session).calls == %{}
+      # Not even with retries.
+      refute_received {:running, _id, _pid}
+    end
+
+    test "a call of it that was to be stopped is cancelled", context do
+      session = run(context, [{"lint", []}], %{"lint" => [run: waits()]})
+      running({"main", 3})
+      plugin = plugin(context, Shifu.Toolbox)
+      :ok = :sys.suspend(plugin)
+      assert Shifu.stop(session, "s1", :run) == :ok
+      Process.exit(plugin, :kill)
+      assert %{type: :stop_requested} = entry({"main", 4})
+      assert outcome({"main", 5}) == {{"main", 3}, :cancelled, nil}
+      assert %{type: :run_finished, data: %{reason: :stopped}} = entry({"main", 6})
+    end
+
+    test "a call that is asked for meanwhile starts once it is back", context do
+      session = start(context, toolbox: %{"lint" => [run: waits()]})
+      _state = rest(context)
+      plugin = plugin(context, Shifu.Toolbox)
+      Process.exit(plugin, :kill)
+      assert Shifu.call(session, "lint", %{}, id: "1") == :ok
+      send(running({"main", 2}), {:return, {:ok, 1}})
+      await(fn -> types(context) == [:call_requested, :call_finished] end)
+      assert %{data: %{outcome: :ok}} = List.last(entries(context))
     end
   end
 
@@ -491,14 +655,6 @@ defmodule Shifu.CallsTest do
 
       # Both results are here, and survive it if the storage breaks and the Session
       # is computed again.
-      worker = await(fn -> Names.whereis({:call, context.id, {"main", 3}}) end)
-      assert Names.whereis({:call, context.id, {"main", 4}}) == nil
-      Process.exit(worker, :kill)
-
-      await(fn ->
-        :sys.get_state(branch(context)).runtime.calls.open[{"main", 3}].worker == nil
-      end)
-
       FaultyTape.break(context.faults, :append, :error)
       assert {:error, _reason} = Shifu.append(session, "a1", Entry.custom_recorded("note", nil))
 
@@ -538,44 +694,6 @@ defmodule Shifu.CallsTest do
       :ok = Shifu.ask_again(session)
       await(fn -> List.last(types(context)) == :run_finished end)
       assert Shifu.status(session).broken == []
-    end
-
-    # The agent has the result, and the storage breaks before it hears that nobody
-    # else does any more.
-    test "is kept as well if its worker is gone at the same time", context do
-      broken = start_supervised!({Agent, fn -> true end})
-
-      look = fn _session, entry ->
-        if entry.type == :call_finished and Agent.get(broken, & &1), do: raise("oops"), else: :ok
-      end
-
-      lint = %{"lint" => [run: fn _args, _context -> {:ok, 1} end]}
-      session = run(context, [{"lint", []}], lint, plugins: [{Gate, check_entry: look}])
-      notice(:plugin_crashed)
-      worker = Names.whereis({:call, context.id, {"main", 3}})
-
-      suspend(context)
-      FaultyTape.break(context.faults, :append, :error)
-      note = Task.async(fn -> Shifu.append(session, "a1", Entry.custom_recorded("note", nil)) end)
-
-      await(fn ->
-        Process.info(branch(context), :message_queue_len) == {:message_queue_len, 1}
-      end)
-
-      Process.exit(worker, :kill)
-
-      await(fn ->
-        Process.info(branch(context), :message_queue_len) == {:message_queue_len, 2}
-      end)
-
-      :ok = :sys.resume(branch(context))
-      assert {:error, _reason} = Task.await(note)
-
-      Agent.update(broken, &not/1)
-      await(fn -> Shifu.ask_again(session) == :ok end)
-      await(fn -> List.last(types(context)) == :run_finished end)
-      finished = Enum.find(entries(context), &(&1.type == :call_finished))
-      assert %{call_id: {"main", 3}, outcome: :ok, value: 1} = finished.data
     end
 
     # However the call ends, what a plugin refuses isn't on the Tape.
@@ -745,51 +863,21 @@ defmodule Shifu.CallsTest do
       await(fn -> not Process.alive?(worker) end)
     end
 
-    test "takes such a result even if its worker is gone since then", context do
+    test "is written at once, and the outcome once the call has ended", context do
       session = run(context, [{"ticket", []}], %{"ticket" => [run: waits()]})
       worker = running({"main", 3})
-      old = suspend(context)
-      stop = Task.async(fn -> Shifu.stop(session, "s1", :run) end)
-      queued = &(Process.info(old, :message_queue_len) == {:message_queue_len, &1})
-      await(fn -> queued.(1) end)
-      send(worker, {:return, {:ok, "T-7"}})
-      await(fn -> queued.(2) end)
-      Process.exit(worker, :kill)
-      await(fn -> queued.(3) end)
-      :sys.resume(old)
-      assert Task.await(stop) == :ok
-      assert %{type: :stop_requested} = entry({"main", 4})
-      assert outcome({"main", 5}) == {{"main", 3}, :ok, "T-7"}
-      assert %{type: :run_finished, data: %{reason: :stopped}} = entry({"main", 6})
-    end
-
-    # The agent looks for the worker of a call before it hears that it is gone.
-    test "waits for the last word of a worker that is gone", context do
-      tools = %{"ticket" => [run: waits(), timeout: 60_000]}
-      session = run(context, [{"ticket", []}], tools)
-      worker = running({"main", 3})
-      _state = rest(context)
-      test = self()
-
-      :sys.replace_state(branch(context), fn %{runtime: %{calls: %{open: %{{"main", 3} => open}}}} =
-                                               state ->
-        Process.demonitor(elem(open.worker, 1))
-        send(test, {:monitor, elem(open.worker, 1)})
-        state
-      end)
-
-      assert_receive {:monitor, monitor}
-      Process.exit(worker, :kill)
-      await(fn -> not Process.alive?(worker) end)
-      send(branch(context), {:run_timeout, worker})
+      plugin = plugin(context, Shifu.Toolbox)
+      :ok = :sys.suspend(plugin)
       assert Shifu.stop(session, "s1", :run) == :ok
       _state = rest(context)
       assert List.last(types(context)) == :stop_requested
+      assert Process.alive?(worker)
 
-      send(branch(context), {:DOWN, monitor, :process, worker, :killed})
+      :ok = :sys.resume(plugin)
       assert %{type: :stop_requested} = entry({"main", 4})
-      assert outcome({"main", 5}) == {{"main", 3}, :error, {:exit, "killed"}}
+      assert outcome({"main", 5}) == {{"main", 3}, :cancelled, nil}
       assert %{type: :run_finished, data: %{reason: :stopped}} = entry({"main", 6})
+      refute Process.alive?(worker)
     end
 
     test "tells how a worker ended that broke before the stop, and ends the Run", context do
@@ -890,11 +978,11 @@ defmodule Shifu.CallsTest do
       assert calls == %{}
     end
 
-    test "a worker whose result is written is let go", context do
+    test "a result that is written isn't written again", context do
       run(context, [{"a", []}], %{"a" => [run: waits()]})
       worker = running({"main", 3})
 
-      # Written, but the worker isn't told.
+      # Written, but the branch doesn't hear so.
       FaultyTape.break(context.faults, :append, &__MODULE__.write_and_kill/5)
       send(worker, {:return, {:ok, "a"}})
       await(fn -> List.last(types(context)) == :run_finished end)
@@ -956,17 +1044,6 @@ defmodule Shifu.CallsTest do
       restart(context, %{}, seen: 7)
       assert outcome({"main", 9}) == {{"main", 3}, :unknown, :lost}
       assert outcome({"main", 10}) == {{"main", 5}, :unknown, :lost}
-    end
-
-    test "a call whose worker went down with it is taken for lost, not for crashed", context do
-      session = run(context, [{"tool", []}], %{"tool" => [run: waits()]})
-      worker = running({"main", 3})
-
-      # As if the agent had found the name of a worker that is gone.
-      send(branch(context), {:DOWN, make_ref(), :process, spawn(fn -> :ok end), :noproc})
-      send(branch(context), {:DOWN, make_ref(), :process, worker, :noproc})
-      assert outcome({"main", 4}) == {{"main", 3}, :unknown, :lost}
-      await(fn -> Shifu.status(session).run == nil end)
     end
 
     test "a stop is carried on", context do
@@ -1056,6 +1133,33 @@ defmodule Shifu.CallsTest do
         assert lost == [] or unquote(group) in 3..4
       end
     end
+  end
+
+  test "a result that can't be written holds up no other one", context do
+    test = self()
+
+    session =
+      run(context, [{"a", []}, {"b", []}], %{"a" => [run: waits()], "b" => [run: waits()]})
+
+    workers = for number <- 3..4, do: running({"main", number})
+
+    FaultyTape.break(context.faults, :append, fn _id, _line, _expected, _entries, _opts ->
+      send(test, {:held, self()})
+      receive(do: (:go_on -> :ok))
+    end)
+
+    # Both are there once the note is written, and the first one fails.
+    FaultyTape.break(context.faults, :append, :error)
+    note = Task.async(fn -> Shifu.append(session, "a1", Entry.custom_recorded("note", nil)) end)
+    assert_receive {:held, writer}
+    for {worker, number} <- Enum.with_index(workers), do: send(worker, {:return, {:ok, number}})
+    await(fn -> Enum.all?(3..4, &done?(context, {"main", &1})) end)
+    send(writer, :go_on)
+
+    assert Task.await(note) == :ok
+    assert outcome({"main", 6}) == {{"main", 3}, :ok, 0}
+    assert outcome({"main", 7}) == {{"main", 4}, :ok, 1}
+    assert %{type: :run_finished} = entry({"main", 8})
   end
 
   test "a stop while a result before it is written keeps a cancelled call from starting",

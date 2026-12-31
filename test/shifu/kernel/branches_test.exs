@@ -11,6 +11,7 @@ defmodule Shifu.Kernel.BranchesTest do
   alias Shifu.Kernel.Branches
   alias Shifu.Kernel.CallFlow
   alias Shifu.Kernel.Calls
+  alias Shifu.Kernel.Config
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.OpenCall
   alias Shifu.Kernel.Runtime
@@ -113,7 +114,7 @@ defmodule Shifu.Kernel.BranchesTest do
       Shifu.Kernel.Branch,
       :entry_pipelines,
       Shifu.Kernel.Plugins,
-      :tool_runners,
+      :workers,
       :branches
     ]
 
@@ -225,7 +226,7 @@ defmodule Shifu.Kernel.BranchesTest do
 
   for {what, part} <- [
         {"of the forks", :branches},
-        {"of the tools", :tool_runners},
+        {"of the tools", :workers},
         {"of the plugins", :plugins}
       ] do
     test "the supervisor #{what} that breaks takes the forks along, which go on", context do
@@ -425,6 +426,21 @@ defmodule Shifu.Kernel.BranchesTest do
   end
 
   # The position of the call that opened a fork.
+  test "a fork that breaks after it has reported has worked", context do
+    session = open(context)
+    :ok = fork(session, "f1", "wait a")
+    {tool, _held} = waiting("a")
+    supervisor = process(context, :branch_supervisor, name(context, "f1"))
+    main = suspend(context)
+    queued = fn -> main |> Process.info(:messages) |> elem(1) end
+    send(tool, {:say, "a"})
+    await(fn -> Enum.any?(queued.(), &match?({_cast, {:fork, _pid, _outcome}}, &1)) end)
+    Process.exit(supervisor, :kill)
+    await(fn -> Enum.any?(queued.(), &match?({:DOWN, _, :process, ^supervisor, _}, &1)) end)
+    :ok = :sys.resume(main)
+    assert run_of(context, "f1") == {:ok, "a"}
+  end
+
   defp call(context, id) do
     [call] =
       for %{type: :call_requested, data: %{source: {:app, ^id}}} = entry <- tape(context),
@@ -578,7 +594,12 @@ defmodule Shifu.Kernel.BranchesTest do
 
     assert %{state: :starting} = status(session, first)
     stopped = Task.async(fn -> stop(session, "s1", :run, first) end)
-    await(fn -> :queue.len(:sys.get_state(process(context, :branch, first)).put_off) == 1 end)
+
+    await(fn ->
+      waiting = :sys.get_state(process(context, :branch, first)).put_off
+      :queue.any(&match?({:call, {:stop, _entry}, _from}, &1), waiting)
+    end)
+
     send(pipeline, {:answer, :ok})
 
     assert Task.await(stopped) == :ok
@@ -769,34 +790,6 @@ defmodule Shifu.Kernel.BranchesTest do
     assert %{state: :ready} = Shifu.status(session)
   end
 
-  test "one that is being started when the line sweeps is left alone", context do
-    _session = open(context)
-
-    opts = [
-      id: context.id,
-      line: "1",
-      fork: %{parent: context.id, args: fn -> %{text: "x", from: nil} end},
-      given: fn -> %{} end,
-      snapshot_every: 100,
-      max_proposals: 100
-    ]
-
-    branches = Names.whereis({:branches, context.id})
-    waiting = &(Process.info(branches, :message_queue_len) == {:message_queue_len, &1})
-
-    # As if the line was killed right after it had asked for the fork.
-    :ok = :sys.suspend(branches)
-    started = Task.async(fn -> Branches.start(context.id, opts) end)
-    await(fn -> waiting.(1) end)
-    swept = Task.async(fn -> Branches.sweep(context.id, context.id, ["1"]) end)
-    await(fn -> waiting.(2) end)
-    :ok = :sys.resume(branches)
-    assert {:ok, pid} = Task.await(started)
-    monitor = Process.monitor(pid)
-    assert Task.await(swept) == :ok
-    refute_receive {:DOWN, ^monitor, :process, ^pid, _reason}, 100
-  end
-
   test "the supervisor of a fork is started once", context do
     _session = open(context)
     args = fn -> %{text: "x", from: nil} end
@@ -818,7 +811,7 @@ defmodule Shifu.Kernel.BranchesTest do
 
     assert Branches.start({context.id, "none"}, opts) == :unavailable
     over = Process.monitor(pid)
-    :ok = Branches.sweep(context.id, context.id, [])
+    assert Branches.stop(pid) == :ok
     assert_receive {:DOWN, ^over, :process, ^pid, _reason}
     assert Branches.stop(pid) == :ok
   end
@@ -864,13 +857,14 @@ defmodule Shifu.Kernel.BranchesTest do
     assert %{state: :ready} = Shifu.status(session)
   end
 
-  test "a fork that is gone when it is taken back is started again", context do
+  test "a fork that is gone with nothing left to have started it is started again", context do
     id = {"main", 1}
     call = %OpenCall{id: id, status: :running, worker: {context.owner, make_ref()}, line: "1"}
-    calls = %Calls{session_id: context.id, line: "main", tools: %{}, open: %{id => call}}
+    {:ok, config} = Config.new([])
+    calls = %Calls{session_id: context.id, line: "main", config: config, open: %{id => call}}
     runtime = struct(Runtime, calls: calls)
 
     assert %{status: :requested, worker: nil} =
-             CallFlow.down(runtime, context.owner, :noproc).calls.open[id]
+             CallFlow.fork_gone(runtime, context.owner, :noproc).calls.open[id]
   end
 end

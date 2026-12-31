@@ -501,8 +501,8 @@ defmodule Shifu.LinesTest do
       assert open(lines) == [{"main", 22}]
 
       # The agent keeps the same, for the output of the calls.
-      index = Index.add(%Index{lines: %Lines{}, open: MapSet.new()}, entries)
-      assert index == %Index{lines: lines, open: lines.open}
+      index = Index.add(%Index{lines: %Lines{}, open: %{}}, entries)
+      assert index == %Index{lines: lines, open: Map.new(lines.open, &{&1, 0})}
     end
   end
 

@@ -160,9 +160,9 @@ defmodule Shifu.Kernel.Agent do
     do: {:noreply, job(agent, {:subscribe, pid, seen, others, from})}
 
   # A call and not a cast, so that a tool goes no faster than this process.
-  defp call({:output, {line, _number} = call_id, chunk}, _from, agent) do
-    if agent.index != nil and Index.open?(agent.index, call_id),
-      do: notify(agent, line, {:output, call_id, chunk})
+  defp call({:output, {line, _number} = call_id, try, piece}, _from, agent) do
+    if agent.index != nil and Index.shown?(agent.index, call_id, try),
+      do: notify(agent, line, {:output, call_id, piece})
 
     {:reply, :ok, agent}
   end
@@ -246,6 +246,13 @@ defmodule Shifu.Kernel.Agent do
     {:noreply, agent}
   end
 
+  # From the process of a plugin. What the tries before show from now on is too late.
+  defp cast({:retrying, {line, _number} = call_id, try, reason}, agent) do
+    notify(agent, line, {:retrying, call_id, reason})
+    index = agent.index && Index.retrying(agent.index, call_id, try)
+    {:noreply, %{agent | index: index}}
+  end
+
   defp cast({:close_output, call_id}, agent) do
     index = agent.index && Index.close(agent.index, call_id)
     {:noreply, %{agent | index: index}}
@@ -297,7 +304,7 @@ defmodule Shifu.Kernel.Agent do
     %{
       session_id: agent.initial.session.id,
       last: index.lines.last,
-      open_calls: MapSet.to_list(index.open)
+      open_calls: Map.keys(index.open)
     }
   end
 

@@ -23,7 +23,7 @@ defmodule Shifu.Kernel.Runtime do
   message the group came from is handled again. Entries of other lines don't matter
   for that.
 
-  Nothing is appended while the supervisor of the tool runners isn't there. A
+  Nothing is appended while the supervisor of the tasks isn't there. A
   Session that is closed ends it first, before any process of a plugin. So plugins
   that were asked while it was there had all their processes. Without it the group
   is dropped, and this computes the Session again once it is back, which it never is
@@ -251,9 +251,12 @@ defmodule Shifu.Kernel.Runtime do
     runtime
   end
 
-  @doc "Whether something goes on that others wait for."
-  @spec busy?(t()) :: boolean()
-  def busy?(%__MODULE__{} = runtime), do: runtime.storing != nil or runtime.round != nil
+  @doc "Whether plugins can be asked right now."
+  @spec free?(t()) :: boolean()
+  def free?(%__MODULE__{kernel: kernel, storing: nil, round: nil, starting?: false}),
+    do: kernel != nil
+
+  def free?(%__MODULE__{}), do: false
 
   @doc """
   Takes over what plugins brought.
@@ -282,7 +285,7 @@ defmodule Shifu.Kernel.Runtime do
         %{kernel | config: state.config, skipped: kept, session: session}
       end
 
-    calls = %{runtime.calls | tools: state.config.tools}
+    calls = %{runtime.calls | config: state.config}
     list = data && {data, base}
     %{runtime | initial: state, kernel: kernel, calls: calls, list: list, tries: %{}}
   end
@@ -566,33 +569,31 @@ defmodule Shifu.Kernel.Runtime do
   @doc """
   Requests a stop. Nobody can prevent it, and asking twice does no harm.
 
-  The processes it covers end at once. Whoever asked, `from`, gets the answer once it
-  is written, or as soon as it is clear that it can't be for now. Then it is written
-  once the Tape works again. `then` runs after that, unless the runtime is storing
-  something: that goes on as it would, and writes the stop next.
+  What it covers is told to end at once. Whoever asked, `from`, gets the answer once it is
+  written, or as soon as it is clear that it can't be for now. Then it is written once the
+  Tape works again. `then` runs after that, unless the runtime is storing something: that
+  goes on as it would, and writes the stop next.
   """
   @spec stop(t(), Entry.t(), from(), (t() -> t())) :: t()
   def stop(%__MODULE__{kernel: nil, storing: nil} = runtime, entry, from, then) do
-    runtime = kill_covered(runtime, entry)
+    runtime = end_covered(runtime, runtime.last, entry)
     reply(runtime, from, {:error, :rebuilding})
     then.(queue_stop(runtime, entry, []))
   end
 
   # The Tape is being read, so the answer can wait for that.
   def stop(%__MODULE__{kernel: nil} = runtime, entry, from, _then),
-    do: runtime |> kill_covered(entry) |> queue_stop(entry, [from])
+    do: runtime |> end_covered(runtime.last, entry) |> queue_stop(entry, [from])
 
   def stop(%__MODULE__{} = runtime, entry, from, then) do
     runtime = runtime |> cancel_covered(entry) |> queue_stop(entry, [from])
     if runtime.storing, do: runtime, else: write_stops(runtime, then)
   end
 
-  # Without the state, going by the Session before the Tape failed.
-  defp kill_covered(runtime, entry), do: end_calls(runtime, runtime.last, entry, &Calls.kill/2)
-
-  defp end_calls(runtime, session, entry, fun) do
+  # Without the state, `session` is the one before the Tape failed.
+  defp end_covered(runtime, session, entry) do
     Enum.reduce(covered(session, entry.data), runtime, fn id, runtime ->
-      close_output(%{runtime | calls: fun.(runtime.calls, id)}, id)
+      close_output(%{runtime | calls: Calls.stop(runtime.calls, id)}, id)
     end)
   end
 
@@ -603,7 +604,7 @@ defmodule Shifu.Kernel.Runtime do
 
     case Rules.check(session, entry) do
       :ok ->
-        end_calls(runtime, session, entry, &Calls.cancel/2)
+        end_covered(runtime, session, entry)
 
       _nothing_new ->
         runtime
@@ -721,7 +722,7 @@ defmodule Shifu.Kernel.Runtime do
 
   # `entries` are what stops are checked against while they are being written.
   defp append(runtime, request, entries, keep, then) do
-    if Names.whereis({:tool_runners, line(runtime)}) do
+    if Names.whereis({:workers, line(runtime)}) do
       store(runtime, request, entries, fn
         :ok, runtime ->
           then.({:ok, keep.(%{runtime | failures: 0})})
@@ -1030,8 +1031,7 @@ defmodule Shifu.Kernel.Runtime do
       | kernel: nil,
         last: if(runtime.kernel, do: runtime.kernel.session, else: runtime.last),
         behind: nil,
-        rewinding: nil,
-        calls: Calls.forget(runtime.calls)
+        rewinding: nil
     }
   end
 

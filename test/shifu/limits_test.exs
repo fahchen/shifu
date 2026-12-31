@@ -99,9 +99,10 @@ defmodule Shifu.LimitsTest do
       _state = rest(context)
 
       for _try <- 1..4, do: next_try(context)
+      # Whatever was told before that is here then.
+      assert [%PluginCrash{plugin: Guard}] = Shifu.status(session).broken
       assert [%PluginCrash{about: {:call_requested, "delete_files"}} | _more] = crashes(notices())
       refute_received :ran
-      assert [%PluginCrash{plugin: Guard}] = Shifu.status(session).broken
 
       _state = next_try(context)
       assert_receive :ran

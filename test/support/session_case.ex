@@ -103,6 +103,37 @@ defmodule Shifu.SessionCase do
   @spec plugin(map(), Shifu.Plugin.id()) :: pid() | nil
   def plugin(context, id), do: Names.whereis({:plugin, context.id, id})
 
+  @doc """
+  The task that runs a call right now, `nil` if none does.
+
+  Besides the context of a test it takes whatever else has the `id` of the Session.
+  """
+  @spec worker(%{id: String.t()}, Shifu.Entry.call_id()) :: pid() | nil
+  def worker(%{id: id}, {line, _number} = call_id) do
+    Enum.find_value(plugins(id, line), fn plugin ->
+      case :sys.get_state(plugin).executions do
+        %{^call_id => %{task: %Task{pid: pid}}} -> pid
+        _not_here -> nil
+      end
+    end)
+  catch
+    # One of them is gone meanwhile.
+    :exit, _reason -> nil
+  end
+
+  @doc "Whether a call has its result, and that isn't written yet."
+  @spec done?(map(), Shifu.Entry.call_id()) :: boolean()
+  def done?(context, call_id) do
+    open = :sys.get_state(branch(context)).runtime.calls.open
+    match?(%{^call_id => %{status: :finished}}, open)
+  end
+
+  # The process of each plugin of a line.
+  defp plugins(id, line) do
+    children = DynamicSupervisor.which_children(Names.via({:plugins, Names.line(id, line)}))
+    for {:undefined, pid, :worker, [Shifu.Kernel.Plugin]} <- children, do: pid
+  end
+
   @doc "Kills that one and waits for the next."
   @spec crash_plugin(map(), Shifu.Plugin.id()) :: pid()
   def crash_plugin(context, id) do
@@ -128,14 +159,28 @@ defmodule Shifu.SessionCase do
   @spec rest(map()) :: Shifu.Kernel.Branch.t()
   def rest(context) do
     await(fn ->
+      # First those that have something to tell the branch.
+      ended? = calls_settled?(context)
       %{busy: busy, jobs: jobs} = :sys.get_state(pid(context))
       state = :sys.get_state(branch(context))
       # With the setup there and no read tried, the read is still to come.
       read_due? = state.set_up? and not state.tried?
 
-      if busy == nil and :queue.is_empty(jobs) and not read_due? and at_rest?(state.runtime),
-        do: state
+      if ended? and busy == nil and :queue.is_empty(jobs) and not read_due? and
+           at_rest?(state.runtime),
+         do: state
     end)
+  end
+
+  @doc "Whether every call of the main line that was started runs, or waits to run again."
+  @spec calls_settled?(%{id: String.t()}) :: boolean()
+  def calls_settled?(%{id: id}) do
+    Enum.all?(plugins(id, "main"), fn plugin ->
+      executions = :sys.get_state(plugin).executions
+      Enum.all?(executions, fn {_id, %{state: state}} -> state in [:running, :waiting] end)
+    end)
+  catch
+    :exit, _gone -> false
   end
 
   # A snapshot is saved without the branch waiting for it, so that is looked at, too.

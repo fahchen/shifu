@@ -6,7 +6,7 @@ defmodule Shifu.Kernel.BranchSupervisor do
       ├─ Branch                coordinates the line
       ├─ EntryPipelines        ask plugins about entries, and `init`
       ├─ Plugins               one Plugin for each, and the processes they bring along
-      ├─ ToolRunners           run calls
+      ├─ Workers               one task for each try of a call
       └─ Branches              one BranchSupervisor per fork of this line
 
   Every line has this, a fork as the main one. `Plugins` has only those processes that
@@ -42,7 +42,7 @@ defmodule Shifu.Kernel.BranchSupervisor do
   def start_link(opts) do
     line = line(opts)
     # Its forks first, as when it closes.
-    parts = [:branches, :tool_runners, :plugins, :entry_pipelines, :branch]
+    parts = [:branches, :workers, :plugins, :entry_pipelines, :branch]
     for part <- parts, do: gone(Names.whereis({part, line}))
     name = Names.via({:branch_supervisor, line})
     Supervisor.start_link(__MODULE__, opts, name: name)
@@ -66,7 +66,7 @@ defmodule Shifu.Kernel.BranchSupervisor do
   def init(opts) do
     line = line(opts)
     idle = Keyword.take(opts, [:hibernate_after])
-    tool_runners = [name: Names.via({:tool_runners, line})] ++ idle
+    workers = [name: Names.via({:workers, line})] ++ idle
     branches = [name: Names.via({:branches, line})] ++ idle
 
     children = [
@@ -75,8 +75,7 @@ defmodule Shifu.Kernel.BranchSupervisor do
         id: :entry_pipelines
       ),
       {Plugins, line},
-      # The function of each call goes through it, with the Session as of the request.
-      Supervisor.child_spec({DynamicSupervisor, tool_runners}, id: :tool_runners),
+      Supervisor.child_spec({Task.Supervisor, workers}, id: :workers),
       # Last, so branches are ended first: they may need what is above.
       Supervisor.child_spec({DynamicSupervisor, branches}, id: :branches)
     ]

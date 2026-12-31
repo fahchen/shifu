@@ -24,7 +24,7 @@ defmodule Shifu.Kernel.RoundsNewsTest do
       initial: setup.state,
       kernel: setup.state,
       starting?: false,
-      calls: %Calls{session_id: id, line: "main", tools: %{}},
+      calls: %Calls{session_id: id, line: "main", config: setup.state.config},
       snapshot_every: 100,
       max_proposals: 100,
       round: round

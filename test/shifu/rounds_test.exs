@@ -536,43 +536,6 @@ defmodule Shifu.RoundsTest do
       assert [%{call_id: {"main", 3}, outcome: :ok, value: "a"}] = finished
     end
 
-    test "a result is not lost either if its worker is gone when the stop comes", context do
-      test = self()
-      hang = hangs(test, &(&1.data[:input_id] == "m2"))
-
-      check = fn _session, entry ->
-        hang.(entry)
-        :ok
-      end
-
-      wait = fn _args, _context ->
-        send(test, {:tool, self()})
-        receive(do: (result -> result))
-      end
-
-      session =
-        start(context,
-          plugins: [{Bad, check_entry: check}, {Caller, calls: [{"a", %{}, []}]}],
-          toolbox: %{"a" => [run: wait]}
-        )
-
-      :ok = send_and_wait(session, "m1", "hi")
-      assert_receive {:tool, a}
-      spawn(fn -> send_and_wait(session, "m2", "hi") end)
-      hanging()
-      before = put_off(context)
-      send(a, {:ok, "a"})
-      await(fn -> put_off(context) == before + 1 end)
-      Process.exit(a, :kill)
-      await(fn -> put_off(context) == before + 2 end)
-
-      assert Shifu.stop(session, "s1", :run) == :ok
-      send(hanging(), :go_on)
-      await(fn -> :run_finished in types(context) end)
-      finished = for %{type: :call_finished, data: data} <- entries(context), do: data
-      assert [%{call_id: {"main", 3}, outcome: :ok, value: "a"}] = finished
-    end
-
     test "a stop ends a call that is written, but didn't start yet", context do
       test = self()
       hang = hangs(test, &(&1.data[:input_id] == "m2"))

@@ -115,7 +115,7 @@ defmodule Shifu.Examples.BuildsTest do
   end
 
   test "one whose node went down before it was written is found again", context do
-    gone? = fn -> Names.whereis({:call, context.id, {"main", 5}}) == nil end
+    gone? = fn -> worker(context, {"main", 5}) == nil end
 
     node = fn ->
       Process.exit(Names.whereis({:session, context.id}), :kill)

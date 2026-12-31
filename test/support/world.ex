@@ -35,7 +35,9 @@ defmodule Shifu.World do
   """
 
   import ExUnit.Assertions, only: [flunk: 1]
-  import Shifu.SessionCase, only: [await: 1, send_and_wait: 3, without_delay: 1]
+
+  import Shifu.SessionCase,
+    only: [await: 1, calls_settled?: 1, send_and_wait: 3, without_delay: 1, worker: 2]
 
   alias Shifu.DefaultLoop
   alias Shifu.Entry
@@ -173,28 +175,23 @@ defmodule Shifu.World do
   defp count(runs, key),
     do: Agent.update(runs, &Map.update(&1, key, 1, fn count -> count + 1 end))
 
-  # Has a running call return, and waits until that is written. A plugin that broke
-  # on the result has to be asked again.
-  defp return(worker, result, done?, ask_again) do
-    monitor = Process.monitor(worker)
+  # Has a running call return, and waits until that is written.
+  defp return(world, id, worker, result, done?) do
     send(worker, {:world, result, done?})
-    left(worker, monitor, ask_again)
+
+    Enum.find_value(1..2_000, fn try ->
+      # A plugin that broke on the result has to be asked again.
+      if rem(try, 10) == 0, do: mend(world)
+      over?(world, id, worker) || Process.sleep(1) != :ok
+    end) || flunk("the result of #{inspect(id)} was never written")
   end
 
-  # It leaves once the result is on the Tape, or because its node died.
-  defp left(worker, monitor, ask_again) do
-    gone =
-      Enum.find_value(1..200, fn _try ->
-        receive do
-          {:DOWN, ^monitor, :process, ^worker, _reason} -> true
-        after
-          50 ->
-            _asked = ask_again.()
-            nil
-        end
-      end)
+  # Unless it is tried again, or its node died.
+  defp over?(world, id, worker) do
+    finished? = &match?(%{type: :call_finished, data: %{call_id: ^id}}, &1)
 
-    gone || flunk("the result of #{inspect(worker)} was never written")
+    Enum.any?(entries(world), finished?) or worker(world, id) not in [nil, worker] or
+      Names.whereis({:session, world.id}) == nil
   end
 
   defp steps(world) do
@@ -374,15 +371,15 @@ defmodule Shifu.World do
   # If the worker is gone, something broke since the last look. The next one shows
   # what is left.
   defp happen({:return, id, result}, world) do
-    with worker when worker != nil <- Names.whereis({:call, world.id, id}),
-         do: return(worker, sets(result, id, world), ok?(result), fn -> mend(world) end)
+    with worker when worker != nil <- worker(world, id),
+         do: return(world, id, worker, sets(result, id, world), ok?(result))
   end
 
   defp happen({what, id, done?}, world) when what in [:unknowns, :crashes] do
-    with worker when worker != nil <- Names.whereis({:call, world.id, id}) do
+    with worker when worker != nil <- worker(world, id) do
       count(world.runs, what)
       result = if what == :unknowns, do: {:unknown, :no_answer}, else: :break
-      return(worker, sets(result, id, world), done?, fn -> mend(world) end)
+      return(world, id, worker, sets(result, id, world), done?)
     end
   end
 
@@ -416,7 +413,7 @@ defmodule Shifu.World do
     queued(branch, 1)
 
     for {id, %{tool: "model"}} <- calls,
-        worker = Names.whereis({:call, world.id, id}),
+        worker = worker(world, id),
         do: send(worker, {:world, answer(world.scenario, entries), false})
 
     :ok = :sys.resume(branch)
@@ -514,10 +511,11 @@ defmodule Shifu.World do
   @doc false
   # Public, so that a test can ask about a Session that has no branch right now.
   @spec quiet?(%{:id => String.t(), optional(atom()) => term()}) :: boolean()
-  def quiet?(%{id: id}) do
+  def quiet?(%{id: id} = world) do
+    settled? = calls_settled?(world)
     %{runtime: runtime} = :sys.get_state(Names.whereis({:branch, id}))
 
-    not runtime.advancing? and runtime.round == nil and runtime.storing == nil and
+    settled? and not runtime.advancing? and runtime.round == nil and runtime.storing == nil and
       runtime.kernel != nil and
       runtime.later == nil and
       Enum.all?(runtime.calls.open, fn {_id, open} -> open.status == :running end)

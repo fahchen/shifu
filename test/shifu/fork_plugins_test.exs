@@ -521,11 +521,12 @@ defmodule Shifu.ForkPluginsTest do
       :ok = Shifu.stop(session, "s1", held.call_id, %{}, line: second)
       fork = Names.whereis({:branch, Names.line(context.id, second)})
 
-      # Once nothing else is to be done, it isn't tried again by itself. So it is the
-      # change that it hangs on.
+      # Once the call has ended and nothing else is to be done, it isn't tried again by
+      # itself. So it is the change that it hangs on.
       await(fn ->
         :sys.replace_state(fork, fn %{runtime: runtime} = branch ->
           with %{later: {timer, _due}, advancing?: false, round: nil} <- runtime,
+               false <- is_map_key(runtime.calls.open, held.call_id),
                left when is_integer(left) <- Process.cancel_timer(timer) do
             :ok = :counters.put(mood, 1, 1)
             %{branch | runtime: %{runtime | later: nil}}

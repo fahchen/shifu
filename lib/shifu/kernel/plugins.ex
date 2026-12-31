@@ -34,6 +34,21 @@ defmodule Shifu.Kernel.Plugins do
   end
 
   @doc """
+  Ends what a `Shifu.Kernel.Plugin` that was killed has left running in tasks. Doesn't wait
+  for that.
+  """
+  @spec end_tasks(Names.line()) :: :ok
+  def end_tasks(line) do
+    {:ok, _pid} = Task.start(fn -> answer(fn -> end_orphans(line) end) end)
+    :ok
+  end
+
+  defp end_orphans(line) do
+    for tasks <- [:workers, :entry_pipelines],
+        do: :ok = EntryPipeline.end_orphans(Names.via({tasks, line}))
+  end
+
+  @doc """
   Starts the process of a plugin, once whatever one that was killed has left is gone.
 
   Doesn't wait for it: the caller gets what comes of the task, which is the answer of
@@ -46,7 +61,7 @@ defmodule Shifu.Kernel.Plugins do
     apart(fn ->
       left = Names.whereis({:plugin_children, line, arg.id})
       if left, do: PluginChildren.stop(left, @patience)
-      :ok = EntryPipeline.end_orphans(Names.via({:entry_pipelines, line}))
+      end_orphans(line)
       DynamicSupervisor.start_child(name(line), {Plugin, arg})
     end)
   end

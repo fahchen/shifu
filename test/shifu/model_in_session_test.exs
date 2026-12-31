@@ -236,7 +236,7 @@ defmodule Shifu.ModelInSessionTest do
     service = FakeService.start([[@events, {:repeat, ": ping\n"}], says("again")])
     :ok = send_and_wait(start_model(context, service), "m1", "hi")
     assert_receive {:repeating, 1, _service}
-    Process.exit(Shifu.Kernel.Names.whereis({:call, context.id, {"main", 3}}), :kill)
+    Process.exit(worker(context, {"main", 3}), :kill)
     assert_receive {:closed, 1}
     await(fn -> :run_finished in types(context) end)
 

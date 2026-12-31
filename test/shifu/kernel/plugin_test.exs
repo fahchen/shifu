@@ -9,6 +9,7 @@ defmodule Shifu.Kernel.PluginTest do
   import ExUnit.CaptureLog
 
   alias Shifu.Held
+  alias Shifu.Kernel.Closing
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.Plugin
   alias Shifu.PluginCrash
@@ -532,6 +533,54 @@ defmodule Shifu.Kernel.PluginTest do
       Process.exit(plugin(context, Shifu.SlowToEnd), :kill)
       assert_receive {:ending, ^slow}
       assert_receive {:started, _next}, 7_000
+    end
+
+    test "says nothing of a call whose task ended with the line", context do
+      line = {context.id, "closing"}
+      start_supervised!({Task.Supervisor, name: Names.via({:workers, line})})
+      test = self()
+
+      arg = %{
+        session_id: context.id,
+        line: "closing",
+        id: Brings,
+        owner: test,
+        hibernate_after: :infinity
+      }
+
+      plugin = start_supervised!({Plugin, arg})
+
+      run = fn 1 ->
+        send(test, {:runs, self()})
+        Process.sleep(:infinity)
+      end
+
+      limits = %{timeout: :infinity, max_retries: 1, retry_delay: 0, max_retry_delay: 0}
+      :ok = Plugin.run(plugin, Map.merge(limits, %{id: 1, run: run}))
+      assert_receive {:runs, task}
+      Process.exit(task, :kill)
+
+      # There is nobody any more who could say that it isn't closing.
+      await(fn ->
+        %{executions: %{1 => execution}, asked: asked} = :sys.get_state(plugin)
+        execution.state == :in_question and :gen_server.reqids_size(asked) == 0
+      end)
+
+      refute_received {:"$gen_cast", _news}
+    end
+
+    # As if one of them was gone and that was why.
+    test "isn't told either if it is a line that asks", context do
+      session = open(context, [{Brings, children: []}])
+      now(session, %{Brings => :no_processes})
+
+      :sys.replace_state(branch(context), fn branch ->
+        asked = Closing.ask(branch.asked, {context.id, "nobody"}, {:lost, :whatever})
+        %{branch | asked: asked}
+      end)
+
+      await(fn -> :gen_server.reqids_size(:sys.get_state(branch(context)).asked) == 0 end)
+      now(session, %{Brings => :no_processes})
     end
 
     test "is kept out of the log if it breaks", context do

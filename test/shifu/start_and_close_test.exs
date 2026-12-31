@@ -110,7 +110,7 @@ defmodule Shifu.StartAndCloseTest do
              {Shifu.Kernel.Branch, branch(context), :permanent},
              {:entry_pipelines, Names.whereis({:entry_pipelines, context.id}), :permanent},
              {Shifu.Kernel.Plugins, Names.whereis({:plugins, context.id}), :permanent},
-             {:tool_runners, Names.whereis({:tool_runners, context.id}), :permanent},
+             {:workers, Names.whereis({:workers, context.id}), :permanent},
              {:branches, Names.whereis({:branches, context.id}), :permanent}
            ]
 
@@ -426,7 +426,7 @@ defmodule Shifu.StartAndCloseTest do
 
       FaultyTape.after_group(context.faults, 1, fn ->
         spawn(fn -> Shifu.close_session(context.id) end)
-        await(fn -> Names.whereis({:tool_runners, context.id}) == nil end)
+        await(fn -> Names.whereis({:workers, context.id}) == nil end)
       end)
 
       _lost_or_not = Shifu.call(session, "wait", %{}, id: "c1")
@@ -543,7 +543,7 @@ defmodule Shifu.StartAndCloseTest do
   end
 
   describe "what breaks" do
-    test "a tool runner: the call is an error, and ran once", context do
+    test "the task of a tool: the call is an error, and ran once", context do
       plugins = [{First, propose: once(Shifu.Plugin.call("wait", %{}))}]
       start(context, plugins: plugins, toolbox: tool(hanging_tool(self())))
       assert_receive {:running, runner}
@@ -603,7 +603,7 @@ defmodule Shifu.StartAndCloseTest do
 
       crash(context)
       assert child(context, Starting) == child
-      assert Names.whereis({:call, context.id, {"main", 2}}) == runner
+      assert worker(context, {"main", 2}) == runner
       send(runner, :go_on)
 
       await(fn -> length(entries(context)) == 2 end)
@@ -758,7 +758,7 @@ defmodule Shifu.StartAndCloseTest do
       session = start(context)
       supervisor = session(context)
 
-      for {part, id} <- [tool_runners: "m1", entry_pipelines: "m2"] do
+      for {part, id} <- [workers: "m1", entry_pipelines: "m2"] do
         pid = Names.whereis({part, context.id})
         Process.exit(pid, :kill)
         await(fn -> Names.whereis({part, context.id}) not in [nil, pid] end)
@@ -775,7 +775,7 @@ defmodule Shifu.StartAndCloseTest do
       supervisor = Names.whereis({:branch_supervisor, context.id})
 
       FaultyTape.after_group(context.faults, 1, fn ->
-        hold(supervisor, context, :tool_runners)
+        hold(supervisor, context, :workers)
       end)
 
       assert Shifu.call(session, "wait", %{}, id: "c1") == :ok
@@ -800,7 +800,7 @@ defmodule Shifu.StartAndCloseTest do
       await(fn -> Process.info(branch, :message_queue_len) == {:message_queue_len, 1} end)
 
       FaultyTape.after_group(context.faults, 1, fn ->
-        hold(supervisor, context, :tool_runners)
+        hold(supervisor, context, :workers)
       end)
 
       :sys.resume(branch)
@@ -870,7 +870,7 @@ defmodule Shifu.StartAndCloseTest do
         {Starting, fun: Starting.waits(test)}
       ]
 
-      {:ok, session} = Shifu.start_session(options(context, plugins))
+      {:ok, _session} = Shifu.start_session(options(context, plugins))
       assert_receive {:starting, one}
       send(one, :go_on)
       assert_receive {:finishes, finishes}
@@ -884,7 +884,7 @@ defmodule Shifu.StartAndCloseTest do
       Process.exit(breaks, :kill)
       # Its time limit holds while the Session starts.
       assert_receive {:DOWN, ^late, :process, _pid, :killed}, 1_000
-      await(fn -> put_off(session) >= 2 end)
+      await(fn -> for(n <- 2..4, do: done?(context, {"main", n})) == [true, true, true] end)
       assert Enum.all?(entries(context), &(&1.type == :call_requested))
 
       send(two, :go_on)

@@ -105,6 +105,7 @@ defmodule Shifu.Kernel.LinePlugins do
     * `{:refused, from, reason}` - tell who waits for a change
     * `{:notice, notice}` - tell the subscribers
     * `{:storage_failed, reason}` - tell the agent
+    * `{:gone, plugin, pid}` - that process broke, and whatever it ran has ended
   """
   @type event ::
           {:setup, Setup.t()}
@@ -116,6 +117,7 @@ defmodule Shifu.Kernel.LinePlugins do
           | {:refused, Runtime.from(), term()}
           | {:notice, term()}
           | {:storage_failed, term()}
+          | {:gone, Shifu.Plugin.id(), pid()}
 
   @typedoc """
   Something is gone that has broken, or the line is closing, and nothing here tells. If it
@@ -167,8 +169,7 @@ defmodule Shifu.Kernel.LinePlugins do
       * `without` - the crash of each plugin that the line goes on without
       * `change` - asked and on its way to the Tape
       * `queue` - the changes that wait
-      * `draining` - the tools of each plugin that is gone, which stays while one of these
-        runs
+      * `draining` - the plugins that are gone, which stay while one of their tools runs
       * `processes` - the `Shifu.Kernel.Plugin` of each plugin
       * `crashes` - how often in a row that broke, and since when it is back, `nil` while it
         isn't
@@ -209,7 +210,7 @@ defmodule Shifu.Kernel.LinePlugins do
     field :without, %{optional(PluginConfig.t()) => PluginCrash.t()}, default: %{}
     field :change, change()
     field :queue, :queue.queue({Runtime.from(), PluginList.change()}), default: :queue.new()
-    field :draining, %{optional(Shifu.Plugin.id()) => [String.t()]}, default: %{}
+    field :draining, [Shifu.Plugin.id()], default: []
     field :processes, %{optional(Shifu.Plugin.id()) => process()}, default: %{}
 
     field :crashes, %{optional(Shifu.Plugin.id()) => {pos_integer(), integer() | nil}},
@@ -299,13 +300,11 @@ defmodule Shifu.Kernel.LinePlugins do
   @spec outdated(t()) :: t()
   def outdated(%__MODULE__{} = plugins), do: over_again(plugins)
 
-  @doc "Ends the plugins that are gone and have no tool among those in `running`."
-  @spec drain(t(), [String.t()]) :: t()
-  def drain(%__MODULE__{} = plugins, running) do
-    {waiting, done} =
-      Map.split_with(plugins.draining, fn {_id, tools} -> Enum.any?(tools, &(&1 in running)) end)
-
-    if done == %{}, do: plugins, else: tidy(%{plugins | draining: waiting})
+  @doc "Ends the plugins that are gone and aren't in `busy`, which have a tool that runs."
+  @spec drain(t(), [Shifu.Plugin.id()]) :: t()
+  def drain(%__MODULE__{} = plugins, busy) do
+    {waiting, done} = Enum.split_with(plugins.draining, &(&1 in busy))
+    if done == [], do: plugins, else: tidy(%{plugins | draining: waiting})
   end
 
   @doc "The line starts no call any more, so it holds nothing of the line it is from."
@@ -418,7 +417,7 @@ defmodule Shifu.Kernel.LinePlugins do
 
   def broke(%__MODULE__{} = plugins, {:plugin, id, pid, reason}) do
     case plugins.processes[id] do
-      {:up, ^pid, _monitor} -> crashed(plugins, id, reason)
+      {:up, ^pid, _monitor} -> plugins |> crashed(id, reason) |> event({:gone, id, pid})
       # It was to end when the line heard that it broke.
       {:leaving, _monitor} -> go_on(forget(plugins, id))
     end
@@ -774,7 +773,7 @@ defmodule Shifu.Kernel.LinePlugins do
       end
 
     changed = if plugins.change, do: ids(plugins.change.setup), else: []
-    Enum.concat([wanted(plugins), Map.keys(plugins.draining), asked, changed])
+    Enum.concat([wanted(plugins), plugins.draining, asked, changed])
   end
 
   # Those of the list that are to have a process.
@@ -789,6 +788,7 @@ defmodule Shifu.Kernel.LinePlugins do
   # Its processes end with it, and so does what it was at.
   defp crashed(plugins, id, reason) do
     :ok = abandon(plugins, id)
+    :ok = Plugins.end_tasks(key(plugins))
     if processes(plugins.setup, id) != [], do: tell_sharers(plugins)
     crash = %PluginCrash{plugin: id, callback: nil, reason: {:exit, Crash.without_args(reason)}}
     telling = if plugins.telling != id, do: plugins.telling
@@ -797,7 +797,7 @@ defmodule Shifu.Kernel.LinePlugins do
     case configured(plugins, id) do
       # The last call of a plugin that is gone, or a change that isn't written, goes on
       # without it.
-      nil -> next(%{plugins | draining: Map.delete(plugins.draining, id)})
+      nil -> next(%{plugins | draining: List.delete(plugins.draining, id)})
       plugin -> plugins |> event({:notice, {:plugin_crashed, crash}}) |> try_again(plugin, crash)
     end
   end
@@ -889,11 +889,7 @@ defmodule Shifu.Kernel.LinePlugins do
     states = Map.new(ids(plugins.setup), &{&1, state(plugins, &1, &1 in left)})
 
     # Those that are gone stay until none of their tools runs.
-    draining =
-      for {id, {_plugin, part, _children}} <- plugins.has,
-          id not in ids(plugins.setup),
-          into: %{},
-          do: {id, Setup.tool_names(part)}
+    draining = Map.keys(plugins.has) -- ids(plugins.setup)
 
     %{plugins | left: left, states: states, draining: draining}
     |> tidy()

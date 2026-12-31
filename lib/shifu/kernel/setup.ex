@@ -68,10 +68,6 @@ defmodule Shifu.Kernel.Setup do
     end
   end
 
-  @doc "The names of the tools that a plugin brought."
-  @spec tool_names(part()) :: [String.t()]
-  def tool_names({_plugin, brought}), do: for(tool <- Map.get(brought, :tools, []), do: tool.name)
-
   defp required(config, required_tools) do
     missing =
       for {plugin, names} <- required_tools,

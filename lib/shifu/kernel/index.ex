@@ -16,15 +16,16 @@ defmodule Shifu.Kernel.Index do
   typed_structor do
     @typedoc """
       * `lines` - of the Tape
-      * `open` - calls without an outcome, unless they are over already
+      * `open` - calls without an outcome, unless they are over already, and which try of
+        each is the last one that is known of, 0 for none
     """
     field :lines, Lines.t(), enforce: true
-    field :open, MapSet.t(Entry.call_id()), enforce: true
+    field :open, %{optional(Entry.call_id()) => non_neg_integer()}, enforce: true
   end
 
   @doc "The index of a Tape that leads to this state."
   @spec of(State.t()) :: t()
-  def of(%State{lines: lines}), do: %__MODULE__{lines: lines, open: lines.open}
+  def of(%State{lines: lines}), do: %__MODULE__{lines: lines, open: Map.new(lines.open, &{&1, 0})}
 
   @doc "The index once these entries are written too."
   @spec add(t(), [Entry.t()]) :: t()
@@ -33,16 +34,26 @@ defmodule Shifu.Kernel.Index do
   @doc "Takes note that a call is over, though its outcome may not be written yet."
   @spec close(t(), Entry.call_id()) :: t()
   def close(%__MODULE__{} = index, call_id),
-    do: %{index | open: MapSet.delete(index.open, call_id)}
+    do: %{index | open: Map.delete(index.open, call_id)}
 
-  @doc "Whether output of the call is still to be shown."
-  @spec open?(t(), Entry.call_id()) :: boolean()
-  def open?(%__MODULE__{open: open}, call_id), do: MapSet.member?(open, call_id)
+  @doc "Takes note that a call is tried once more."
+  @spec retrying(t(), Entry.call_id(), pos_integer()) :: t()
+  def retrying(%__MODULE__{} = index, call_id, try),
+    do: %{index | open: Map.replace(index.open, call_id, try)}
+
+  @doc "Whether output of that try of a call is still to be shown."
+  @spec shown?(t(), Entry.call_id(), pos_integer()) :: boolean()
+  def shown?(%__MODULE__{open: open}, call_id, try) do
+    case open do
+      %{^call_id => last} -> try >= last
+      _over -> false
+    end
+  end
 
   defp entry(index, entry), do: calls(%{index | lines: Lines.add(index.lines, entry)}, entry)
 
   defp calls(index, %Entry{type: :call_requested} = entry),
-    do: %{index | open: MapSet.put(index.open, Entry.position(entry))}
+    do: %{index | open: Map.put(index.open, Entry.position(entry), 0)}
 
   # It may have been the call of a fork, whose calls and those below go with it.
   defp calls(index, %Entry{
@@ -51,7 +62,7 @@ defmodule Shifu.Kernel.Index do
          data: %{call_id: {line, _number} = id}
        }) do
     index = close(index, id)
-    %{index | open: MapSet.reject(index.open, &Lines.finished?(index.lines, &1))}
+    %{index | open: Map.reject(index.open, fn {id, _try} -> Lines.finished?(index.lines, id) end)}
   end
 
   defp calls(index, %Entry{}), do: index

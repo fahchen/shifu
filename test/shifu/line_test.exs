@@ -111,7 +111,7 @@ defmodule Shifu.LineTest do
                Shifu.Kernel.Branch,
                :entry_pipelines,
                Shifu.Kernel.Plugins,
-               :tool_runners,
+               :workers,
                :branches
              ]
   end
@@ -375,15 +375,9 @@ defmodule Shifu.LineTest do
     hang(context, :read)
     kill(:agent, context)
     assert_receive {:held, reader}
-    ref = Process.monitor(tool)
     send(tool, {:return, {:ok, "there"}})
 
-    done = fn ->
-      match?({_pid, {_deadline, :done}}, Names.lookup({:call, context.id, {"main", 3}}))
-    end
-
-    await(done)
-    refute_received {:DOWN, ^ref, :process, _pid, _reason}
+    await(fn -> done?(context, {"main", 3}) end)
     stop = Task.async(fn -> Shifu.stop(session, "s1", :run) end)
     await(fn -> :sys.get_state(branch(context)).runtime.stops != [] end)
     send(reader, :go_on)
@@ -478,7 +472,7 @@ defmodule Shifu.LineTest do
     _state = rest(context)
     line = named(:branch_supervisor, context)
     :ok = :sys.suspend(line)
-    kill(:tool_runners, context)
+    kill(:workers, context)
     old = kill(:agent, context)
     next(:agent, context, old)
     await(fn -> :sys.get_state(branch(context)).runtime.agent == pid(context) end)

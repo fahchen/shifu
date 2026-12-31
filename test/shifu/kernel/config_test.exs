@@ -301,6 +301,7 @@ defmodule Shifu.Kernel.ConfigTest do
 
       assert {:ok, state, []} = started(plugins, %{"lint" => {Lint, :docs}})
       assert {%Tool{background: true}, _input, _output} = state.config.tools["lint"]
+      assert state.config.brought_by == %{"lint" => {Lint, :docs}}
     end
 
     test "have to be right" do
@@ -309,6 +310,9 @@ defmodule Shifu.Kernel.ConfigTest do
             run: &Function.identity/1,
             description: :lint,
             timeout: 0,
+            max_retries: -1,
+            retry_delay: :soon,
+            max_retry_delay: 1.5,
             background: nil,
             internal: :yes
           ] do
@@ -320,6 +324,10 @@ defmodule Shifu.Kernel.ConfigTest do
 
       assert started([{Lint, brings(%{tools: [:lint]})}]) ==
                {:error, {:invalid_tool, Lint, :lint}}
+
+      # Its plugin doesn't run it, so it can't try it again.
+      assert started([{Lint, brings(%{tools: [tool(run: :fork, max_retries: 1)]})}]) ==
+               {:error, {:invalid_tool, Lint, {"lint", :max_retries}}}
 
       for schema <- [%{type: "objekt"}, %{type: {:a, 1}}, :object, nil],
           field <- [:input_schema, :output_schema] do

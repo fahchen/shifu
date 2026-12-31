@@ -5,7 +5,7 @@ defmodule Shifu.Kernel.OpenCall do
   ## Status
 
     * `:requested` - it is on the Tape, and has certainly not started
-    * `:running` - a worker runs it
+    * `:running` - the process of its plugin has it, or a fork
     * `:finished` - it has a result that is not on the Tape yet, for instance
       because a plugin broke on it
 
@@ -15,13 +15,19 @@ defmodule Shifu.Kernel.OpenCall do
     * `result` - with `:finished`, the entry to write, and what comes along with it,
       or the rewind the tool asked for
     * `crash` - with `:finished`, how a plugin broke on the result
-    * `worker` - runs the call, or keeps its result until that is written
-    * `timer` - until the worker has taken too long, or, for a fork that was asked
-      to end, until it is ended without its answer
-    * `kills` - how often its fork was killed as it started
-    * `line` - the name of the fork that the call opened. The worker is the
-      supervisor of its processes.
+    * `stop?` - whoever runs it was told to end it
+
+  Of a tool:
+
+    * `plugin` - whose tool it is, and the process that has it, or had
+
+  Of a fork:
+
+    * `line` - its name
+    * `worker` - the supervisor of its processes, and the monitor of that
     * `branches` - what that supervisor was started under
+    * `timer` - once it was asked to end, until it is ended without its answer
+    * `kills` - how often it was killed as it started
   """
 
   use TypedStructor
@@ -36,12 +42,19 @@ defmodule Shifu.Kernel.OpenCall do
     field :request, Session.t()
     field :result, result()
     field :crash, PluginCrash.t()
+    field :stop?, boolean(), default: false
+    field :plugin, {pid(), Shifu.Plugin.id()}
+    field :line, String.t()
     field :worker, {pid(), reference()}
+    field :branches, pid()
     field :timer, reference()
     field :kills, non_neg_integer(), default: 0
-    field :line, String.t()
-    field :branches, pid()
   end
 
   @type result :: {Entry.t(), added :: [Entry.t()] | Shifu.Kernel.ModelRewind.wanted()}
+
+  @doc "Whether it was ended before it had a result."
+  @spec cancelled?(t()) :: boolean()
+  def cancelled?(%__MODULE__{result: {%Entry{data: %{outcome: :cancelled}}, _added}}), do: true
+  def cancelled?(%__MODULE__{}), do: false
 end
