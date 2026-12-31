@@ -391,7 +391,7 @@ defmodule Shifu.Secrets do
 
   defp parse!(opts) do
     case Keyword.validate(opts, @options) do
-      {:ok, _} ->
+      {:ok, _opts} ->
         :ok
 
       {:error, keys} ->
