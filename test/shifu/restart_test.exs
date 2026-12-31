@@ -237,6 +237,21 @@ defmodule Shifu.RestartTest do
     assert Names.whereis({:thread, context.id})
   end
 
+  test "as often as the application wants, before the Session is given up", context do
+    session = start(context, run: :stays_open, max_run_restarts: 12)
+    :ok = send_and_wait(session, "m1", "hi")
+
+    for count <- 1..12 do
+      Process.exit(thread(context), :kill)
+      await(fn -> length(entry(context, :run_restarted)) == count end)
+    end
+
+    Process.exit(thread(context), :kill)
+    await(fn -> :run_finished in types(context) end)
+    assert [%{status: :crashed, reason: :thread_restarted}] = entry(context, :run_finished)
+    await(fn -> match?(%{run: nil}, Shifu.status(session)) end)
+  end
+
   test "with a tool that is gone, or is run again only now", context do
     tools = %{"a" => blocks(self(), max_retries: 1), "b" => blocks(self())}
     options = [plugins: [{Caller, calls: [{"a", %{}, []}, {"b", %{}, []}]}], snapshot_every: 1]

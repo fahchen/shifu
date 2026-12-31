@@ -259,7 +259,9 @@ defmodule Shifu.Kernel.SessionSupervisor do
       Supervisor.child_spec({DynamicSupervisor, forks}, id: :forks)
     ]
 
-    Supervisor.init(children, strategy: :rest_for_one, max_restarts: 10, max_seconds: 5)
+    # A Run has to reach its own limit before the whole line is given up.
+    max_restarts = max(10, 2 * opts[:max_run_restarts])
+    Supervisor.init(children, strategy: :rest_for_one, max_restarts: max_restarts, max_seconds: 5)
   end
 
   # It writes something as it ends, and an adapter says how long that may take.
