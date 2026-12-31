@@ -8,7 +8,7 @@ defmodule Shifu.RestartTest do
   alias Shifu.Kernel.Names
 
   defmodule Scripted do
-    use Shifu.Scripted, only: [:check_entry]
+    use Shifu.Scripted, only: [:check_entry, :propose]
   end
 
   defmodule Changing do
@@ -187,6 +187,33 @@ defmodule Shifu.RestartTest do
     Process.exit(thread(context), :kill)
     await(fn -> :run_restarted in types(context) end)
     assert [%{reason: :thread_restarted}] = entry(context, :run_restarted)
+  end
+
+  test "says that the line is idle, also if the thread broke as the Run was over", context do
+    test = self()
+
+    propose = fn
+      %{run: nil} ->
+        send(test, {:over, self()})
+        receive(do: (:go_on -> :pass))
+
+      _session ->
+        :pass
+    end
+
+    session = start(context, plugins: [{Scripted, propose: propose, timeout: :infinity}])
+    assert_receive {:over, plugin}
+    send(plugin, :go_on)
+    :ok = send_and_wait(session, "m1", "hi")
+    assert_receive {:over, _plugin}
+    assert List.last(types(context)) == :run_finished
+    line = thread(context)
+    Process.exit(line, :kill)
+    assert_receive {:over, plugin}
+    await(fn -> thread(context) not in [nil, line] end)
+    :ok = Shifu.subscribe(session)
+    send(plugin, :go_on)
+    assert_receive {:shifu, _id, {:notice, {:idle, "main"}}}
   end
 
   test "no more than so often in a row", context do
