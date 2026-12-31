@@ -15,6 +15,13 @@ defmodule Shifu.Kernel.QueueTest do
     assert Queue.done(queue, @one) == {[], queue}
   end
 
+  test "what goes before all others does so, too, if a Run has taken them" do
+    queue = %Queue{} |> Queue.add(@two, :b) |> Queue.take() |> Queue.first(@one) |> Queue.take()
+    assert Queue.next(queue) == @one
+    assert {[], rest} = Queue.done(queue, @one)
+    assert Queue.next(rest) == @two
+  end
+
   test "what the Run hasn't written goes first in the next one" do
     queue = %Queue{} |> Queue.add(@one, :a) |> Queue.take() |> Queue.add(@two, :b)
     assert Queue.count(queue) == 2

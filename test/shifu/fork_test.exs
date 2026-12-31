@@ -13,6 +13,7 @@ defmodule Shifu.ForkTest do
   alias Shifu.Forked
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
+  alias Shifu.Kernel.Queue
   alias Shifu.Secrets
   alias Shifu.Starting
   alias Shifu.Toolbox
@@ -279,6 +280,46 @@ defmodule Shifu.ForkTest do
     send(reader, :go)
     assert Task.await(asked) == {:rejected, :fork_finished}
     passed_on_once(context, session, first, line(context, first))
+  end
+
+  test "a fork has its text first, also if that couldn't be written at once", context do
+    test = self()
+    session = open(context)
+    at_rest(context, session)
+    fail_to_tell(context.faults)
+
+    # What the fork reads before it does anything.
+    FaultyTape.break(context.faults, :read, fn _id, _seen, _opts ->
+      send(test, {:reading, self()})
+      receive(do: (:go -> :ok))
+    end)
+
+    {:ok, _ref} = Shifu.fork(session, "wait a", id: "a")
+    assert_receive {:reading, reader}
+    first = name(context, "a")
+    {:ok, more} = Shifu.push(session, {:user, "wait b"}, id: "m2", line: first)
+    fork = Names.whereis({:thread, Names.line(context.id, first)})
+    await(fn -> Queue.count(:sys.get_state(fork).runtime.queue) == 1 end)
+    send(reader, :go)
+
+    assert Shifu.await_reply(more, 3_000) == :ok
+    said = for %{type: :input_received, data: data} <- line(context, first), do: data.content
+    assert said == ["wait a", "wait b"]
+    assert Shifu.stop(session, "s1", :run, %{}, line: first) == :ok
+  end
+
+  # The text of a fork can't be written at first.
+  defp fail_to_tell(faults) do
+    append = fn id, line, expected, entries, opts ->
+      if Enum.any?(entries, &match?(%{data: %{input_id: {:shifu_fork, _line}}}, &1)) do
+        {:error, :broken}
+      else
+        fail_to_tell(faults)
+        Shifu.Tape.Memory.append(id, line, expected, entries, opts)
+      end
+    end
+
+    FaultyTape.break(faults, :append, {:instead, append})
   end
 
   test "what comes while a fork reports is refused, and the report stays last", context do

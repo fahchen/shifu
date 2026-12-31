@@ -39,12 +39,15 @@ defmodule Shifu.Kernel.Queue do
     end
   end
 
-  @doc "Has something that nobody has sent wait before all others, unless it is there."
+  @doc """
+  Has something that nobody has sent wait before all others, unless it is there. What was
+  taken for a Run waits behind it again, so none may be open.
+  """
   @spec first(t(), Entry.t()) :: t()
   def first(%__MODULE__{waiting: waiting, taken: taken} = queue, %Entry{} = entry) do
     if has?(taken, entry) or has?(waiting, entry),
       do: queue,
-      else: %{queue | waiting: [{entry, []} | waiting]}
+      else: %{queue | waiting: [{entry, []} | taken ++ waiting], taken: []}
   end
 
   @doc "Takes out what waits and `written?` says is on the Tape, and says who waits for each."
