@@ -50,9 +50,17 @@ defmodule Shifu.UnwrittenStopTest do
   defp stops(context), do: for(%{type: :stop_requested, data: data} <- entries(context), do: data)
   # The thread hears that it is written after the Tape has it.
   defp finished(context) do
-    await(fn -> List.last(types(context)) == :run_finished end)
+    await(fn ->
+      without_pause(context)
+      List.last(types(context)) == :run_finished
+    end)
+
     rest(context)
   end
+
+  # The pause before the Tape is read again grows with each failure.
+  defp without_pause(context),
+    do: :sys.replace_state(thread(context), &put_in(&1.runtime.failures, 0))
 
   for fault <- [:error, :exit, :lost_answer] do
     test "it ends the tool at once, and is written later, after #{fault}", context do

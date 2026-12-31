@@ -361,7 +361,12 @@ defmodule Shifu.Kernel.ForksTest do
     assert %{state: :ready} = on(session, "main", :status)
     :ok = fork(session, "f2", "wait b")
     waiting("b")
-    assert_receive {:DOWN, ^over, :process, ^supervisor, _reason}, 8_000
+    # As if the 5 seconds it has were over.
+    main = thread(context)
+    %{timer: timer} = :sys.get_state(main).runtime.calls.open[call(context, "f1")]
+    assert Process.read_timer(timer) in 1..5_000
+    send(main, {:close_timeout, supervisor})
+    assert_receive {:DOWN, ^over, :process, ^supervisor, _reason}
     assert run_of(context, "f1") == {:cancelled, nil}
   end
 

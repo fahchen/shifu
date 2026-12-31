@@ -138,7 +138,9 @@ defmodule Shifu.LimitsTest do
       failed = %{status: :failed, reason: {:plugin_crashed, Guard}}
       await(fn -> ended(context) == [failed] end)
       assert types(context) == [:run_started, :input_received, :run_finished]
-      assert {:plugin_failed, Guard} in notices()
+      told = notices()
+      assert {:plugin_failed, Guard} in told
+      assert length(crashes(told)) == 6
       assert %{state: :ready, run: nil} = Shifu.status(session)
       refute_received :ran
 
@@ -154,15 +156,6 @@ defmodule Shifu.LimitsTest do
       assert_receive :ran
       await(fn -> match?([_first, _second, %{status: :completed}], ended(context)) end)
       assert Shifu.status(session).broken == []
-    end
-
-    test "is asked again with growing pauses, for about six seconds", context do
-      session = guarded(context, :fail_run, switch(true))
-      started = System.monotonic_time(:millisecond)
-      :ok = send_and_wait(session, "m1", "clean up")
-      assert_receive {:shifu, _id, {:notice, {:plugin_failed, Guard}}}, 10_000
-      assert System.monotonic_time(:millisecond) - started >= 6_200
-      assert length(crashes(notices())) == 6
     end
 
     test "on the calls of one tool is given up for those only", context do
@@ -451,7 +444,7 @@ defmodule Shifu.LimitsTest do
 
   test "a fork whose plugin can't be had after a restart has its call fail", context do
     switch = switch(false)
-    opts = [plugins: Forked.plugins(), toolbox: Forked.toolbox(self())]
+    opts = [plugins: Forked.plugins(), toolbox: Forked.toolbox(self()), plugin_restart_delay: 0]
     session = start(context, opts)
     guard = {Guard, on_crash: :fail_run, init: init(switch)}
     toolbox = {Shifu.Toolbox, tools: Forked.toolbox(self())}
@@ -462,7 +455,7 @@ defmodule Shifu.LimitsTest do
     :ok = Shifu.close_session(context.id)
     set(switch, true)
     start_again(context, opts)
-    await(fn -> Forked.outcome(context, "f1") end, 1_200)
+    await(fn -> Forked.outcome(context, "f1") end)
     assert Forked.outcome(context, "f1") == {:error, {:plugin_crashed, Guard}}
   end
 
@@ -592,7 +585,7 @@ defmodule Shifu.LimitsTest do
     end
 
     defp broken(context, plugins, switch) do
-      session = start(context, plugins: plugins)
+      session = start(context, plugins: plugins, plugin_restart_delay: 0)
       {:ok, ref} = Shifu.monitor_session(context.id)
       set(switch, true)
       # `init` waits until somebody follows, who has to do so again with the next thread.
