@@ -77,6 +77,7 @@ defmodule Shifu.PluginChangeTest do
       :ok = send_and_wait(session, "m3", "hi")
       assert Shifu.status(session).assigns == %{counted: 6}
 
+      await_idle(context)
       status = Shifu.status(session)
       :ok = Shifu.close_session(context.id)
       {:ok, session} = open(context)
@@ -353,7 +354,7 @@ defmodule Shifu.PluginChangeTest do
       {session, tool}
     end
 
-    test "keeps what the Run has read through a change of its options", context do
+    test "keeps what was read through a change of its options", context do
       {session, tool} = reads(context)
       more = %{"a" => {__MODULE__, :a}, "b" => {__MODULE__, :b}}
       changed(context, Shifu.update_plugin(session, Secrets, secrets: more))
@@ -363,7 +364,7 @@ defmodule Shifu.PluginChangeTest do
       refute inspect(entries(context)) =~ "value-of-a"
     end
 
-    test "can't be taken out, or stop redacting, while the Run has read", context do
+    test "can't be taken out, or stop redacting, until the line is idle", context do
       {session, tool} = reads(context)
       assert Shifu.remove_plugin(session, Secrets) == {:error, :busy}
       assert Shifu.update_plugin(session, Secrets, redact: false) == {:error, :busy}
@@ -371,7 +372,7 @@ defmodule Shifu.PluginChangeTest do
       send(tool, :go_on)
       await(fn -> Enum.count(types(context), &(&1 == :call_finished)) == 2 end)
       :ok = Shifu.stop(session, "s1", :run)
-      await(fn -> :run_finished in types(context) end)
+      await_idle(context)
       changed(context, Shifu.remove_plugin(session, Secrets))
     end
 

@@ -73,6 +73,7 @@ defmodule Shifu.Kernel.Runtime do
   alias Shifu.Kernel.Subscribers
   alias Shifu.Plugin
   alias Shifu.PluginCrash
+  alias Shifu.Secrets.Scope
   alias Shifu.Session
   alias Shifu.Tape
 
@@ -483,7 +484,7 @@ defmodule Shifu.Kernel.Runtime do
 
   def change(%__MODULE__{} = runtime, from, %Setup{} = setup) do
     runtime = %{runtime | change: %{from: from, setup: setup, refused: nil}}
-    job = fn draft -> {may_change(draft.state, from, setup), draft} end
+    job = fn draft -> {may_change(draft, from, setup), draft} end
 
     Groups.run(runtime, [], job, fn
       {{kind, reason}, _draft, runtime} when kind in [:error, :crash] ->
@@ -498,11 +499,11 @@ defmodule Shifu.Kernel.Runtime do
   end
 
   # Something may have started while the plugins were asked.
-  defp may_change(%State{session: session}, {_from, %{}}, _setup),
+  defp may_change(%{state: %{session: session}}, {_from, %{}}, _setup),
     do: if(open?(session), do: {:error, :busy}, else: :ok)
 
   # What a fork shares of the processes, `Shifu.Kernel.LinePlugins` has looked at.
-  defp may_change(state, _from, setup), do: secrets_in_use(state, setup)
+  defp may_change(draft, _from, setup), do: secrets_in_use(draft, setup)
 
   defp put_change(runtime, {_from, %{} = rewind}, setup) do
     # Another with the same ID may have been first.
@@ -554,20 +555,23 @@ defmodule Shifu.Kernel.Runtime do
   def refuse(%__MODULE__{} = runtime, reason),
     do: %{runtime | change: runtime.change && %{runtime.change | refused: reason}}
 
-  # Without `Shifu.Secrets` nothing takes out what the Run has read, so that waits
-  # until the Run is over.
-  defp secrets_in_use(%State{config: config, session: session}, %Setup{} = setup) do
+  # Without `Shifu.Secrets` nothing takes out what was read, so that waits until the line is
+  # idle.
+  defp secrets_in_use(%{state: %{config: config, session: session}} = draft, setup) do
     in_use? =
       Enum.any?(config.plugins, fn plugin ->
         id = PluginConfig.id(plugin)
 
         plugin.module == Shifu.Secrets and
-          match?(%{reads: reads} when map_size(reads) > 0, session.private[id]) and
+          reads_left?(session.private[id], draft.fresh?) and
           not redacts?(setup.state.config.plugins, id)
       end)
 
     if in_use?, do: {:error, :busy}, else: :ok
   end
+
+  defp reads_left?(%{reads: reads}, idle?),
+    do: map_size(if(idle?, do: Scope.idle(reads), else: reads)) > 0
 
   defp redacts?(plugins, id),
     do: Enum.any?(plugins, &(PluginConfig.id(&1) == id and Keyword.get(&1.opts, :redact, true)))

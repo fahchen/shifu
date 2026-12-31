@@ -12,8 +12,8 @@ defmodule Shifu.Examples.Redactor do
   The arguments of a call stay as they are, or the tool would run with something
   else. A secret doesn't belong there: the tool has to get it by itself.
 
-  No plugin is asked about a stop of the application, nor about the end of a Run after
-  it. So a secret in the metadata of `Shifu.stop/4` is written. IDs, names and the
+  No plugin is asked about a stop of the application, nor about the start and the end of a
+  Run. So a secret in the metadata of `Shifu.stop/4` is written. IDs, names and the
   reason of an end can't be changed either.
 
   The option `:secrets` says how to get them, as `{module, function, args}`. The

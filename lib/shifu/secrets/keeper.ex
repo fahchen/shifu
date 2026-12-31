@@ -135,8 +135,15 @@ defmodule Shifu.Secrets.Keeper do
   @impl GenServer
   def handle_info({:written, follower, entry}, %{follower: follower} = state) do
     seen = Map.put(state.seen, entry.line, entry.number)
-    state = answer(%{state | seen: seen, kept: written(state.kept, entry)}, entry)
-    if reads(state) == [], do: {:noreply, unfollow(state)}, else: {:noreply, state}
+    before = {entry.line, entry.number - 1}
+    kept = left(state.kept, before, &Scope.written(&1, entry))
+    {:noreply, rest(answer(%{state | seen: seen, kept: kept}, entry))}
+  end
+
+  # It says nothing about a read that hasn't been heard of yet.
+  def handle_info({:idle, follower, line}, %{follower: follower} = state) do
+    kept = left(state.kept, {line, Map.get(state.seen, line, 0)}, &Scope.idle/1)
+    {:noreply, rest(%{state | kept: kept})}
   end
 
   def handle_info({:tick, key, from}, state) do
@@ -169,13 +176,17 @@ defmodule Shifu.Secrets.Keeper do
     end)
   end
 
-  # What an entry says about the reads before it, of its line. It says nothing about one
-  # that was asked for after it.
-  defp written(kept, %{line: line, number: at} = entry) do
-    before? = &match?({{^line, number}, _read} when number < at, &1)
-    {before, others} = Map.split_with(kept, before?)
-    Map.merge(others, Scope.written(before, entry))
+  # Drops of the reads of a line up to a number what doesn't count any more. What happened
+  # says nothing about one that was asked for after it.
+  defp left(kept, {line, last}, drop) do
+    {before, others} =
+      Map.split_with(kept, &match?({{^line, number}, _read} when number <= last, &1))
+
+    Map.merge(others, drop.(before))
   end
+
+  # Nothing more has to be heard if nothing is kept and nobody waits.
+  defp rest(state), do: if(reads(state) == [], do: unfollow(state), else: state)
 
   # The outcome of a read. One that was ended has no value for anybody.
   defp answer(state, %{type: :call_finished, data: %{call_id: id, outcome: outcome}}) do

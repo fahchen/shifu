@@ -26,6 +26,9 @@ The first version. Nothing is released yet.
   - The result of a call that the application has started, a fork included, is told to the model
     with its next request, and doesn't have it asked unless the call has `wake: true` in its
     metadata.
+  - Wait for `{:idle, "main"}` rather than for a `:run_finished` to know that an input is
+    dealt with. `Shifu.Examples.KeepUnclear` lets the Run end, and keeps the next one from
+    opening until there is an input.
   - `Shifu.DefaultLoop` keeps the last answer in `assigns.conclusion`, which a fork reports.
 - **Lines on one Tape.** Each line numbers its own entries, so an entry is found by its line
   and its number, such as `{"main", 12}`. The main line is `"main"`, and a fork has the number
@@ -89,7 +92,9 @@ The first version. Nothing is released yet.
   `Shifu.Secrets.Source` behaviour or a named function. Each read is a call on the Tape; the
   value of a secret is not in it.
 - **Secrets are taken out of the Tape.** Before an entry is written, `Shifu.Secrets` replaces
-  the secrets that the open Run has read with `[secret:name]`, unless `redact: false`.
+  the secrets that were read since the line was idle with `[secret:name]`, unless
+  `redact: false`. The model may repeat in one Run what a tool has read in another. While the
+  line has such secrets, `Shifu.Secrets` can't be taken out and `:redact` can't be turned off.
   `Shifu.Secrets.redact/2` does the same for output that doesn't go through plugins, and
   `Shifu.Secrets.hidden_env/1` keeps the variables of secrets from a command.
 - **Sessions.** `Shifu.start_session/1` starts a Session or goes on with the one on the Tape,

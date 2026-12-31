@@ -252,7 +252,7 @@ defmodule Shifu.SecretsRedactTest do
       refute inspect(messages) =~ "made up"
     end
 
-    test "takes nothing that no read of the Run got, and drops it with the Run", context do
+    test "takes nothing that no read got, and drops it once the line is idle", context do
       loop = {Scripted, propose: fn _session -> :pass end}
       toolbox = %{"say" => saying(@token), "use" => reading(&{:ok, &1})}
       session = session(context, toolbox, more: [loop])
@@ -272,6 +272,31 @@ defmodule Shifu.SecretsRedactTest do
 
       call(session, "say", "after")
       assert result_of(context, "after").value == @token
+    end
+
+    test "goes on in the Runs that follow until the line is idle", context do
+      # The first Run reads. In the second the model says what it has got, which nobody read
+      # in that one.
+      model = fn _args, %{session: session} ->
+        tools = if session.number < 5, do: [%{name: "use", args: %{}}], else: []
+        {:ok, %{text: @token, tools: tools}}
+      end
+
+      toolbox = %{"model" => [run: model], "use" => reading(fn _value -> {:ok, "read"} end)}
+      session = session(context, toolbox, more: [Shifu.DefaultLoop])
+      :ok = send_and_wait(session, "m1", "go")
+      await_idle(context)
+
+      texts = for %{data: %{value: %{text: text}}} <- on_tape(context), do: text
+      assert texts == [@token, @placeholder]
+      fresh = for %{type: :run_started, data: %{fresh: fresh?}} <- on_tape(context), do: fresh?
+      assert fresh == [true, false]
+      await(fn -> kept(context) == %{} end)
+
+      # Between two inputs nobody keeps it, and the next Run knows nothing of the read.
+      :ok = send_and_wait(session, "m2", @token)
+      await_idle(context)
+      assert List.last(Shifu.status(session).assigns.messages).content.text == @token
     end
 
     test "goes on for a call in the background until it has its outcome", context do
@@ -541,7 +566,7 @@ defmodule Shifu.SecretsRedactTest do
       :erlang.trace(first, true, [:receive])
       assert_receive {:trace, ^first, :receive, :subscribe}
 
-      entry = written("main", 9, Entry.run_finished({"main", 1}, :completed))
+      entry = written("main", 9, Entry.run_started(:call, true))
       send(first, {:shifu, context.id, {:notice, :something}})
       send(first, {:shifu, context.id, {:entry, %{entry | number: 3}}})
       await(fn -> :sys.get_state(keeper).seen == %{"main" => 3} end)
@@ -572,16 +597,38 @@ defmodule Shifu.SecretsRedactTest do
 
       # Another fork cancels what is open where it goes on from.
       forked = Entry.call_finished({"main", 4}, :cancelled, :forked)
-      forked_run = Entry.run_finished({"main", 1}, :cancelled, :forked)
+      forked_run = Entry.run_started(:model, true)
       tell(keeper, "8", [Entry.fork_started({"main", 8}), forked, forked_run])
       assert Map.keys(kept_by(keeper)) == [{"6", 7}, {"main", 5}]
 
-      tell(keeper, "main", 9, Entry.run_finished({"main", 1}, :completed))
+      tell(keeper, "main", 9, Entry.run_started(:call, true))
       assert Map.keys(kept_by(keeper)) == [{"6", 7}, {"main", 5}]
       tell(keeper, "main", 10, Entry.call_finished({"main", 4}, :ok, "done"))
       assert Map.keys(kept_by(keeper)) == [{"6", 7}]
       tell(keeper, "6", 8, Entry.call_finished({"6", 6}, :ok, "done"))
       assert kept_by(keeper) == %{}
+    end
+
+    test "drops what a line has read once that one is idle", context do
+      keeper = alone(context)
+      for id <- [{"main", 5}, {"main", 8}, {"6", 7}], do: :ok = read_at(keeper, id)
+      :ok = read_at(keeper, {"main", 6}, {"main", 4})
+      %{follower: follower} = :sys.get_state(keeper)
+      left = fn -> Map.keys(kept_by(keeper)) end
+
+      # Nothing was heard of the read at 8 yet, so it came after that.
+      note = written("main", 7, Entry.custom_recorded("note", nil))
+      send(follower, {:shifu, context.id, {:entry, note}})
+      send(follower, {:shifu, context.id, {:notice, {:idle, "main"}}})
+      await(fn -> left.() == [{"6", 7}, {"main", 6}, {"main", 8}] end)
+
+      send(follower, {:shifu, context.id, {:entry, %{note | line: "6", number: 8}}})
+      send(follower, {:shifu, context.id, {:fork, "6", {:idle, "6"}}})
+      await(fn -> left.() == [{"main", 6}, {"main", 8}] end)
+
+      # From a follower that was stopped.
+      send(keeper, {:idle, self(), "main"})
+      assert left.() == [{"main", 6}, {"main", 8}]
     end
 
     defp tell(keeper, line, entries) do

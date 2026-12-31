@@ -40,16 +40,11 @@ defmodule Shifu.Examples.ForkPrinter do
         # credo:disable-for-next-line Credo.Check.Warning.IoInspect
         IO.inspect(entry.data, label: "#{entry.line} #{entry.number} #{entry.type}")
 
-        case entry do
-          %{type: :run_finished, line: "main"} when returned? ->
-            :ok
+        run(id, returned? or match?(%{line: "main", data: %{value: "Done: " <> _rest}}, entry))
 
-          %{type: :call_finished, line: "main", data: %{value: "Done: " <> _rest}} ->
-            run(id, true)
-
-          _other ->
-            run(id, returned?)
-        end
+      # It was idle before, while the fork worked.
+      {:shifu, ^id, {:notice, {:idle, "main"}}} ->
+        if returned?, do: :ok, else: run(id, returned?)
     after
       5_000 -> raise "Session did not finish"
     end
@@ -74,7 +69,8 @@ id = "fork-demo"
 :ok = Shifu.subscribe(session)
 
 # The fork works while the main line stays free. Its last answer comes back as
-# the result of a call, which the model of the main line then hears of.
-:ok = Shifu.fork(session, "count the tests", id: "count")
+# the result of a call. With `wake: true` the model of the main line is asked about it,
+# and otherwise hears of it with its next request.
+:ok = Shifu.fork(session, "count the tests", id: "count", meta: %{wake: true})
 :ok = ForkPrinter.run(id)
 :ok = Shifu.close_session(id)

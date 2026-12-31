@@ -35,8 +35,11 @@ defmodule Shifu.Examples.BuildsTest do
     %{session: start(context, opts), service: service, opts: opts}
   end
 
-  defp idle(context, count),
-    do: await(fn -> Enum.count(types(context), &(&1 == :run_finished)) == count end)
+  # Nothing is left to do for that many inputs.
+  defp idle(context, count) do
+    await(fn -> Enum.count(types(context), &(&1 == :input_received)) == count end)
+    await_idle(context)
+  end
 
   defp outcome(context, tool) do
     ids =

@@ -69,7 +69,6 @@ defmodule Shifu.Examples.Compaction do
   #   :from    position of the last summary. What a model counted before is out of date
   #   :upto    what the last summary includes. The next one has to get further, or
   #            a loop that doesn't know summaries would have it write them for ever
-  #   :ended   where the last Run ended
   #   :failed  how many tries failed in a row
   #   :asked   whether the application asked for a summary
   @impl Shifu.Plugin
@@ -100,7 +99,6 @@ defmodule Shifu.Examples.Compaction do
         seen: @start,
         from: @start,
         upto: @start,
-        ended: @start,
         failed: 0,
         asked: false
       }
@@ -125,19 +123,16 @@ defmodule Shifu.Examples.Compaction do
   # Right before the loop asks the model, or when the application wants it.
   defp due?(%{private: %{asked: true}}), do: true
 
-  defp due?(session) do
-    not busy?(session) and new?(session, List.last(messages(session))) and
+  # A Run asks it once, before anything else.
+  defp due?(%{run: %{kind: :model}} = session) do
+    not busy?(session) and not asked_model?(session) and
       tokens(session) > session.private.opts.max_tokens
   end
 
-  # Whether the loop asks the model next. Without a Run only an input tells that for
-  # sure, and a summary alone is no reason to open one.
-  defp new?(_session, nil), do: false
+  defp due?(_session), do: false
 
-  defp new?(%{run: nil} = session, last),
-    do: last.role == :user and later?(session, last.position, session.private.ended)
-
-  defp new?(_session, last), do: last.role != :assistant
+  defp asked_model?(session),
+    do: Enum.any?(session.calls, fn {_id, call} -> loop?(call.source) end)
 
   # A summary of nothing but a summary is none.
   defp worth?(private, old) do
@@ -177,9 +172,6 @@ defmodule Shifu.Examples.Compaction do
 
   @impl Shifu.Plugin
   def apply_entry(session, %{type: :input_received}), do: put_private(session, :failed, 0)
-
-  def apply_entry(session, %{type: :run_finished} = entry),
-    do: put_private(session, :ended, Entry.position(entry))
 
   def apply_entry(session, %{type: :custom_recorded, data: %{name: @tool, by: :app}}),
     do: session |> put_private(:asked, true) |> put_private(:failed, 0)

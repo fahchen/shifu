@@ -52,12 +52,7 @@ defmodule Stress.LongSession do
     def apply_entry(session, _entry), do: session
 
     @impl Shifu.Plugin
-    def propose(%{run: nil}), do: :pass
-
-    def propose(%{private: %{waiting: nil}} = session) do
-      if Plugin.busy?(session), do: :pass, else: {:ok, [Plugin.run_finished()]}
-    end
-
+    def propose(%{private: %{waiting: nil}}), do: :pass
     def propose(%{private: %{waiting: n}}), do: {:ok, [Plugin.call("count", %{"n" => n})]}
   end
 
@@ -227,7 +222,7 @@ defmodule Stress.LongSession do
     :ok
   end
 
-  # Waits until the Run of the input is over.
+  # Waits until the call for the input is over, and its Run.
   defp rest(session, n, deadline) do
     case Shifu.status(session) do
       %{behind: 0, run: nil, calls: calls, assigns: %{count: ^n}, position: position}

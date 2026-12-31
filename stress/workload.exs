@@ -191,22 +191,18 @@ defmodule Stress.Work do
   def apply_entry(session, _entry), do: session
 
   @impl Shifu.Plugin
-  def propose(%{private: private} = session) do
+  def propose(%{private: private}) do
     # A group that takes a moment can be killed.
     if :rand.uniform(4) == 1, do: Process.sleep(:rand.uniform(10))
 
     inputs = Enum.reverse(private.inputs)
     waiting = Enum.find(inputs, fn {id, _content} -> id not in private.called end)
 
-    cond do
-      waiting ->
-        {id, %{tool: tool, background: background}} = waiting
+    case waiting do
+      {id, %{tool: tool, background: background}} ->
         {:ok, [Plugin.call(tool, %{"for" => id}, background: background)]}
 
-      session.run != nil and not Plugin.busy?(session) ->
-        {:ok, [Plugin.run_finished()]}
-
-      true ->
+      nil ->
         :pass
     end
   end

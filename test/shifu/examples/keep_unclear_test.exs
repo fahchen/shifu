@@ -14,7 +14,7 @@ defmodule Shifu.Examples.KeepUnclearTest do
       else: {:ok, %{text: inspect(said), tools: []}}
   end
 
-  test "a Run waits until a person has looked", context do
+  test "no Run opens until a person has looked", context do
     test = self()
 
     pay = fn _args, _context ->
@@ -33,15 +33,15 @@ defmodule Shifu.Examples.KeepUnclearTest do
       )
 
     :ok = send_and_wait(session, "m1", "pay the bill")
-    await(fn -> match?(%{wait: {:unknown_outcome, [{"main", 5}]}}, Shifu.status(session)) end)
-    assert Shifu.status(session).run != nil
+    await(fn -> match?(%{wait: {:unknown_outcome, [{"main", 6}]}}, Shifu.status(session)) end)
+    assert Shifu.status(session).run == nil
 
     # Also after a restart: it comes from the Tape.
     crash(context)
-    await(fn -> match?(%{wait: {:unknown_outcome, [{"main", 5}]}}, Shifu.status(session)) end)
+    await(fn -> match?(%{wait: {:unknown_outcome, [{"main", 6}]}}, Shifu.status(session)) end)
 
     :ok = send_and_wait(session, "m2", "It was paid, go on.")
-    await(fn -> List.last(types(context)) == :run_finished end)
+    await_idle(context)
     assert [_input, answer] = Enum.take(Shifu.status(session).assigns.messages, -2)
     assert answer.content.text == inspect("It was paid, go on.")
     assert_received :paid

@@ -257,8 +257,8 @@ defmodule Shifu do
   Its `init` is asked again. Processes of it whose child specification is as before go
   on, the others are ended and started again, also if a tool of it runs.
 
-  Changing the options of `Shifu.Secrets` keeps what the Run has read. It is
-  `{:error, :busy}` while that is so and the change would turn `:redact` off.
+  Changing the options of `Shifu.Secrets` keeps the secrets that it takes out. It is
+  `{:error, :busy}` while there are any, which is until the line is idle, and the change would turn `:redact` off.
   """
   @spec update_plugin(session(), Shifu.Plugin.id(), keyword(), line: Entry.line()) :: reply()
   def update_plugin(session, plugin, plugin_opts, opts \\ []) when is_list(plugin_opts),

@@ -64,8 +64,9 @@ defmodule Shifu.Examples.BackgroundTests do
       tests == nil ->
         {:ok, [call("run_tests")]}
 
+      # Not for long. The Run stays open, so the next ones start in it.
       tests.stopping ->
-        :pass
+        {:wait, :tests}
 
       true ->
         {:ok, [stop_call(id)]}

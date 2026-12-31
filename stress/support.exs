@@ -6,7 +6,6 @@ defmodule Stress do
   """
 
   alias Shifu.Entry
-  alias Shifu.Kernel.Names
 
   @doc """
   Reads `--name value` arguments, `defaults` says which there are and their types.
@@ -429,25 +428,10 @@ defmodule Stress.Check do
     end
   end
 
-  # An input that comes after a stop opens the next Run.
   defp run?(path) do
     path
-    |> Enum.reduce({false, false, false}, fn
-      %{type: :input_received}, {_open, stopped?, _after} ->
-        {true, stopped?, stopped?}
-
-      %{type: :call_requested}, {_open, stopped?, after_stop?} ->
-        {true, stopped?, after_stop?}
-
-      %{type: :stop_requested, data: %{target: :run}}, {true, _stopped, _after} ->
-        {true, true, false}
-
-      %{type: :run_finished}, {_open, _stopped, after_stop?} ->
-        {after_stop?, false, false}
-
-      _entry, run ->
-        run
-    end)
-    |> elem(0)
+    |> Enum.filter(&(&1.type in [:run_started, :run_finished]))
+    |> List.last()
+    |> then(&match?(%{type: :run_started}, &1))
   end
 end

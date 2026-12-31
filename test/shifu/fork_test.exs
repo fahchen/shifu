@@ -215,8 +215,15 @@ defmodule Shifu.ForkTest do
     # The model sees it in its next request, and that answer is the conclusion.
     assert {:ok, "done: " <> _rest} = ended(context, "a")
     assert Enum.any?(line(context, first), &match?(%{data: %{content: "wait more"}}, &1))
-    {:ok, ref} = Shifu.send_input(session, "m2", "late", %{}, line: first)
-    assert Shifu.await_reply(ref) == {:rejected, :fork_finished}
+    # While its process ends nobody may answer, and whoever sends something does it again.
+    late = fn ->
+      {:ok, ref} = Shifu.send_input(session, "m2", "late", %{}, line: first)
+      Shifu.await_reply(ref)
+    end
+
+    assert await(fn -> with {:error, {:no_reply, _ended}} <- late.(), do: nil end) ==
+             {:rejected, :fork_finished}
+
     assert Shifu.status(session, line: first) == {:rejected, :fork_finished}
     {:ok, ref} = Shifu.send_input(session, "m3", "x", %{}, line: "99")
     assert Shifu.await_reply(ref) == {:error, {:no_such_line, "99"}}

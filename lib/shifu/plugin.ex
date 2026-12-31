@@ -265,6 +265,9 @@ defmodule Shifu.Plugin do
   call opens one of the kind `:call`. `{:wait, reason}` keeps later plugins from doing
   so, and the line is idle all the same.
 
+  What goes on until the line is idle may take several Runs. The first one after that has
+  `fresh: true` in its `:run_started`, so whatever a plugin keeps for that long goes there.
+
   `:run` in a Run and `:fail` without one are wrong answers, which is a crash.
   """
   @type step ::

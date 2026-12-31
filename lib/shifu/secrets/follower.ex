@@ -1,7 +1,7 @@
 defmodule Shifu.Secrets.Follower do
   @moduledoc false
-  # Tells the keeper of `Shifu.Secrets` what is written, for as long as it keeps
-  # something, and ends with the Session. That has no way to stop following but the end of the process,
+  # Tells the keeper of `Shifu.Secrets` what is written and which line is idle, for as long
+  # as it keeps something, and ends with the Session. That has no way to stop following but the end of the process,
   # and afterwards nothing is sent for it any more.
 
   use GenServer
@@ -17,11 +17,9 @@ defmodule Shifu.Secrets.Follower do
   def start_link(thread, seen), do: GenServer.start_link(__MODULE__, {self(), thread, seen})
 
   @impl GenServer
+  # At once, or it could miss that the line is idle: that is only said once.
   def init({keeper, thread, seen}),
-    do: {:ok, %{keeper: keeper, thread: thread, seen: seen}, {:continue, :subscribe}}
-
-  @impl GenServer
-  def handle_continue(:subscribe, state), do: {:noreply, subscribe(state)}
+    do: {:ok, subscribe(%{keeper: keeper, thread: thread, seen: seen})}
 
   @impl GenServer
   def handle_info({:shifu, _id, {:entry, entry}}, state) do
@@ -29,10 +27,17 @@ defmodule Shifu.Secrets.Follower do
     {:noreply, put_in(state.seen[entry.line], entry.number)}
   end
 
+  def handle_info({:shifu, _id, {:notice, {:idle, line}}}, state), do: idle(state, line)
+  def handle_info({:shifu, _id, {:fork, _name, {:idle, line}}}, state), do: idle(state, line)
   def handle_info(:subscribe, state), do: {:noreply, subscribe(state)}
 
-  # Notices, and the answer to subscribing.
+  # Other notices, and the answer to subscribing.
   def handle_info(_other, state), do: {:noreply, state}
+
+  defp idle(state, line) do
+    send(state.keeper, {:idle, self(), line})
+    {:noreply, state}
+  end
 
   # At the main line, whichever one the keeper is of, and without waiting for the answer: it
   # may be busy with the storage.

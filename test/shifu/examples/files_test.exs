@@ -19,7 +19,7 @@ defmodule Shifu.Examples.FilesTest do
     plugins = [{Files, root: context.tmp_dir}, DefaultLoop]
     session = start(context, plugins: plugins, toolbox: %{"model" => [run: answer]})
     :ok = send_and_wait(session, "m1", "go")
-    await(fn -> List.last(types(context)) == :run_finished end)
+    await(fn -> done?(context) end)
 
     names = for {name, _args} <- tools, do: name
     finished = for %{type: :call_finished, data: data} <- entries(context), do: data
@@ -28,6 +28,14 @@ defmodule Shifu.Examples.FilesTest do
     for %{outcome: outcome, value: value, call_id: id} <- finished,
         calls[id] in names,
         do: {outcome, value}
+  end
+
+  # The Run in which the model has nothing more to ask for is over.
+  defp done?(context) do
+    match?(
+      [%{type: :run_finished}, %{data: %{value: %{tools: []}}} | _earlier],
+      context |> entries() |> Enum.reverse()
+    )
   end
 
   defp call(entry), do: {Entry.position(entry), entry.data.tool}
@@ -84,8 +92,9 @@ defmodule Shifu.Examples.FilesTest do
     assert File.ls!(context.tmp_dir) == []
   end
 
-  # Two calls, so ten groups: the input, three times the model, and the end.
-  for what <- [:thread, :session], group <- 1..12 do
+  # Three Runs, two with a call, so no more than 17 groups: the list of plugins, the input,
+  # the start and the end of each Run, and two for each call.
+  for what <- [:thread, :session], group <- 1..17 do
     test "the model finds out what is in the directory: #{what} dies after group #{group}",
          context do
       FaultyTape.after_group(context.faults, unquote(group), fn -> die(unquote(what)) end)
@@ -99,7 +108,7 @@ defmodule Shifu.Examples.FilesTest do
 
       await(fn ->
         if Names.whereis({:session, context.id}) == nil, do: start_again(context, opts)
-        send_and_wait(session, "m1", "go") == :ok and List.last(types(context)) == :run_finished
+        send_and_wait(session, "m1", "go") == :ok and done?(context)
       end)
 
       assert File.read!(Path.join(context.tmp_dir, "a")) == "two"

@@ -27,7 +27,7 @@ defmodule Shifu.Examples.PauseTest do
   test "holds new calls until it is resumed, also after a restart",
        %{session: session} = context do
     :ok = send_and_wait(session, "m1", "go")
-    assert_receive {:asked, {"main", 3}, model}
+    assert_receive {:asked, {"main", 4}, model}
     :ok = Shifu.append(session, "a1", Entry.custom_recorded("paused", nil))
 
     # What was asked for before goes on.
@@ -38,9 +38,9 @@ defmodule Shifu.Examples.PauseTest do
     await(held)
 
     :ok = Shifu.append(session, "a2", Entry.custom_recorded("resumed", nil))
-    assert_receive {:asked, {"main", 9}, model}
+    assert_receive {:asked, {"main", 12}, model}
     send(model, {:answer, []})
-    await(fn -> List.last(types(context)) == :run_finished end)
+    await_idle(context)
   end
 
   test "can be stopped while it is paused", %{session: session} = context do

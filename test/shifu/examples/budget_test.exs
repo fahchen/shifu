@@ -226,7 +226,8 @@ defmodule Shifu.Examples.BudgetTest do
     :ok = send_and_wait(session, "m1", "go")
 
     for build <- 1..2 do
-      await(fn -> Enum.count(types(context), &(&1 == :run_finished)) == build end)
+      await(fn -> Enum.count(types(context), &(&1 == :input_received)) == build end)
+      await_idle(context)
       :ok = BuildService.finish(service, build, "red")
     end
 

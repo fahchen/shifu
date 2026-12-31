@@ -58,15 +58,16 @@ defmodule Shifu.Secrets do
 
   ## Redaction
 
-  Before an entry is written, the secrets that the open Run has read are replaced
+  Before an entry is written, the secrets that were read since the line was idle are replaced
   with `[secret:name]`: in inputs, arguments, results, custom entries, values for
   `assigns` and the metadata of every entry. So a tool that puts one into its result
-  or its error doesn't bring it onto the Tape. What a call in the background read is
+  or its error doesn't bring it onto the Tape, nor does the model, which may repeat it some
+  Runs later. What a call in the background read is
   taken out until that call has its outcome. Only the arguments of the reads
   themselves stay.
 
   When a process that a plugin brings along reads while no Run is open, the read has
-  a short Run of its own. The value isn't taken out of what that process writes later,
+  a short Run of its own, and the line is idle after it. So the value isn't taken out of what that process writes later,
   with `Shifu.append/4` for instance.
 
   A value is also found as `inspect` prints it, as JSON encodes it and as it looks
@@ -75,17 +76,17 @@ defmodule Shifu.Secrets do
   with a warning: it may hit words that have nothing to do with it.
 
   A process keeps those values, for nothing but this. If it crashes, they are not
-  taken out any more in that Run. While it is gone, a Run that has asked for a secret
-  writes nothing that plugins are asked about, and fails if that goes on for all tries, as
-  when a plugin breaks. If it crashed too often, it stays gone: close the Session and start
+  taken out any more. While it is gone, a line that has asked for a secret
+  writes nothing that plugins are asked about until it is idle, and its Run fails if that
+  goes on for all tries, as when a plugin breaks. If it crashed too often, it stays gone: close the Session and start
   it again.
 
   Not found are:
 
     * a value that is encoded in another way, such as base64, split up or cut off
     * a value in pieces of iodata, or in a charlist
-    * a secret that no read of the open Run got, such as one that an earlier Run
-      wrote to a file
+    * a secret that nobody has read since the line was idle, such as one that a tool wrote
+      to a file the day before
     * what is not an entry: logs, messages of exceptions in them, what a tool streams
       with `emit`, see `redact/2`, and the list of plugins with its options
     * what a plugin can't change: IDs, names, the reason of an end and the metadata
@@ -144,7 +145,7 @@ defmodule Shifu.Secrets do
       tools: [tool(:secret, named.secret, redact?), tool(:variable, named.variable, redact?)],
       private: %{redact: redact?, reads: %{}},
       # The variables are apart, so a change of the list that only names others leaves
-      # the keeper, and what it has of the open Run, as it is.
+      # the keeper, and what it has, as it is.
       children: [{Keeper, name: keeper(thread), thread: thread}, env_spec(thread, env)]
     }
   end
@@ -173,7 +174,7 @@ defmodule Shifu.Secrets do
   defp holder(%{for: call_id}), do: call_id
   defp holder(_args), do: nil
 
-  # A Run without a read of a secret asks nobody.
+  # Without a read of a secret nobody is asked.
   defp clean(%{private: %{reads: reads}} = session, entry) when map_size(reads) > 0 do
     keeper = session.id |> Shifu.thread(session.line) |> keeper()
 
