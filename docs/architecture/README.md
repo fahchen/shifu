@@ -93,7 +93,7 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 
 **进程和重试**
 
-- [插件崩溃时，自带的进程一起停，等着的 Run 收到失败；background Run 再试几次；三个 supervisor 自己坏了；`Thread` 5 秒内最多崩溃几次；内核发错消息就崩溃](processes.md#谁坏了会怎样)
+- [插件崩溃时，自带的进程一起停，等着的 Run 收到失败；background Run 崩溃几次才放弃；三个 supervisor 自己坏了；`Thread` 5 秒内最多崩溃几次；内核发错消息就崩溃](processes.md#谁坏了会怎样)
 - [从里面发起的调用不排队，和要它的调用属于同一个 Run](processes.md#控制一次执行)，和[它的函数](tools.md#在工具里再调用工具)
 - [重试前通知](processes.md#失败和重试)，[`retry_delay`，用原因说明重试有没有用](tools.md)，[请求模型的默认次数和间隔](model.md#失败和重试)
 - [存储怎样算连续坏，fork 里坏满也放弃整个 Session，放弃时的 `reason`](processes.md#重试的上限)
@@ -104,9 +104,9 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 
 - [Run 的 ID，`reason` 的写法，`fresh`](runs.md#开始和结束)
 - [`kind` 怎样定，Loop 用 `:run` 开 Run](runs.md#什么时候开)
-- [`run_restarted` 的 `reason`，上限的选项，工具都停了才接着跑，已经要求停止的不接着跑](runs.md#崩溃以后接着跑)
+- [`run_restarted` 的 `reason`，上限的选项，停止也清零，工具都停了才接着跑，已经要求停止的不接着跑](runs.md#崩溃以后接着跑)
 - [background Run 不写自己的开始和结束，Task 在两个 Run 之间交接](runs.md#background-run)
-- [没有结局的调用怎样算，`resend`，`Shifu.call_state`](calls.md#没有结局的)，和[还没有答案的 2 点](kernel.md#还没有答案的)
+- [没有结局的调用怎样算，`resend`，`Shifu.call_state`](calls.md#没有结局的)，和[还没有答案的 1 点](kernel.md#还没有答案的)
 - [`run_finished` 只由内核写，`{:fail, reason}`，不在 Run 里等用户](runs.md#里面怎样走)
 - [`source`，`push` 的选项](runs.md#shifupush)，[队列只在内存里](runs.md#排队)，[先回“已排队”再通知](runs.md#先回已排队写进去再通知)
 - [正常关闭断掉的后台调用也不开 Run，fork 里照样开；插件要的调用默认请求模型，应用能用 `wake` 盖过](runs.md#谁要的结果就告诉谁)，[`append` 和 `assign` 不排队](runs.md#不排队的)

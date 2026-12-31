@@ -142,7 +142,7 @@ Run 怎样开始和结束、消息怎样排队，见 [Run 和输入](runs.md)。
 | `Plugin` | `Thread` 重启它，最多再试 5 次，间隔和回调一样（已定）。它启动的 Task 全部结束，前台和后台的都一样，只限这条线上的这个插件（已定）。自带的进程一起停，等着的 Run 收到失败（提案） |
 | 插件自带的一个进程 | 按它自己写的方式重启。5 秒内超过 3 次就放弃，记 `:stopped`，通知应用（已定） |
 | 前台的 `Run` | 各个 `Plugin` 结束属于它的 Task，后台的不受影响。`Thread` 写 `run_restarted`，让同一个 Run [接着跑](runs.md#崩溃以后接着跑)（已定） |
-| background Run | 各个 `Plugin` 结束属于它的 Task，也就是所有后台的，前台的不受影响（已定）。`Thread` 重新开一个，最多再试 5 次（提案） |
+| background Run | 各个 `Plugin` 结束属于它的 Task，也就是所有后台的，前台的不受影响（已定）。`Thread` 马上重新开一个（提案） |
 | `Thread` | 后面的全部停掉，再从 Tape [恢复](kernel.md#恢复)。没结束的 Run 接着跑，开起来的 fork 接着做（已定）。正在跑的调用见[没有结局的](calls.md#没有结局的) |
 | `Plugins` | `Workers` 和 `Forks` 一起重来。`Thread` 还在，像每个 `Plugin` 都崩溃了一样：正在跑的调用记 `error`，重新启动插件，Run 接着跑，fork 开回来（提案） |
 | `Workers` | `Forks` 一起重来。`Plugin` 还在，像两个 Run 都崩溃了一样（提案） |
@@ -167,11 +167,11 @@ Run 怎样开始和结束、消息怎样排队，见 [Run 和输入](runs.md)。
 | `Plugin` 崩溃，或启动以后 `init` 出错 | `Thread` | 再试 5 次，约 6 秒 | 照插件的标记：不带它接着跑，或放弃这条线 |
 | 插件自带的进程 | 它的 `PluginChildren` | 5 秒内超过 3 次 | 记 `:stopped`，通知应用 |
 | fork 开不起来 | 不再试 | | 开它的调用记 `error` 和原因 |
-| 前台的 Run 崩溃，或被 `Thread` 的崩溃打断 | `Thread` | 连续 5 次，跑完一个 Run 才清零 | Run 记 `:crashed`，空闲，等新的输入 |
-| background Run | `Thread` | 再试 5 次，约 6 秒 | 放弃这条线（提案） |
+| 前台的 Run 崩溃，或被 `Thread` 的崩溃打断 | `Thread`，马上 | 连续 5 次，跑完一个 Run，或被停止，才清零 | Run 记 `:crashed`，空闲，等新的输入 |
+| background Run | `Thread`，马上 | 5 秒内超过 5 次 | 放弃这条线（提案） |
 | `Thread` | `SessionSupervisor` | 5 秒内超过 10 次 | 放弃这条线 |
 
-- **为什么不全交给 supervisor。** 它立刻重启，几毫秒就用完次数。所以由监视的进程隔一会儿再试。
+- **为什么不全交给 supervisor。** 它立刻重启，几毫秒就用完次数。所以由监视的进程隔一会儿再试。Run 例外，马上重启（已定）。
 - **存储怎样算连续坏。** 从第一次出错算起，写成一组就清零。15 秒没有再出错，也重新算。只在又出错时才看满没满。（提案）
 - **每次都通知。** 应用收到 `{:plugin_crashed, crash}`，试完还坏再收到 `{:plugin_failed, plugin}`。（已定）
 - **1 分钟不能改。** 应用要早一点放弃，就自己 `close_session`。（已定）

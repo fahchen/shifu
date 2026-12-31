@@ -45,4 +45,5 @@ Shifu.monitor_session(id)                    # 整个 Session 停下时收到 :D
 - **审批。** 插件返回 `{:hold, :needs_approval}`，应用从 `status` 看到它在等，批准后用 `append` 写一条 `custom`，注明来源和当时的参数。检查时参数已经改完，所以用户批准的就是最后写入的。参数变了，就要重新批准。见 [`Approval`](../../examples/plugins/approval.ex)。
 - **权限。** `check_entry` 直接返回 `{:deny, reason}`。
 - **插队。** 先停止当前的 Run，再推新的输入。（已定）
+- **让用户能反悔。** 先不推，自己留着，等当前的 Run 结束再推，因为[排着的不能撤回](runs.md#排队)。（已定）
 - **结果不明时先问人。** 在默认 Loop 前面放一个插件，见[失败之后](default-loop.md#失败之后)。

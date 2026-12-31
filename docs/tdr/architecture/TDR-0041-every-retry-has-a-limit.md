@@ -34,7 +34,7 @@ summary: 进程不在自己里面一直重试，也不全靠 supervisor 立刻�
 - 重试由监视的进程或上面的 supervisor 负责，应用不参与，直到整个 Session 被放弃，见 [TDR-0042](TDR-0042-give-up-the-session-and-tell.md)。
 - 存储连续坏满 1 分钟放弃 Session，固定，不做选项。
 - 回调在第一次之后再试 5 次，约 6 秒。插件的进程崩溃，或启动以后 `init` 出错，由 `Thread` 重启，也再试 5 次。2026-12-31 确定由谁来做。
-- Run 连续崩溃 5 次后不再试，见 [TDR-0051](../calls/TDR-0051-an-unfinished-run-goes-on.md)。2026-12-31 确定。
+- Run 例外：崩溃后马上重启，不等，连续 5 次后不再试，见 [TDR-0051](../calls/TDR-0051-an-unfinished-run-goes-on.md)。2026-12-31 确定。
 - 工具和请求模型的次数，见 [TDR-0049](../calls/TDR-0049-retry-by-kind.md)。
 - 插件用 `on_crash` 标，默认 `:skip`，把关的写 `:fail_run`。应用配置时写的为准。
 - `Shifu.Secrets` 和 `Shifu.DefaultLoop` 标 `:fail_run`。`Shifu.Model` 和把关的例子也标（提案）。
