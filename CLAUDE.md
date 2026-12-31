@@ -2,6 +2,12 @@
 
 Event-sourced agent runtime for Elixir/OTP.
 
+## Rules
+
+Before you write or review code, read `RULES.md`. The next line loads it in Claude Code.
+
+@RULES.md
+
 ## Pre-commit
 
 Elixir and Erlang versions are in `mise.toml`. Run `mise install` to get them.
