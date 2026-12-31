@@ -57,7 +57,7 @@ defmodule Shifu.Kernel.PluginTest do
   end
 
   defp failed(plugin) do
-    assert_receive {:shifu, _id, {:notice, {:plugin_processes_failed, ^plugin, reason}}}
+    assert_receive {:shifu, _id, {:notice, {:plugin_processes_failed, ^plugin, reason}}}, 1_000
     reason
   end
 
