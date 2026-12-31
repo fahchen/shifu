@@ -381,10 +381,13 @@ defmodule Shifu.Secrets do
   # The options and the check at the start
 
   defp parse!(opts) do
-    unknown = Keyword.keys(opts) -- Keyword.keys(@options)
+    case Keyword.validate(opts, @options) do
+      {:ok, _} ->
+        :ok
 
-    if unknown != [],
-      do: raise(ArgumentError, "unknown options for #{inspect(__MODULE__)}: #{inspect(unknown)}")
+      {:error, keys} ->
+        raise ArgumentError, "invalid options for #{inspect(__MODULE__)}: #{inspect(keys)}"
+    end
 
     Map.new(@options, fn {option, kind} ->
       {kind, Map.new(Keyword.get(opts, option, %{}), &named!(kind, &1))}

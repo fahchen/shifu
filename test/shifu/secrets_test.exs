@@ -328,7 +328,8 @@ defmodule Shifu.SecretsTest do
             {[secrets: %{"a" => {__MODULE__, made_up}}], "without fetch/1"},
             {[secrets: %{"a" => {:env, "A", optional: made_up}}], "no boolean"},
             {[secrets: %{a: made_up}], "has to be a string"},
-            {[secret: made_up], "unknown options"}
+            {[secret: made_up], "invalid options"},
+            {[secrets: made_up, secrets: made_up], "invalid options"}
           ] do
         assert {:error, %Shifu.PluginCrash{reason: %ArgumentError{message: message}}} =
                  starts_as_written(context, opts)
