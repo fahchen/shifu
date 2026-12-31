@@ -35,7 +35,7 @@ summary: 工具跑完再请求模型，是下一个 Run。每个 Run 在 Tape �
 
 - 三种 Run：`:model` 请求模型，`:call` 只跑工具，`:wait` 等一个转到前台的调用。应用直接跑的工具也算 Run。
 - 四种结束：`:completed`、`:cancelled`、`:failed`、`:crashed`。崩溃不算结束，同一个 Run 接着跑，一直崩溃才记 `:crashed`，见 [TDR-0051](TDR-0051-an-unfinished-run-goes-on.md)。
-- 停止、`:failed` 和 `:crashed` 之后，不接着开下一个。
+- 停止、`:failed` 和 `:crashed` 之后，不接着做原来的事。有排队的输入才开下一个。
 - 后台调用还在跑，也算空闲。
 - 模型对话里的一条叫 `message`：用户的话、迟到的结果，或一次回答加上它要的工具的结果。
 

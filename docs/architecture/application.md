@@ -5,7 +5,7 @@
 ```elixir
 Shifu.start_session(options)                 # 启动，或接着 Tape 上的继续。只列插件，不登记工具；不写插件就用 Tape 上的。问完 init 就返回
 Shifu.close_session(id)                      # 结束进程，不是停止。调用的进程自己关，等关完
-Shifu.push(session, input, id: id)           # 推一条外部输入，排队，马上返回 {:ok, ref}
+Shifu.push(session, input, options)          # 推一条外部输入，排队，马上返回 {:ok, ref}
 Shifu.check_reply(message, ref)              # 一条消息是不是这条输入的结果
 Shifu.await_reply(ref, timeout)              # 在脚本和测试里等结果
 Shifu.append(session, entry_id, entry)       # 写入自定义 Entry，或 assigns 的新值，不排队
@@ -27,7 +27,7 @@ Shifu.monitor_session(id)                    # 整个 Session 停下时收到 :D
 - **`session` 是 Session 的 ID。** `start_session` 返回 `{:ok, session}`，`Thread` 重启后仍然有效。要找某个 fork，写 `line:`。（提案）
 - **回答。** 写入 Tape 之后才回复 `:ok`。`{:rejected, reason}` 表示重发也没用。`{:error, reason}` 表示不确定写没写，用同一个 ID 重发，不会写两次。（已定）
 - **`push` 和 `fork` 先回“已排队”，** 上面的回答之后才来，见[先回“已排队”](runs.md#先回已排队写进去再通知)。（提案）别的等到写进 Tape 才返回，默认 5 秒超时。
-- **ID 要明写。** 推输入、停止、写自定义 Entry、fork 和 rewind 时都要，不写的话，超时重发会写两遍。（已定）转前台、转后台和改时限不用带，重复调用没有副作用。
+- **ID 要明写。** 停止、写自定义 Entry、fork 和 rewind 时都要，不写的话，超时重发会写两遍。只有 `push` 可以不写，由 Shifu 生成；会重发的应用要自己带。（已定）转前台、转后台和改时限不用带，重复调用没有副作用。
 - **自己启动工具。** 推 `{:call, 工具, 参数}`。和别的调用走同一套：问插件、写进 Tape、能停止。它也排队，结局只通知应用，模型下次请求时看到，见 [`Shifu.push`](runs.md#shifupush)。（已定，[TDR-0048](../tdr/calls/TDR-0048-one-way-in.md)）
 - **rewind。** 有 Run 或调用没结束时是 `{:error, :busy}`，先停止。外面已经发生的事不会撤销。见 [rewind](forks.md#rewind)。
 - **订阅。** rewind 写的那一组照样发给订阅的人，丢开的不会收回。插件坏了、没检查过的结果和流式输出是临时通知，会漏。坏了的插件可以用 `status` 再查。`Thread` 重启后要重新订阅。（已定）

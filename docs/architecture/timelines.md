@@ -42,7 +42,7 @@
 | --- | --- | --- |
 | 8 | `stop_requested` | 停止已记下，所以不接着跑，写 `run_finished` `:cancelled`。两个调用没有结局，算 `cancelled`。空闲 |
 | 9、10 | `call_finished` 6 和 7 `cancelled`，同一组 | 写 `run_finished` `:cancelled`。空闲 |
-| 11 | `run_finished` `:cancelled` | 空闲，等新输入 |
+| 11 | `run_finished` `:cancelled` | 空闲，等新输入。有排着的，发送方收到错误，重发 |
 
 工单可能已经建好了。模型下次会看到，这两个调用被停掉，可能做了一部分。
 
@@ -66,7 +66,7 @@
 
 在 10 之前崩溃，排着的就没了，发送方收到错误，重发。
 
-如果用户说完这句又按了停止，8 是 `:cancelled`，这句话留在队里，不因为它开 Run。用户再说一句，两句一起进下一个 Run。
+如果用户说完这句又按了停止，停的只是第一个 Run，8 是 `:cancelled`。9 到 11 照样马上来，模型去改测试。
 
 ## 崩溃丢了工具结果
 

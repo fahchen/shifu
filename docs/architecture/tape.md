@@ -109,7 +109,7 @@ main   15    收到结论
 
 ## 去重
 
-应用发来的输入、停止、调用、`custom` 和 `assigned` 都带 ID。没收到 `:ok`，就用同一个 ID 再发，不会写两次。收过的 ID 全部留着，不丢旧的，所以多久以后重发都认得出。（已定，[TDR-0006](../tdr/tape/TDR-0006-application-ids-for-deduplication.md)）
+应用发来的输入、停止、调用、`custom` 和 `assigned` 都带 ID。`push` 推的可以不写，由 Shifu 生成，这样的不能重发。（已定）别的必须写。没收到 `:ok`，就用同一个 ID 再发，不会写两次。收过的 ID 全部留着，不丢旧的，所以多久以后重发都认得出。（已定，[TDR-0006](../tdr/tape/TDR-0006-application-ids-for-deduplication.md)）
 
 - **各有各的 ID。** 输入、停止、调用互不相干，`custom` 和 `assigned` 共用一组。模型和工具的结果不算在内。
 - **每条线各记各的。** 包括 rewind 丢开的那些。推给另一条线的，用同一个 ID 也算新的。（提案）
