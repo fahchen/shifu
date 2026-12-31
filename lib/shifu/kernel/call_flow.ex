@@ -114,9 +114,16 @@ defmodule Shifu.Kernel.CallFlow do
     cond do
       Enum.any?(open, &(&1.status == :running)) -> runtime
       run == nil or run.stopping -> %{runtime | run: nil}
-      exhausted?(runtime) -> Runtime.fail_run(%{runtime | run: nil}, :run_crashed, :crashed)
+      exhausted?(runtime) -> crashed(runtime, open)
       true -> go_on(runtime, run, open)
     end
+  end
+
+  # Nobody has stopped what was cut off.
+  defp crashed(runtime, open) do
+    cut_off = for %{status: :interrupted, id: id} <- open, do: id
+    fail = &Runtime.fail_run(%{&1 | run: nil}, :run_crashed, :crashed)
+    runtime |> lose(cut_off) |> Runtime.if_current(fail)
   end
 
   defp go_on(runtime, run, open) do
