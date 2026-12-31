@@ -365,13 +365,18 @@ defmodule Shifu.PluginChangeFaultTest do
       exit(:timeout)
     end)
 
-    # The plugins start over because the line has to go on without one of them.
+    # Nor does the line find it before the plugins start over.
+    hold_read(context)
+
+    # They do because the line has to go on without one of them.
     last_try(context, Step)
     send(first, :go_on)
     assert_receive {:writing, writer}
     Process.exit(plugin(context, Step), :kill)
     send(writer, :go_on)
+    assert_receive {:reading, reader}
     assert {:error, _reason} = Task.await(adding)
+    send(reader, :go_on)
     assert_receive {:init, second}
     send(second, :go_on)
 
