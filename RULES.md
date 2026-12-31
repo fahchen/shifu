@@ -23,8 +23,6 @@ What is particular to this repository. Read it before you write or review code h
 8. **Errors and logs never show values.** Arguments, results and options may hold secrets.
    `Shifu.Kernel.Crash` takes them out.
 9. **No `:proc_lib`, and no `receive` of your own** where a `GenServer` or a `Task` can do it.
-10. **Whoever wrote the code doesn't review it.** One review, of the whole diff, once it is
-    finished.
-11. **PRs and commits are in English,** without `Co-Authored-By` and "Generated with" lines.
+10. **PRs and commits are in English,** without `Co-Authored-By` and "Generated with" lines.
 
 Add only what somebody who knows Elixir and has read the spec would still get wrong here.
