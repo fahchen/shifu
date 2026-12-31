@@ -279,6 +279,29 @@ defmodule Shifu.ForkingTest do
       over(context, session)
     end
 
+    test "stops what its call has asked for from inside and left", context do
+      test = self()
+
+      leaves = fn _args, tool_context ->
+        spawn(fn -> Shifu.Tool.call(tool_context, "wait", %{}) end)
+        send(test, {:leaving, self()})
+        receive(do: (:go -> {:rewind, :last_input, "back"}))
+      end
+
+      toolbox = Map.put(context.toolbox, "leaves", run: leaves)
+      session = open_session(%{context | toolbox: toolbox})
+      script(context, [[{"leaves", %{}}]])
+      :ok = send_and_wait(session, "m1", "look")
+      assert_receive {:leaving, outer}
+      assert_receive {:running, _inner}
+      send(outer, :go)
+      over(context, session)
+
+      assert went_back(context) == 1
+      assert ["look", "back" <> _what_ran] = users(context)
+      assert outcomes(context, "wait") == [{:cancelled, nil}]
+    end
+
     test "of two in one answer goes back once", context do
       session = open_session(context)
       script(context, [[rewind("one"), rewind("two")]])

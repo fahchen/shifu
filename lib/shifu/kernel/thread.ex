@@ -450,7 +450,7 @@ defmodule Shifu.Kernel.Thread do
   # Looks at which list of plugins the Tape has, once the state is what is there. Each step
   # may begin something, and the others then have to wait.
   defp follow_tape(thread) do
-    steps = [&fail/1, &ask_to_rewind/1, &conclude/1, &drain/1, &carry_on/1]
+    steps = [&fail/1, &end_left/1, &ask_to_rewind/1, &conclude/1, &drain/1, &carry_on/1]
     Enum.reduce(steps, thread, &if(still?(&2), do: &1.(&2), else: &2))
   end
 
@@ -458,6 +458,8 @@ defmodule Shifu.Kernel.Thread do
     do: Runtime.current?(runtime)
 
   defp still?(_thread), do: false
+
+  defp end_left(thread), do: stop_all(thread, ModelRewind.left(thread.runtime))
 
   # Nothing else goes on until the Run does.
   defp restart_run(%{runtime: %{group: nil, run: :broken}} = thread),

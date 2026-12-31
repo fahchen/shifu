@@ -52,15 +52,29 @@ defmodule Shifu.Kernel.ModelRewind do
     session = runtime.kernel.session
     call = session.calls[id]
     others = for {other, %{outcome: nil} = open} <- session.calls, other != id, do: {other, open}
+    inside = Session.inside(session, id)
 
     cond do
       call.stopping or Plugin.stopping?(session) -> {:error, :stopped}
       call.mode == :background -> {:error, :in_background}
-      busy?(runtime, id, others) -> {:error, :busy}
+      busy?(runtime, id, Enum.reject(others, &(elem(&1, 0) in inside))) -> {:error, :busy}
       others != [] -> :wait
       not on_path?(runtime, to) -> {:error, {:no_such_position, to}}
       true -> :go
     end
+  end
+
+  @doc """
+  What calls that wait for their rewind have asked for from inside and left. It has to be
+  stopped, as nothing goes back before it has ended.
+  """
+  @spec left(Runtime.t()) :: [Entry.call_id()]
+  def left(%Runtime{calls: %{open: open}, kernel: %{session: session}} = runtime) do
+    for id <- Enum.sort(Map.keys(open)),
+        wants?(runtime, id),
+        inner <- Session.inside(session, id),
+        not session.calls[inner].stopping,
+        do: inner
   end
 
   # What doesn't end by itself before the Run goes on, a fork, and the first of
