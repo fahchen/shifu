@@ -143,13 +143,14 @@ defmodule Shifu.Kernel.Job do
   defp request({:background, id, meta}, draft) do
     with {:ok, moved} <- Group.take(draft, Entry.call_deferred(id, meta)) do
       inside = Session.inside(moved.state.session, id)
+      Enum.reduce_while(inside, {:ok, moved}, &defer_inner(&1, &2, draft))
+    end
+  end
 
-      Enum.reduce_while(inside, {:ok, moved}, fn inner, {:ok, moved} ->
-        case Group.take(moved, Entry.call_deferred(inner, %{})) do
-          {:ok, moved} -> {:cont, {:ok, moved}}
-          {refusal, _moved} -> {:halt, {refusal, draft}}
-        end
-      end)
+  defp defer_inner(id, {:ok, moved}, draft) do
+    case Group.take(moved, Entry.call_deferred(id, %{})) do
+      {:ok, moved} -> {:cont, {:ok, moved}}
+      {refusal, _moved} -> {:halt, {refusal, draft}}
     end
   end
 

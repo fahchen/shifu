@@ -11,6 +11,7 @@ defmodule Shifu.SessionCase do
   alias Shifu.Kernel.Groups
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
+  alias Shifu.Kernel.Queue
   alias Shifu.Kernel.Runtime
   alias Shifu.Model
   alias Shifu.Plugin
@@ -119,21 +120,34 @@ defmodule Shifu.SessionCase do
     end
   end
 
+  @doc "How much the main line has that waits for the next Run, also while it is starting."
+  @spec in_queue(map()) :: non_neg_integer()
+  def in_queue(context),
+    do: Queue.count(:sys.get_state(Shifu.thread(context.id)).runtime.queue)
+
   defp run_open?(session, line), do: match?(%{run: %{}}, Shifu.status(session, line: line))
 
   defp take(session, entry, opts) do
     entry = put_in(entry.data.meta, Keyword.get(opts, :meta, %{}))
-    GenServer.call(Shifu.thread(session, opts[:line] || "main"), {:take, entry})
+    line = opts[:line]
+    name = if is_binary(session), do: Shifu.thread(session, line || "main"), else: session
+    GenServer.call(name, {:take, entry})
+  catch
+    :exit, {reason, _call} -> {:error, {:no_reply, reason}}
   end
 
   @doc "How all calls of the main line have ended, also those that nobody wrote that of."
   @spec outcomes(map()) :: [{Entry.call_id(), Entry.outcome(), term()}]
   def outcomes(context) do
-    entries = for %{line: "main"} = entry <- all_entries(context), do: entry
+    all_entries(context) |> Enum.filter(&(&1.line == "main")) |> endings()
+  end
 
+  @doc "The same for these entries, which are those of one line or of one path."
+  @spec endings([Entry.t()]) :: [{Entry.call_id(), Entry.outcome(), term()}]
+  def endings(entries) do
     {all, _session} =
-      Enum.reduce(entries, {[], Session.new(context.id)}, fn entry, {all, session} ->
-        session = Session.record(session, entry)
+      Enum.reduce(entries, {[], Session.new("s_1")}, fn entry, {all, session} ->
+        session = follow(session, entry)
         lost = Plugin.lost_calls(entry, session)
         ended = for %{type: :call_finished, data: data} <- [entry | lost], do: data
         {all ++ for(d <- ended, do: {d.call_id, d.outcome, d.value}), session}
@@ -141,6 +155,15 @@ defmodule Shifu.SessionCase do
 
     all
   end
+
+  # A fork ends what was open on the line it is from, which isn't among these.
+  defp follow(%{calls: calls} = session, %{type: :call_finished, data: %{call_id: id}})
+       when not is_map_key(calls, id),
+       do: session
+
+  # A request to the model is sent again.
+  defp follow(session, entry),
+    do: Session.record(%{session | number: entry.number - 1}, entry, &(&1.tool == "model"))
 
   @doc "Opens a fork and waits for the answer to that, as `push_and_wait/3` does with a call."
   @spec fork_and_wait(Shifu.session(), term(), keyword()) :: Shifu.reply()

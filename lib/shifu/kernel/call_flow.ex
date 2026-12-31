@@ -89,7 +89,7 @@ defmodule Shifu.Kernel.CallFlow do
       for {id, %{fork: true, mode: :foreground, outcome: nil}} <- Enum.sort(calls),
           do: Entry.call_finished(id, :cancelled, nil)
 
-    forks ++ [Entry.run_finished(run.id, status, reason)]
+    Enum.concat(forks, [Entry.run_finished(run.id, status, reason)])
   end
 
   @doc """
@@ -118,7 +118,7 @@ defmodule Shifu.Kernel.CallFlow do
     lost = Enum.reject(interrupted, &tries_again?(runtime, &1))
     unknown = for %{id: id} <- lost, do: Entry.call_finished(id, :unknown, :lost)
     restarted = Entry.run_restarted(run.id, :run_crashed, for(%{id: id} <- kept, do: id))
-    force(runtime, unknown ++ [restarted])
+    force(runtime, Enum.concat(unknown, [restarted]))
   end
 
   # The process of the plugin knows of more failures than the Tape does.

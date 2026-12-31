@@ -210,8 +210,10 @@ defmodule Shifu.Kernel.Storage do
   def call_state(%Tape{} = tape, %State{} = initial, {line, _number} = id) do
     initial = put_in(initial.session.line, line)
 
-    with {:ok, state, steps, _last} <- from_start(tape, initial, nil),
-         do: {:ok, Enum.reduce(steps, {:none, state}, &follow(&1, &2, id)) |> elem(0)}
+    with {:ok, state, steps, _last} <- from_start(tape, initial, nil) do
+      {found, _state} = Enum.reduce(steps, {:none, state}, &follow(&1, &2, id))
+      {:ok, found}
+    end
   end
 
   defp follow({:off, entry} = step, {found, state}, id),

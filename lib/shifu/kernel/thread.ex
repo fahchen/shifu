@@ -658,8 +658,10 @@ defmodule Shifu.Kernel.Thread do
     end
 
     # It won't start a call, so it holds no processes of the line it is from.
-    %{update(thread, &Runtime.refuse_pushed/1) | reported: outcome}
-    |> coordinate(&LinePlugins.done/1)
+    coordinate(
+      %{update(thread, &Runtime.refuse_pushed/1) | reported: outcome},
+      &LinePlugins.done/1
+    )
   end
 
   defp close(%{reported: nil, closing: nil} = thread, outcome),

@@ -157,7 +157,7 @@ defmodule Shifu.Kernel.GroupsTest do
         ExUnit.CaptureLog.capture_log(fn ->
           monitor = Process.monitor(pid)
           whisper = "whisper"
-          _ref = Run.work(pid, fn -> apply(String, :to_integer, [whisper]) end)
+          _ref = Run.work(pid, fn -> String.to_integer(whisper) end)
           assert_receive {:DOWN, ^monitor, :process, ^pid, _reason}
           Process.sleep(20)
         end)

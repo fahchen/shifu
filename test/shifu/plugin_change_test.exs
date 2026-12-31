@@ -285,21 +285,52 @@ defmodule Shifu.PluginChangeTest do
       assert_receive {:starting, starting}
       assert %{plugins: %{Brings => :starting}} = Shifu.status(session)
 
-      # The rest goes on: it is written, a call waits, and a stop works.
+      # The rest goes on: it is written, no Run opens, and a stop works.
       :ok = Shifu.append(session, "n1", Entry.custom_recorded("note", nil))
-      :ok = push_and_wait(session, {:call, "b", %{}}, id: "1")
-      :ok = push_and_wait(session, {:call, "b", %{}}, id: "2")
+      {:ok, one} = Shifu.push(session, {:call, "b", %{}}, id: "1")
+      {:ok, two} = Shifu.push(session, {:call, "b", %{}}, id: "2")
+      await(fn -> in_queue(context) == 2 end)
       _state = rest(context)
       flush()
-      assert :ok = Shifu.stop(session, "s1", Entry.position(List.last(entries(context))))
+      assert :ok = Shifu.stop(session, "s1", :run)
       refute_received {:running, _id, _tool}
       refute_received {:proposes, _number}
 
       send(starting, :go_on)
+      assert Shifu.await_reply(one) == :ok
+      assert Shifu.await_reply(two) == :ok
       assert_receive {:running, _id, tool}
       assert_receive {:proposes, _number}
       send(tool, {:return, 1})
       await(fn -> match?(%{plugins: %{Brings => :running}}, Shifu.status(session)) end)
+    end
+
+    test "has the calls of the open Run wait, and a stop ends one of them", context do
+      test = self()
+
+      parts = fn _thread ->
+        %{
+          tools: [%Tool{name: "b", run: waits(test), input_schema: %{}, output_schema: %{}}],
+          children: [%{id: :slow, start: {__MODULE__, :start_slowly, [Held.name(test)]}}]
+        }
+      end
+
+      session = running(context, [Shifu.StaysOpen])
+      :ok = send_and_wait(session, "m1", "hi")
+      :ok = Shifu.add_plugin(session, Held.name({Brings, parts: parts}))
+      assert_receive {:starting, starting}
+
+      :ok = push_and_wait(session, {:call, "b", %{}}, id: "1")
+      :ok = push_and_wait(session, {:call, "b", %{}}, id: "2")
+      [first, second] = Enum.sort(Map.keys(Shifu.status(session).calls))
+      assert Shifu.stop(session, "s1", first) == :ok
+      await(fn -> outcomes(context) == [{first, :cancelled, nil}] end)
+      refute_received {:running, _id, _tool}
+
+      send(starting, :go_on)
+      assert_receive {:running, ^second, tool}
+      send(tool, {:return, 1})
+      await(fn -> List.last(outcomes(context)) == {second, :ok, 1} end)
     end
   end
 

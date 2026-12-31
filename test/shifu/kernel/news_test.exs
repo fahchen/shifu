@@ -41,7 +41,7 @@ defmodule Shifu.Kernel.NewsTest do
   end
 
   test "only who has to know where the lines are waits for that", %{tape: tape} do
-    [{_pid, start}, {_pid, now}] = [from(), from()]
+    [{pid, start}, {pid, now}] = [from(), from()]
     {[], news} = News.subscribe(News.new(tape), self(), %{}, :start, {self(), start})
     assert_receive {^start, :ok}
     {[], news} = News.subscribe(news, self(), %{}, :now, {self(), now})

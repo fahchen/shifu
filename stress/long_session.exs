@@ -217,7 +217,8 @@ defmodule Stress.LongSession do
   end
 
   defp fork_and_rest(session, n, opts) do
-    :ok = Shifu.fork(session, 0, opts)
+    {:ok, ref} = Shifu.fork(session, 0, opts)
+    :ok = Shifu.await_reply(ref, 10_000)
     _position = rest(session, n, Stress.now() + @patience)
     :ok
   end

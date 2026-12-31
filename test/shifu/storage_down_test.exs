@@ -170,6 +170,7 @@ defmodule Shifu.StorageDownTest do
 
       assert [_run, %{number: 3, data: %{input_id: "m1"}}, %{number: 4} | _again] =
                entries(context)
+
       _state = rest(context)
       before = Shifu.status(session)
       crash(context)

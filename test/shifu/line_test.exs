@@ -440,7 +440,7 @@ defmodule Shifu.LineTest do
     assert_receive {:starting, child}
     assert_receive {:held, reader}
     input = Task.async(fn -> send_and_wait(session, "m2", "hi") end)
-    await(fn -> match?(%{queue: 1}, Shifu.status(session)) end)
+    await(fn -> in_queue(context) == 1 end)
     send(reader, :go_on)
     # It is read by then, but there is no Session to ask about.
     await(fn -> match?(%{reading: nil, kernel: %{}}, :sys.get_state(thread(context)).runtime) end)

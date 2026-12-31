@@ -1013,7 +1013,10 @@ defmodule Shifu.Kernel.Runtime do
   @spec close(t()) :: t()
   def close(%__MODULE__{kernel: %State{session: session}} = runtime) do
     if current?(runtime) and Session.open?(session),
-      do: runtime |> force(CallFlow.cut_off(runtime) ++ [Entry.session_closed()]) |> elem(1),
+      do:
+        runtime
+        |> force(Enum.concat(CallFlow.cut_off(runtime), [Entry.session_closed()]))
+        |> elem(1),
       else: runtime
   end
 

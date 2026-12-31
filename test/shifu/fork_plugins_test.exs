@@ -713,12 +713,6 @@ defmodule Shifu.ForkPluginsTest do
     assert_receive {:DOWN, ^monitor, :process, ^pid, _reason}
   end
 
-  defp fetch_fails(%{session: session, line: line}) do
-    :ok = push_and_wait(session, {:call, "fetch", %{}}, id: "c1", line: line)
-    assert_receive {:fetched, got}, 2_000
-    assert got == {:error, {:secret_unavailable, "token"}}
-  end
-
   # Only once there is a process again that says what to take out.
   defp written_without_secrets(context, %{line: line}) do
     await(fn ->
@@ -731,16 +725,20 @@ defmodule Shifu.ForkPluginsTest do
   end
 
   test "a fork whose own process is gone doesn't find that of the main line", context do
-    %{key: line} = keepers = two_keepers(context)
+    %{session: session, key: line, line: first} = keepers = two_keepers(context)
     keeper = await(fn -> Names.whereis({:child, line, Secrets}) end)
     supervisor = Names.whereis({:plugin_children, line, Secrets})
     # So it isn't started again before the test is done.
     :ok = :sys.suspend(supervisor)
     gone(keeper)
 
-    fetch_fails(keepers)
+    # What is read isn't written while nobody can say what to take out, so nobody has it.
+    :ok = push_and_wait(session, {:call, "fetch", %{}}, id: "c1", line: first)
+    refute_receive {:fetched, _got}, 200
     assert Names.whereis({:child, context.id, Secrets}) != nil
     :ok = :sys.resume(supervisor)
+    assert_receive {:fetched, got}, 3_000
+    assert got == {:error, {:secret_unavailable, "token"}}
     written_without_secrets(context, keepers)
   end
 

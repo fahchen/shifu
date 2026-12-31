@@ -556,7 +556,8 @@ defmodule Shifu.ForkingTest do
       over(context, session)
       assert went_back(context) == 0
       # So the model is asked again.
-      assert {_id, :unknown, :lost} = context |> outcomes() |> List.last()
+      assert {_id, :ok, %{text: "ok"}} = context |> outcomes() |> List.last()
+      assert Enum.count(outcomes(context), &match?({_id, :unknown, :lost}, &1)) == 1
     end
 
     test "are asked again after the process of a plugin is gone, and it goes back once",

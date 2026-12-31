@@ -35,7 +35,10 @@ defmodule Shifu.Invariants do
   @spec check(%{entries: [Entry.t()], status: map(), runs: map()}, [module()]) :: [String.t()]
   def check(%{entries: entries, status: status, runs: runs}, plugins) do
     [runs, status] = numbers([runs, status])
-    lost = for entry <- lost(entries), do: entry |> numbered() |> Map.update!(:position, &(&1 - 0.5))
+
+    lost =
+      for entry <- lost(entries), do: entry |> numbered() |> Map.update!(:position, &(&1 - 0.5))
+
     tape = entries |> Enum.map(&numbered/1) |> read(lost)
 
     rules =

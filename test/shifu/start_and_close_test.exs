@@ -4,9 +4,9 @@ defmodule Shifu.StartAndCloseTest do
   alias Shifu.Entry
   alias Shifu.FaultyTape
   alias Shifu.Kernel.Names
-  alias Shifu.Kernel.Queue
   alias Shifu.Kernel.Plugin
   alias Shifu.Kernel.PluginChildren
+  alias Shifu.Kernel.Queue
   alias Shifu.PluginCrash
   alias Shifu.Starting
 

@@ -307,8 +307,11 @@ defmodule Shifu.Session do
   defp update(session, _at, :stop_requested, %{target: :run}), do: stop_run(session)
 
   defp update(session, _at, :stop_requested, %{target: call_id}) do
-    [call_id | inside(session, call_id)]
-    |> Enum.reduce(session, &update_call(&2, &1, fn call -> %{call | stopping: true} end))
+    Enum.reduce(
+      [call_id | inside(session, call_id)],
+      session,
+      &update_call(&2, &1, fn call -> %{call | stopping: true} end)
+    )
   end
 
   defp update(session, _at, type, _data)

@@ -29,7 +29,7 @@ inputs = 1_000
 
 # Sends an input and waits until it is written.
 send_and_wait = fn id ->
-  {:ok, ref} = Shifu.send_input(session, id, "hi")
+  {:ok, ref} = Shifu.push(session, {:user, "hi"}, id: id)
   Shifu.await_reply(ref)
 end
 

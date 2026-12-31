@@ -403,8 +403,7 @@ defmodule Shifu.PluginChangeFaultTest do
       Tape.append(context.tape, "main", 2, [Entry.put_position(entry, at, DateTime.utc_now())])
 
     # Now the Tape is read again.
-    FaultyTape.break(context.faults, :append, :error)
-    assert {:error, _reason} = send_and_wait(session, "m1", "hi")
+    :ok = outdate(context)
 
     await(fn -> not is_map_key(:sys.get_state(thread(context)).plugins.has, Starting) end)
     send(child, :go_on)

@@ -214,8 +214,10 @@ defmodule Shifu.PluginTest do
 
     test "for everything else" do
       assert Plugin.input("hi") == Entry.input_received(nil, "hi", source: nil)
+
       assert Plugin.input("hi", meta: %{from: 3}) ==
                Entry.input_received(nil, "hi", source: nil, meta: %{from: 3})
+
       assert Plugin.custom("a", 1, meta: %{b: 2}) == Entry.custom_recorded("a", 1, meta: %{b: 2})
       assert Plugin.custom("paused", nil) == Entry.custom_recorded("paused", nil)
 

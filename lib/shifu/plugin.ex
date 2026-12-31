@@ -366,9 +366,9 @@ defmodule Shifu.Plugin do
     * `:ok` lets it pass
     * `{:hold, reason}` is for new calls only. The call is not written, and is
       asked about again when it is proposed again. The application gets the reason
-      for one of `Shifu.call/4`, and has to send it again.
+      for one that it has pushed, and has to send it again.
     * `{:deny, reason}` rejects it. A call is written with the outcome `:denied`
-      and never starts, and its arguments stay. One of `Shifu.call/4` is not
+      and never starts, and its arguments stay. One that was pushed is not
       written, and the application gets the reason. A result is written as
       `:result_denied`, which says that the call did run, and what it returned is
       not. An unknown outcome stays unknown, with `{:denied, reason}` in place of

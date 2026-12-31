@@ -62,7 +62,7 @@ defmodule Shifu.PushTest do
 
     outer = fn _args, context ->
       {:ok, {:ok, 2}} = Shifu.Tool.call(context, "inner", %{})
-      :rejected = Shifu.Tool.call(context, "none", %{}) |> elem(0)
+      {:rejected, _reason} = Shifu.Tool.call(context, "none", %{})
       send(test, :through)
       {:ok, 3}
     end

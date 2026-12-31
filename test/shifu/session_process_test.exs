@@ -82,6 +82,7 @@ defmodule Shifu.SessionProcessTest do
       start_supervised!({Shifu, id: context.id, tape: context.storage})
       session = context.id
       assert send_and_wait(session, "m1", "hi") == :ok
+      await(fn -> List.last(types(context)) == :run_finished end)
       tree = Names.whereis({:session, context.id})
       monitor = Process.monitor(tree)
 
@@ -236,7 +237,7 @@ defmodule Shifu.SessionProcessTest do
       assert Task.await_many(tasks) == [:ok, :ok, :ok]
       await(fn -> match?(%{run: nil, queue: 0}, Shifu.status(session)) end)
       # The first one opens a Run, and the others wait for the next one.
-      run = &([:run_started] ++ List.duplicate(:input_received, &1) ++ [:run_finished])
+      run = &Enum.concat([[:run_started], List.duplicate(:input_received, &1), [:run_finished]])
       assert types(context) == run.(1) ++ run.(2)
     end
 
@@ -708,7 +709,11 @@ defmodule Shifu.SessionProcessTest do
       end)
 
       assert {:error, {:no_reply, _reason}} = send_and_wait(session, "m1", "hi")
-      await(fn -> types(context) == [:run_started, :input_received, :run_restarted, :run_finished] end)
+
+      await(fn ->
+        types(context) == [:run_started, :input_received, :run_restarted, :run_finished]
+      end)
+
       assert send_and_wait(session, "m1", "hi") == :ok
       assert length(types(context)) == 4
     end

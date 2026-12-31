@@ -186,13 +186,12 @@ defmodule Shifu.Tool do
 
     * `{:rewind, to, text}` - takes the Session back, as `Shifu.rewind/3` does, and
       leaves `text` there as an input. The Run goes on. `to` is a position on the
-      path of the line, `{"main", 0}` for a blank start, or `:last_input`, which is right after the last
-      input that no rewind has left. It waits for the other calls of the Run. If it
+      path of the line, `{"main", 0}` for a blank start, or `:last_input`, which is right
+      after the last input that no rewind has left. It waits for the other calls of the Run. If it
       can't be done, nothing goes back and the call is an `:error`: `:busy` with a
       call in the background, or with another such call before it,
       `:in_background` if this one is, `{:no_such_position, to}`, `:no_input`,
-      `:stopped`, `:new_input` if an input has come that whoever asked for the call
-      hasn't seen, the reason of a plugin that denies the text, or what kept a
+      `:stopped`, the reason of a plugin that denies the text, or what kept a
       plugin from starting. See `Shifu.Forking`.
   """
   @type run :: (args :: term(), Context.t() -> result())

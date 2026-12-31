@@ -263,7 +263,8 @@ defmodule Shifu do
   on, the others are ended and started again, also if a tool of it runs.
 
   Changing the options of `Shifu.Secrets` keeps the secrets that it takes out. It is
-  `{:error, :busy}` while there are any, which is until the line is idle, and the change would turn `:redact` off.
+  `{:error, :busy}` while there are any, which is until the line is idle, and the change
+  would turn `:redact` off.
   """
   @spec update_plugin(session(), Shifu.Plugin.id(), keyword(), line: Entry.line()) :: reply()
   def update_plugin(session, plugin, plugin_opts, opts \\ []) when is_list(plugin_opts),

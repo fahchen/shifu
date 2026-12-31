@@ -349,7 +349,9 @@ defmodule Stress.Workload do
     id = "c#{n}"
     tool = Enum.random(@tools)
     opts = [id: id, background: Enum.random([nil, true, false])] ++ on(line)
-    until_answered(spec, {:call, id}, line, fn -> Shifu.call(session, tool, %{}, opts) end)
+    until_answered(spec, {:call, id}, line, fn ->
+      Stress.push_and_wait(session, {:call, tool, %{}}, opts)
+    end)
   end
 
   # A call of the line, which may be the one of a fork, or its Run.
@@ -399,7 +401,10 @@ defmodule Stress.Workload do
 
     text = work()
 
-    until_answered(spec, {:call, "f#{n}"}, line, fn -> Shifu.fork(session, text, opts) end)
+    until_answered(spec, {:call, "f#{n}"}, line, fn ->
+      {:ok, ref} = Shifu.fork(session, text, opts)
+      Shifu.await_reply(ref, 10_000)
+    end)
   end
 
   # From the end, from nothing, or from somewhere on the path of the line.

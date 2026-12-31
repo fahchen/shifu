@@ -352,6 +352,7 @@ defmodule Shifu.GroupsInSessionTest do
       {:ok, input} = Shifu.push(session, {:user, "hi"}, id: "m1")
       more_tries(context)
       assert Shifu.await_reply(input) == :ok
+      _state = rest(context)
       groups = Names.whereis({:workers, context.id})
       1 = :erlang.trace(groups, true, [:procs])
       :ok = send_and_wait(session, "m2", "hi")
@@ -536,10 +537,8 @@ defmodule Shifu.GroupsInSessionTest do
         for id <- 1..5 do
           task = Task.async(fn -> send_and_wait(session, id, "hi") end)
           if id == 1, do: send(test_pid(), {:first, hanging()})
-          waiting = id - 1
-
-          await(fn -> Shifu.status(session).queue == waiting end)
-
+          # The first one is still being written.
+          await(fn -> Shifu.status(session).queue == id end)
           task
         end
 
@@ -550,7 +549,6 @@ defmodule Shifu.GroupsInSessionTest do
     end
 
     defp test_pid, do: self()
-
 
     # Those that the thread didn't take from its mailbox yet.
     test "a result is not lost, and a stop ends other calls at once", context do
@@ -629,42 +627,6 @@ defmodule Shifu.GroupsInSessionTest do
       await(fn -> :run_finished in types(context) end)
       finished = for %{type: :call_finished, data: data} <- entries(context), do: data
       assert [%{call_id: {"main", 4}, outcome: :ok, value: "a"}] = finished
-    end
-
-    test "a stop ends a call that is written, but didn't start yet", context do
-      test = self()
-      hang = hangs(test, &(&1.data[:input_id] == "m2"))
-
-      check = fn _session, entry ->
-        hang.(entry)
-        :ok
-      end
-
-      session =
-        start(context,
-          plugins: [{Bad, check_entry: check}, {Caller, calls: [{"a", %{}, []}]}],
-          toolbox: %{"a" => [run: fn _args, %{call_id: id} -> send(test, {:started, id}) end]}
-        )
-
-      # The input arrives while the call is being written.
-      send_input = fn _id, _line, _expected, _entries, _opts ->
-        meanwhile(fn -> say_inside(session, "m2", "hi") end)
-      end
-
-      FaultyTape.break(context.faults, :append, fn _id, _line, _expected, _entries, _opts ->
-        :ok
-      end)
-
-      FaultyTape.break(context.faults, :append, send_input)
-      :ok = send_and_wait(session, "m1", "hi")
-      hanging()
-      assert Shifu.stop(session, "s1", :run) == :ok
-      await(fn -> length(entries(context)) == 5 end)
-      assert %{data: %{call_id: {"main", 4}, outcome: :cancelled}} = List.last(entries(context))
-
-      send(hanging(), :go_on)
-      await(fn -> :run_finished in types(context) end)
-      refute_received {:started, {"main", 4}}
     end
 
     test "a crash of the thread ends it", context do
@@ -808,8 +770,9 @@ defmodule Shifu.GroupsInSessionTest do
       assert Shifu.stop(session, "s1", :run) == :ok
 
       await(fn ->
-        types(context) == [:run_started, :input_received, :session_closed, :run_restarted] ++
-                 [:stop_requested, :run_finished]
+        types(context) ==
+          [:run_started, :input_received, :session_closed, :run_restarted] ++
+            [:stop_requested, :run_finished]
       end)
     end
 

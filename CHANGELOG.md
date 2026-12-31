@@ -19,8 +19,7 @@ The first version. Nothing is released yet.
   - Only the kernel writes these entries. A plugin has the next Run opened with `:run` as its
     answer in `propose/1`, and has one fail with `{:fail, reason}`. A Run in which every plugin
     passes is over once its calls are.
-  - What comes in during a Run and the model hasn't been asked about opens the next one, also
-    after a stop.
+  - What comes in during a Run waits, and the next one takes all of it, also after a stop.
   - A request to the model that fails ends the Run. The next input has the model asked again, or
     `Shifu.DefaultLoop.retry_model/0`.
   - The result of a call that the application has started, a fork included, is told to the model
@@ -30,6 +29,20 @@ The first version. Nothing is released yet.
     dealt with. `Shifu.Examples.KeepUnclear` lets the Run end, and keeps the next one from
     opening until there is an input.
   - `Shifu.DefaultLoop` keeps the last answer in `assigns.conclusion`, which a fork reports.
+- **`Shifu.push/3` is the one way in.** It takes `{source, content}` for an input, such as
+  `{:user, "hi"}`, and `{:call, tool, args}` for a tool. Whatever is pushed, a fork included,
+  waits for the next Run, which takes all that is there, and `Shifu.status/1` has the number of
+  it as `:queue`. An `:id` makes it safe to send again. An `:input_received` has its `source`. A
+  tool, or a process of a plugin, that needs another tool calls it within the Run instead, with
+  `Shifu.Tool.call/4` and `Shifu.Plugin.call_now/4`, and gets its outcome.
+- **A Run that is cut off goes on.** If the process of the Run or of its line breaks, or the
+  Session is started again, the open Run goes on at once, and a `:run_restarted` says so, with
+  the `reason`. A call that was cut off runs again if its tool has a try left, or `:resend`.
+  Any other is `:unknown` with `:lost`, and no entry says that: it follows from
+  `:run_restarted`, see `Shifu.Plugin.lost_calls/2` for plugins and `Shifu.call_state/2` for
+  applications. A call in the background that is lost gets its outcome, `:restarted`, and has
+  no Run opened. After `:max_run_restarts`, 5 by default, the Run ends as `:crashed`, and the
+  line waits for something new. Closing a Session writes `:session_closed`, which doesn't count.
 - **Lines on one Tape.** Each line numbers its own entries, so an entry is found by its line
   and its number, such as `{"main", 12}`. The main line is `"main"`, and a fork has the number
   of the call that asked for it: `"5"`, or `"5/2"` for one in that fork. What a line goes on
@@ -45,8 +58,7 @@ The first version. Nothing is released yet.
   Run, calls, stops and approvals. It is a call: its value is what the loop concluded with, for
   `Shifu.DefaultLoop` the last answer of the model. The fork writes that on its own line first,
   as `:fork_reported`. It has the list of plugins of the line it is from, and keeps it.
-  `send_input`, `stop`, `background`, `append`, `assign`, `call`, `rewind` and `status` take
-  `line:`, `status/1` has `:forks` while some run, and notices of a fork come as `{:fork, name,
+  `push`, `stop`, `background`, `append`, `assign`, `rewind` and `status` take `line:`, `status/1` has `:forks` while some run, and notices of a fork come as `{:fork, name,
   notice}`. A rewind to the end of a finished fork takes over what it has. A fork that can't be
   started is an `:error` of its call.
 - **Each line answers for itself.** What an application sends for a line goes to the process of
@@ -54,7 +66,7 @@ The first version. Nothing is released yet.
   is `{:error, :restarting}`: send it again. `Shifu.thread/2` is the name of that process, for
   `GenServer.whereis/1` for instance. A plugin gets it in `init` and a tool as
   `context.thread`, and in the functions of `Shifu` it stands for that line of its Session: a
-  tool of a fork that sends an input with it sends that to the fork.
+  tool of a fork that pushes an input with it sends that to the fork.
 - **Subscribers get everything of all lines from the main one.** `Shifu.subscribe/2` takes the
   last number of each line that is known, `%{"main" => 12}`. Each entry comes once, and those
   of a line in their order, also if a fork breaks in between. If the process of the main line
@@ -100,8 +112,7 @@ The first version. Nothing is released yet.
 - **Sessions.** `Shifu.start_session/1` starts a Session or goes on with the one on the Tape,
   which it has to be able to read, and returns the ID, which all functions take. Inputs, stops,
   calls and appended entries carry an ID, so that sending one again is safe.
-  `Shifu.send_input/5` returns `{:ok, ref}` as soon as the input is sent, and the answer comes
-  later, exactly one for each `ref`, see `Shifu.check_reply/2` and `Shifu.await_reply/2`: keep
+  `Shifu.push/3` returns `{:ok, ref}` as soon as the input is sent, and the answer comes later, exactly one for each `ref`, see `Shifu.check_reply/2` and `Shifu.await_reply/2`: keep
   the input until that is `:ok`. A stop always works, also when a plugin hangs or the storage
   is down. A Session under a supervisor of your own is started again when it keeps crashing. A
   stop is answered once it is written. By then the processes of the calls have been told to
@@ -131,8 +142,8 @@ The first version. Nothing is released yet.
   whole or not at all. A Tape with an entry in a version that Shifu doesn't know is refused,
   and nothing converts it.
 - **Calls.** Each call has one outcome on the Tape. Calls can be in the background, where they
-  outlive a Run: every call of a tool, or a single one. `Shifu.call/4` lets the application
-  start a tool the way a model or a plugin does. Nothing is run a second time unless its tool
+  outlive a Run: every call of a tool, or a single one. The application starts a tool the way a
+  model or a plugin does. Nothing is run a second time unless its tool
   says so.
 - **Tools that are tried again.** A `Shifu.Tool` that is safe to run twice can have
   `:max_retries`, with `:retry_delay` and `:max_retry_delay`. All tries are one call with one
@@ -147,8 +158,7 @@ The first version. Nothing is released yet.
   plugin}`. A plugin says with `use Shifu.Plugin, on_crash: :fail_run` that its Run fails then,
   which ends with `:plugin_failed`. Without that it is skipped, so **a plugin that guards
   something has to say `on_crash: :fail_run`**. Whatever is sent meanwhile waits for that, but
-  a stop and the status don't. `Shifu.append/4`, `Shifu.assign/4` and `Shifu.call/4` wait for 5
-  seconds, and `{:error, {:no_reply, reason}}` says that nobody knows: send it again with the
+  a stop and the status don't. `Shifu.append/4` and `Shifu.assign/4` wait for 5 seconds, and `{:error, {:no_reply, reason}}` says that nobody knows: send it again with the
   same ID. `Shifu.ask_again/1` cuts the pause short. `init` is asked again up to 5 times after
   a restart. A line that crashes more than 10 times in 5 seconds is given up. A Session whose
   storage doesn't work for a minute ends, and says `{:session_failed, reason}` before that.

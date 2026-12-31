@@ -1422,14 +1422,16 @@ defmodule Shifu.CallsTest do
 
         await(fn -> List.last(types(context)) == :run_finished end)
 
-        written = types(context) |> Enum.uniq() |> Enum.reject(&(&1 == :run_restarted))
+        written = Enum.uniq(types(context)) -- [:run_restarted]
 
         assert Enum.sort(written -- [:call_finished]) ==
                  [:call_requested, :input_received, :run_finished, :run_started]
 
         # One that runs while its line breaks may have done something, so nobody starts it
         # again.
-        called = for %{type: :call_requested} = entry <- entries(context), do: Entry.position(entry)
+        called =
+          for %{type: :call_requested} = entry <- entries(context), do: Entry.position(entry)
+
         assert [_a, _b] = called
         assert called == for({id, _outcome, _value} <- Enum.sort(outcomes(context)), do: id)
         lost = for {id, :unknown, :lost} <- outcomes(context), do: id

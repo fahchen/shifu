@@ -159,7 +159,7 @@ defmodule Shifu.RandomKillTest do
     # Each call of each line ends once.
     for {_name, line} <- lines do
       requested = for %{type: :call_requested} = entry <- line, do: Entry.position(entry)
-      finished = for %{type: :call_finished, data: data} <- line, do: data.call_id
+      finished = for {id, _outcome, _value} <- endings(line), do: id
       assert finished == Enum.uniq(finished), message
       assert requested -- finished == [], message
     end
@@ -293,7 +293,7 @@ defmodule Shifu.RandomKillTest do
     # it finished once.
     path = path(entries)
     requested = for %{type: :call_requested} = entry <- path, do: Entry.position(entry)
-    finished = for %{type: :call_finished, data: data} <- path, do: data.call_id
+    finished = for {id, _outcome, _value} <- endings(path), do: id
     assert Enum.sort(finished) == requested, message
 
     on_path = MapSet.new(path, & &1.number)

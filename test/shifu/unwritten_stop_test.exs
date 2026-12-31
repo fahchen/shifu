@@ -126,7 +126,11 @@ defmodule Shifu.UnwrittenStopTest do
     finished(context)
     send(server, {:return, {:ok, "bye"}})
     await(fn -> map_size(finished_calls(context)) == 2 end)
-    assert finished_calls(context) == %{{"main", 4} => {:ok, "bye"}, {"main", 6} => {:cancelled, nil}}
+
+    assert finished_calls(context) == %{
+             {"main", 4} => {:ok, "bye"},
+             {"main", 6} => {:cancelled, nil}
+           }
   end
 
   test "it leaves alone what may have moved there", context do
