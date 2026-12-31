@@ -126,6 +126,13 @@ defmodule Shifu.TapeTest do
     refute_received {:append, _id, _line, _expected, _entries}
   end
 
+  test "nor is one whose data has other fields than its type" do
+    other = update_in(entry(2).data, &Map.delete(&1, :reason))
+
+    assert Tape.read(tape({:ok, %{"main" => [entry(1), other]}})) ==
+             {:error, {:unknown_version, {"main", 2}, 1}}
+  end
+
   test "a gap is told first, because what is there may be out of place" do
     newer = %{entry(3) | version: 2}
 

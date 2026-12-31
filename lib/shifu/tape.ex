@@ -39,6 +39,7 @@ defmodule Shifu.Tape do
   use TypedStructor
 
   alias Shifu.Entry
+  alias Shifu.Kernel.Rules
 
   typed_structor do
     field :session_id, String.t(), enforce: true
@@ -191,5 +192,6 @@ defmodule Shifu.Tape do
     end)
   end
 
-  defp unknown_version(entries), do: Enum.find(entries, &(not Entry.known_version?(&1)))
+  # Also with other fields than its type has now.
+  defp unknown_version(entries), do: Enum.find(entries, &(not Rules.well_formed?(&1)))
 end
