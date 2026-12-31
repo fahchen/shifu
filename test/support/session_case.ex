@@ -98,7 +98,7 @@ defmodule Shifu.SessionCase do
   """
   @spec say_inside(Shifu.session(), term(), term(), map()) :: Shifu.reply()
   def say_inside(session, input_id, content, meta \\ %{}) do
-    if run_open?(session, nil),
+    if run_open?(session, "main"),
       do: take(session, Entry.input_received(input_id, content), meta: meta),
       else: send_and_wait(session, input_id, content, meta)
   end
@@ -225,7 +225,8 @@ defmodule Shifu.SessionCase do
 
   Besides the context of a test it takes whatever else has the `id` of the Session.
   """
-  @spec worker(%{id: String.t()}, Shifu.Entry.call_id()) :: pid() | nil
+  @spec worker(%{:id => String.t(), optional(atom()) => term()}, Shifu.Entry.call_id()) ::
+          pid() | nil
   def worker(%{id: id}, {line, _number} = call_id) do
     Enum.find_value(plugins(id, line), fn plugin ->
       case :sys.get_state(plugin).executions do
@@ -290,7 +291,7 @@ defmodule Shifu.SessionCase do
   end
 
   @doc "Whether every call of the main line that was started runs, or waits to run again."
-  @spec calls_settled?(%{id: String.t()}) :: boolean()
+  @spec calls_settled?(%{:id => String.t(), optional(atom()) => term()}) :: boolean()
   def calls_settled?(%{id: id}) do
     Enum.all?(plugins(id, "main"), fn plugin ->
       executions = :sys.get_state(plugin).executions
@@ -301,7 +302,7 @@ defmodule Shifu.SessionCase do
   end
 
   @doc "Whether a callback of a plugin broke and waits for its next try, and a group for it."
-  @spec retrying?(%{id: String.t()}) :: boolean()
+  @spec retrying?(%{:id => String.t(), optional(atom()) => term()}) :: boolean()
   def retrying?(%{id: id}) do
     Enum.any?(plugins(id, "main"), fn plugin ->
       executions = :sys.get_state(plugin).executions
