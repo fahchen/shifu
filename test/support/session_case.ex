@@ -183,7 +183,7 @@ defmodule Shifu.SessionCase do
   end
 
   # A snapshot is saved without the branch waiting for it, so that is looked at, too.
-  defp at_rest?(%{round: nil, storing: nil, advancing?: false, requests: requests}),
+  defp at_rest?(%{group: nil, storing: nil, advancing?: false, requests: requests}),
     do: :gen_server.reqids_size(requests.asked) == 0
 
   defp at_rest?(_runtime), do: false

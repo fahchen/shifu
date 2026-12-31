@@ -31,7 +31,7 @@ defmodule Shifu.Kernel.LinePlugins do
 
   One change of the list is made at a time, the others wait in line. The plugins are asked
   what the new list brings while the line goes on. It then writes the list between two
-  rounds, and says whether it is there. Only then do processes start or stop: what is on
+  groups, and says whether it is there. Only then do processes start or stop: what is on
   the Tape is what counts, also after whatever broke in between.
 
   A plugin that is gone keeps its `Shifu.Kernel.Plugin` and its processes until the last

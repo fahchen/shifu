@@ -1,13 +1,11 @@
-defmodule Shifu.Kernel.Round do
+defmodule Shifu.Kernel.Group do
   @moduledoc """
-  One round: from a message, or a look at what to do next, to a group of
-  entries.
+  One group of entries: from a message, or a look at what to do next, to what is to
+  be written.
 
-  It asks plugins, so it runs in a `Shifu.Kernel.EntryPipeline` and returns what is
-  needed after that. A round ends with a `Shifu.Kernel.Draft`.
-  The caller writes its entries to the Tape as one group and only then takes
-  over its state. A draft without entries still carries notices. It
-  begins with one that is empty, and asks plugins the way that one says.
+  It begins with an empty `Shifu.Kernel.Draft`, which says how plugins are asked, and
+  ends with one that has the entries. The caller writes them to the Tape together and
+  only then takes over the state. A draft without entries still carries notices.
   """
 
   alias Shifu.Entry

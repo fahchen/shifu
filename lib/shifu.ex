@@ -223,7 +223,7 @@ defmodule Shifu do
   `t:Shifu.PluginCrash.t/0` and so on. Nothing changes then. `{:no_such_plugin, plugin}`
   says that there is none to put it before.
 
-  `:ok` says that the new list is on the Tape. It counts from the next round on: the
+  `:ok` says that the new list is on the Tape. It counts from the next entry on: the
   Session is computed again with it from the start of the Tape, as after a restart, so
   a long Tape takes a while. Calls that run go on. Processes that the plugin brings
   start then, and until they are up nothing is proposed and no call starts, see

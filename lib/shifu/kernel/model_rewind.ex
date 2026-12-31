@@ -24,9 +24,9 @@ defmodule Shifu.Kernel.ModelRewind do
   alias Shifu.Kernel.Calls
   alias Shifu.Kernel.Draft
   alias Shifu.Kernel.Gate
+  alias Shifu.Kernel.Groups
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.OpenCall
-  alias Shifu.Kernel.Rounds
   alias Shifu.Kernel.Runtime
   alias Shifu.Kernel.Setup
   alias Shifu.Kernel.State
@@ -136,7 +136,7 @@ defmodule Shifu.Kernel.ModelRewind do
   defp ask(runtime, id, rewind, list, refused, holds?) do
     job = &group(&1, id, rewind, list, runtime.new_input?)
 
-    Rounds.run(runtime, @asked, job, fn
+    Groups.run(runtime, @asked, job, fn
       {:stuck, reason, runtime} ->
         refused.(runtime, reason)
 

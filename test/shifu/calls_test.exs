@@ -755,7 +755,7 @@ defmodule Shifu.CallsTest do
       notice(:plugin_crashed)
       notice(:plugin_crashed)
 
-      # Rounds that work in between: the loop is asked, and somebody writes a note.
+      # Groups that work in between: the loop is asked, and somebody writes a note.
       for number <- 1..5 do
         :ok = Shifu.append(session, "a#{number}", Entry.custom_recorded("note", nil))
         _state = rest(context)

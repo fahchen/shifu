@@ -199,10 +199,10 @@ defmodule Shifu.ForkFailureTest do
     await(fn -> Shifu.status(session).run == nil end)
 
     :ok = Shifu.fork(session, "go on", id: "a")
-    assert_receive {:proposing, round}, 2_000
+    assert_receive {:proposing, group}, 2_000
     [{call, _fork}] = Map.to_list(Shifu.status(session).calls)
     :ok = Shifu.stop(session, "s1", call)
-    send(round, :go_on)
+    send(group, :go_on)
 
     assert await(fn -> outcome(context, "a") end) == {:cancelled, nil}
     entries = line(context, name(context, "a"))

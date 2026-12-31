@@ -1,4 +1,4 @@
-defmodule Shifu.Kernel.RoundTest do
+defmodule Shifu.Kernel.GroupTest do
   use ExUnit.Case, async: true
 
   import Shifu.Plugin, only: [call: 1, call: 2, call: 3, custom: 2, defer: 1]
@@ -6,7 +6,7 @@ defmodule Shifu.Kernel.RoundTest do
   alias Shifu.Entry
   alias Shifu.Kernel.Callback
   alias Shifu.Kernel.Draft
-  alias Shifu.Kernel.Round
+  alias Shifu.Kernel.Group
   alias Shifu.Kernel.State
   alias Shifu.PluginCrash
   alias Shifu.SetupHelper
@@ -57,8 +57,8 @@ defmodule Shifu.Kernel.RoundTest do
 
   defp draft(state), do: Draft.new(state, @at, &Callback.call/4)
 
-  defp take(state, entry), do: state |> draft() |> Round.take(entry)
-  defp next(state), do: state |> draft() |> Round.next()
+  defp take(state, entry), do: state |> draft() |> Group.take(entry)
+  defp next(state), do: state |> draft() |> Group.next()
 
   # Writes what nobody can prevent, and has the plugins apply it.
   defp force(state, entries) do

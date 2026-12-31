@@ -102,12 +102,12 @@ defmodule Shifu.Plugin do
 
   ## Crashes
 
-  Callbacks run outside the process that owns the Session, all of one round in
-  the same process, and only one round at a time. A callback that raises, exits,
+  Callbacks run outside the process that owns the Session, all of one group of
+  entries in the same process, and only one group at a time. A callback that raises, exits,
   takes its process down or takes too long counts as a crash. Nothing is written
   then and no new call starts. The plugin is asked again when something happens,
   or after a while: 0.2, 0.4, 0.8, 1.6 and 3.2 seconds later. A stop still works. It cuts
-  a round short, and what the round was about is asked again after the stop.
+  a group short, and what the group was about is asked again after the stop.
 
   A plugin that breaks then too, about 6 seconds after the first time, is given up, and
   the application gets `{:plugin_failed, plugin}`. The plugin says what comes next:

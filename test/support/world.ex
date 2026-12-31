@@ -537,7 +537,7 @@ defmodule Shifu.World do
     settled? = calls_settled?(world)
     %{runtime: runtime} = :sys.get_state(Names.whereis({:branch, id}))
 
-    settled? and not runtime.advancing? and runtime.round == nil and runtime.storing == nil and
+    settled? and not runtime.advancing? and runtime.group == nil and runtime.storing == nil and
       runtime.kernel != nil and
       runtime.later == nil and
       Enum.all?(runtime.calls.open, fn {_id, open} -> open.status == :running end)

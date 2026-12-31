@@ -364,7 +364,7 @@ defmodule Shifu.SessionProcessTest do
              run_finished: %{}
            ]
 
-    # Plugins see what the kernel wrote in the round after that.
+    # Plugins see what the kernel wrote in the group after that.
     _state = rest(context)
     # The list of plugins has no metadata.
     assert Shifu.status(session).assigns == Map.new([{:plugins_changed, %{}} | metas])

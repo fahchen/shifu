@@ -525,7 +525,7 @@ defmodule Shifu.ForkPluginsTest do
       # itself. So it is the change that it hangs on.
       await(fn ->
         :sys.replace_state(fork, fn %{runtime: runtime} = branch ->
-          with %{later: {timer, _due}, advancing?: false, round: nil} <- runtime,
+          with %{later: {timer, _due}, advancing?: false, group: nil} <- runtime,
                false <- is_map_key(runtime.calls.open, held.call_id),
                left when is_integer(left) <- Process.cancel_timer(timer) do
             :ok = :counters.put(mood, 1, 1)

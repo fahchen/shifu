@@ -500,7 +500,7 @@ defmodule Shifu.ForkingTest do
       assert noted.data.beside == Entry.position(said)
     end
 
-    # Holds the round in which the text is checked.
+    # Holds the group in which the text is checked.
     defp held_text(context) do
       test = self()
 

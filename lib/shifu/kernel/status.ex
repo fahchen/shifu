@@ -7,7 +7,7 @@ defmodule Shifu.Kernel.Status do
   alias Shifu.Kernel.Runtime
   alias Shifu.Plugin
 
-  @doc "The status, also while a round is going on."
+  @doc "The status, also while a group is going on."
   @spec of(Runtime.t(), %{optional(Plugin.id()) => PluginState.t()}) :: map()
   def of(%Runtime{starting?: true}, plugins), do: starting(plugins)
   def of(%Runtime{kernel: nil}, plugins), do: %{state: :rebuilding, plugins: plugins}
@@ -31,7 +31,7 @@ defmodule Shifu.Kernel.Status do
   @spec starting(%{optional(Plugin.id()) => PluginState.t()}) :: map()
   def starting(plugins), do: %{state: :starting, plugins: plugins}
 
-  # A result that a plugin broke on still waits for it, also after rounds in which it
+  # A result that a plugin broke on still waits for it, also after groups in which it
   # had nothing to do.
   defp broken(runtime) do
     waiting = for {_id, %{crash: crash}} when crash != nil <- runtime.calls.open, do: crash

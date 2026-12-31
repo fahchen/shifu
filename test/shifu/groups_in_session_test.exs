@@ -1,4 +1,4 @@
-defmodule Shifu.RoundsTest do
+defmodule Shifu.GroupsInSessionTest do
   use Shifu.SessionCase, async: true
 
   import Shifu.Plugin, only: [assign: 3, call: 1, custom: 2]
@@ -157,8 +157,8 @@ defmodule Shifu.RoundsTest do
         assert seen(context) == ["m1"]
         await(fn -> Shifu.status(session).broken == [] end)
         assert pid(context) == pid
-        rounds = Names.via({:entry_pipelines, context.id})
-        await(fn -> Task.Supervisor.children(rounds) == [] end)
+        groups = Names.via({:entry_pipelines, context.id})
+        await(fn -> Task.Supervisor.children(groups) == [] end)
       end
     end
 
@@ -311,14 +311,14 @@ defmodule Shifu.RoundsTest do
       :ok = Shifu.subscribe(session)
       _state = rest(context)
 
-      rounds = Names.whereis({:entry_pipelines, id})
-      1 = :erlang.trace(rounds, true, [:procs])
+      groups = Names.whereis({:entry_pipelines, id})
+      1 = :erlang.trace(groups, true, [:procs])
       :ok = send_and_wait(session, "m1", "hi")
       assert_receive {:shifu, ^id, {:entry, %Entry{number: 2}}}, 2_000
       _state = rest(context)
-      1 = :erlang.trace(rounds, false, [:procs])
-      _delivered = :erlang.trace_delivered(rounds)
-      assert_receive {:trace_delivered, ^rounds, _ref}
+      1 = :erlang.trace(groups, false, [:procs])
+      _delivered = :erlang.trace_delivered(groups)
+      assert_receive {:trace_delivered, ^groups, _ref}
       spawned(0)
     end
 
@@ -354,17 +354,17 @@ defmodule Shifu.RoundsTest do
       end
 
       :ok = send_and_wait(session, "m1", "hi")
-      rounds = Names.whereis({:entry_pipelines, context.id})
-      1 = :erlang.trace(rounds, true, [:procs])
+      groups = Names.whereis({:entry_pipelines, context.id})
+      1 = :erlang.trace(groups, true, [:procs])
       :ok = send_and_wait(session, "m2", "hi")
-      _delivered = :erlang.trace_delivered(rounds)
-      assert_receive {:trace_delivered, ^rounds, _ref}
+      _delivered = :erlang.trace_delivered(groups)
+      assert_receive {:trace_delivered, ^groups, _ref}
       assert spawned(0) == 0
       assert seen(context) == ["m1", "m2"]
     end
   end
 
-  describe "while a round goes on" do
+  describe "while a group goes on" do
     test "a stop and the status don't wait, and the message is asked about again", context do
       test = self()
       hang = hangs(test, &(&1.data[:input_id] == "m2"))
@@ -450,8 +450,8 @@ defmodule Shifu.RoundsTest do
           task
         end
 
-      assert_received {:first, round}
-      send(round, :go_on)
+      assert_received {:first, group}
+      send(group, :go_on)
       assert Task.await_many(inputs) == List.duplicate(:ok, 5)
       assert seen(context) == [1, 2, 3, 4, 5]
     end
@@ -523,13 +523,13 @@ defmodule Shifu.RoundsTest do
       :ok = send_and_wait(session, "m1", "hi")
       assert_receive {:tool, a}
       spawn(fn -> send_and_wait(session, "m2", "hi") end)
-      round = hanging()
+      group = hanging()
       before = put_off(context)
       send(a, {:ok, "a"})
       await(fn -> put_off(context) != before end)
 
       assert Shifu.stop(session, "s1", :run) == :ok
-      refute Process.alive?(round)
+      refute Process.alive?(group)
       send(hanging(), :go_on)
       await(fn -> :run_finished in types(context) end)
       finished = for %{type: :call_finished, data: data} <- entries(context), do: data
@@ -656,12 +656,12 @@ defmodule Shifu.RoundsTest do
       broken = switch(true)
       session = check_result(context, context.id, returns({:ok, "secret"}), broken)
       assert Shifu.stop(session, "s1", :run) == :ok
-      round = hanging()
+      group = hanging()
 
       FaultyTape.break(context.faults, :append, :error)
       FaultyTape.break(context.faults, :read, fn _id, _seen, _opts -> set(broken, false) end)
 
-      send(round, :go_on)
+      send(group, :go_on)
 
       # The result was there first, so it is still known.
       send(hanging(), :go_on)
@@ -714,7 +714,7 @@ defmodule Shifu.RoundsTest do
     end
   end
 
-  test "a stop that can't be written ends the round, too", context do
+  test "a stop that can't be written ends the group, too", context do
     hang = hangs(self(), fn _session -> true end)
     propose = fn state -> if state.run, do: hang.(state), else: :pass end
     session = start(context, plugins: [{Bad, propose: propose}])
@@ -728,7 +728,7 @@ defmodule Shifu.RoundsTest do
     refute_received {:hanging, _pid}
   end
 
-  test "a round that writes comes back to what was asked after a stop", context do
+  test "a group that writes comes back to what was asked after a stop", context do
     hang = hangs(self(), &(&1.type == :custom_recorded))
 
     prepare = fn _session, entry ->

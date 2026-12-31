@@ -186,7 +186,7 @@ defmodule Shifu.Kernel.BranchesTest do
 
     for {line, status} <- Enum.zip(names, before) do
       assert status.assigns[line] == 200
-      # Plugins catch up with a state that was read anew in their next round.
+      # Plugins catch up with a state that was read anew in their next group.
       # A request that the kill takes with it is answered with an error.
       assert await(fn ->
                match?(%{assigns: a} when a == status.assigns, status(session, line))

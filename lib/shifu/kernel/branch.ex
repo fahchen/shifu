@@ -8,7 +8,7 @@ defmodule Shifu.Kernel.Branch do
   itself: it lines up behind everything that has already arrived, so a stop that
   is waiting takes effect before the next call starts.
 
-  Plugins run in another process, see `Shifu.Kernel.Rounds`. While they are being
+  Plugins run in another process, see `Shifu.Kernel.Groups`. While they are being
   asked, this one puts off whatever arrives and takes it up in the same order once
   they have answered. It doesn't put off a stop, another time limit, a question for the
   status, or how a call has ended, which it keeps until its turn comes.
@@ -22,7 +22,7 @@ defmodule Shifu.Kernel.Branch do
   ## A change of the plugins
 
   The plugins say what the new list brings while everything else goes on. This process
-  then writes the list between two rounds. Once the Tape has it, it takes over what they
+  then writes the list between two groups. Once the Tape has it, it takes over what they
   brought and computes the Session again, as after a restart. Calls that run go on.
   Until the processes of new plugins are up, none proposes and no call starts.
 
@@ -57,7 +57,7 @@ defmodule Shifu.Kernel.Branch do
 
   The Tape is read and written by `Shifu.Kernel.TapeWriter`, so storage that hangs
   doesn't stop this process. While one such request goes on, it puts off whatever
-  arrives, as during a round, and takes a stop and a question for the status all
+  arrives, as during a group, and takes a stop and a question for the status all
   the same.
 
   When the Tape can't be written, this process computes the Session again from
@@ -82,12 +82,12 @@ defmodule Shifu.Kernel.Branch do
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.Crash
   alias Shifu.Kernel.EntryPipeline
+  alias Shifu.Kernel.Group
+  alias Shifu.Kernel.Groups
   alias Shifu.Kernel.LinePlugins
   alias Shifu.Kernel.ModelRewind
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.Requests
-  alias Shifu.Kernel.Round
-  alias Shifu.Kernel.Rounds
   alias Shifu.Kernel.Rules
   alias Shifu.Kernel.Runtime
   alias Shifu.Kernel.Setup
@@ -190,7 +190,7 @@ defmodule Shifu.Kernel.Branch do
     {:ok, attach(branch)}
   end
 
-  # What the agent hands over. None of the answers waits for a round.
+  # What the agent hands over. None of the answers waits for a group.
 
   @impl GenServer
   def handle_cast({:request, ref, :status}, branch) do
@@ -253,7 +253,7 @@ defmodule Shifu.Kernel.Branch do
   def handle_cast({:fork, pid, outcome}, branch),
     do: {:noreply, branch |> message(&CallFlow.reported(&1, pid, outcome)) |> settle()}
 
-  # What concerns the plugins. None of it waits for a round.
+  # What concerns the plugins. None of it waits for a group.
 
   def handle_cast(:plugins_supervised, branch),
     do: {:noreply, coordinate(branch, &LinePlugins.supervised/1)}
@@ -308,13 +308,13 @@ defmodule Shifu.Kernel.Branch do
     do: {:noreply, answered(branch, {:storing, ref}, answer)}
 
   # It may write, which has to wait for what is being written.
-  def handle_info(:resume_round, %{runtime: %{storing: storing}} = branch) when storing != nil do
-    Process.send_after(self(), :resume_round, 10)
+  def handle_info(:resume_group, %{runtime: %{storing: storing}} = branch) when storing != nil do
+    Process.send_after(self(), :resume_group, 10)
     {:noreply, branch}
   end
 
-  def handle_info(:resume_round, branch),
-    do: {:noreply, branch |> update(&Rounds.resume/1) |> settle()}
+  def handle_info(:resume_group, branch),
+    do: {:noreply, branch |> update(&Groups.resume/1) |> settle()}
 
   def handle_info(message, branch) do
     case LinePlugins.handle(branch.plugins, message) do
@@ -399,8 +399,8 @@ defmodule Shifu.Kernel.Branch do
     Enum.reduce(steps, branch, &if(still?(&2), do: &1.(&2), else: &2))
   end
 
-  defp still?(%{runtime: %{kernel: kernel, storing: storing, round: round}}),
-    do: kernel != nil and storing == nil and round == nil
+  defp still?(%{runtime: %{kernel: kernel, storing: storing, group: group}}),
+    do: kernel != nil and storing == nil and group == nil
 
   # A fork changes no plugins, so there is nobody to ask.
   defp ask_to_rewind(
@@ -620,10 +620,10 @@ defmodule Shifu.Kernel.Branch do
 
   defp stop_all(branch), do: stop_now(branch, Entry.stop_all(), nil)
 
-  # A stop doesn't wait for a round.
-  defp stop_now(%{runtime: %{round: round, storing: nil}} = branch, entry, ref)
-       when round != nil,
-       do: branch |> update(&Rounds.stop(&1, entry, ref)) |> settle()
+  # A stop doesn't wait for a group.
+  defp stop_now(%{runtime: %{group: group, storing: nil}} = branch, entry, ref)
+       when group != nil,
+       do: branch |> update(&Groups.stop(&1, entry, ref)) |> settle()
 
   defp stop_now(branch, entry, ref) do
     stop = &Runtime.stop(%{&1 | steps: 0}, entry, ref, fn runtime -> runtime end)
@@ -687,7 +687,7 @@ defmodule Shifu.Kernel.Branch do
   defp happened(branch, {:change, from, setup}), do: arrived(branch, {:change, {from, setup}})
 
   defp happened(branch, :down),
-    do: update(branch, &Rounds.park(%{&1 | starting?: true}))
+    do: update(branch, &Groups.park(%{&1 | starting?: true}))
 
   # A change that waits for its turn goes, too, and one that is about to be written.
   defp happened(branch, :over_again) do
@@ -700,7 +700,7 @@ defmodule Shifu.Kernel.Branch do
         do: Runtime.reply(branch.runtime, from, {:error, :restarted})
 
     branch = %{branch | answered?: false, put_off: :queue.from_list(others)}
-    update(branch, &Rounds.park(%{&1 | starting?: true, change: nil}))
+    update(branch, &Groups.park(%{&1 | starting?: true, change: nil}))
   end
 
   defp asked(branch, message) do
@@ -745,15 +745,15 @@ defmodule Shifu.Kernel.Branch do
       line: runtime.line,
       number: if(runtime.kernel, do: runtime.kernel.session.number, else: :rebuilding),
       open_calls: Map.keys(runtime.calls.open),
-      asking_plugins?: runtime.round != nil
+      asking_plugins?: runtime.group != nil
     }
   end
 
   defp arrived(%{runtime: %{storing: storing}} = branch, message) when storing != nil,
     do: put_off(branch, message)
 
-  defp arrived(%{runtime: %{starting?: starting?, round: round}} = branch, message)
-       when starting? or round == nil do
+  defp arrived(%{runtime: %{starting?: starting?, group: group}} = branch, message)
+       when starting? or group == nil do
     if waits?(branch, message),
       do: put_off(branch, message),
       else: branch |> take_up(message) |> catch_up()
@@ -762,7 +762,7 @@ defmodule Shifu.Kernel.Branch do
   defp arrived(branch, {:call, _request, _from} = message), do: put_off(branch, message)
 
   defp arrived(branch, {_kind, content} = message) do
-    case Crash.private(fn -> Rounds.news(branch.runtime, content) end) do
+    case Crash.private(fn -> Groups.news(branch.runtime, content) end) do
       {:ok, runtime} -> settle(%{branch | runtime: runtime})
       :none -> put_off(branch, message)
     end
@@ -789,7 +789,7 @@ defmodule Shifu.Kernel.Branch do
   # Session isn't ready, only what needs no plugin is taken up.
   defp catch_up(%{runtime: %{storing: nil, starting?: true}} = branch), do: take_any(branch)
 
-  defp catch_up(%{runtime: %{storing: nil, round: nil}} = branch) do
+  defp catch_up(%{runtime: %{storing: nil, group: nil}} = branch) do
     if untold?(branch) do
       take_any(branch)
     else
@@ -890,7 +890,7 @@ defmodule Shifu.Kernel.Branch do
   defp handle(branch, {:info, {:rewind_failed, id, reason}}),
     do: message(branch, &ModelRewind.failed(&1, id, reason))
 
-  # From a round that was ended, or an adapter that ran into a timeout and got its
+  # From a group that was ended, or an adapter that ran into a timeout and got its
   # answer after that.
   defp handle(branch, _late), do: branch
 
@@ -958,7 +958,7 @@ defmodule Shifu.Kernel.Branch do
       branch
     else
       branch
-      |> update(&(%{&1 | starting?: false} |> Rounds.resume() |> Runtime.advance()))
+      |> update(&(%{&1 | starting?: false} |> Groups.resume() |> Runtime.advance()))
       |> catch_up()
     end
   end
@@ -1021,7 +1021,7 @@ defmodule Shifu.Kernel.Branch do
   end
 
   defp ask_plugins(runtime) do
-    Rounds.run(%{runtime | idle: Runtime.idle()}, [:propose], &next/1, fn
+    Groups.run(%{runtime | idle: Runtime.idle()}, [:propose], &next/1, fn
       {:stuck, _reason, runtime} ->
         runtime
 
@@ -1034,7 +1034,7 @@ defmodule Shifu.Kernel.Branch do
   end
 
   defp next(draft) do
-    case Round.next(draft) do
+    case Group.next(draft) do
       {:write, draft} -> {:write, draft}
       {:idle, idle, draft} -> {{:idle, idle}, draft}
     end

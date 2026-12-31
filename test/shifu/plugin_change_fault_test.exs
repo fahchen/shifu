@@ -171,7 +171,7 @@ defmodule Shifu.PluginChangeFaultTest do
       assert Task.await(context.adding) == :ok
       assert_receive {:reading, reader}
       # The second one is ready, too. What plugins say now would wait for the Tape.
-      assert %{put_off: put_off, runtime: %{round: nil}} = :sys.get_state(branch(context))
+      assert %{put_off: put_off, runtime: %{group: nil}} = :sys.get_state(branch(context))
       assert :queue.any(&match?({:change, _change}, &1), put_off)
       send(reader, :go_on)
       assert Task.await_many(removing) == [:ok, :ok]

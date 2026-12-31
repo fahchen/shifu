@@ -1,6 +1,6 @@
 defmodule Shifu.Kernel.State do
   @moduledoc """
-  What the kernel holds in memory between two rounds.
+  What the kernel holds in memory between two groups.
 
     * `config` - the plugins and tools
     * `session` - the Session of a line as of the last entry on the Tape

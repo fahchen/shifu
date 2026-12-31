@@ -690,7 +690,7 @@ defmodule Shifu.StartAndCloseTest do
       assert plugin(context, Second) not in [nil, other]
     end
 
-    test "the process of a plugin while a round goes on: the round starts over", context do
+    test "the process of a plugin while a group goes on: the group starts over", context do
       test = self()
 
       check = fn _session, _entry ->
@@ -705,7 +705,7 @@ defmodule Shifu.StartAndCloseTest do
       Process.exit(plugin(context, Starting), :kill)
       assert_receive {:starting, child}, 2_000
       assert_receive {:DOWN, ^monitor, :process, ^pipeline, _reason}
-      # A stop doesn't wait, and the round doesn't start over before it is ready.
+      # A stop doesn't wait, and the group doesn't start over before it is ready.
       assert Shifu.stop(session, "s1", :run) == :ok
       refute_received {:asking, _again}
 
@@ -754,7 +754,7 @@ defmodule Shifu.StartAndCloseTest do
       assert branch(context) == branch
     end
 
-    test "the supervisors of calls and of rounds: the Session goes on", context do
+    test "the supervisors of calls and of groups: the Session goes on", context do
       session = start(context)
       supervisor = session(context)
 
@@ -814,7 +814,7 @@ defmodule Shifu.StartAndCloseTest do
       assert pid(context) == pid
     end
 
-    test "a round waits while the supervisor of rounds is gone", context do
+    test "a group waits while the supervisor of groups is gone", context do
       check = fn _supervisor, _entry -> :ok end
       session = start(context, plugins: [{First, check_entry: check}])
       pid = pid(context)
@@ -921,7 +921,7 @@ defmodule Shifu.StartAndCloseTest do
       assert %{state: :ready, plugins: %{First => :no_processes}} = Shifu.status(session)
     end
 
-    test "the Tape, while a round waits: the round comes to nothing", context do
+    test "the Tape, while a group waits: the group comes to nothing", context do
       test = self()
       asked_once = :counters.new(1, [])
 

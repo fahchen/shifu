@@ -1,22 +1,23 @@
-defmodule Shifu.Kernel.Rounds do
+defmodule Shifu.Kernel.Groups do
   @moduledoc """
-  Runs rounds for the branch, one at a time.
+  Has groups of entries computed for the branch, one at a time, see `Shifu.Kernel.Group`.
 
-  A round asks plugins, so it runs in a `Shifu.Kernel.EntryPipeline`. The branch doesn't
-  wait inside a function: `run/4` leaves the round in the runtime, along with what to
+  A group asks plugins, so it runs in a `Shifu.Kernel.EntryPipeline`. The branch doesn't
+  wait inside a function: `run/4` leaves the group in the runtime, along with what to
   do `then`, and `news/2` goes on with that once the task is done. Until then the
   branch puts the other messages off, which keeps them in order, see
   `Shifu.Kernel.Branch` for what doesn't wait. A stop doesn't: it is written at once and the
-  round starts over after it, with whatever it was about.
+  group starts over after it, with whatever it was about.
 
-  A round that has no plugin to ask needs no process, and is over right away.
+  A group that has no plugin to ask needs no process, and is over right away.
 
-  A round that can't be asked about now waits without a task, and starts over from
+  A group that can't be asked about now waits without a task, and starts over from
   there: while the Session isn't ready, and while the supervisor of its tasks is
   being restarted.
 
-  If a plugin takes the task down, the round also starts over, and that callback
-  isn't asked about an entry of that kind again. So a hard crash ends up in the same place as an exception.
+  If a plugin takes the task down, the group also starts over, and that callback
+  isn't asked about an entry of that kind again. So a hard crash ends up in the same
+  place as an exception.
   """
 
   use TypedStructor
@@ -31,7 +32,7 @@ defmodule Shifu.Kernel.Rounds do
 
   typed_structor do
     @typedoc """
-    A round that goes on.
+    A group that goes on.
 
       * `known` - what broke in it before
       * `again` - starts it over after a stop
@@ -44,14 +45,14 @@ defmodule Shifu.Kernel.Rounds do
     field :again, (Runtime.t() -> Runtime.t()), enforce: true
   end
 
-  @typedoc "What a round is about. It gets an empty draft once plugins have caught up."
+  @typedoc "What a group is about. It gets an empty draft once plugins have caught up."
   @type job :: (Draft.t() -> {answer :: term(), Draft.t()})
 
   @typedoc """
-  What to do after a round.
+  What to do after a group.
 
   If its draft has no entries, the runtime has taken over its state already.
-  Otherwise this has to write it. `:stuck` means that nothing came of the round,
+  Otherwise this has to write it. `:stuck` means that nothing came of the group,
   because the Tape failed meanwhile or a plugin can't catch up with it.
   """
   @type then :: (result() -> Runtime.t())
@@ -59,13 +60,13 @@ defmodule Shifu.Kernel.Rounds do
           {answer :: term(), Draft.t(), Runtime.t()} | {:stuck, reason :: term(), Runtime.t()}
 
   @doc """
-  Runs a round, and `then` what comes after it.
+  Runs a group, and `then` what comes after it.
 
-  `callbacks` are those a round of this kind starts with. If no plugin has one of
+  `callbacks` are those a group of this kind starts with. If no plugin has one of
   them, it asks nobody.
   """
   @spec run(Runtime.t(), [atom()], job(), then()) :: Runtime.t()
-  def run(%Runtime{round: nil} = runtime, callbacks, job, then) do
+  def run(%Runtime{group: nil} = runtime, callbacks, job, then) do
     again = &run(&1, callbacks, job, then)
 
     if runtime.behind do
@@ -87,10 +88,10 @@ defmodule Shifu.Kernel.Rounds do
     end
   end
 
-  defp start(%{kernel: state} = runtime, callbacks, round) do
+  defp start(%{kernel: state} = runtime, callbacks, group) do
     if Enum.all?(callbacks, &(State.plugins(state, &1) == [])),
-      do: finish(runtime, round, round.job.(draft(runtime))),
-      else: attempt(runtime, round)
+      do: finish(runtime, group, group.job.(draft(runtime))),
+      else: attempt(runtime, group)
   end
 
   # Plugins catch up from the state they have last seen, not from the one of the kernel.
@@ -108,80 +109,80 @@ defmodule Shifu.Kernel.Rounds do
     end
   end
 
-  defp attempt(%{starting?: true} = runtime, round),
-    do: %{runtime | round: %{round | task: nil}}
+  defp attempt(%{starting?: true} = runtime, group),
+    do: %{runtime | group: %{group | task: nil}}
 
-  # The task gets a copy of what its function refers to, so not the whole round.
-  defp attempt(runtime, %{job: job} = round) do
+  # The task gets a copy of what its function refers to, so not the whole group.
+  defp attempt(runtime, %{job: job} = group) do
     draft = draft(runtime)
     supervisor = Names.via({:entry_pipelines, Runtime.line(runtime)})
     watched = Map.keys(runtime.tries)
-    task = EntryPipeline.start(supervisor, fn -> job.(draft) end, round.known, watched)
-    %{runtime | round: %{round | task: task}}
+    task = EntryPipeline.start(supervisor, fn -> job.(draft) end, group.known, watched)
+    %{runtime | group: %{group | task: task}}
   catch
     # The supervisor of the tasks isn't there.
     :exit, _reason ->
-      Process.send_after(self(), :resume_round, 10)
-      %{runtime | round: %{round | task: nil}}
+      Process.send_after(self(), :resume_group, 10)
+      %{runtime | group: %{group | task: nil}}
   end
 
-  @doc "Ends the task of the round that goes on, which starts over with `resume/1`."
+  @doc "Ends the task of the group that goes on, which starts over with `resume/1`."
   @spec park(Runtime.t()) :: Runtime.t()
-  def park(%Runtime{round: %__MODULE__{task: task} = round} = runtime) when task != nil do
+  def park(%Runtime{group: %__MODULE__{task: task} = group} = runtime) when task != nil do
     :ok = EntryPipeline.kill(task)
-    %{runtime | round: %{round | task: nil}}
+    %{runtime | group: %{group | task: nil}}
   end
 
   def park(%Runtime{} = runtime), do: runtime
 
   @doc """
-  Starts a round over that waits without a task. It comes to nothing if the Tape
+  Starts a group over that waits without a task. It comes to nothing if the Tape
   failed meanwhile.
   """
   @spec resume(Runtime.t()) :: Runtime.t()
-  def resume(%Runtime{kernel: nil, round: %__MODULE__{task: nil} = round} = runtime),
-    do: round.then.({:stuck, :rebuilding, %{runtime | round: nil}})
+  def resume(%Runtime{kernel: nil, group: %__MODULE__{task: nil} = group} = runtime),
+    do: group.then.({:stuck, :rebuilding, %{runtime | group: nil}})
 
-  def resume(%Runtime{round: %__MODULE__{task: nil, again: again}} = runtime),
-    do: again.(%{runtime | round: nil})
+  def resume(%Runtime{group: %__MODULE__{task: nil, again: again}} = runtime),
+    do: again.(%{runtime | group: nil})
 
   def resume(%Runtime{} = runtime), do: runtime
 
   @doc """
-  Goes on with the round if the message is about it.
+  Goes on with the group if the message is about it.
 
   A task that is ended before it gets to a plugin was ended with its supervisor, and
-  the round starts over.
+  the group starts over.
   """
   @spec news(Runtime.t(), message :: term()) :: {:ok, Runtime.t()} | :none
   def news(
-        %Runtime{round: %__MODULE__{task: %{at: nil, task: %{ref: ref}}} = round} = runtime,
+        %Runtime{group: %__MODULE__{task: %{at: nil, task: %{ref: ref}}} = group} = runtime,
         {:DOWN, ref, :process, _pid, reason}
       )
       when reason in [:killed, :shutdown],
-      do: {:ok, attempt(runtime, round)}
+      do: {:ok, attempt(runtime, group)}
 
-  def news(%Runtime{round: %__MODULE__{task: task} = round} = runtime, message)
+  def news(%Runtime{group: %__MODULE__{task: task} = group} = runtime, message)
       when task != nil do
-    case EntryPipeline.news(round.task, message) do
+    case EntryPipeline.news(group.task, message) do
       {:done, result, notices} ->
         {worked, notices} = Enum.split_with(notices, &match?({:worked, _key}, &1))
-        runtime = Runtime.worked(%{runtime | round: nil}, worked(worked, result))
-        {:ok, runtime |> tell(result, notices) |> finish(round, result)}
+        runtime = Runtime.worked(%{runtime | group: nil}, worked(worked, result))
+        {:ok, runtime |> tell(result, notices) |> finish(group, result)}
 
       {:crash, crash} ->
-        known = Map.put(round.known, {crash.plugin, crash.callback, crash.about}, crash)
-        {:ok, attempt(runtime, %{round | known: known})}
+        known = Map.put(group.known, {crash.plugin, crash.callback, crash.about}, crash)
+        {:ok, attempt(runtime, %{group | known: known})}
 
       {:goes_on, task} ->
-        {:ok, %{runtime | round: %{round | task: task}}}
+        {:ok, %{runtime | group: %{group | task: task}}}
 
       :none ->
         :none
     end
   end
 
-  # Not if it broke in the same round, on another entry of the kind.
+  # Not if it broke in the same group, on another entry of the kind.
   defp worked(notices, {_answer, draft}) do
     broke =
       for {:plugin_crashed, crash} <- draft.notices,
@@ -196,25 +197,25 @@ defmodule Shifu.Kernel.Rounds do
   defp tell(runtime, _result, notices),
     do: Enum.reduce(notices, runtime, &Runtime.notify_once(&2, &1))
 
-  @doc "Stops while a round goes on. Whoever asked for that gets the answer from here."
+  @doc "Stops while a group goes on. Whoever asked for that gets the answer from here."
   @spec stop(Runtime.t(), Entry.t(), Runtime.from()) :: Runtime.t()
-  def stop(%Runtime{round: %__MODULE__{} = round} = runtime, entry, from) do
+  def stop(%Runtime{group: %__MODULE__{} = group} = runtime, entry, from) do
     go_on = fn
-      %{kernel: nil} = runtime -> round.then.({:stuck, :rebuilding, runtime})
-      runtime -> round.again.(runtime)
+      %{kernel: nil} = runtime -> group.then.({:stuck, :rebuilding, runtime})
+      runtime -> group.again.(runtime)
     end
 
-    Runtime.stop(%{park(runtime) | round: nil}, entry, from, fn
+    Runtime.stop(%{park(runtime) | group: nil}, entry, from, fn
       %{kernel: nil} = runtime -> go_on.(runtime)
       runtime -> CallFlow.end_stopped(runtime, go_on)
     end)
   end
 
-  defp finish(runtime, round, {{:stuck, crash}, draft}),
-    do: round.then.({:stuck, crash, Runtime.stay_behind(runtime, draft)})
+  defp finish(runtime, group, {{:stuck, crash}, draft}),
+    do: group.then.({:stuck, crash, Runtime.stay_behind(runtime, draft)})
 
-  defp finish(runtime, round, {answer, %Draft{entries: []} = draft}),
-    do: round.then.({answer, draft, Runtime.keep(runtime, draft)})
+  defp finish(runtime, group, {answer, %Draft{entries: []} = draft}),
+    do: group.then.({answer, draft, Runtime.keep(runtime, draft)})
 
-  defp finish(runtime, round, {answer, draft}), do: round.then.({answer, draft, runtime})
+  defp finish(runtime, group, {answer, draft}), do: group.then.({answer, draft, runtime})
 end

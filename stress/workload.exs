@@ -192,7 +192,7 @@ defmodule Stress.Work do
 
   @impl Shifu.Plugin
   def propose(%{private: private} = session) do
-    # A round that takes a moment can be killed.
+    # A group that takes a moment can be killed.
     if :rand.uniform(4) == 1, do: Process.sleep(:rand.uniform(10))
 
     inputs = Enum.reverse(private.inputs)

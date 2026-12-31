@@ -37,7 +37,7 @@ defmodule Shifu.Kernel.Runtime do
   What the kernel knows of the Session is always as of the last entry. A stop, and
   whatever else nobody can prevent, is written without asking a plugin, so what
   plugins keep on the Session may be older. `behind` says from where they have to
-  catch up. The next round starts with that. After a restart that is the whole
+  catch up. The next group starts with that. After a restart that is the whole
   Tape, and a stop doesn't have to wait for it.
 
   ## Plugins may break
@@ -59,14 +59,14 @@ defmodule Shifu.Kernel.Runtime do
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.Draft
   alias Shifu.Kernel.EntryPipeline
+  alias Shifu.Kernel.Group
+  alias Shifu.Kernel.Groups
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.ModelRewind
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.PluginList
   alias Shifu.Kernel.Requests
-  alias Shifu.Kernel.Round
-  alias Shifu.Kernel.Rounds
   alias Shifu.Kernel.Rules
   alias Shifu.Kernel.Setup
   alias Shifu.Kernel.State
@@ -103,12 +103,12 @@ defmodule Shifu.Kernel.Runtime do
       * `new_input?` - an input was written since that rewind began
       * `kernel` - the state now, `nil` as long as the Tape can't be read
       * `behind` - `nil`, or the state plugins have last seen and the entries since
-      * `crash` - how a plugin broke in the last round, `nil` if none did
+      * `crash` - how a plugin broke in the last group, `nil` if none did
       * `later` - a timer, until plugins are asked again after a crash, and when it is
         due in monotonic milliseconds
       * `tries` - what broke and hasn't worked since: how often, and when the next try
         is due. `:over` after the last one.
-      * `round` - what plugins are being asked right now, `nil` if nothing is
+      * `group` - what plugins are being asked right now, `nil` if nothing is
       * `wake` - a timer, until plugins are asked again because one wanted that
       * `idle` - why nothing was written the last time plugins were asked
       * `steps` - proposals since the last message
@@ -144,11 +144,11 @@ defmodule Shifu.Kernel.Runtime do
     field :behind, {State.t(), [Entry.t()]}
     field :crash, PluginCrash.t()
     field :later, {reference(), integer()}
-    field :round, Rounds.t()
+    field :group, Groups.t()
     field :wake, reference()
     field :tries, %{optional(EntryPipeline.key()) => tries()}, default: %{}
     field :snapshot_at, non_neg_integer(), default: 0
-    field :idle, Round.idle(), default: @idle
+    field :idle, Group.idle(), default: @idle
     field :steps, non_neg_integer(), default: 0
     field :failures, non_neg_integer(), default: 0
     field :advancing?, boolean(), default: false
@@ -196,7 +196,7 @@ defmodule Shifu.Kernel.Runtime do
   @type written :: ({:ok | {:error, term()}, t()} -> t())
 
   @doc "Nothing to report from the plugins."
-  @spec idle() :: Round.idle()
+  @spec idle() :: Group.idle()
   def idle, do: @idle
 
   @doc "The ID of the Session."
@@ -254,7 +254,7 @@ defmodule Shifu.Kernel.Runtime do
 
   @doc "Whether plugins can be asked right now."
   @spec free?(t()) :: boolean()
-  def free?(%__MODULE__{kernel: kernel, storing: nil, round: nil, starting?: false}),
+  def free?(%__MODULE__{kernel: kernel, storing: nil, group: nil, starting?: false}),
     do: kernel != nil
 
   def free?(%__MODULE__{}), do: false
@@ -343,7 +343,7 @@ defmodule Shifu.Kernel.Runtime do
     do: run != nil or Enum.any?(calls, fn {_id, call} -> call.outcome == nil end)
 
   @doc """
-  Writes the list of plugins of a setup, between two rounds, unless it can't be for
+  Writes the list of plugins of a setup, between two groups, unless it can't be for
   now. For a rewind, which `from` says, it writes that instead, with the list.
 
   `change` stays until the branch has seen what the Tape has: a write that failed may
@@ -357,7 +357,7 @@ defmodule Shifu.Kernel.Runtime do
     runtime = %{runtime | change: %{from: from, setup: setup, refused: nil}}
     job = fn draft -> {may_change(draft.state, from, setup), draft} end
 
-    Rounds.run(runtime, [], job, fn
+    Groups.run(runtime, [], job, fn
       {:stuck, reason, runtime} ->
         refuse(runtime, reason)
 
@@ -474,7 +474,7 @@ defmodule Shifu.Kernel.Runtime do
 
   @doc """
   Reads the Tape, and writes the stops that came while that wasn't possible.
-  Plugins catch up in the next round.
+  Plugins catch up in the next group.
 
   The agent says up to where the line goes. What was read has to end there, or the agent
   is told, and it is read again after a while.
@@ -538,7 +538,7 @@ defmodule Shifu.Kernel.Runtime do
     do: %{state | config: config, session: %{state.session | tools: tools}}
 
   @doc """
-  Takes an entry from outside, see `Shifu.Kernel.Round.take/3`.
+  Takes an entry from outside, see `Shifu.Kernel.Group.take/3`.
 
   Plugins are asked about it, so what became of it is known later. That goes to
   `then`.
@@ -546,8 +546,8 @@ defmodule Shifu.Kernel.Runtime do
   @spec take(t(), Entry.t(), [Entry.t()], ({Shifu.reply() | {:refused, term()}, t()} -> t())) ::
           t()
   def take(%__MODULE__{} = runtime, entry, added \\ [], then) do
-    job = &Round.take(&1, entry, added)
-    Rounds.run(runtime, @from_outside, job, &taken(&1, then))
+    job = &Group.take(&1, entry, added)
+    Groups.run(runtime, @from_outside, job, &taken(&1, then))
   end
 
   defp taken({:ok, draft, runtime}, then), do: write(runtime, draft, then)
@@ -693,7 +693,7 @@ defmodule Shifu.Kernel.Runtime do
   # Stops that came while something was written go before whatever comes after it.
   defp stops_next({reply, runtime}, then), do: write_stops(runtime, &then.({reply, &1}))
 
-  # The kernel goes ahead, plugins see these entries in the next round.
+  # The kernel goes ahead, plugins see these entries in the next group.
   defp lag(runtime, []), do: runtime
 
   defp lag(%{kernel: kernel} = runtime, entries) do
@@ -748,7 +748,7 @@ defmodule Shifu.Kernel.Runtime do
   @doc "Records what other lines have written, if nothing goes on that was computed without it."
   @spec absorb(t()) :: t()
   def absorb(
-        %__MODULE__{inbox: [_newest | _older], kernel: %{}, storing: nil, round: nil} = runtime
+        %__MODULE__{inbox: [_newest | _older], kernel: %{}, storing: nil, group: nil} = runtime
       ) do
     # Some may have been there already when this line read the Tape.
     known = runtime.kernel.lines
@@ -818,27 +818,27 @@ defmodule Shifu.Kernel.Runtime do
 
   @doc """
   Forgets the state as after a failure of the storage, when nothing was waiting
-  for one. A round that goes on comes to nothing.
+  for one. A group that goes on comes to nothing.
   """
   @spec give_up_state(t(), String.t(), term()) :: t()
   def give_up_state(%__MODULE__{} = runtime, what, reason) do
-    runtime = runtime |> storage_failed(what, reason) |> Rounds.park()
+    runtime = runtime |> storage_failed(what, reason) |> Groups.park()
     # One that waits for plugins to be ready goes on then.
-    if runtime.starting?, do: runtime, else: Rounds.resume(runtime)
+    if runtime.starting?, do: runtime, else: Groups.resume(runtime)
   end
 
   @doc """
   Takes note that the agent is gone. What it handed over has failed for whoever
-  sent it, so the stops and the round go with it, and the state is computed again.
+  sent it, so the stops and the group go with it, and the state is computed again.
   """
   @spec agent_gone(t()) :: t()
   def agent_gone(%__MODULE__{} = runtime) do
-    runtime = Rounds.park(%{cancel_later(runtime) | agent: nil, stops: []})
-    # A change that was not yet at the Tape goes with the round.
+    runtime = Groups.park(%{cancel_later(runtime) | agent: nil, stops: []})
+    # A change that was not yet at the Tape goes with the group.
     runtime = if runtime.change, do: refuse(runtime, :interrupted), else: runtime
     # As after a restart, nothing is known of the Session before.
     runtime = %{runtime | inbox: []}
-    %{lose_state(runtime) | round: nil, storing: nil, last: nil, crash: nil}
+    %{lose_state(runtime) | group: nil, storing: nil, last: nil, crash: nil}
   end
 
   # They may be on the Tape in spite of the error. So a call that was to move to the
@@ -935,7 +935,7 @@ defmodule Shifu.Kernel.Runtime do
 
     case Enum.find(config.plugins, &(PluginConfig.id(&1) == id)) do
       %{on_crash: :skip} -> without(runtime, crash)
-      # Only the branch can stop its Run, and not while a round goes on.
+      # Only the branch can stop its Run, and not while a group goes on.
       %{on_crash: :fail_run} -> fail(runtime, id, run_of(runtime))
     end
   end

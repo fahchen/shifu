@@ -319,8 +319,8 @@ defmodule Shifu.TapeWriterTest do
       # Neither has to wait for anything, and no call with that ID is open.
       missing = Task.async(fn -> Shifu.stop(session, "s3", {"main", 100}) end)
       await(fn -> stops(context) == 3 end)
-      # What a round would wait for is put off as well.
-      send(branch(context), :resume_round)
+      # What a group would wait for is put off as well.
+      send(branch(context), :resume_group)
 
       send(writer, :go_on)
       assert Task.await_many([append, call, run, again, input]) == [:ok, :ok, :ok, :ok, :ok]
@@ -387,7 +387,7 @@ defmodule Shifu.TapeWriterTest do
     assert [_input, _call, %{data: %{outcome: :ok}}, _end] = entries(context)
   end
 
-  test "a writer that is killed during a snapshot leaves the round that goes on", context do
+  test "a writer that is killed during a snapshot leaves the group that goes on", context do
     test = self()
 
     check = fn
@@ -405,11 +405,11 @@ defmodule Shifu.TapeWriterTest do
     assert send_and_wait(session, "m1", "hi") == :ok
     writer = held()
     input = Task.async(fn -> send_and_wait(session, "m2", "hi") end)
-    assert_receive {:checking, round}, 2_000
+    assert_receive {:checking, group}, 2_000
 
     Process.exit(writer, :kill)
     new_writer(context, writer)
-    send(round, :go_on)
+    send(group, :go_on)
     assert Task.await(input) == :ok
     assert [%{number: 2}, %{number: 3}] = entries(context)
   end
