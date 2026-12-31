@@ -10,8 +10,8 @@ defmodule Shifu.Kernel.Branch do
 
   Plugins run in another process, see `Shifu.Kernel.Rounds`. While they are being
   asked, this one puts off whatever arrives and takes it up in the same order once
-  they have answered. It doesn't put off a stop, a question for the status, or how a call
-  has ended, which it keeps until its turn comes.
+  they have answered. It doesn't put off a stop, another time limit, a question for the
+  status, or how a call has ended, which it keeps until its turn comes.
 
   Plugins have to say what they bring, and their processes have to be there, before
   any of them is asked and a call starts. Until then what needs them is put off. Each
@@ -224,6 +224,11 @@ defmodule Shifu.Kernel.Branch do
 
   def handle_cast({:request, ref, {:stop, entry}}, branch),
     do: {:noreply, stop_now(branch, entry, ref)}
+
+  def handle_cast({:request, ref, {:set_timeout, id, timeout}}, branch) do
+    :ok = Runtime.reply(branch.runtime, ref, CallFlow.set_timeout(branch.runtime, id, timeout))
+    {:noreply, branch}
+  end
 
   # The plugins are asked while this goes on.
   def handle_cast({:request, ref, {:configure, change}}, branch),

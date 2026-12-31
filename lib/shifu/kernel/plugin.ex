@@ -136,6 +136,10 @@ defmodule Shifu.Kernel.Plugin do
   @spec cancel(pid(), Entry.call_id()) :: :ok
   def cancel(pid, id), do: GenServer.cast(pid, {:cancel, id})
 
+  @doc "Changes the time limit of a call, see `Shifu.Kernel.Execution.set_timeout/2`."
+  @spec set_timeout(pid(), Entry.call_id(), timeout()) :: :ok
+  def set_timeout(pid, id, timeout), do: GenServer.cast(pid, {:set_timeout, id, timeout})
+
   @doc "Has it end, after the processes of the plugin."
   @spec stop(pid()) :: :ok
   def stop(pid), do: GenServer.cast(pid, :stop)
@@ -165,6 +169,16 @@ defmodule Shifu.Kernel.Plugin do
     case state.executions do
       %{^id => execution} -> {:noreply, went(state, id, Execution.stop(execution))}
       _over -> {:noreply, state}
+    end
+  end
+
+  def handle_cast({:set_timeout, id, timeout}, state) do
+    case state.executions do
+      %{^id => execution} ->
+        {:noreply, put_in(state.executions[id], Execution.set_timeout(execution, timeout))}
+
+      _over ->
+        {:noreply, state}
     end
   end
 

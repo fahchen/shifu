@@ -168,9 +168,9 @@ defmodule Shifu.Kernel.Agent do
   end
 
   # A stop never waits: not for the Tape, which may be out of reach, nor for what is
-  # being written.
-  defp call({:on, line, {:stop, _entry} = request}, from, agent)
-       when is_map_key(agent.lines, line),
+  # being written. A tool that is about to be out of time doesn't either.
+  defp call({:on, line, request}, from, agent)
+       when is_map_key(agent.lines, line) and elem(request, 0) in [:stop, :set_timeout],
        do: {:noreply, hand_over(agent, line, request, from)}
 
   # Whether there is such a fork is on the Tape.

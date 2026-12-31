@@ -599,6 +599,29 @@ defmodule Shifu do
   def background(session, call_id, meta \\ %{}, opts \\ []) when is_map(meta),
     do: call(session, on(opts, {:background, call_id, meta}))
 
+  @doc """
+  Changes the time limit of a call that runs, in milliseconds or `:infinity`.
+
+  It counts from when the call began, or the try that is going on: a tool that has run for
+  two minutes and gets one is over at once, and ends as after any time limit. With a later
+  one it just goes on. Tries that come after that have the same limit, see `Shifu.Tool`.
+  Nothing of this is on the Tape.
+
+      :ok = Shifu.set_timeout(session, call_id, to_timeout(minute: 10))
+
+  Answers
+
+    * `:ok` if the call was still running
+    * `{:rejected, :not_open}` if it has ended, or there is none of that ID
+    * `{:rejected, :fork}` for the call of a fork, which has the `:timeout` of `fork/3`
+    * `{:error, :not_running}` if it is on the Tape and hasn't started. Try again.
+    * `{:error, :rebuilding}` as long as nobody knows, because the Tape can't be read
+  """
+  @spec set_timeout(session(), Entry.call_id(), timeout()) :: reply()
+  def set_timeout(session, {line, _number} = call_id, timeout)
+      when timeout == :infinity or (is_integer(timeout) and timeout > 0),
+      do: call(session, on([line: line], {:set_timeout, call_id, timeout}))
+
   @doc "Has the plugins asked again what to do next."
   @spec ask_again(session()) :: :ok | {:error, term()}
   def ask_again(session), do: call(session, :ask_again)

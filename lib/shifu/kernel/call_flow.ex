@@ -22,6 +22,7 @@ defmodule Shifu.Kernel.CallFlow do
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.ModelRewind
   alias Shifu.Kernel.OpenCall
+  alias Shifu.Kernel.Plugin
   alias Shifu.Kernel.PluginList
   alias Shifu.Kernel.Runtime
   alias Shifu.Session
@@ -361,6 +362,27 @@ defmodule Shifu.Kernel.CallFlow do
       {{:refused, violation}, runtime} -> then.({{:rejected, violation}, runtime})
       result -> then.(result)
     end)
+  end
+
+  @doc "Changes the time limit of a call that runs, also while the Tape can't be read."
+  @spec set_timeout(Runtime.t(), Entry.call_id(), timeout()) :: Shifu.reply()
+  def set_timeout(%Runtime{calls: calls} = runtime, id, timeout) do
+    case calls.open do
+      %{^id => %{status: :running, plugin: {pid, _plugin}}} ->
+        Plugin.set_timeout(pid, id, timeout)
+
+      %{^id => %{status: :running}} ->
+        {:rejected, :fork}
+
+      %{^id => %{status: :requested}} ->
+        {:error, :not_running}
+
+      _over_or_unknown when runtime.kernel == nil ->
+        {:error, :rebuilding}
+
+      _over ->
+        {:rejected, :not_open}
+    end
   end
 
   defp open_ids(runtime) do

@@ -497,7 +497,7 @@ defmodule Shifu.RoundsTest do
                %{call_id: {"main", 3}, outcome: :cancelled},
                %{call_id: {"main", 4}, outcome: :ok, value: "b"}
              ] =
-               finished
+               Enum.sort_by(finished, & &1.call_id)
     end
 
     test "a stop takes a result that waits for its turn", context do
@@ -652,14 +652,6 @@ defmodule Shifu.RoundsTest do
       assert_receive {:shifu, _id, {:notice, {:unchecked_result, {"main", 3}, {:ok, "secret"}}}}
     end
 
-    defp with_hanging(fun) do
-      receive do
-        {:hanging, pid} -> fun.(pid)
-      after
-        100 -> :ok
-      end
-    end
-
     test "tries that again if the Tape fails", context do
       broken = switch(true)
       session = check_result(context, context.id, returns({:ok, "secret"}), broken)
@@ -671,11 +663,9 @@ defmodule Shifu.RoundsTest do
 
       send(round, :go_on)
 
-      # By then the worker may have been ended without another look at its result.
-      await(fn -> List.last(types(context)) == :stop_requested end)
-      with_hanging(&send(&1, :go_on))
-      assert [{outcome, _value}] = ended(context)
-      assert outcome in [:ok, :cancelled]
+      # The result was there first, so it is still known.
+      send(hanging(), :go_on)
+      assert ended(context) == [ok: "secret"]
     end
   end
 

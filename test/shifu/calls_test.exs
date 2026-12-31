@@ -558,6 +558,79 @@ defmodule Shifu.CallsTest do
     end
   end
 
+  describe "the time limit of a call that runs" do
+    test "can be shorter from now on, and may be over by that", context do
+      ten_minutes = [run: waits(), timeout: 600_000]
+      session = run(context, [{"deploy", []}], %{"deploy" => ten_minutes})
+      worker = running({"main", 3})
+      assert Shifu.set_timeout(session, {"main", 3}, 1) == :ok
+      assert outcome({"main", 4}) == {{"main", 3}, :error, :timeout}
+      assert %{type: :run_finished} = entry({"main", 5})
+      refute Process.alive?(worker)
+    end
+
+    test "can be longer, and the tool goes on", context do
+      session = run(context, [{"deploy", []}], %{"deploy" => [run: waits(), timeout: 400]})
+      worker = running({"main", 3})
+      assert Shifu.set_timeout(session, {"main", 3}, :infinity) == :ok
+      # That much later its first limit would be over.
+      Process.sleep(500)
+      send(worker, {:return, {:ok, "it is up"}})
+      assert outcome({"main", 4}) == {{"main", 3}, :ok, "it is up"}
+      refute_received {:running, _id, _pid}
+    end
+
+    test "is for the tries to come as well", context do
+      tool = [run: waits(), max_retries: 1, retry_delay: 1]
+      session = run(context, [{"deploy", []}], %{"deploy" => tool})
+      running({"main", 3})
+      assert Shifu.set_timeout(session, {"main", 3}, 20) == :ok
+      assert notice(:retrying) == {:retrying, {"main", 3}, :timeout}
+      running({"main", 3})
+      assert outcome({"main", 4}) == {{"main", 3}, :error, :timeout}
+    end
+
+    test "can be changed while the Tape can't be read", context do
+      session = run(context, [{"deploy", []}], %{"deploy" => [run: waits(), timeout: 600_000]})
+      worker = running({"main", 3})
+      FaultyTape.break(context.faults, :append, :error)
+      for _time <- 1..4, do: FaultyTape.break(context.faults, :read, :error)
+      assert {:error, _reason} = Shifu.append(session, "a1", Entry.custom_recorded("note", nil))
+      assert %{state: :rebuilding} = Shifu.status(session)
+      assert Shifu.set_timeout(session, {"main", 9}, 1) == {:error, :rebuilding}
+      assert Shifu.set_timeout(session, {"main", 3}, 1) == :ok
+      await(fn -> not Process.alive?(worker) end)
+      assert outcome({"main", 4}) == {{"main", 3}, :error, :timeout}
+    end
+
+    test "is not to be had for what doesn't run", context do
+      session = start(context, toolbox: %{"deploy" => [run: waits()]})
+      assert Shifu.set_timeout(session, {"main", 1}, 1) == {:rejected, :not_open}
+
+      :ok = Shifu.call(session, "deploy", %{}, id: "1")
+      send(running({"main", 2}), {:return, :ok})
+      await(fn -> length(entries(context)) == 2 end)
+      _state = rest(context)
+      assert Shifu.set_timeout(session, {"main", 2}, 1) == {:rejected, :not_open}
+
+      # The plugin has said so already, and the line takes it that way.
+      :ok = GenServer.cast(plugin(context, Shifu.Toolbox), {:set_timeout, {"main", 2}, 1})
+      assert_raise FunctionClauseError, fn -> Shifu.set_timeout(session, {"main", 2}, 0) end
+    end
+
+    test "is the one of the fork for the call of a fork", context do
+      session =
+        start(context, plugins: Shifu.Forked.plugins(), toolbox: Shifu.Forked.toolbox(self()))
+
+      :ok = Shifu.fork(session, "wait a", id: "f1")
+      assert_receive {:waiting, "a", tool, held}
+      assert Shifu.set_timeout(session, {"main", 2}, 1) == {:rejected, :fork}
+      # What the fork calls has limits of its own.
+      assert Shifu.set_timeout(session, held.call_id, 1) == :ok
+      await(fn -> not Process.alive?(tool) end)
+    end
+  end
+
   describe "a call in the background" do
     test "belongs there from the start if the tool says so", context do
       tool = [run: waits(), background: true]
@@ -1159,6 +1232,7 @@ defmodule Shifu.CallsTest do
       notice(:plugin_crashed)
       _state = rest(context)
       refute_received {:running, _id, _pid}
+      assert Shifu.set_timeout(session, {"main", 3}, 1) == {:error, :not_running}
       Agent.update(broken, &not/1)
       :ok = Shifu.ask_again(session)
       assert seen() == seen

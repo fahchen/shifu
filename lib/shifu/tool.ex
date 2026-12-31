@@ -34,7 +34,7 @@ defmodule Shifu.Tool do
       `:error`, and is kept in its reason. Without one, any value will do.
     * `:description` - what the tool is for, in words for a model
     * `:timeout` - how many milliseconds each try of `run` may take, `:infinity` by
-      default
+      default. `Shifu.set_timeout/3` changes it for a call that runs.
     * `:max_retries` - how often `run` is tried again if it fails. 0 by default, because
       it may have done something by then. See below.
     * `:retry_delay` - how many milliseconds to wait before the second try, 200 by
