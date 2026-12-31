@@ -103,10 +103,8 @@ defmodule Shifu.LineTest do
     _session = start(context)
 
     assert ids(context, :session) ==
-             [Shifu.Kernel.Agent, Shifu.Kernel.BranchSupervisor]
-
-    assert ids(context, :branch_supervisor) ==
              [
+               Shifu.Kernel.Agent,
                Shifu.Kernel.Thread,
                Shifu.Kernel.Plugins,
                :workers,
@@ -118,7 +116,7 @@ defmodule Shifu.LineTest do
     processes = {Starting, fun: fn -> Agent.start_link(fn -> nil end) end}
     {session, tool} = running(context, plugins: [processes])
     agent_pid = pid(context)
-    supervisor = named(:branch_supervisor, context)
+    supervisor = named(:session, context)
 
     [{_id, child, _type, _modules}] =
       Supervisor.which_children(Names.via({:plugin_children, context.id, Starting}))
@@ -128,7 +126,7 @@ defmodule Shifu.LineTest do
 
     for monitor <- ended, do: assert_receive({:DOWN, ^monitor, :process, _pid, _reason})
     assert pid(context) == agent_pid
-    assert named(:branch_supervisor, context) == supervisor
+    assert named(:session, context) == supervisor
     await(fn -> :run_finished in types(context) end)
     assert finished(context) == [{{"main", 3}, :unknown}]
     assert [:lost] = for(%{type: :call_finished, data: data} <- entries(context), do: data.value)
@@ -167,23 +165,6 @@ defmodule Shifu.LineTest do
     assert send_and_wait(session, "m1", "hi") == :ok
   end
 
-  test "an agent that is killed: tools run on, and no entry is missed", context do
-    {session, tool} = running(context)
-    :ok = Shifu.subscribe(session)
-    assert_receive {:shifu, _id, {:entry, %Entry{number: 3}}}
-    thread_pid = thread(context)
-
-    crash(context)
-
-    assert thread(context) == thread_pid
-    assert Process.alive?(tool)
-    assert Shifu.subscribe(session, %{"main" => 3}) == :ok
-    send(tool, {:return, {:ok, 1}})
-    assert_receive {:shifu, _id, {:entry, %Entry{number: 4, type: :call_finished}}}
-    assert_receive {:shifu, _id, {:entry, %Entry{number: 5, type: :run_finished}}}
-    refute_received {:running, _again}
-  end
-
   test "a stop while the next step is computed: it isn't written, the stop is", context do
     proposes = fn state ->
       if state.run && !state.run.stopped_at,
@@ -200,10 +181,9 @@ defmodule Shifu.LineTest do
     assert types(context) == [:input_received, :stop_requested, :run_finished]
   end
 
-  test "a thread that keeps breaking: the line starts again, then the Session ends", context do
+  test "a thread that keeps breaking: the line starts again, until the Session ends", context do
     {session, tool} = running(context)
     supervisor = named(:session, context)
-    line = named(:branch_supervisor, context)
     agent_pid = pid(context)
     tool_monitor = Process.monitor(tool)
 
@@ -213,9 +193,6 @@ defmodule Shifu.LineTest do
     end
 
     assert_receive {:DOWN, ^tool_monitor, :process, ^tool, :shutdown}
-    assert named(:branch_supervisor, context) == line
-    kill(:thread, context)
-    next(:branch_supervisor, context, line)
     await(fn -> finished(context) == [{{"main", 3}, :unknown}] end)
     assert [:lost] = for(%{type: :call_finished, data: data} <- entries(context), do: data.value)
     assert named(:session, context) == supervisor
@@ -368,9 +345,8 @@ defmodule Shifu.LineTest do
     session = start(context)
     :ok = send_and_wait(session, "m1", "hi")
     _state = rest(context)
-    ahead = Entry.put_position(Entry.input_received("x", "x"), {"7", 3}, DateTime.utc_now())
     hang(context, :read)
-    send(thread(context), {Shifu.Kernel.Agent, :entries, [ahead]})
+    :ok = miss_entry(context)
     assert_receive {:held, writer}
     send(writer, :go_on)
 
@@ -382,7 +358,7 @@ defmodule Shifu.LineTest do
   test "what a thread has written right before it is gone is told by the next", context do
     session = start(context)
     :ok = Shifu.subscribe(session)
-    supervisor = named(:branch_supervisor, context)
+    supervisor = named(:session, context)
 
     FaultyTape.after_group(context.faults, 1, fn ->
       :ok = :sys.suspend(supervisor)
@@ -402,10 +378,11 @@ defmodule Shifu.LineTest do
     await(fn -> match?(%{state: :ready, position: {"main", 2}}, Shifu.status(session)) end)
   end
 
-  test "a tool that was done when a stop came for a new agent keeps its result", context do
+  test "a tool that was done when a stop came while the Tape was read keeps its result",
+       context do
     {session, tool} = running(context)
     hang(context, :read)
-    kill(:agent, context)
+    :ok = miss_entry(context)
     assert_receive {:held, reader}
     send(tool, {:return, {:ok, "there"}})
 
@@ -502,35 +479,16 @@ defmodule Shifu.LineTest do
     session = start(context)
     :ok = send_and_wait(session, "m1", "hi")
     _state = rest(context)
-    line = named(:branch_supervisor, context)
+    line = named(:session, context)
     :ok = :sys.suspend(line)
     kill(:workers, context)
-    old = kill(:agent, context)
-    next(:agent, context, old)
-    await(fn -> :sys.get_state(thread(context)).runtime.agent == pid(context) end)
+    reread(context)
     ready(session)
     input = Task.async(fn -> send_and_wait(session, "m2", "hi") end)
     assert Task.yield(input, 30) == nil
 
     :ok = :sys.resume(line)
     assert Task.await(input) == :ok
-  end
-
-  test "what is read for an agent that is gone meanwhile is dropped", context do
-    session = start(context)
-    :ok = send_and_wait(session, "m1", "hi")
-    _state = rest(context)
-    hang(context, :read)
-    kill(:thread, context)
-    assert_receive {:held, reader}
-    old = kill(:agent, context)
-    next(:agent, context, old)
-    await(fn -> :sys.get_state(thread(context)).runtime.agent == pid(context) end)
-    send(reader, :go_on)
-
-    ready(session)
-    assert send_and_wait(session, "m2", "hi") == :ok
-    assert length(entries(context)) == 2
   end
 
   test "a new thread that can't read the Tape tries again", context do

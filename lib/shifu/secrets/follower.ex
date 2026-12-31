@@ -1,7 +1,7 @@
 defmodule Shifu.Secrets.Follower do
   @moduledoc false
   # Tells the keeper of `Shifu.Secrets` what is written, for as long as it keeps
-  # something. A Session has no way to stop following but the end of the process,
+  # something, and ends with the Session. That has no way to stop following but the end of the process,
   # and afterwards nothing is sent for it any more.
 
   use GenServer
@@ -29,10 +29,6 @@ defmodule Shifu.Secrets.Follower do
 
   def handle_info(:subscribe, state), do: {:noreply, subscribe(state)}
 
-  # The next one knows nothing of who followed the last.
-  def handle_info({:DOWN, _monitor, :process, _pid, _reason}, state),
-    do: {:noreply, subscribe(state)}
-
   # Notices, and the answer to subscribing.
   def handle_info(_other, state), do: {:noreply, state}
 
@@ -43,7 +39,6 @@ defmodule Shifu.Secrets.Follower do
         Process.send_after(self(), :subscribe, 10)
 
       thread ->
-        Process.monitor(thread)
         :gen_server.send_request(thread, {:subscribe, self(), state.seen, :now})
     end
 

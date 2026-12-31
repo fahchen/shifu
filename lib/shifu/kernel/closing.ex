@@ -3,7 +3,7 @@ defmodule Shifu.Kernel.Closing do
   Finds out whether something of a line has broken, or the line is closing.
 
   A process that is gone doesn't tell. So its watcher asks the
-  `Shifu.Kernel.BranchSupervisor`, which answers only if it isn't closing: then something
+  `Shifu.Kernel.SessionSupervisor`, which answers only if it isn't closing: then something
   broke. If it is, nobody hears of it, and nothing is to be done or written.
 
   The question is a message, because a supervisor that closes may be waiting for the very
@@ -22,7 +22,7 @@ defmodule Shifu.Kernel.Closing do
   @doc "Asks whether the line is closing. `label` comes back with the answer."
   @spec ask(t(), Names.line(), label :: term()) :: t()
   def ask(asked, line, label) do
-    supervisor = Names.via({:branch_supervisor, line})
+    supervisor = Names.via({:session, line})
     :gen_server.send_request(supervisor, :count_children, label, asked)
   end
 

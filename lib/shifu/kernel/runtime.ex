@@ -86,7 +86,6 @@ defmodule Shifu.Kernel.Runtime do
 
   typed_structor do
     @typedoc """
-      * `agent` - the one this has said hello to, `nil` if none
       * `line` - the name of the line
       * `inbox` - entries of other lines that are not recorded yet, newest first
       * `refused` - why what a fork is told can't be written
@@ -128,7 +127,6 @@ defmodule Shifu.Kernel.Runtime do
       * `snapshot_at` - the number of the line at which the last snapshot was made
     """
 
-    field :agent, pid()
     field :tape, Tape.t(), enforce: true
     field :line, Entry.line(), enforce: true
     field :inbox, [Entry.t()], default: []
@@ -245,7 +243,7 @@ defmodule Shifu.Kernel.Runtime do
   # Whatever kept it from being written has the state computed again, and the call
   # still has its result to try once more with.
   def reply(%__MODULE__{}, {:call, _id}, {:error, reason})
-      when reason in [:not_written, :interrupted, :storage_down],
+      when reason in [:not_written, :storage_down],
       do: :ok
 
   def reply(%__MODULE__{}, {:call, id}, {:error, reason}) do
@@ -255,8 +253,10 @@ defmodule Shifu.Kernel.Runtime do
 
   def reply(%__MODULE__{} = runtime, {from, _rewind}, reply), do: reply(runtime, from, reply)
 
-  def reply(%__MODULE__{agent: agent}, from, reply),
-    do: GenServer.cast(agent, {:reply, from, reply})
+  def reply(%__MODULE__{} = runtime, from, reply) do
+    _runtime = cast_agent(runtime, {:reply, from, reply})
+    :ok
+  end
 
   @doc "Has the agent show no more output of a call."
   @spec close_output(t(), Entry.call_id()) :: t()
@@ -264,8 +264,9 @@ defmodule Shifu.Kernel.Runtime do
     do: cast_agent(runtime, {:close_output, call_id})
 
   # One that is gone doesn't care. The next one is told where the line is.
-  defp cast_agent(%{agent: agent} = runtime, message) do
-    if agent, do: :ok = GenServer.cast(agent, message)
+  # It isn't there for a moment before this line ends with it.
+  defp cast_agent(runtime, message) do
+    :ok = GenServer.cast(Names.via({:agent, session_id(runtime)}), message)
     runtime
   end
 
@@ -483,7 +484,7 @@ defmodule Shifu.Kernel.Runtime do
 
   @doc """
   Reads what has to be known before the line goes on, once the plugins have said what they
-  bring, and there is an agent to say of all that is written from then on.
+  bring.
 
   A group that goes on is about a state that isn't there any more, so it starts over after
   that.
@@ -495,8 +496,8 @@ defmodule Shifu.Kernel.Runtime do
     read(runtime, :look, fn -> Storage.after_last(tape, line, last) end)
   end
 
-  def read_due(%__MODULE__{reading: nil, down: down, outdated?: true, agent: agent} = runtime)
-      when down != :pause and agent != nil and runtime.set_up? do
+  def read_due(%__MODULE__{reading: nil, down: down, outdated?: true, set_up?: true} = runtime)
+      when down != :pause do
     %{tape: tape, initial: initial} = runtime
     runtime = Groups.park(%{runtime | outdated?: false})
     read(runtime, :load, fn -> Storage.load(tape, initial) end)
@@ -800,20 +801,6 @@ defmodule Shifu.Kernel.Runtime do
   end
 
   defp last(lines, entry), do: Lines.last(lines, entry.line)
-
-  @doc """
-  Takes note that the agent is gone. What it handed over has failed for whoever
-  sent it, so the stops and the group go with it. The next one may not have told of all that
-  other lines write, so the state is read anew.
-  """
-  @spec agent_gone(t()) :: t()
-  def agent_gone(%__MODULE__{} = runtime) do
-    # A change that was not yet at the Tape goes with the group.
-    runtime = if runtime.change, do: refuse(runtime, :interrupted), else: runtime
-    runtime = %{Groups.park(runtime) | group: nil, agent: nil, stops: [], inbox: []}
-    # As after a restart.
-    %{runtime | reading: nil, unsure: nil, outdated?: true, gave_up?: false, crash: nil}
-  end
 
   defp written(runtime, entries, requests) do
     new? = runtime.new_input? or Enum.any?(entries, &ModelRewind.from_outside?/1)

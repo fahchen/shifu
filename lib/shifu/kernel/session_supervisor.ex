@@ -1,15 +1,31 @@
 defmodule Shifu.Kernel.SessionSupervisor do
   @moduledoc """
-  The processes of one Session.
+  The processes of one line of a Session, the main one or a fork.
 
-      SessionSupervisor        one_for_one
-      ├─ Agent                 coordinates the Session
-      └─ BranchSupervisor      the line of the Session
+      SessionSupervisor        rest_for_one
+      ├─ Agent                 whom the application talks to, on the main line only
+      ├─ Thread                coordinates the line
+      ├─ Plugins               one Plugin for each, and the processes they bring along
+      ├─ Workers               a task for each try of a call or a callback, and one for the group
+      │                        of entries that is computed, or the replay of the Tape
+      └─ Forks                 one SessionSupervisor per fork of this line
 
-  They start in that order and end in the reverse one, so what is ended first is
-  never needed by what is left. A process that breaks is started again alone, so
-  calls and the processes of plugins go on when the agent does. What the line
-  has is under `Shifu.Kernel.BranchSupervisor`.
+  The one of the main line is what `Shifu.Sessions` holds. `Plugins` has only those
+  processes that plugins bring along which the line doesn't share with the one it was
+  opened from.
+
+  They start in that order and end in the reverse one. If one breaks, those after it are
+  ended and all of them start again. So without the thread nothing goes on, and the next one
+  computes the line from the Tape: forks that weren't done are opened again, and of a call
+  that ran nobody knows what it did, unless its tool has it run again. If that happens more
+  than 10 times in 5 seconds, the line is given up, and the Session with it if that is the
+  main one.
+
+  When this supervisor closes, it doesn't answer, which tells the thread so.
+
+  Killed, it leaves its children ending what they hold, under the names the next ones
+  take. So the next one waits until they are gone, before it starts any. One that takes
+  longer than 5 seconds is killed.
 
   All of them start at once. What takes a while, asking plugins above all, comes
   after that. So nobody who starts another Session waits for it, only who started
@@ -19,10 +35,11 @@ defmodule Shifu.Kernel.SessionSupervisor do
   use Supervisor, restart: :temporary
 
   alias Shifu.Kernel.Agent
-  alias Shifu.Kernel.BranchSupervisor
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginList
+  alias Shifu.Kernel.Plugins
+  alias Shifu.Kernel.Thread
   alias Shifu.Tape
 
   @defaults [
@@ -36,6 +53,9 @@ defmodule Shifu.Kernel.SessionSupervisor do
   # In milliseconds. What a Session has handled stays in the memory of a process until
   # that collects its garbage, which one without messages never does.
   @hibernate_after 15_000
+
+  # In milliseconds, for each of those left by the one before.
+  @patience 5_000
 
   @typep prepared :: {:prepared, PluginList.given() | nil, keyword()}
 
@@ -108,18 +128,24 @@ defmodule Shifu.Kernel.SessionSupervisor do
   end
 
   @doc """
-  Starts the processes of a Session.
+  Starts the processes of a line.
 
-  With the options of `Shifu.start_session/1`, for a supervisor of the application,
-  it waits as `start/1` does, and that supervisor with it.
+    * `{:prepared, given, opts}` - the main line, from `prepare/1`
+    * `{:fork, opts}` - a fork, with the options of `Shifu.Kernel.Thread.start_link/1`
+    * the options of `Shifu.start_session/1` - the main line, for a supervisor of the
+      application. It waits as `start/1` does, and that supervisor with it.
   """
-  @spec start_link(prepared() | keyword()) :: Supervisor.on_start() | {:error, term()}
-  def start_link({:prepared, _given, opts} = prepared),
-    do: Supervisor.start_link(__MODULE__, prepared, name: Names.via({:session, opts[:id]}))
+  @spec start_link(prepared() | {:fork, keyword()} | keyword()) ::
+          Supervisor.on_start() | {:error, term()}
+  def start_link({:prepared, _given, opts} = prepared), do: start_tree(prepared, opts[:id])
+  def start_link({:fork, opts} = fork), do: start_tree(fork, line(opts))
 
   def start_link(opts) do
     with {:ok, prepared} <- prepare(opts), do: start(prepared, &start_link/1)
   end
+
+  defp start_tree(arg, line),
+    do: Supervisor.start_link(__MODULE__, arg, name: Names.via({:session, line}))
 
   # The agent answers through the alias, also one that started again. A Session that
   # can't start ends itself.
@@ -165,7 +191,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
     ]
 
     # A function, so that no log of a supervisor shows the options of the plugins.
-    thread = [
+    line = [
       id: id,
       tape: tape,
       line: Lines.main(),
@@ -175,8 +201,47 @@ defmodule Shifu.Kernel.SessionSupervisor do
       hibernate_after: @hibernate_after
     ]
 
-    children = [{Agent, agent}, {BranchSupervisor, thread}]
+    :ok = gone(Names.whereis({:agent, id}))
+    init_line([{Agent, agent}], line)
+  end
 
-    Supervisor.init(children, strategy: :one_for_one)
+  def init({:fork, opts}), do: init_line([], opts)
+
+  # The name of this process is taken by now, so whatever has one of those below it is left
+  # by one that was killed.
+  defp init_line(first, opts) do
+    line = line(opts)
+    # Its forks first, as when it closes.
+    for part <- [:forks, :workers, :plugins, :thread], do: gone(Names.whereis({part, line}))
+
+    idle = Keyword.take(opts, [:hibernate_after])
+    workers = [name: Names.via({:workers, line})] ++ idle
+    forks = [name: Names.via({:forks, line})] ++ idle
+
+    children = [
+      {Thread, opts},
+      {Plugins, line},
+      Supervisor.child_spec({Task.Supervisor, workers}, id: :workers),
+      # Last, so forks are ended first: they may need what is above.
+      Supervisor.child_spec({DynamicSupervisor, forks}, id: :forks)
+    ]
+
+    Supervisor.init(first ++ children, strategy: :rest_for_one, max_restarts: 10, max_seconds: 5)
+  end
+
+  defp line(opts), do: Names.line(Keyword.fetch!(opts, :id), Keyword.fetch!(opts, :line))
+
+  defp gone(nil), do: :ok
+
+  defp gone(pid) do
+    monitor = Process.monitor(pid)
+
+    receive do
+      {:DOWN, ^monitor, :process, ^pid, _reason} -> :ok
+    after
+      @patience ->
+        Process.exit(pid, :kill)
+        receive(do: ({:DOWN, ^monitor, :process, ^pid, _reason} -> :ok))
+    end
   end
 end

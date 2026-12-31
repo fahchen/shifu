@@ -129,7 +129,7 @@ defmodule Shifu.ForkFailureTest do
     {_model, outer} = running(context, session, "a")
     {_model, inner} = running(context, session, "b", line: outer)
 
-    Process.exit(Names.whereis({:branch_supervisor, {context.id, outer}}), :kill)
+    Process.exit(Names.whereis({:session, {context.id, outer}}), :kill)
     assert {:error, _reason} = await(fn -> outcome(context, "a") end)
 
     assert Shifu.status(session, line: inner) == {:rejected, :fork_finished}

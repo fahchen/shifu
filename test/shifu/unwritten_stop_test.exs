@@ -184,24 +184,25 @@ defmodule Shifu.UnwrittenStopTest do
            }
   end
 
-  test "it is forgotten if the agent crashes, and works when it is sent again", context do
+  test "it is forgotten if the line crashes", context do
     session = run(context, ["a"])
     running({"main", 3})
-    break(context, session)
+    # Not so often that the next one would wait for long.
+    break(context, session, 2)
     assert Shifu.stop(session, "s1", :run) == {:error, :storage_down}
     crash(context)
-    # Nobody knows any more that this was wanted, only how the call ended.
-    await(fn -> outcomes(context) == %{{"main", 3} => {:cancelled, nil}} end)
-    assert Shifu.stop(session, "s1", :run) == :ok
-    assert [%{stop_id: "s1"}] = stops(context)
+    # Nobody knows any more that this was wanted, nor how the call ended.
+    await(fn -> outcomes(context) == %{{"main", 3} => {:unknown, :lost}} end)
+    assert stops(context) == []
   end
 
-  test "it ends what it covers at once also if a new agent can't read the Tape", context do
+  test "it ends what it covers at once also if the Tape can't be read again", context do
     session = run(context, ["a", "b"])
     worker = running({"main", 3})
     other = running({"main", 4})
     for _time <- 1..5, do: FaultyTape.break(context.faults, :read, :error)
-    crash(context)
+    :ok = miss_entry(context)
+    await(fn -> :sys.get_state(thread(context)).runtime.failures > 0 end)
     assert Shifu.stop(session, "s1", {"main", 3}) == {:error, :storage_down}
     await(fn -> not Process.alive?(worker) end)
     assert Shifu.stop(session, "s2", :run) == {:error, :storage_down}

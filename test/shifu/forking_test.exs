@@ -550,17 +550,6 @@ defmodule Shifu.ForkingTest do
       assert [{:unknown, :lost}] = outcomes(context, "rewind")
     end
 
-    test "are asked again after the agent is gone, and it goes back once", context do
-      %{session: session} = held_text(context)
-      pid = pid(context)
-      Process.exit(pid, :kill)
-      let_go()
-      await(fn -> pid(context) not in [nil, pid] end)
-      over(context, session)
-      assert went_back(context) == 1
-      assert users(context) == ["look", "back"]
-    end
-
     test "are asked again after the process of a plugin is gone, and it goes back once",
          context do
       %{session: session} = held_text(context)

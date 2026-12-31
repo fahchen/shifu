@@ -69,11 +69,12 @@ The first version. Nothing is released yet.
   plugins, not for their processes. Until those have started the Session is
   `:starting`, and what is sent to it waits. `Shifu.status/1` says how the processes of
   each plugin are doing. Closing a Session ends its calls first, then the processes of
-  plugins, and holds up no other Session. What a Session does is decided by a process
-  apart from the one that applications talk to, so a crash of the latter leaves the tools
-  running. A crash of the former ends the tools, forks and plugins of its line, which goes
-  on from the Tape: a tool that ran is `:unknown`, a request to the model is sent again,
-  and forks are opened again.
+  plugins, and holds up no other Session. The main line and each fork have a tree of the
+  same kind. If the process that coordinates a line crashes, or the one that applications
+  talk to, the tools, forks and plugins of the line end, and it goes on from the Tape: a
+  tool that ran is `:unknown`, a request to the model is sent again, and forks are opened
+  again. After more than 10 crashes in 5 seconds the line is given up, and if that is the
+  main one, the Session ends.
 - **Storage that hangs holds up only the line that writes.** Each line writes its own part of
   the Tape and waits for that, so while the storage hangs, its status and a stop are
   answered once the adapter gives up. A long Tape is read beside that. Each adapter ends what
@@ -88,8 +89,7 @@ The first version. Nothing is released yet.
   each line of the Session, and `Shifu.Tape.Memory` in memory. A group of entries is
   written as a whole or not at all. A Tape with an entry in a version that Shifu doesn't know is refused, and
   nothing converts it.
-- **Calls.** Each call has one outcome on the Tape. Calls go on when the agent crashes,
-  and can be in the background, where they outlive a Run: every call of a tool, or a
+- **Calls.** Each call has one outcome on the Tape. Calls can be in the background, where they outlive a Run: every call of a tool, or a
   single one. `Shifu.call/4` lets the application start a tool the way a model or a
   plugin does. Nothing is run a second time unless its tool says so.
 - **Tools that are tried again.** A `Shifu.Tool` that is safe to run twice can have

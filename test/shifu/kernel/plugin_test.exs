@@ -405,7 +405,7 @@ defmodule Shifu.Kernel.PluginTest do
     test "is started again only once it is clear that the line isn't closing", context do
       session = open(context, [{Brings, children: []}])
       _state = rest(context)
-      supervisor = Names.whereis({:branch_supervisor, context.id})
+      supervisor = Names.whereis({:session, context.id})
       :ok = :sys.suspend(supervisor)
       pid = plugin(context, Brings)
       Process.exit(pid, :kill)
@@ -445,7 +445,7 @@ defmodule Shifu.Kernel.PluginTest do
 
     # Asks its supervisor whether the line is closing, which doesn't answer yet.
     defp held_back(context) do
-      supervisor = Names.whereis({:branch_supervisor, context.id})
+      supervisor = Names.whereis({:session, context.id})
       :ok = :sys.suspend(supervisor)
       supervisor
     end
@@ -613,8 +613,8 @@ defmodule Shifu.Kernel.PluginTest do
     setup context do
       line = {context.id, "asked"}
       workers = start_supervised!({Task.Supervisor, name: Names.via({:workers, line})})
-      supervisor = {Task.Supervisor, name: Names.via({:branch_supervisor, line})}
-      start_supervised!(supervisor, id: :branch_supervisor)
+      supervisor = {Task.Supervisor, name: Names.via({:session, line})}
+      start_supervised!(supervisor, id: :session)
 
       arg = %{
         session_id: context.id,
@@ -756,7 +756,7 @@ defmodule Shifu.Kernel.PluginTest do
     # As if the supervisor of all tasks was gone, with the one that asks.
     test "blames nobody if whoever asked for it is gone as well", context do
       %{asked: plugin} = context
-      closing = Names.whereis({:branch_supervisor, {context.id, "asked"}})
+      closing = Names.whereis({:session, {context.id, "asked"}})
       :ok = :sys.suspend(closing)
       asker = ask(plugin, tries(self()))
       Process.exit(trying(), :kill)

@@ -342,15 +342,13 @@ defmodule Shifu.CallsTest do
       end
     end
 
-    test "says so to the next agent as well", context do
+    test "says so also if the Tape is read again first", context do
       session = run(context, [{"lint", []}], %{"lint" => [run: waits()]})
       worker = running({"main", 3})
       old = suspend(context)
+      :ok = miss_entry(context)
       send(worker, {:raise, "oops"})
-      await(fn -> Process.info(old, :message_queue_len) == {:message_queue_len, 1} end)
-      agent = pid(context)
-      Process.exit(agent, :kill)
-      await(fn -> pid(context) not in [nil, agent] end)
+      await(fn -> Process.info(old, :message_queue_len) == {:message_queue_len, 2} end)
       :ok = :sys.resume(old)
       :ok = Shifu.subscribe(session, %{"main" => 3})
       assert outcome({"main", 4}) == {{"main", 3}, :error, {:exit, "** (RuntimeError) oops"}}
@@ -385,12 +383,12 @@ defmodule Shifu.CallsTest do
       assert Shifu.status(session).calls == %{}
     end
 
-    test "doesn't get the time again after a restart of the agent", context do
+    test "doesn't get the time again when the Tape is read again", context do
       session = run(context, [{"lint", []}], %{"lint" => [run: waits(), timeout: 600]})
       worker = running({"main", 3})
       started = System.monotonic_time(:millisecond)
       Process.sleep(300)
-      crash(context)
+      reread(context)
       :ok = Shifu.subscribe(session, %{"main" => 3})
       assert outcome({"main", 4}) == {{"main", 3}, :error, :timeout}
       assert System.monotonic_time(:millisecond) - started < 900
@@ -646,7 +644,7 @@ defmodule Shifu.CallsTest do
       assert %{run: nil, calls: %{{"main", 3} => call}} = Shifu.status(session)
       assert %{mode: :background, meta: %{wake: false}} = call
 
-      crash(context)
+      reread(context)
       :ok = Shifu.subscribe(session, %{"main" => 5})
       send(worker, {:return, {:ok, "green"}})
       assert outcome({"main", 6}) == {{"main", 3}, :ok, "green"}
@@ -727,10 +725,6 @@ defmodule Shifu.CallsTest do
       await(fn -> done?(context, {"main", 4}) end)
       assert length(types(context)) == 3
 
-      # Both results are here, and survive it if the Session is computed again.
-      crash(context)
-      :ok = Shifu.subscribe(session, %{"main" => 4})
-      notice(:plugin_crashed)
       Agent.update(broken, &not/1)
       :ok = Shifu.ask_again(session)
       await(fn -> List.last(types(context)) == :run_finished end)
@@ -1003,13 +997,13 @@ defmodule Shifu.CallsTest do
     end
   end
 
-  describe "after a restart of the agent" do
-    test "a worker goes on, and there is only one", context do
+  describe "a call that runs" do
+    test "goes on while the Tape is read again, and only once", context do
       session =
         run(context, [{"tests", []}], %{"tests" => [run: waits()]})
 
       worker = running({"main", 3})
-      crash(context)
+      reread(context)
       :ok = Shifu.subscribe(session, %{"main" => 3})
       # The tool may receive messages itself, and none of them is from Shifu.
       assert %{calls: %{{"main", 3} => _call}} = Shifu.status(session)
@@ -1176,13 +1170,13 @@ defmodule Shifu.CallsTest do
 
     for {what, break} <- [
           {"the line", :crash_thread},
-          {"the agent, which ends nothing", :crash},
+          {"the agent", :crash},
           {"the Session", :close}
         ] do
       test "runs again after a restart of #{what}, as the same one", context do
         session = again(context)
         :ok = send_and_wait(session, "m1", "go")
-        first = running({"main", 3})
+        running({"main", 3})
         seen = seen()
         assert {%{a: 1}, %{call_id: {"main", 3}, session: %{assigns: %{count: 3}}}} = seen
         # What comes after the request is none of its business.
@@ -1193,7 +1187,8 @@ defmodule Shifu.CallsTest do
           case unquote(break) do
             :crash ->
               crash(context)
-              first
+              assert seen() == seen
+              running({"main", 3})
 
             :crash_thread ->
               crash_thread(context)
@@ -1392,12 +1387,14 @@ defmodule Shifu.CallsTest do
                    :run_finished
                  ])
 
-        # A request that is on the Tape without the agent knowing may have been
-        # started, so nobody starts it again.
+        # One that runs while its line breaks may have done something, so nobody starts it
+        # again.
         finished = for %{type: :call_finished, data: data} <- entries(context), do: data
         lost = for %{outcome: :unknown, value: :lost, call_id: id} <- finished, do: id
-        assert runs |> Agent.get(& &1) |> Enum.sort() == [{"main", 3}, {"main", 4}] -- lost
-        assert lost == [] or unquote(group) in 3..4
+        ran = runs |> Agent.get(& &1) |> Enum.sort()
+        assert ran == Enum.uniq(ran)
+        assert ([{"main", 3}, {"main", 4}] -- lost) -- ran == []
+        assert lost == [] or unquote(group) in 3..6
       end
     end
   end

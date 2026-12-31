@@ -93,19 +93,6 @@ defmodule Shifu.StartAndCloseTest do
 
     assert Enum.reverse(started) == [
              {Shifu.Kernel.Agent, pid(context), :permanent},
-             {Shifu.Kernel.BranchSupervisor, Names.whereis({:branch_supervisor, context.id}),
-              :permanent}
-           ]
-
-    line = Names.whereis({:branch_supervisor, context.id})
-
-    in_line =
-      for {id, pid, _type, _modules} <- Supervisor.which_children(line) do
-        {:ok, %{restart: restart}} = :supervisor.get_childspec(line, id)
-        {id, pid, restart}
-      end
-
-    assert Enum.reverse(in_line) == [
              {Shifu.Kernel.Thread, thread(context), :permanent},
              {Shifu.Kernel.Plugins, Names.whereis({:plugins, context.id}), :permanent},
              {:workers, Names.whereis({:workers, context.id}), :permanent},
@@ -113,8 +100,7 @@ defmodule Shifu.StartAndCloseTest do
            ]
 
     # There is no other way to ask a supervisor.
-    assert elem(:sys.get_state(line), 2) == :rest_for_one
-    assert elem(:sys.get_state(tree), 2) == :one_for_one
+    assert elem(:sys.get_state(tree), 2) == :rest_for_one
     plugins = Names.whereis({:plugins, context.id})
 
     # One for each plugin, and the processes that one brings along. None is started again
@@ -232,11 +218,11 @@ defmodule Shifu.StartAndCloseTest do
 
       for {brought, result} <- [{:wrong, :error}, {%{}, :ok}] do
         starting = Task.async(fn -> Shifu.start_session(options) end)
-        init = asked()
+        _gone_with_it = asked()
         crash_while_starting(context)
-        answer(init, fn -> brought end)
+        answer(asked(), fn -> brought end)
         assert {^result, _rest} = Task.await(starting)
-        # It is asked once.
+        # It is asked once more.
         refute_received {:init, _again}
       end
     end
@@ -498,18 +484,18 @@ defmodule Shifu.StartAndCloseTest do
       start(context, plugins: plugins, toolbox: tool(stubborn_tool(self())))
       assert_receive {:running, tool}
       session = session(context)
-      line = Names.whereis({:branch_supervisor, context.id})
-      monitor = Process.monitor(line)
+      workers = Names.whereis({:workers, context.id})
+      monitor = Process.monitor(workers)
 
       closing = Task.async(fn -> Shifu.close_session(context.id) end)
       assert_receive {:ending, ^tool}
       Process.exit(session, :kill)
       assert Task.await(closing) == :ok
 
-      # The line lives on under the names of the Session until its tool is over,
-      # which has taken the signal to end.
+      # What the line had lives on under its names until the tool is over, which has
+      # taken the signal to end.
       Process.exit(tool, :kill)
-      assert_receive {:DOWN, ^monitor, :process, ^line, _reason}
+      assert_receive {:DOWN, ^monitor, :process, ^workers, _reason}
     end
 
     test "a supervisor of the application waits for it too", context do
@@ -582,40 +568,6 @@ defmodule Shifu.StartAndCloseTest do
       assert Task.await(input) == :ok
     end
 
-    test "the agent: calls and processes go on, and init isn't asked again", context do
-      test = self()
-
-      init = fn _thread ->
-        send(test, :asked_init)
-        %{}
-      end
-
-      run = fn _args, _context ->
-        send(test, {:running, self()})
-        receive(do: (:go_on -> {:ok, 1}))
-      end
-
-      plugins = [
-        {First, init: init, propose: once(Shifu.Plugin.call("wait", %{}))},
-        {Starting, fun: fn -> Agent.start_link(fn -> nil end) end}
-      ]
-
-      start(context, plugins: plugins, toolbox: tool(run))
-      assert_receive :asked_init
-      assert_receive {:running, runner}
-      child = child(context, Starting)
-
-      crash(context)
-      assert child(context, Starting) == child
-      assert worker(context, {"main", 2}) == runner
-      send(runner, :go_on)
-
-      await(fn -> length(entries(context)) == 2 end)
-      _state = rest(context)
-      assert types(context) == [:call_requested, :call_finished]
-      refute_received :asked_init
-    end
-
     test "the process of a plugin: the thread still has what it brought", context do
       plugins = [{First, init: gated(self())}, {Starting, fun: Starting.waits(self())}]
       starting = Task.async(fn -> Shifu.start_session(options(context, plugins)) end)
@@ -639,37 +591,32 @@ defmodule Shifu.StartAndCloseTest do
       assert session(context) == supervisor
     end
 
-    test "the whole line: init is asked again, also later, and the Session stays", context do
+    test "the thread: init is asked again, also later, and the Session stays", context do
       plugins = [{First, init: gated(self())}]
       starting = Task.async(fn -> Shifu.start_session(options(context, plugins)) end)
       answer(asked())
       {:ok, session} = Task.await(starting)
       supervisor = session(context)
 
-      Process.exit(Names.whereis({:branch_supervisor, context.id}), :kill)
+      Process.exit(thread(context), :kill)
       answer(asked(), fn -> :wrong end)
       answer(asked(), fn -> :wrong end)
 
-      # An agent that starts meanwhile waits for the next try.
-      init = asked()
+      # The agent takes that try along, and still knows that the plugins have worked.
+      _gone_with_it = asked()
       crash_while_starting(context)
       assert %{state: :starting} = Shifu.status(session)
-      answer(init)
+      answer(asked())
 
       await(fn -> match?(%{state: :ready}, Shifu.status(session)) end)
       assert session(context) == supervisor
     end
 
-    test "the agent and the thread, and then the Tape: the Session stays", context do
+    test "the agent, and then the Tape: the Session stays", context do
       session = start(context)
       supervisor = session(context)
-      # Killed before it has told the next agent that its plugins work.
-      thread = suspend(context)
-      crash_while_starting(context)
       FaultyTape.break(context.faults, :read, :error)
-      Process.exit(thread, :kill)
-
-      await(fn -> thread(context) not in [nil, thread] end)
+      crash_while_starting(context)
       await(fn -> match?(%{state: :ready}, Shifu.status(session)) end)
       assert session(context) == supervisor
     end
@@ -774,7 +721,7 @@ defmodule Shifu.StartAndCloseTest do
       test = self()
       run = ran(test)
       session = start(context, toolbox: tool(run))
-      supervisor = Names.whereis({:branch_supervisor, context.id})
+      supervisor = Names.whereis({:session, context.id})
 
       FaultyTape.after_group(context.faults, 1, fn ->
         hold(supervisor, context, :workers)
@@ -798,7 +745,7 @@ defmodule Shifu.StartAndCloseTest do
       run = ran(test)
       session = start(context, toolbox: tool(run))
       pid = pid(context)
-      supervisor = Names.whereis({:branch_supervisor, context.id})
+      supervisor = Names.whereis({:session, context.id})
       thread = suspend(context)
 
       call = Task.async(fn -> Shifu.call(session, "wait", %{}, id: "c1") end)
@@ -823,7 +770,7 @@ defmodule Shifu.StartAndCloseTest do
       check = fn _supervisor, _entry -> :ok end
       session = start(context, plugins: [{First, check_entry: check}])
       pid = pid(context)
-      supervisor = Names.whereis({:branch_supervisor, context.id})
+      supervisor = Names.whereis({:session, context.id})
       _state = rest(context)
       hold(supervisor, context, :workers)
 
@@ -996,7 +943,7 @@ defmodule Shifu.StartAndCloseTest do
       supervisor = session(context)
       monitor = Process.monitor(supervisor)
 
-      for _time <- 1..3, do: crash_while_starting(context)
+      for _time <- 1..10, do: crash_while_starting(context)
       Process.exit(pid(context), :kill)
       assert_receive {:DOWN, ^monitor, :process, ^supervisor, :shutdown}
 

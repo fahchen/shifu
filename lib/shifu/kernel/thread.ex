@@ -52,8 +52,8 @@ defmodule Shifu.Kernel.Thread do
 
   What comes from outside arrives from the `Shifu.Kernel.Agent`, and the answer
   goes back to it. It is told what was written, too. This process says hello to the
-  agent when it starts, and again to the next one if the agent is gone. Neither
-  ever waits for the other, so the agent goes on while this process is busy.
+  agent when it starts, and ends with it. Neither ever waits for the other, so the agent
+  goes on while this process is busy.
 
   ## The Tape
 
@@ -106,7 +106,6 @@ defmodule Shifu.Kernel.Thread do
     @typedoc """
       * `put_off` - what arrived while plugins were being asked, or weren't ready, or
         the Tape was read
-      * `monitor` - of the agent
       * `answered?` - plugins have said what they bring, and don't have to start over
       * `plugins` - what this process knows of them
       * `asked` - the questions about what is gone that aren't answered yet
@@ -118,7 +117,6 @@ defmodule Shifu.Kernel.Thread do
 
     field :runtime, Runtime.t(), enforce: true
     field :put_off, :queue.queue(message()), default: :queue.new()
-    field :monitor, reference()
     field :answered?, boolean(), default: false
     field :plugins, LinePlugins.t(), enforce: true
     field :asked, Closing.t(), enforce: true
@@ -182,7 +180,8 @@ defmodule Shifu.Kernel.Thread do
       asked: Closing.new()
     }
 
-    {:ok, attach(thread)}
+    :ok = cast_agent(thread, {:thread, name, self()})
+    {:ok, thread}
   end
 
   # What the agent hands over. None of the answers waits for a group.
@@ -287,8 +286,6 @@ defmodule Shifu.Kernel.Thread do
   def handle_cast(_unknown, thread), do: {:stop, {:bad_cast, __MODULE__}, thread}
 
   @impl GenServer
-  def handle_info(:attach, thread), do: {:noreply, attach(thread)}
-
   # A while after the Tape has failed.
   def handle_info(:read_again, thread),
     do: {:noreply, settle(put_in(thread.runtime.down, :due))}
@@ -296,12 +293,6 @@ defmodule Shifu.Kernel.Thread do
   def handle_info({ref, answer}, %{runtime: %{reading: {ref, about}}} = thread) do
     Process.demonitor(ref, [:flush])
     {:noreply, thread |> update(&Runtime.have_read(&1, about, answer)) |> settle()}
-  end
-
-  def handle_info({:DOWN, monitor, :process, _pid, _reason}, %{monitor: monitor} = thread) do
-    thread = update(thread, &Runtime.agent_gone/1)
-    put_off = :queue.filter(&(not match?({:call, _request, _from}, &1)), thread.put_off)
-    {:noreply, attach(%{thread | monitor: nil, put_off: put_off})}
   end
 
   def handle_info({Agent, :entries, entries}, thread),
@@ -325,37 +316,6 @@ defmodule Shifu.Kernel.Thread do
       news -> {:noreply, heard(thread, news)}
     end
   end
-
-  # Says hello to the agent, once there is one.
-  defp attach(thread) do
-    case Names.whereis({:agent, Runtime.session_id(thread.runtime)}) do
-      nil ->
-        Process.send_after(self(), :attach, 10)
-        thread
-
-      agent ->
-        monitor = Process.monitor(agent)
-        :ok = GenServer.cast(agent, {:thread, thread.runtime.line, self()})
-        :ok = tell_agent(thread, LinePlugins.outcome(thread.plugins))
-        settle(put_in(%{thread | monitor: monitor}.runtime.agent, agent))
-    end
-  end
-
-  # The agent goes by the plugins of the main line. Without that there is no Session, so it
-  # is for the agent to end.
-  defp tell_agent(%{fork: nil} = thread, outcome) do
-    message =
-      case outcome do
-        {:ok, _setup} -> :set_up
-        {:error, reason} -> {:not_set_up, reason}
-        {:gone, reason} -> {:give_up, reason}
-        nil -> nil
-      end
-
-    if message, do: cast_agent(thread, message), else: :ok
-  end
-
-  defp tell_agent(_of_a_fork, _outcome), do: :ok
 
   defp cast_agent(thread, message),
     do: GenServer.cast(Names.via({:agent, Runtime.session_id(thread.runtime)}), message)
@@ -568,7 +528,7 @@ defmodule Shifu.Kernel.Thread do
   defp report(thread, {kind, value} = outcome) do
     line = Runtime.line(thread.runtime)
 
-    with supervisor when supervisor != nil <- Names.whereis({:branch_supervisor, line}) do
+    with supervisor when supervisor != nil <- Names.whereis({:session, line}) do
       report = {:fork, supervisor, {kind, value, []}}
       :ok = GenServer.cast(Names.via({:thread, thread.fork.parent}), report)
     end
@@ -620,14 +580,14 @@ defmodule Shifu.Kernel.Thread do
 
   defp happened(thread, {:setup, setup}) do
     thread = update(%{thread | answered?: true}, &Runtime.set_up(&1, setup))
-    :ok = tell_agent(thread, {:ok, setup})
+    :ok = if thread.fork, do: :ok, else: cast_agent(thread, :set_up)
     settle(thread)
   end
 
   # The agent decides what comes of that. A fork whose plugins can't be had before it is
   # opened ends with that.
   defp happened(%{fork: nil} = thread, {:not_set_up, reason}) do
-    :ok = tell_agent(thread, {:error, reason})
+    :ok = cast_agent(thread, {:not_set_up, reason})
     thread
   end
 
@@ -635,7 +595,7 @@ defmodule Shifu.Kernel.Thread do
 
   # Whoever follows the Session hears first what broke. Whatever runs is ended with it.
   defp happened(%{fork: nil} = thread, {:give_up, reason}) do
-    :ok = tell_agent(thread, {:gone, reason})
+    :ok = cast_agent(thread, {:give_up, reason})
     thread
   end
 

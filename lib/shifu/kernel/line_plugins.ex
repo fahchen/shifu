@@ -168,7 +168,7 @@ defmodule Shifu.Kernel.LinePlugins do
       * `tries` - how often what went wrong did: the `init` of each plugin, `:setup` for
         what they bring together, `:tape` for the Tape
       * `broke` - the plugin whose `init` broke last
-      * `given_up` - why, once the last try has failed: `{:gone, reason}`
+      * `given_up?` - the last try has failed
       * `without` - the crash of each plugin that the line goes on without
       * `change` - asked and on its way to the Tape
       * `queue` - the changes that wait
@@ -211,7 +211,7 @@ defmodule Shifu.Kernel.LinePlugins do
     field :unread?, boolean(), default: false
     field :tries, %{optional(Shifu.Plugin.id() | :setup | :tape) => pos_integer()}, default: %{}
     field :broke, PluginConfig.t()
-    field :given_up, {:gone, term()}
+    field :given_up?, boolean(), default: false
     field :without, %{optional(PluginConfig.t()) => PluginCrash.t()}, default: %{}
     field :change, change()
     field :queue, :queue.queue({Runtime.from(), PluginList.change()}), default: :queue.new()
@@ -268,12 +268,6 @@ defmodule Shifu.Kernel.LinePlugins do
   @spec starting?(t()) :: boolean()
   def starting?(%__MODULE__{states: states}),
     do: Enum.any?(states, &match?({_plugin, :starting}, &1))
-
-  @doc "What an agent that started again has to know, if anything."
-  @spec outcome(t()) :: {:ok, Setup.t()} | {:error, term()} | {:gone, term()} | nil
-  def outcome(%__MODULE__{given_up: {:gone, reason}}), do: {:gone, reason}
-  def outcome(%__MODULE__{setup: %Setup{} = setup}), do: {:ok, setup}
-  def outcome(%__MODULE__{error: error}), do: error
 
   @doc "Has the plugins asked again that couldn't be had."
   @spec retry(t()) :: t()
@@ -704,7 +698,7 @@ defmodule Shifu.Kernel.LinePlugins do
   end
 
   defp give_up(plugins, reason),
-    do: event(%{plugins | given_up: {:gone, reason}}, {:give_up, reason})
+    do: event(%{plugins | given_up?: true}, {:give_up, reason})
 
   # The `Shifu.Kernel.Plugin` of each plugin
 
@@ -984,7 +978,7 @@ defmodule Shifu.Kernel.LinePlugins do
   # What waits until nothing is about to change
 
   defp next(
-         %{setup: %{}, at: nil, job: nil, change: nil, left: [], telling: nil, given_up: nil} =
+         %{setup: %{}, at: nil, job: nil, change: nil, left: [], telling: nil, given_up?: false} =
            plugins
        ),
        do: plugins |> answer_forks() |> next_change()

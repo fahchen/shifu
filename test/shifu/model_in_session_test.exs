@@ -348,12 +348,12 @@ defmodule Shifu.ModelInSessionTest do
     assert %{"role" => "tool", "content" => "Cancelled.\nIt never started."} = result
   end
 
-  test "a request goes on if only the agent crashes", context do
+  test "a request goes on while the line reads the Tape again", context do
     service = FakeService.start([slowly("one")])
     session = start_model(context, service)
     :ok = send_and_wait(session, "m1", "hi")
     assert_receive {:repeating, 1, service}
-    crash(context)
+    reread(context)
     FakeService.stop(service)
     await(fn -> :run_finished in types(context) end)
     assert %{outcome: :ok, value: %{text: "one"}} = finished(context)
@@ -423,11 +423,13 @@ defmodule Shifu.ModelInSessionTest do
       capture_log(fn ->
         garbage = [@events, {:send, "nonsense"}, {:error, :closed}]
         denied = [{:response, 500, []}, {:send, "wrong key #{@key}"}]
-        service = FakeService.start([garbage, denied, [@events, {:repeat, ": ping\n"}]])
+        hangs = [@events, {:repeat, ": ping\n"}]
+        service = FakeService.start([garbage, denied, hangs, hangs])
         session = start_model(context, service, snapshot_every: 1)
         :ok = send_and_wait(session, "m1", "hi")
         assert_receive {:repeating, 3, _service}, 1_000
         crash(context)
+        assert_receive {:repeating, 4, _service}, 1_000
         :ok = Shifu.stop(session, "s1", :run)
         await(fn -> :run_finished in types(context) end)
         # What the log shows of a process that crashes with its state

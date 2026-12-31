@@ -166,26 +166,6 @@ defmodule Shifu.StorageDownTest do
       assert Shifu.status(session) == before
     end
 
-    test "holds up what comes for an agent that started again as long", context do
-      session = start(context)
-      line = thread(context)
-      hang(context)
-      sender = Task.async(fn -> send_and_wait(session, "m1", "hi") end)
-      assert held() == line
-      agent = pid(context)
-      Process.exit(agent, :kill)
-      assert {:error, _reason} = Task.await(sender)
-
-      await(fn -> pid(context) not in [nil, agent] end)
-      status = Task.async(fn -> Shifu.status(session) end)
-      assert Task.yield(status, 30) == nil
-      send(line, :time_out)
-      assert %{state: _state} = Task.await(status)
-      ready(context)
-      assert send_and_wait(session, "m1", "hi") == :ok
-      assert thread(context) == line
-    end
-
     for how <- [:go_on, :time_out, :fail] do
       test "on a snapshot holds up what comes after the answer, until: #{how}", context do
         session = start(context, snapshot_every: 1)
@@ -253,7 +233,7 @@ defmodule Shifu.StorageDownTest do
       {session, tool} = running(context)
       _state = rest(context)
       hang(context, :read)
-      Process.exit(pid(context), :kill)
+      :ok = miss_entry(context)
       reader = held()
       monitor = Process.monitor(tool)
       stop = Task.async(fn -> Shifu.stop(Shifu.thread(context.id), "s1", {"main", 3}) end)

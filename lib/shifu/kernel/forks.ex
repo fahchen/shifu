@@ -1,6 +1,6 @@
 defmodule Shifu.Kernel.Forks do
   @moduledoc """
-  The forks that a line has opened, each under a `Shifu.Kernel.BranchSupervisor`
+  The forks that a line has opened, each under a `Shifu.Kernel.SessionSupervisor`
   of its own.
 
   To the line that opened it, a fork is what runs a call: the fork reports what
@@ -8,12 +8,12 @@ defmodule Shifu.Kernel.Forks do
   fork.
   """
 
-  alias Shifu.Kernel.BranchSupervisor
   alias Shifu.Kernel.Names
+  alias Shifu.Kernel.SessionSupervisor
 
   @doc """
   The supervisor of a fork, which is started unless it is there. `opts` are those of
-  `Shifu.Kernel.BranchSupervisor.start_link/1`, `parent` the line it is under.
+  `Shifu.Kernel.Thread.start_link/1`, `parent` the line it is under.
 
   It is `:unavailable` while the supervisor of the forks is away, and `{:killed,
   reason}` if somebody killed the fork as it started, which may go well the next time.
@@ -23,9 +23,10 @@ defmodule Shifu.Kernel.Forks do
   @spec start(Names.line(), keyword()) ::
           {:ok, pid()} | {:error, term()} | {:killed, term()} | :unavailable
   def start(parent, opts) do
-    spec = Supervisor.child_spec({BranchSupervisor, opts}, restart: :temporary)
-
-    case DynamicSupervisor.start_child(Names.via({:forks, parent}), spec) do
+    case DynamicSupervisor.start_child(
+           Names.via({:forks, parent}),
+           {SessionSupervisor, {:fork, opts}}
+         ) do
       {:ok, pid} -> {:ok, pid}
       {:error, {:already_started, pid}} -> {:ok, pid}
       {:error, reason} -> {if(killed?(reason), do: :killed, else: :error), reason}

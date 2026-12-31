@@ -4,10 +4,10 @@ defmodule Shifu.Kernel.ConfigTest do
   import ExUnit.CaptureLog
 
   alias Shifu.DefaultLoop
-  alias Shifu.Kernel.BranchSupervisor
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginConfig
+  alias Shifu.Kernel.SessionSupervisor
   alias Shifu.PluginCrash
   alias Shifu.Tool
 
@@ -56,7 +56,7 @@ defmodule Shifu.Kernel.ConfigTest do
         max_proposals: 100
       ]
 
-      start_supervised!({BranchSupervisor, line}, id: {:line, id})
+      start_supervised!({SessionSupervisor, {:fork, line}}, id: {:line, id})
 
       # A child that names no module is looked for on the whole code path, which takes
       # seconds while the other tests keep the code server busy.

@@ -87,11 +87,11 @@ defmodule Shifu.BackgroundCallTest do
       assert %{data: %{call_id: {"main", 3}, outcome: :cancelled}} = entry({"main", 7})
     end
 
-    test "goes on if the agent crashes", %{session: session} = context do
+    test "goes on while the Tape is read again", %{session: session} = context do
       worker = running({"main", 3})
       assert %{type: :run_finished} = entry({"main", 5})
 
-      crash(context)
+      reread(context)
       :ok = Shifu.subscribe(session, %{"main" => 5})
       send(worker, {:return, {:ok, "up"}})
       assert %{data: %{call_id: {"main", 3}, outcome: :ok, value: "up"}} = entry({"main", 6})
@@ -191,7 +191,7 @@ defmodule Shifu.BackgroundCallTest do
     assert Shifu.background(session, {"main", 3}) == :ok
     assert %{type: :run_finished} = entry({"main", 5})
 
-    crash(context)
+    reread(context)
     :ok = Shifu.subscribe(session, %{"main" => 5})
     assert %{run: nil, calls: %{{"main", 3} => %{mode: :background}}} = Shifu.status(session)
 

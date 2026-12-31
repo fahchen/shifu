@@ -117,18 +117,18 @@ defmodule Shifu.Kernel.ForksTest do
       :forks
     ]
 
-    assert ids(process(context, :branch_supervisor, "main")) == line
+    assert ids(process(context, :session, "main")) == [Shifu.Kernel.Agent | line]
 
     second = name(context, "f2")
-    assert ids(process(context, :branch_supervisor, first)) == line
+    assert ids(process(context, :session, first)) == line
 
     assert Enum.sort(forks_of(context, "main")) ==
              Enum.sort([
-               process(context, :branch_supervisor, first),
-               process(context, :branch_supervisor, second)
+               process(context, :session, first),
+               process(context, :session, second)
              ])
 
-    assert forks_of(context, first) == [process(context, :branch_supervisor, nested)]
+    assert forks_of(context, first) == [process(context, :session, nested)]
   end
 
   test "a fork that asks a slow plugin holds up no other line", context do
@@ -203,9 +203,9 @@ defmodule Shifu.Kernel.ForksTest do
     {inner, _context} = waiting("b")
     :ok = fork(session, "f3", "wait c")
     {other, _context} = waiting("c")
-    nested = process(context, :branch_supervisor, name(context, "f2"))
+    nested = process(context, :session, name(context, "f2"))
     monitors = for pid <- [inner, nested], do: Process.monitor(pid)
-    supervisor = process(context, :branch_supervisor, first)
+    supervisor = process(context, :session, first)
     thread = process(context, :thread, first)
 
     Process.exit(thread, :kill)
@@ -214,7 +214,7 @@ defmodule Shifu.Kernel.ForksTest do
     # Each asks its model once more, and nobody else has noticed.
     again = for _fork <- 1..2, do: waiting_any()
     assert again |> Enum.map(&elem(&1, 0)) |> Enum.sort() == ["a", "b"]
-    assert process(context, :branch_supervisor, first) == supervisor
+    assert process(context, :session, first) == supervisor
     assert Process.alive?(other)
     for {name, pid} <- again, do: send(pid, {:say, name})
     assert await(fn -> outcome(context, "f2") end) == {:ok, "b"}
@@ -252,7 +252,7 @@ defmodule Shifu.Kernel.ForksTest do
     :ok = fork(session, "f2", "wait b", line: first)
     {inner, _context} = waiting("b")
     monitor = Process.monitor(inner)
-    supervisor = process(context, :branch_supervisor, first)
+    supervisor = process(context, :session, first)
     over = Process.monitor(supervisor)
 
     Enum.reduce_while(1..12, nil, fn _time, last ->
@@ -282,14 +282,14 @@ defmodule Shifu.Kernel.ForksTest do
     assert input(session, "main", "m1", "hi") == :ok
   end
 
-  test "an agent that is killed leaves the tools of the forks to run", context do
+  test "a line that reads the Tape again leaves the tools of its forks to run", context do
     session = open(context)
     :ok = fork(session, "f1", "wait a")
     :ok = fork(session, "f2", "wait b")
     {a, _context} = waiting("a")
     {b, _context} = waiting("b")
 
-    crash(context)
+    reread(context)
 
     assert Process.alive?(a)
     assert Process.alive?(b)
@@ -300,15 +300,14 @@ defmodule Shifu.Kernel.ForksTest do
     refute_received {:waiting, _name, _pid, _context}
   end
 
-  test "a fork that is done while the line is computed again says so once more", context do
+  test "a fork that is done while the line reads the Tape again says so once more", context do
     session = open(context)
     :ok = fork(session, "f1", "wait a")
     {tool, _context} = waiting("a")
     fork = process(context, :thread, name(context, "f1"))
     main = process(context, :thread, "main")
     :ok = :sys.suspend(main)
-    # It reads its state again for the next agent.
-    Process.exit(pid(context), :kill)
+    :ok = miss_entry(context)
     send(tool, {:say, "found"})
     await(fn -> :sys.get_state(fork).reported != nil end)
     :ok = :sys.resume(main)
@@ -320,7 +319,7 @@ defmodule Shifu.Kernel.ForksTest do
     :ok = fork(session, "f1", "wait a")
     {tool, _context} = waiting("a")
     first = name(context, "f1")
-    supervisor = process(context, :branch_supervisor, first)
+    supervisor = process(context, :session, first)
     over = Process.monitor(supervisor)
     gone = Process.monitor(tool)
 
@@ -346,7 +345,7 @@ defmodule Shifu.Kernel.ForksTest do
     :ok = fork(session, "f1", "wait a")
     waiting("a")
     first = name(context, "f1")
-    supervisor = process(context, :branch_supervisor, first)
+    supervisor = process(context, :session, first)
     over = Process.monitor(supervisor)
     thread = process(context, :thread, first)
     :ok = :sys.suspend(thread)
@@ -365,7 +364,7 @@ defmodule Shifu.Kernel.ForksTest do
     :ok = fork(session, "f1", "wait a")
     {tool, _context} = waiting("a")
     first = name(context, "f1")
-    supervisor = process(context, :branch_supervisor, first)
+    supervisor = process(context, :session, first)
     over = Process.monitor(supervisor)
     test = context.owner
 
@@ -395,7 +394,7 @@ defmodule Shifu.Kernel.ForksTest do
     {tool, _context} = waiting("tool")
     first = name(context, "f1")
     inner = Process.monitor(tool)
-    thread = Process.monitor(process(context, :branch_supervisor, first))
+    thread = Process.monitor(process(context, :session, first))
     main = Process.monitor(process(context, :thread, "main"))
 
     :ok = Shifu.close_session(context.id)
@@ -428,7 +427,7 @@ defmodule Shifu.Kernel.ForksTest do
     session = open(context)
     :ok = fork(session, "f1", "wait a")
     {tool, _held} = waiting("a")
-    supervisor = process(context, :branch_supervisor, name(context, "f1"))
+    supervisor = process(context, :session, name(context, "f1"))
     main = suspend(context)
     queued = fn -> main |> Process.info(:messages) |> elem(1) end
     send(tool, {:say, "a"})
@@ -498,7 +497,7 @@ defmodule Shifu.Kernel.ForksTest do
     :ok = fork(session, "f1", "wait a")
     waiting("a")
     first = name(context, "f1")
-    supervisor = process(context, :branch_supervisor, first)
+    supervisor = process(context, :session, first)
     :ok = :sys.suspend(supervisor)
     Process.exit(process(context, :thread, first), :kill)
     line_gone(context, first)
@@ -516,7 +515,7 @@ defmodule Shifu.Kernel.ForksTest do
     waiting("a")
     waiting("b")
     [first, second] = [name(context, "f1"), name(context, "f2")]
-    :ok = :sys.suspend(process(context, :branch_supervisor, first))
+    :ok = :sys.suspend(process(context, :session, first))
     Process.exit(process(context, :thread, first), :kill)
     line_gone(context, first)
 
@@ -754,7 +753,7 @@ defmodule Shifu.Kernel.ForksTest do
 
   test "a fork waits while the Forks of its line are gone", context do
     session = open(context)
-    supervisor = process(context, :branch_supervisor, "main")
+    supervisor = process(context, :session, "main")
     :ok = Supervisor.terminate_child(supervisor, :forks)
     :ok = fork(session, "f1", "wait a")
     refute_received {:waiting, "a", _pid, _context}
@@ -862,7 +861,7 @@ defmodule Shifu.Kernel.ForksTest do
 
   test "a fork that is killed again and again has its call fail", context do
     session = open(context)
-    line = Names.whereis({:branch_supervisor, context.id})
+    line = Names.whereis({:session, context.id})
     name = {:forks, context.id}
     forks = Names.whereis(name)
     {id, _pid, _type, _modules} = List.keyfind(Supervisor.which_children(line), forks, 1)

@@ -375,9 +375,9 @@ defmodule Shifu.PluginChangeFaultTest do
     Process.exit(plugin(context, Step), :kill)
     assert_receive {:reading, list}, 2_000
 
-    # For a new agent the line reads its state as well, with what it knows of its plugins by now.
+    # The line reads its state as well, with what it knows of its plugins by now.
     hold_read(context)
-    kill(context, :agent)
+    :ok = miss_entry(context)
     assert_receive {:reading, state}, 2_000
     send(list, :go_on)
     await(fn -> :sys.get_state(line).runtime.outdated? end)

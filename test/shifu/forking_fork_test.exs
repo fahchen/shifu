@@ -278,13 +278,13 @@ defmodule Shifu.ForkingForkTest do
     assert results(over(context, session), "fork") == [cancelled: nil]
   end
 
-  test "one that works goes on after the agent is gone", context do
+  test "one that works goes on while the line reads the Tape again", context do
     session = open_session(context)
     forks(context, [fork("a")])
     :ok = send_and_wait(session, "m1", "go")
     pid = waiting("a")
 
-    crash(context)
+    reread(context)
     send(pid, {:say, "found"})
 
     assert results(over(context, session), "fork") == [ok: "found"]

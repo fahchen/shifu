@@ -580,9 +580,9 @@ defmodule Shifu.LimitsTest do
     end
 
     defp restart_line(context) do
-      line = Names.whereis({:branch_supervisor, context.id})
-      Process.exit(line, :kill)
-      await(fn -> Names.whereis({:branch_supervisor, context.id}) not in [nil, line] end)
+      old = thread(context)
+      Process.exit(old, :kill)
+      await(fn -> thread(context) not in [nil, old] end)
     end
 
     defp broken(context, plugins, switch) do
@@ -622,25 +622,6 @@ defmodule Shifu.LimitsTest do
       assert_receive {:shifu, _id, {:notice, ^failed}}, 10_000
       assert_receive {:DOWN, ^ref, :process, _pid, :shutdown}, 2_000
       assert {:plugin_failed, Guard} in notices()
-    end
-
-    test "ends the Session also if the agent is gone just then", context do
-      session = start(context)
-      _state = rest(context)
-
-      # As it is after the last try, with what it said then lost.
-      :sys.replace_state(thread(context), fn thread ->
-        put_in(thread.plugins.given_up, {:gone, {:plugin_crashed, Guard}})
-      end)
-
-      {:ok, ref} = Shifu.monitor_session(session)
-      log = capture_log(fn -> lost_agent(context, ref) end)
-      assert log =~ "is given up: {:plugin_crashed, #{inspect(Guard)}}"
-    end
-
-    defp lost_agent(context, ref) do
-      Process.exit(pid(context), :kill)
-      assert_receive {:DOWN, ^ref, :process, _pid, :shutdown}, 2_000
     end
 
     test "ends the Session if another plugin can't do without it", context do

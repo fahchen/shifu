@@ -182,10 +182,10 @@ defmodule Shifu.AssignTest do
       assert assigns(context) == %{}
     end
 
-    test "that ends while the agent restarts still sets them once", context do
+    test "that ends after the Tape was read again still sets them once", context do
       run(context, [{"a", []}], %{"a" => [run: waits()]})
       worker = running({"main", 3})
-      crash(context)
+      reread(context)
       send(worker, {:return, {:ok, 1, assigns: %{a: 1}}})
       finished(context)
       assert assigned(context) == [{"a", %{a: 1}}]

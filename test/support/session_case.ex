@@ -5,6 +5,7 @@ defmodule Shifu.SessionCase do
 
   use ExUnit.CaseTemplate
 
+  alias Shifu.Entry
   alias Shifu.FaultyTape
   alias Shifu.Held
   alias Shifu.Kernel.Groups
@@ -213,20 +214,12 @@ defmodule Shifu.SessionCase do
     pid
   end
 
-  @doc "Kills the agent and waits for the next one."
+  @doc "Kills the agent, and the line with it, and waits until the next one has read the Tape."
   @spec crash(map()) :: :ok
   def crash(context) do
-    pid = pid(context)
-    Process.exit(pid, :kill)
-    await(fn -> pid(context) not in [nil, pid] end)
-    _session = started(context, context.id)
-    # The thread has read the Tape for the new agent, or found that it can't.
-    await(fn ->
-      %{runtime: runtime} = :sys.get_state(thread(context))
-      (runtime.agent == pid(context) and Runtime.current?(runtime)) or runtime.failures > 0
-    end)
-
-    :ok
+    old = thread(context)
+    Process.exit(pid(context), :kill)
+    read_again(context, old)
   end
 
   @doc """
@@ -277,18 +270,52 @@ defmodule Shifu.SessionCase do
   @doc "Kills the thread and waits until the next one has read the Tape."
   @spec crash_thread(map()) :: :ok
   def crash_thread(context) do
-    pid = thread(context)
-    Process.exit(pid, :kill)
-    await(fn -> thread(context) not in [nil, pid] end)
-
-    await(fn ->
-      %{runtime: runtime} = :sys.get_state(thread(context))
-      Runtime.current?(runtime) and not runtime.starting?
-    end)
+    old = thread(context)
+    Process.exit(old, :kill)
+    read_again(context, old)
   end
 
   @doc """
-  Kills the agent, or everything in its Session. It is called by a line as it writes, which goes on in the first case, though nobody hears of it.
+  Has the line read the Tape again, while whatever runs for it goes on, and waits until it has.
+  """
+  @spec reread(map()) :: :ok
+  def reread(context) do
+    :ok = miss_entry(context)
+
+    await(fn ->
+      %{runtime: runtime} = :sys.get_state(thread(context))
+      runtime.inbox == [] and Runtime.current?(runtime)
+    end)
+
+    :ok
+  end
+
+  @doc """
+  Tells the line of what another one has written, but not of what came before that. So it
+  reads the Tape again.
+  """
+  @spec miss_entry(map()) :: :ok
+  def miss_entry(context) do
+    ahead = Entry.put_position(Entry.input_received("x", "x"), {"7", 3}, DateTime.utc_now())
+    send(thread(context), {Shifu.Kernel.Agent, :entries, [ahead]})
+    :ok
+  end
+
+  # Or has found that it can't.
+  defp read_again(context, old) do
+    await(fn -> thread(context) not in [nil, old] end)
+
+    await(fn ->
+      %{runtime: runtime} = :sys.get_state(thread(context))
+      (Runtime.current?(runtime) and not runtime.starting?) or runtime.failures > 0
+    end)
+
+    :ok
+  end
+
+  @doc """
+  Kills the agent, or everything in its Session. It is called by a line as it writes, which
+  may go on for a moment in the first case, though nobody hears of it.
 
   The supervisor goes first. One that hears that the agent died while it is still
   alive starts the next agent, which may lose a call of its own before it dies, too.

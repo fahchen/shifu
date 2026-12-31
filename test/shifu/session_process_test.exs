@@ -156,7 +156,7 @@ defmodule Shifu.SessionProcessTest do
 
       # A new thread that is there before the agent hears why the old one ended has
       # the caller told only that it was restarted.
-      supervisor = Names.whereis({:branch_supervisor, context.id})
+      supervisor = Names.whereis({:session, context.id})
 
       log =
         capture_log(fn ->
@@ -754,14 +754,10 @@ defmodule Shifu.SessionProcessTest do
       :exit, _gone -> nil
     end
 
-    test "get the name of the agent and the options, and outlive the agent", context do
+    test "get the name of the agent and the options", context do
       session = start(context, plugins: [First, {Echo, channel: "#dev"}])
       assert %{state: :ready} = Shifu.status(session)
-      child = child(context)
-      assert Agent.get(child, & &1) == {Shifu.thread(session), [channel: "#dev"]}
-
-      crash(context)
-      assert child(context) == child
+      assert Agent.get(child(context), & &1) == {Shifu.thread(session), [channel: "#dev"]}
     end
 
     test "are there for each of several with the same module", context do
