@@ -7,7 +7,7 @@ defmodule Shifu.Kernel.LineNameTest do
   defp via({:via, LineName, name}), do: name
 
   defp manages(id, line, keys),
-    do: {:ok, _owner} = Registry.register(Shifu.Registry, {:plugin_manager, {id, line}}, keys)
+    do: {:ok, _owner} = Registry.register(Shifu.Registry, {:branch, {id, line}}, keys)
 
   test "each line of a Session has the same agent" do
     id = "#{__MODULE__} #{System.unique_integer()}"
@@ -23,7 +23,7 @@ defmodule Shifu.Kernel.LineNameTest do
     id = "#{__MODULE__} #{System.unique_integer()}"
     name = &Plugin.name(LineName.thread(id, &1), :key)
     own = &Plugin.name(LineName.own(id, &1), :key)
-    # What the managers of the forks say: none of their processes has the key.
+    # What the processes of the forks say: none of their processes has the key.
     for line <- ["1", "1/2", "2", "3", "4"], do: manages(id, line, MapSet.new())
     assert GenServer.whereis(name.("1/2")) == nil
     assert {:badarg, _what} = catch_exit("1" |> name.() |> via() |> LineName.send(:hello))
@@ -57,7 +57,7 @@ defmodule Shifu.Kernel.LineNameTest do
     name = &Plugin.name(LineName.thread(id, &1), :key)
     {:ok, main} = Agent.start_link(fn -> :main end, name: name.("main"))
 
-    # No manager of the line.
+    # No process of the line.
     assert GenServer.whereis(name.("1")) == nil
     # One that hasn't started all processes yet.
     manages(id, "1", nil)

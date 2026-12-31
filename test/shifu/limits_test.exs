@@ -271,12 +271,15 @@ defmodule Shifu.LimitsTest do
       assert {:error, _reason} = send_and_wait(session, "m8", "hi")
       await(fn -> send_and_wait(session, "m8", "hi") == :ok end)
 
-      # The manager of plugins starts again.
-      manager = Names.whereis({:plugin_manager, context.id})
-      Process.exit(manager, :kill)
-      await(fn -> Names.whereis({:plugin_manager, context.id}) not in [nil, manager] end)
+      # Its process starts again.
+      _next = crash_plugin(context, Guard)
       await(fn -> send_and_wait(session, "m9", "hi") == :ok end)
-      assert crashes(notices()) == []
+      assert [%PluginCrash{callback: nil}] = crashes(notices())
+      assert [%PluginCrash{plugin: Guard}] = Shifu.status(session).broken
+
+      # Another plugin comes along.
+      :ok = Shifu.add_plugin(session, {Bot, as: :new})
+      assert send_and_wait(session, "m9b", "hi") == :ok
       assert [%PluginCrash{plugin: Guard}] = Shifu.status(session).broken
 
       set(switch, false)
@@ -491,16 +494,16 @@ defmodule Shifu.LimitsTest do
 
       told = notices()
       crash = %PluginCrash{plugin: Guard, callback: :init, reason: nil}
-      assert [_1, _2, _3, _4, _5] = crashes(told)
+      assert [_1, _2, _3, _4, _5, _6] = crashes(told)
       assert Enum.all?(crashes(told), &(%{&1 | reason: nil, stacktrace: []} == crash))
 
       await(fn -> match?(%{state: :ready}, Shifu.status(session)) end)
       assert send_and_wait(session, "m1", "hi") == :ok
       assert [%PluginCrash{plugin: Guard, callback: :init}] = Shifu.status(session).broken
 
-      # The next manager asks it again.
+      # The next start of the line asks it again.
       set(switch, false)
-      Process.exit(Names.whereis({:plugin_manager, context.id}), :kill)
+      restart_line(context)
       await(fn -> match?(%{state: :ready, broken: []}, Shifu.status(session)) end)
     end
 
@@ -514,21 +517,23 @@ defmodule Shifu.LimitsTest do
       assert {:plugin_failed, Guard} in notices()
     end
 
-    test "ends the Session also if the agent or the branch is gone just then", context do
-      for {who, message} <- [agent: :tell_agent, line: {:tell_branch, self()}] do
-        context = %{context | id: "#{context.id} #{who}"}
-        on_exit(fn -> Shifu.close_session(context.id) end)
-        session = start(context)
-        :ok = Shifu.subscribe(session)
-        _state = rest(context)
-        manager = Names.whereis({:plugin_manager, context.id})
-        # As it is after the last try, with what it said then lost.
-        gone = %{given_up: {:gone, {:plugin_crashed, Guard}}, retrying?: true}
-        :sys.replace_state(manager, &Map.merge(&1, gone))
-        :ok = GenServer.cast(manager, message)
-        failed = {:session_failed, {:plugin_crashed, Guard}}
-        assert_receive {:shifu, _id, {:notice, ^failed}}, 2_000
-      end
+    test "ends the Session also if the agent is gone just then", context do
+      session = start(context)
+      _state = rest(context)
+
+      # As it is after the last try, with what it said then lost.
+      :sys.replace_state(branch(context), fn branch ->
+        put_in(branch.plugins.given_up, {:gone, {:plugin_crashed, Guard}})
+      end)
+
+      {:ok, ref} = Shifu.monitor_session(session)
+      log = capture_log(fn -> lost_agent(context, ref) end)
+      assert log =~ "is given up: {:plugin_crashed, #{inspect(Guard)}}"
+    end
+
+    defp lost_agent(context, ref) do
+      Process.exit(pid(context), :kill)
+      assert_receive {:DOWN, ^ref, :process, _pid, :shutdown}, 2_000
     end
 
     test "ends the Session if another plugin can't do without it", context do
@@ -551,16 +556,6 @@ defmodule Shifu.LimitsTest do
       await(fn -> match?(%{state: :ready}, Shifu.status(session)) end)
       assert send_and_wait(session, "m1", "hi") == :ok
     end
-  end
-
-  test "the manager of plugins takes only the first answer of a branch", context do
-    session = start(context, plugins: [Guard])
-    manager = Names.whereis({:plugin_manager, context.id})
-    # One that starts just then says hello by itself as well.
-    :ok = GenServer.cast(manager, {:brought, {[], []}})
-    assert {_plugins, [_part | _parts]} = :sys.get_state(branch(context)).brought
-    assert send_and_wait(session, "m1", "hi") == :ok
-    assert Names.whereis({:plugin_manager, context.id}) == manager
   end
 
   test "a plugin that checks entries says whether it may be skipped, or there is a warning",

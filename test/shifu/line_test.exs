@@ -9,6 +9,7 @@ defmodule Shifu.LineTest do
   alias Shifu.Entry
   alias Shifu.FaultyTape
   alias Shifu.Kernel.Index
+  alias Shifu.Kernel.LinePlugins
   alias Shifu.Kernel.Names
   alias Shifu.Starting
   alias Shifu.Tape
@@ -121,7 +122,7 @@ defmodule Shifu.LineTest do
     agent_pid = pid(context)
 
     [{_id, child, _type, _modules}] =
-      Supervisor.which_children(Names.via({:plugin, context.id, Starting}))
+      Supervisor.which_children(Names.via({:plugin_children, context.id, Starting}))
 
     crash_branch(context)
 
@@ -368,6 +369,8 @@ defmodule Shifu.LineTest do
 
   test "a tool that was done when a stop came for a new branch keeps its result", context do
     {session, tool} = running(context)
+    # The first read is for the list of plugins.
+    FaultyTape.break(context.faults, :read, fn _id, _seen, _opts -> :ok end)
     hang(context, :read)
     kill(:branch, context)
     assert_receive {:held, reader}
@@ -444,10 +447,57 @@ defmodule Shifu.LineTest do
     assert {:ok, session} = Task.await(starting)
     ready(session)
     assert %{plugins: %{Gate => :no_processes}} = Shifu.status(session)
-
-    # As if the manager had told it twice.
-    GenServer.cast(branch(context), {:setup, self(), {:error, :late}, false})
+    # It wasn't asked again.
+    refute_received {:init, _another}
     assert send_and_wait(session, "m1", "hi") == :ok
+  end
+
+  # What `init` says while the next branch reads the list of plugins, and how often it is
+  # asked again then.
+  for {what, brought, again} <- [
+        {"brings something", {:ok, %{}}, 0},
+        {"breaks", :raises, 1},
+        {"is gone with its process", :killed, 1}
+      ] do
+    test "a branch hears that init #{what} before it could ask for that", context do
+      test = self()
+
+      init = fn _thread ->
+        send(test, {:init, self()})
+        receive(do: ({:ok, brought} -> brought))
+      end
+
+      options = [
+        id: context.id,
+        tape: context.storage,
+        plugins: Shifu.Held.name([{Gate, init: init}])
+      ]
+
+      starting = Task.async(fn -> Shifu.start_session(options) end)
+      assert_receive {:init, asking}
+      hang(context, :read)
+      kill(:branch, context)
+      assert_receive {:held, reader}
+      await(fn -> :sys.get_state(branch(context)).plugins.brought != %{} end)
+
+      case unquote(Macro.escape(brought)) do
+        {:ok, brought} -> send(asking, {:ok, brought})
+        :raises -> Process.exit(asking, :kill)
+        :killed -> Process.exit(plugin(context, Gate), :kill)
+      end
+
+      await(fn -> :asked not in Map.values(:sys.get_state(branch(context)).plugins.brought) end)
+      send(reader, :go_on)
+
+      for _time <- 1..unquote(again)//1 do
+        assert_receive {:init, asking}, 2_000
+        send(asking, {:ok, %{}})
+      end
+
+      assert {:ok, session} = Task.await(starting)
+      ready(session)
+      refute_received {:init, _another}
+    end
   end
 
   test "a branch reads the Tape once all it needs for it is there", context do
@@ -497,38 +547,30 @@ defmodule Shifu.LineTest do
     assert send_and_wait(session, "m2", "hi") == :ok
   end
 
-  test "the manager of plugins drops what it has no use for", context do
-    test = self()
+  test "a line drops what it has no use for of its plugins", context do
+    session = start(context, plugins: [{Gate, key: "a"}])
+    _state = rest(context)
+    branch = branch(context)
 
-    init = fn _thread ->
-      send(test, {:init, self()})
-      receive(do: (:go_on -> %{}))
-    end
+    # From plugins that are gone, of a change that is over, and what is for nobody.
+    GenServer.cast(branch, {:plugin, self(), Gate, {:failed, :late}})
+    GenServer.cast(branch, {:plugin, plugin(context, Gate), Gate, {:init, :another, :late}})
+    GenServer.cast(branch, {:shares, self(), [Gate]})
+    GenServer.cast(branch, {:shared, self(), %{}, :late})
+    GenServer.cast(branch, {:share_again, self()})
+    GenServer.cast(branch, :retry)
+    GenServer.cast(branch, :plugins_supervised)
 
-    options = [
-      id: context.id,
-      tape: context.storage,
-      plugins: Shifu.Held.name([{Gate, init: init}])
-    ]
+    for late <- [:read_again, :ask_parent, {:start, Gate, make_ref()}],
+        do: send(branch, {LinePlugins, late})
 
-    starting = Task.async(fn -> Shifu.start_session(options) end)
-    assert_receive {:init, asking}
-    manager = named(:plugin_manager, context)
+    send(branch, :stray)
+    send(plugin(context, Gate), :stray)
+    _state = :sys.get_state(plugin(context, Gate))
 
-    # While it asks: what comes from a change and a starter that are over, and a
-    # message that is for nobody.
-    GenServer.cast(manager, {:written, %{}})
-    GenServer.cast(manager, {:not_written, nil})
-    GenServer.cast(manager, {:processes, asking, []})
-    send(manager, :stray)
-    send(asking, :go_on)
-    assert {:ok, session} = Task.await(starting)
-    ready(session)
-
-    # And with nothing left to ask.
-    send(manager, :stray)
-    _state = :sys.get_state(manager)
     assert send_and_wait(session, "m1", "hi") == :ok
+    assert %{state: :ready, plugins: %{Gate => :no_processes}} = Shifu.status(session)
+    assert branch(context) == branch
   end
 
   test "a mistake in the agent is logged without the options and the message", context do

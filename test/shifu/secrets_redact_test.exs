@@ -468,7 +468,7 @@ defmodule Shifu.SecretsRedactTest do
       session = session(context, %{"hold" => holding(self()), "say" => saying("fine")})
       call(session, "hold", "c1")
       assert_receive {:holding, held}
-      :ok = Supervisor.stop(Names.whereis({:plugin, context.id, Secrets}))
+      :ok = Supervisor.stop(Names.whereis({:plugin_children, context.id, Secrets}))
       assert_receive {:shifu, _id, {:notice, {:plugin_processes_stopped, Secrets}}}
       before = on_tape(context)
 

@@ -89,7 +89,7 @@ The first version. Nothing is released yet.
   seconds. The application gets `{:plugin_crashed, crash}` each time and then
   `{:plugin_failed, plugin}`. A plugin says with `use Shifu.Plugin, on_crash: :fail_run`
   that its Run fails then, which ends with `:plugin_failed`. Without that it is skipped.
-  `init` is tried 5 times after a restart. A Session whose storage doesn't work for a
+  `init` is asked again up to 5 times after a restart. A Session whose storage doesn't work for a
   minute ends, and says `{:session_failed, reason}` before that. `Shifu.monitor_session/1`
   monitors a whole Session, whatever it ends of.
 - **Plugins.** `Shifu.Plugin` has six callbacks, all of them optional, to propose what
@@ -206,7 +206,13 @@ The first version. Nothing is released yet.
 - **Each plugin starts its own processes.** A child spec that is wrong stops only that
   plugin, with `{:plugin_processes_failed, plugin, reason}`. It used to fail the start of
   the Session. The processes of a plugin have its `:init_timeout` to start, and one that
-  hangs no longer keeps `Shifu.close_session/1` waiting.
+  hangs no longer keeps `Shifu.close_session/1` waiting. On closing, the processes of all
+  plugins are ended at the same time.
+- **Each plugin has a process of Shifu's own**, which asks its `init` and starts its
+  processes. If that one breaks, only this plugin starts again, after a pause, and `init`
+  isn't asked again. The application gets `{:plugin_crashed, crash}` with `nil` as the
+  callback. The sixth time in a row the plugin is skipped, or the Session ends, as
+  `:on_crash` says.
 - **A fork that can't be started is an `:error` of its call** right away. It used to be
   tried again for ever.
 

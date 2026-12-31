@@ -692,9 +692,10 @@ defmodule Shifu do
     * `{:plugin_failed, plugin}` - it broke with every try. It is skipped now, or the Run
       fails, see `:on_crash` in `Shifu.Plugin`.
     * `{:session_failed, reason}` - the Session ends right after this, because its
-      storage didn't work for a minute, `{:storage, reason}`, or `init` of a plugin broke
-      with every try after a restart, `{:plugin_crashed, plugin}`. If it ends because its
-      processes crash too often, there is no notice, see `monitor_session/1`.
+      storage didn't work for a minute, `{:storage, reason}`, or a plugin that may not be
+      skipped broke with every try, `{:plugin_crashed, plugin}`: its `init` after a restart,
+      or its process. If it ends because its processes crash too often, there is no notice,
+      see `monitor_session/1`.
     * `{:invalid_proposal, plugin, reason, entry}` - the plugin proposed something that
       isn't allowed, so all of its proposal was dropped and the next plugin was asked
     * `{:left_processes, plugin, callback}` - the callback returned and left processes that

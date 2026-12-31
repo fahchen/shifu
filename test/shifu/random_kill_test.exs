@@ -1,6 +1,6 @@
 defmodule Shifu.RandomKillTest do
   @moduledoc """
-  Inputs, tool calls and rewinds while the agent, the branch and the writer are
+  Inputs, tool calls and rewinds while the agent, the branch, the writer and a plugin are
   killed at random. The seed of a failure is in its message.
   """
 
@@ -65,7 +65,7 @@ defmodule Shifu.RandomKillTest do
       end
 
       session = start(context, plugins: [Recorder], toolbox: %{"work" => [run: run]})
-      killer = spawn_link(fn -> kill_at_random(context, 6) end)
+      killer = spawn_link(fn -> kill_at_random(context, 8) end)
       monitor = Process.monitor(killer)
 
       # Spread over the time the kills take, and longer.
@@ -99,7 +99,7 @@ defmodule Shifu.RandomKillTest do
           toolbox: Shifu.Forked.toolbox(self())
         )
 
-      killer = spawn_link(fn -> kill_at_random(context, 6) end)
+      killer = spawn_link(fn -> kill_at_random(context, 8) end)
       monitor = Process.monitor(killer)
 
       for id <- 1..@forks do
@@ -179,18 +179,22 @@ defmodule Shifu.RandomKillTest do
   end
 
   # The supervisors give up after more than 3 restarts in 5 seconds: those of the
-  # Session count the agent and the writer together, those of the line the branch.
+  # Session count the agent and the writer together, those of the line the branch. A
+  # plugin is started again up to 5 times in a row.
   defp kill_at_random(context, kills) do
-    [:agent, :agent, :tape_writer, :branch, :branch, :branch]
+    [:agent, :agent, :tape_writer, :branch, :branch, :branch, :plugin, :plugin]
     |> Enum.shuffle()
     |> Enum.take(kills)
     |> Enum.each(fn part ->
       Process.sleep(:rand.uniform(15) - 1)
-      pid = await(fn -> Names.whereis({part, context.id}) end)
+      pid = await(fn -> part(context, part) end)
       Process.exit(pid, :kill)
-      await(fn -> Names.whereis({part, context.id}) != pid end)
+      await(fn -> part(context, part) != pid end)
     end)
   end
+
+  defp part(context, :plugin), do: plugin(context, Shifu.Toolbox)
+  defp part(context, part), do: Names.whereis({part, context.id})
 
   defp send_until(context, session, id, seed, left \\ 400) do
     assert left > 0, "seed #{seed}: input #{id} is never written"
@@ -256,7 +260,7 @@ defmodule Shifu.RandomKillTest do
   # enough to find out why.
   defp diagnosis(context, session) do
     parts =
-      for part <- [:agent, :branch, :plugin_manager, :tape_writer], into: %{} do
+      for part <- [:agent, :branch, :plugins, :tape_writer], into: %{} do
         pid = Names.whereis({part, context.id})
         {part, pid && {Process.info(pid, [:message_queue_len, :current_stacktrace]), look(pid)}}
       end

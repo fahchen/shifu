@@ -4,8 +4,8 @@ defmodule Shifu.Kernel.ModelRewind do
   `t:Shifu.Tool.run/0`.
 
   The result of such a call waits until the other calls of the Run have ended.
-  Then the line is looked at where it goes back to, and the manager of plugins gets
-  the plugins there ready, as for `Shifu.rewind/3`. One group is written: the
+  Then the line is looked at where it goes back to, and the plugins there are got
+  ready, as for `Shifu.rewind/3`. One group is written: the
   outcome of the call, on the part that is left, `:thread_rewound`, the calls open at
   that point as cancelled, and the text as an input. The Run goes on.
 
@@ -119,7 +119,7 @@ defmodule Shifu.Kernel.ModelRewind do
   def write(%Runtime{} = runtime, {{:call, id}, rewind} = from, %Setup{} = setup) do
     runtime = %{runtime | change: %{from: from, setup: setup, refused: nil}}
 
-    # Not if the manager has started again meanwhile.
+    # Not if the plugins had to start over meanwhile.
     ask(runtime, id, rewind, setup.data, &Runtime.refuse/2, fn runtime ->
       runtime.change != nil and runtime.kernel.session.configured == setup.base
     end)
@@ -178,7 +178,7 @@ defmodule Shifu.Kernel.ModelRewind do
       {:ok, target}, runtime ->
         rewound = Entry.thread_rewound(target.from, nil)
         input = Entry.input_received({:rewind, id}, text, %{rewound_to: target.from})
-        rewind = Map.merge(target, %{entry: rewound, proof: input, line: self()})
+        rewind = Map.merge(target, %{entry: rewound, proof: input})
         then.(%{runtime | asking: {{{:call, id}, rewind}, target.list}})
 
       {:error, reason}, runtime ->
@@ -229,7 +229,7 @@ defmodule Shifu.Kernel.ModelRewind do
 
   defp shift(entry, _by), do: entry
 
-  # Something may have happened while the manager asked the plugins.
+  # Something may have happened while the plugins were asked.
   defp ready(%Session{calls: calls} = session, id, new_input?) do
     open = for {other, %{outcome: nil}} <- calls, do: other
 

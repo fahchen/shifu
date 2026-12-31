@@ -96,7 +96,8 @@ defmodule Shifu.Kernel.Runtime do
       * `list` - the list of plugins and the one on the Tape that it replaces, see
         `Shifu.Kernel.Setup`
       * `change` - of the list of plugins, or a rewind, see `change/3`
-      * `asking` - a rewind that the manager of plugins has yet to be asked for
+      * `asking` - a rewind whose plugins have yet to be got ready, see
+        `Shifu.Kernel.LinePlugins`
       * `rewinding` - the call whose rewind goes on, `nil` if none
       * `new_input?` - an input was written since that rewind began
       * `kernel` - the state now, `nil` as long as the Tape can't be read
@@ -161,14 +162,14 @@ defmodule Shifu.Kernel.Runtime do
 
   @typedoc """
   Who waits for an answer of the agent: its reference for that, or the call that
-  asked for a rewind. With a rewind it also says what that is about, so the
-  manager of plugins hands it back.
+  asked for a rewind. With a rewind it also says what that is about, and gets it back
+  once the plugins are ready.
   """
   @type from :: reference() | {reference() | {:call, Entry.call_id()}, rewind()}
 
   @typedoc """
   A rewind: the entry that writes it, the one on the Tape that shows it is written,
-  what is open at the position it goes back to, and the process that was asked.
+  and what is open at the position it goes back to.
   """
   @type rewind :: %{
           entry: Entry.t(),
@@ -176,8 +177,7 @@ defmodule Shifu.Kernel.Runtime do
           from: Entry.from(),
           run?: boolean(),
           calls: [Entry.call_id()],
-          list: PluginList.t() | nil,
-          line: pid()
+          list: PluginList.t() | nil
         }
 
   @typedoc """
@@ -259,8 +259,8 @@ defmodule Shifu.Kernel.Runtime do
   Takes over what plugins brought.
 
   A state that is there already keeps what it got from the Tape. A plugin that is
-  skipped stays so, unless it is configured in another way now or it was `init` that
-  broke. What broke before counts from the start again.
+  skipped stays so, unless it is configured in another way now, or it was `init` or the
+  process of the plugin that broke. What broke before counts from the start again.
   """
   @spec set_up(t(), Setup.t()) :: t()
   def set_up(%__MODULE__{} = runtime, %Setup{state: state, data: data, base: base}) do
@@ -269,7 +269,7 @@ defmodule Shifu.Kernel.Runtime do
     kept =
       for plugin <- state.config.plugins,
           plugin in before,
-          %{callback: callback} = crash when callback != :init <-
+          %{callback: callback} = crash when callback not in [nil, :init] <-
             [skipped[PluginConfig.id(plugin)]],
           into: state.skipped,
           do: {crash.plugin, crash}
@@ -290,7 +290,7 @@ defmodule Shifu.Kernel.Runtime do
   @doc """
   Takes a rewind: answers it at once if it is written already or can't be, and
   otherwise finds out what the line has at the position it goes back to. That and
-  the list of plugins there are left in `asking`, for the manager of plugins.
+  the list of plugins there are left in `asking`.
   """
   @spec look_back(t(), Entry.t(), from(), ({Shifu.reply(), t()} -> t())) :: t()
   def look_back(%__MODULE__{kernel: kernel} = runtime, entry, from, then) do
@@ -309,7 +309,7 @@ defmodule Shifu.Kernel.Runtime do
       true ->
         target(runtime, position, fn
           {:ok, target}, runtime ->
-            rewind = Map.merge(target, %{entry: entry, proof: entry, line: self()})
+            rewind = Map.merge(target, %{entry: entry, proof: entry})
             %{runtime | asking: {{from, rewind}, target.list}}
 
           {:error, reason}, runtime ->
@@ -361,18 +361,18 @@ defmodule Shifu.Kernel.Runtime do
         refuse(runtime, reason)
 
       {:ok, _draft, runtime} ->
-        # Not if the manager has started again meanwhile: whoever asked has been told.
+        # Not if the plugins had to start over meanwhile: whoever asked has been told.
         if runtime.change != nil and runtime.kernel.session.configured == setup.base,
           do: put_change(runtime, from, setup),
           else: runtime
     end)
   end
 
-  # Something may have started while the manager asked the plugins.
+  # Something may have started while the plugins were asked.
   defp may_change(%State{session: session}, {_from, _rewind}, _setup),
     do: if(open?(session), do: {:error, :busy}, else: :ok)
 
-  # What a fork shares of the processes, the manager of plugins has looked at.
+  # What a fork shares of the processes, `Shifu.Kernel.LinePlugins` has looked at.
   defp may_change(state, _from, setup), do: secrets_in_use(state, setup)
 
   defp put_change(runtime, {_from, rewind}, setup) do
@@ -501,7 +501,7 @@ defmodule Shifu.Kernel.Runtime do
     end)
   end
 
-  # A new manager may have brought another list while the Tape was being read. What
+  # There may be another list since the Tape was asked for. What
   # was read has nothing of what its new plugins start with.
   defp loaded(%{initial: %{config: %{plugins: now}}} = runtime, state, _steps, then)
        when state.config.plugins != now,
@@ -1051,8 +1051,10 @@ defmodule Shifu.Kernel.Runtime do
   defp snapshot(runtime), do: runtime
 
   defp log(runtime, {:plugin_crashed, %PluginCrash{} = crash}) do
+    what = if crash.callback, do: ".#{crash.callback}", else: "'s process"
+
     Logger.error(fn ->
-      "#{inspect(crash.plugin)}.#{crash.callback} broke in the Session #{session_id(runtime)}: " <>
+      "#{inspect(crash.plugin)}#{what} broke in the Session #{session_id(runtime)}: " <>
         inspect(crash.reason) <> "\n" <> Exception.format_stacktrace(crash.stacktrace)
     end)
   end

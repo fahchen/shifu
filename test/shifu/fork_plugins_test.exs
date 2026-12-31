@@ -55,6 +55,11 @@ defmodule Shifu.ForkPluginsTest do
     def apply_entry(session, _entry), do: session
   end
 
+  defmodule Step do
+    @moduledoc false
+    use Shifu.Scripted, only: [:apply_entry]
+  end
+
   # Its `init` does what the process in `:ask` says.
   defmodule Asking do
     @moduledoc false
@@ -131,7 +136,7 @@ defmodule Shifu.ForkPluginsTest do
     do: runtime(context, line).kernel.session.private[plugin]
 
   defp processes(context, line, plugin),
-    do: Names.whereis({:plugin, Names.line(context.id, line), plugin})
+    do: Names.whereis({:plugin_children, Names.line(context.id, line), plugin})
 
   # What a tool of `Tagged` answers on a line.
   defp tag(context, session, line, as, id) do
@@ -324,10 +329,10 @@ defmodule Shifu.ForkPluginsTest do
       Shifu.fork(session, "x", id: "a", plugins: list(context, [{Asking, ask: answers}]))
 
     assert_receive {:init, from}
-    manager = Names.whereis({:plugin_manager, Names.line(context.id, name(context, "a"))})
+    fork = Names.whereis({:branch, Names.line(context.id, name(context, "a"))})
     test = self()
 
-    # The fork is ended once the main line has that, so until then its manager goes on.
+    # The fork is ended once the main line has that, so until then its process goes on.
     FaultyTape.break(context.faults, :append, fn _id, "main", _expected, _entries, _opts ->
       send(test, {:writing, self()})
       receive(do: (:go_on -> :ok))
@@ -335,7 +340,8 @@ defmodule Shifu.ForkPluginsTest do
 
     GenServer.reply(from, :fail)
     assert_receive {:writing, writer}
-    assert %{line: "2", retrying?: false} = :sys.get_state(manager)
+    # It isn't tried again.
+    assert %{line: "2", worked?: false, at: nil} = :sys.get_state(fork).plugins
     send(writer, :go_on)
 
     assert {:error, %Shifu.PluginCrash{}} = await(fn -> outcome(context, "a") end)
@@ -351,8 +357,8 @@ defmodule Shifu.ForkPluginsTest do
     GenServer.cast(answers, :fail)
     _session = open(context)
 
-    manager = await(fn -> Names.whereis({:plugin_manager, Names.line(context.id, first)}) end)
-    await(fn -> :sys.get_state(manager).retrying? end)
+    fork = await(fn -> Names.whereis({:branch, Names.line(context.id, first)}) end)
+    await(fn -> :sys.get_state(fork).plugins.tries != %{} end)
     refute outcome(context, "a")
     GenServer.cast(answers, :ok)
 
@@ -370,7 +376,8 @@ defmodule Shifu.ForkPluginsTest do
     assert_receive {:init, from}
     :ok = Shifu.fork(session, "wait a", id: "a")
     first = await(fn -> name(context, "a") end)
-    await(fn -> Names.whereis({:plugin_manager, Names.line(context.id, first)}) end)
+    await(fn -> Names.whereis({:branch, Names.line(context.id, first)}) end)
+    await(fn -> :sys.get_state(branch(context)).plugins.askers != [] end)
     refute_received {:waiting, "a", _tool, _held}
 
     GenServer.reply(from, :ok)
@@ -392,21 +399,40 @@ defmodule Shifu.ForkPluginsTest do
     assert await(fn -> outcome(context, "a") end) == {:ok, "a"}
   end
 
-  test "a fork asks again when the manager of the line it is from is gone", context do
+  test "a fork asks again when the process of the line it is from is gone", context do
+    {:ok, answers} = GenServer.start_link(Answers, self())
     session = open(context)
-    rest(context)
-    manager = Names.whereis({:plugin_manager, context.id})
-    :ok = :sys.suspend(manager)
+    GenServer.cast(answers, :wait)
+
+    # It has to wait for this change.
+    change = Task.async(fn -> Shifu.add_plugin(session, {Asking, Held.name(ask: answers)}) end)
+    assert_receive {:init, _from}
     :ok = Shifu.fork(session, "wait a", id: "a")
-    await(fn -> Process.info(manager, :message_queue_len) != {:message_queue_len, 0} end)
-    Process.exit(manager, :kill)
+    await(fn -> :sys.get_state(branch(context)).plugins.askers != [] end)
+    Process.exit(branch(context), :kill)
+    assert {:error, _reason} = Task.await(change)
 
     assert_receive {:waiting, "a", _tool, _held}, 2_000
+  end
 
-    # What a fork says that hasn't asked this one is left.
-    after_it = await(fn -> Names.whereis({:plugin_manager, context.id}) end)
-    GenServer.cast(after_it, {:shares, self(), [DefaultLoop]})
-    assert :sys.get_state(after_it).sharers[self()] == nil
+  test "what a fork shares is there while a plugin without processes is told", context do
+    session = open(context, plugins: [{Tagged, as: :main, key: :main, tag: "main"}])
+    {_tool, _held, first} = running(context, session, "a")
+    line = Names.line(context.id, first)
+    test = self()
+
+    # Notes has said what it brings by then, and is told once the list is written.
+    FaultyTape.break(context.faults, :append, fn _id, ^first, _expected, _entries, _opts ->
+      :ok = :sys.suspend(Names.whereis({:plugin, line, Notes}))
+      send(test, :written)
+      :ok
+    end)
+
+    assert Shifu.add_plugin(session, Notes, line: first) == :ok
+    assert_received :written
+    assert :sys.get_state(Names.whereis({:branch, line})).plugins.telling == Notes
+    assert tag(context, session, first, :main, "t1") == "main"
+    :ok = :sys.resume(Names.whereis({:plugin, line, Notes}))
   end
 
   test "a fork reads its list again if the Tape can't be read", context do
@@ -422,25 +448,132 @@ defmodule Shifu.ForkPluginsTest do
     assert await(fn -> outcome(context, "a") end) == {:ok, "a"}
   end
 
-  test "a fork shares again with a manager of the main line that started again", context do
-    session = open(context, plugins: [{Tagged, as: :main, key: :main, tag: "main"}])
-    {_tool, _held, first} = running(context, session, "a")
-    line = Names.line(context.id, first)
-    before = Names.whereis({:plugin_manager, line})
+  describe "a fork shares again" do
+    setup context do
+      session = open(context, plugins: [{Tagged, as: :main, key: :main, tag: "main"}])
+      {_tool, _held, first} = running(context, session, "a")
+      # It has heard of what the fork shares.
+      await(fn -> sharing?(context) end)
+      %{session: session, fork: first}
+    end
 
-    Process.exit(Names.whereis({:plugin_manager, context.id}), :kill)
-    await(fn -> Names.whereis({:plugin_manager, line}) not in [nil, before] end)
+    defp sharing?(context) do
+      with pid when pid != nil <- branch(context) do
+        %{plugins: %{sharers: sharers}} = :sys.get_state(pid)
+        Enum.any?(sharers, fn {_fork, ids} -> {Tagged, :main} in ids end)
+      end
+    end
 
-    await(fn ->
-      manager = Names.whereis({:plugin_manager, context.id})
-      manager && :sys.get_state(manager).sharers != %{}
-    end)
+    test "with a main line whose process started again", context do
+      %{session: session, fork: first} = context
+      shared = processes(context, "main", {Tagged, :main})
+      crash_branch(context)
+      await(fn -> sharing?(context) end)
+      assert Shifu.remove_plugin(session, {Tagged, :main}) == {:error, :busy}
+      assert tag(context, session, first, :main, "t1") == "main"
+      assert processes(context, "main", {Tagged, :main}) == shared
+    end
 
-    assert await(fn ->
-             Shifu.remove_plugin(session, {Tagged, :main}) == {:error, :busy}
-           end)
+    test "once the process of the main line is back", context do
+      %{session: session, fork: first} = context
+      supervisor = Names.whereis({:branch_supervisor, context.id})
+      fork = Names.whereis({:branch, Names.line(context.id, first)})
+      :ok = :sys.suspend(supervisor)
+      Process.exit(branch(context), :kill)
 
-    assert await(fn -> tag(context, session, first, :main, "t1") == "main" end)
+      # It asks for that one again and again.
+      await(fn -> match?(%{at: {:parent, _list}, parent: nil}, :sys.get_state(fork).plugins) end)
+      send(fork, :stray)
+      :ok = :sys.resume(supervisor)
+      await(fn -> sharing?(context) end)
+      assert tag(context, session, first, :main, "t1") == "main"
+    end
+
+    test "and a change that waits for a plugin to work again is over then", context do
+      %{session: session, owner: test} = context
+      mood = :counters.new(1, [])
+
+      # On the stop: breaks at first, hangs once that is asked for, and works after that.
+      on_stop = fn
+        0 ->
+          raise "oops"
+
+        1 ->
+          :ok = :counters.put(mood, 1, 2)
+          send(test, :hangs)
+          Process.sleep(:infinity)
+
+        2 ->
+          :ok
+      end
+
+      apply = fn state, entry ->
+        if match?(%{type: :stop_requested, data: %{stop_id: "s1"}}, entry),
+          do: on_stop.(:counters.get(mood, 1))
+
+        state
+      end
+
+      context = %{context | toolbox: Map.put(context.toolbox, "hold", Forked.held(test, "hold"))}
+      own = list(context, [{Step, apply_entry: apply}])
+      {_tool, _held, second} = running(context, session, "b", plugins: own)
+      # What is stopped is another call, so the fork has something to do all along.
+      :ok = Shifu.call(session, "hold", %{}, id: "c1", line: second)
+      assert_receive {:waiting, "hold", _tool, held}
+      :ok = Shifu.stop(session, "s1", held.call_id, %{}, line: second)
+      fork = Names.whereis({:branch, Names.line(context.id, second)})
+
+      # Once nothing else is to be done, it isn't tried again by itself. So it is the
+      # change that it hangs on.
+      await(fn ->
+        :sys.replace_state(fork, fn %{runtime: runtime} = branch ->
+          with %{later: {timer, _due}, advancing?: false, round: nil} <- runtime,
+               left when is_integer(left) <- Process.cancel_timer(timer) do
+            :ok = :counters.put(mood, 1, 1)
+            %{branch | runtime: %{runtime | later: nil}}
+          else
+            _not_now -> branch
+          end
+        end)
+
+        :counters.get(mood, 1) == 1
+      end)
+
+      adding = Task.async(fn -> Shifu.add_plugin(session, Notes, line: second) end)
+      assert_receive :hangs
+      crash_branch(context)
+      assert Task.await(adding) == {:error, :restarted}
+      await(fn -> match?(%{state: :ready, behind: 0}, Shifu.status(session, line: second)) end)
+      assert length(configured(context, second)) == 1
+      assert Shifu.add_plugin(session, Notes, line: second) == :ok
+    end
+
+    test "once the processes it shares were started again", context do
+      %{session: session, fork: first} = context
+      shared = processes(context, "main", {Tagged, :main})
+      crash_plugin(context, {Tagged, :main})
+      assert await(fn -> tag(context, session, first, :main, "t1") == "main" end)
+      assert processes(context, "main", {Tagged, :main}) not in [nil, shared]
+      assert processes(context, first, {Tagged, :main}) == nil
+      await(fn -> sharing?(context) end)
+      assert Shifu.remove_plugin(session, {Tagged, :main}) == {:error, :busy}
+    end
+
+    test "what is left once the main line goes on without a plugin", context do
+      %{session: session, fork: first} = context
+      _state = rest(context)
+      :ok = last_try(context, {Tagged, :main})
+      Process.exit(plugin(context, {Tagged, :main}), :kill)
+
+      for line <- ["main", first] do
+        await(fn ->
+          status = Shifu.status(session, line: line)
+          match?(%{state: :ready, broken: [%{plugin: {Tagged, :main}}]}, status)
+        end)
+      end
+
+      assert processes(context, first, {Tagged, :main}) == nil
+    end
   end
 
   test "another service gets the text and tools, not what the first one thought", context do
@@ -540,7 +673,7 @@ defmodule Shifu.ForkPluginsTest do
   test "a fork whose own process is gone doesn't find that of the main line", context do
     %{key: line} = keepers = two_keepers(context)
     keeper = await(fn -> Names.whereis({:child, line, Secrets}) end)
-    supervisor = Names.whereis({:plugin, line, Secrets})
+    supervisor = Names.whereis({:plugin_children, line, Secrets})
     # So it isn't started again before the test is done.
     :ok = :sys.suspend(supervisor)
     gone(keeper)
@@ -551,17 +684,23 @@ defmodule Shifu.ForkPluginsTest do
     written_without_secrets(context, keepers)
   end
 
-  test "nor while the manager of the fork is gone too", context do
-    %{key: line} = keepers = two_keepers(context)
+  test "nor while the process of its plugin is gone too", context do
+    %{key: line, line: first} = keepers = two_keepers(context)
     await(fn -> Names.whereis({:child, line, Secrets}) end)
     plugins = Names.whereis({:plugins, line})
+    # So that one isn't started again before the test is done.
     :ok = :sys.suspend(plugins)
-    gone(Names.whereis({:plugin_manager, line}))
     gone(Names.whereis({:plugin, line, Secrets}))
     await(fn -> Names.whereis({:child, line, Secrets}) == nil end)
 
-    fetch_fails(keepers)
+    name = context.id |> Shifu.thread(first) |> Shifu.Plugin.name(Secrets)
+    assert GenServer.whereis(name) == nil
+    assert Names.whereis({:child, context.id, Secrets}) != nil
+
     :ok = :sys.resume(plugins)
+    await(fn -> GenServer.whereis(name) end)
+    :ok = Shifu.call(keepers.session, "fetch", %{}, id: "c1", line: first)
+    assert_receive {:fetched, {:ok, @other}}, 2_000
     written_without_secrets(context, keepers)
   end
 

@@ -7,8 +7,6 @@ defmodule Shifu.ForkingTest do
   alias Shifu.Entry
   alias Shifu.FaultyTape
   alias Shifu.Forking
-  alias Shifu.Kernel.Names
-  alias Shifu.Kernel.PluginManager
   alias Shifu.PluginCrash
 
   # What it does is up to the test.
@@ -569,10 +567,20 @@ defmodule Shifu.ForkingTest do
       assert went_back(context) == 1
     end
 
-    test "are asked in vain once the manager of plugins has started again", context do
+    test "are asked again after the process of a plugin is gone, and it goes back once",
+         context do
       %{session: session} = held_text(context)
-      Process.exit(Names.whereis({:plugin_manager, context.id}), :kill)
+      crash_plugin(context, Forking)
       let_go()
+      over(context, session)
+      assert went_back(context) == 1
+      assert users(context) == ["look", "back"]
+    end
+
+    test "are asked in vain once the line goes on without a plugin", context do
+      %{session: session} = held_text(context)
+      last_try(context, Gatekeeper)
+      Process.exit(plugin(context, Gatekeeper), :kill)
       over(context, session)
       assert [{:error, :restarted}] = outcomes(context, "rewind")
       assert went_back(context) == 0
@@ -728,15 +736,6 @@ defmodule Shifu.ForkingTest do
 
       assert outcomes(context, "rewind") == [{:error, :broken}]
       assert went_back(context) == 0
-    end
-
-    test "when the manager of plugins is away the call fails", context do
-      session = open_session(context)
-      :ok = say(context, session, "m1", "one")
-      :ok = Supervisor.terminate_child(Names.via({:plugins, context.id}), PluginManager)
-      script(context, [[rewind("back")]])
-      :ok = say(context, session, "m2", "two")
-      assert outcomes(context, "rewind") == [{:error, :restarting}]
     end
   end
 

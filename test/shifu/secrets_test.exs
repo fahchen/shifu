@@ -552,7 +552,7 @@ defmodule Shifu.SecretsTest do
     end
 
     defp stop_keeper(context),
-      do: Supervisor.stop(Names.whereis({:plugin, context.id, Secrets}))
+      do: Supervisor.stop(Names.whereis({:plugin_children, context.id, Secrets}))
 
     test "what else the Session answers is passed on", context do
       start(context, plugins: [{Secrets, secrets: %{"a" => {:env, @env}}}])

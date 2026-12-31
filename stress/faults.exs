@@ -33,7 +33,7 @@ defmodule Stress.Faults do
              :entry_pipelines,
              :entry_pipeline,
              :plugins,
-             :plugin_manager,
+             :plugin,
              :plugin_children,
              :child,
              :tool_runners,
@@ -107,8 +107,8 @@ defmodule Stress.Faults do
     end
   end
 
-  defp find(:plugin_children, line),
-    do: Names.whereis({:plugin, line, Enum.random([Stress.Procs, {Stress.Procs, :b}])})
+  defp find(kind, line) when kind in [:plugin, :plugin_children],
+    do: Names.whereis({kind, line, Enum.random([Stress.Procs, {Stress.Procs, :b}])})
 
   defp find(:child, line), do: Names.whereis({:child, line, Enum.random([:a, :b, :c])})
 

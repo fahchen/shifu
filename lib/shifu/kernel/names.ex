@@ -22,8 +22,8 @@ defmodule Shifu.Kernel.Names do
           | {:branch, line()}
           | {:branches, line()}
           | {:plugins, line()}
-          | {:plugin_manager, line()}
           | {:plugin, line(), Plugin.id()}
+          | {:plugin_children, line(), Plugin.id()}
           | {:child, line(), term()}
           | {:tool_runners, line()}
           | {:entry_pipelines, line()}

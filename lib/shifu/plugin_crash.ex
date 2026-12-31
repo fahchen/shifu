@@ -2,7 +2,8 @@ defmodule Shifu.PluginCrash do
   @moduledoc """
   What the application is told when a plugin breaks.
 
-    * `plugin` and `callback` - where it happened, see `t:Shifu.Plugin.id/0`
+    * `plugin` and `callback` - where it happened, see `t:Shifu.Plugin.id/0`. The callback is
+      `nil` if it was the process that Shifu runs the plugin's code from.
     * `about` - the type of the entry it was asked about, and for a call its tool: an
       attempt on another kind of entry is counted by itself. `nil` for `init` and
       `propose`.

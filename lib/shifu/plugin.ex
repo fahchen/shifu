@@ -132,6 +132,12 @@ defmodule Shifu.Plugin do
   until it works again. So a plugin that breaks on every `delete_files` is given up,
   also while everything else works.
 
+  Shifu has a process for each plugin, which runs `c:init/2` and starts the processes in
+  `:children`. If that one breaks, it is started again after the same pauses, with what
+  `init` brought before, and the processes start again with it. The Session does nothing
+  meanwhile, and the application gets `{:plugin_crashed, crash}` with `nil` as the
+  callback. The sixth time in a row the plugin is given up as after `init`, see there.
+
   `c:apply_entry/2` must depend on nothing but its arguments: the state is
   computed again from the Tape after a restart, and also for entries that may
   never be written. No messages, no clock and no random numbers. The time is in
@@ -206,7 +212,7 @@ defmodule Shifu.Plugin do
     * `:tools` - what its calls and those of others can run
     * `:private` - its own state for an empty Tape
     * `:children` - processes, such as one that listens to a chat channel. They run
-      under a supervisor of their own and outlive a restart of the line. Use
+      under a supervisor of their own and outlive a crash of the line. Use
       `name/2` to find them. They start after `Shifu.start_session/1` has returned,
       plugin by plugin, and no plugin is asked before all of them have. So one of them
       must not wait for the Session while it starts, but in its `handle_continue`. If one
@@ -252,9 +258,9 @@ defmodule Shifu.Plugin do
   @doc """
   Says what the plugin brings along. Asked when the Session starts. If it crashes or
   takes too long, the Session doesn't start. It is asked again if all processes of the
-  line have to be restarted, and then up to 5 times if it breaks. After that `:on_crash`
-  counts: the line goes on without the plugin, or is given up. For the main line that is
-  the whole Session.
+  line have to be restarted, and then up to 5 more times if it breaks. After that
+  `:on_crash` counts: the line goes on without the plugin, or is given up. For the main line
+  that is the whole Session.
   """
   @callback init(Shifu.thread(), opts :: keyword()) :: parts()
 

@@ -461,7 +461,7 @@ defmodule Shifu.ForkTest do
     {two, _held, _second} = running(context, session, "b")
 
     [{_id, shared, _type, _modules}] =
-      Supervisor.which_children(Names.via({:plugin, context.id, Starting}))
+      Supervisor.which_children(Names.via({:plugin_children, context.id, Starting}))
 
     refute_received :started
     assert Shifu.remove_plugin(session, Starting) == {:error, :busy}

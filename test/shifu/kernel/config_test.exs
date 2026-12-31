@@ -4,10 +4,10 @@ defmodule Shifu.Kernel.ConfigTest do
   import ExUnit.CaptureLog
 
   alias Shifu.DefaultLoop
+  alias Shifu.Kernel.BranchSupervisor
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginConfig
-  alias Shifu.Kernel.Plugins
   alias Shifu.PluginCrash
   alias Shifu.Tool
 
@@ -36,41 +36,49 @@ defmodule Shifu.Kernel.ConfigTest do
   defp tool(fields \\ []), do: struct!(@tool, fields)
   defp brings(parts), do: [init: fn _thread -> parts end]
 
-  # What the manager of a Session tells its agent, which is this process.
+  # What the main line of a Session tells its agent, which is this process.
   defp started(plugins, tools \\ %{}) do
     with {:ok, _config} <- Config.new(plugins) do
       id = "config #{System.unique_integer([:positive])}"
       {:ok, _owner} = Registry.register(Shifu.Registry, {:agent, id}, nil)
-      name = Names.via({:entry_pipelines, id})
-      start_supervised!({Task.Supervisor, name: name}, id: {:entry_pipelines, id})
       server = start_supervised!(Shifu.Tape.Memory, id: {:tapes, id})
       tape = Shifu.Tape.new(id, {Shifu.Tape.Memory, server: server})
       start_supervised!({Shifu.Kernel.TapeWriter, id: id, tape: tape}, id: {:writer, id})
 
       {:ok, given} = Shifu.Kernel.PluginList.given(plugins: plugins, tools: tools)
       given = Shifu.Held.name(given)
-      start_supervised!({Plugins, {id, fn -> given end}}, id: {:plugins, id})
 
-      assert_receive {:"$gen_cast", {:plugin_manager, manager}}
-      assert manager == Names.whereis({:plugin_manager, id})
+      line = [
+        id: id,
+        line: "main",
+        given: fn -> given end,
+        snapshot_every: 100,
+        max_proposals: 100
+      ]
+
+      start_supervised!({BranchSupervisor, line}, id: {:line, id})
+
       # A child that names no module is looked for on the whole code path, which takes
       # seconds while the other tests keep the code server busy.
-      result =
-        receive do
-          {:"$gen_cast", {:setup, ^manager, result, false}} -> result
-        after
-          10_000 -> flunk("nothing from the manager\n#{diagnosis(manager, name)}")
-        end
-
-      with {:ok, setup} <- result, do: {:ok, setup.state, setup.children}
+      receive do
+        {:"$gen_cast", {:setup, state}} -> {:ok, state, children(id)}
+        {:"$gen_cast", {:not_set_up, reason}} -> {:error, reason}
+      after
+        10_000 -> flunk("nothing from the line\n#{diagnosis(id)}")
+      end
     end
   end
 
-  # Where the manager and those it may wait for are, so that one failure is enough
-  # to tell whether the search is slow or a message was lost.
-  defp diagnosis(manager, pipelines) do
+  defp children(id), do: :sys.get_state(Names.whereis({:branch, id})).plugins.setup.children
+
+  # Where the line and those it may wait for are, so that one failure is enough to tell
+  # whether the search is slow or a message was lost.
+  defp diagnosis(id) do
+    branch = Names.whereis({:branch, id})
+    pipelines = Names.via({:entry_pipelines, id})
+
     parts =
-      [manager: manager] ++
+      [branch: branch] ++
         for(name <- [:code_server, :erl_prim_loader], do: {name, Process.whereis(name)}) ++
         for pid <- Task.Supervisor.children(pipelines), do: {:pipeline, pid}
 
@@ -80,7 +88,7 @@ defmodule Shifu.Kernel.ConfigTest do
 
     state =
       try do
-        :sys.get_state(manager, 30_000)
+        :sys.get_state(branch, 30_000)
       catch
         :exit, _reason -> :no_answer
       end

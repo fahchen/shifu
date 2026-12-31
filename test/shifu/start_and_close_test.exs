@@ -4,6 +4,8 @@ defmodule Shifu.StartAndCloseTest do
   alias Shifu.Entry
   alias Shifu.FaultyTape
   alias Shifu.Kernel.Names
+  alias Shifu.Kernel.Plugin
+  alias Shifu.Kernel.PluginChildren
   alias Shifu.PluginCrash
   alias Shifu.Starting
 
@@ -118,15 +120,21 @@ defmodule Shifu.StartAndCloseTest do
     assert elem(:sys.get_state(tree), 2) == :one_for_one
     plugins = Names.whereis({:plugins, context.id})
 
-    assert [
-             {Starting, children, _type, _others},
-             {Shifu.Kernel.PluginManager, manager, _kind, _modules}
-           ] =
-             Supervisor.which_children(plugins)
+    # One for each plugin, and the processes that one brings along. None is started again
+    # from here.
+    assert %{strategy: :one_for_one} = :sys.get_state(plugins)
+    names = for {:undefined, pid, _type, _mod} <- Supervisor.which_children(plugins), do: pid
 
-    assert manager == Names.whereis({:plugin_manager, context.id})
-    assert children == Names.whereis({:plugin, context.id, Starting})
-    assert {:ok, %{restart: :temporary}} = :supervisor.get_childspec(plugins, Starting)
+    expected = [
+      plugin(context, Starting),
+      plugin(context, Shifu.Toolbox),
+      Names.whereis({:plugin_children, context.id, Starting})
+    ]
+
+    assert Enum.sort(names) == Enum.sort(expected)
+
+    for module <- [Plugin, PluginChildren],
+        do: assert(%{restart: :temporary} = module.child_spec([]))
   end
 
   describe "asking init" do
@@ -355,7 +363,7 @@ defmodule Shifu.StartAndCloseTest do
   end
 
   describe "closing" do
-    test "ends the calls, then the processes of plugins in reverse, then the agent", context do
+    test "ends the calls, then the processes of plugins, then the agent", context do
       plugin = fn -> Agent.start_link(fn -> nil end) end
 
       plugins = [
@@ -383,7 +391,8 @@ defmodule Shifu.StartAndCloseTest do
           names[pid]
         end
 
-      assert order == [:tool, :last, :first, :agent]
+      assert [:tool, one, two, :agent] = order
+      assert Enum.sort([one, two]) == [:first, :last]
     end
 
     defp once(entry) do
@@ -392,7 +401,7 @@ defmodule Shifu.StartAndCloseTest do
 
     defp child(context, plugin) do
       [{_id, child, _type, _modules}] =
-        Supervisor.which_children(Names.via({:plugin, context.id, plugin}))
+        Supervisor.which_children(Names.via({:plugin_children, context.id, plugin}))
 
       child
     end
@@ -604,16 +613,17 @@ defmodule Shifu.StartAndCloseTest do
       refute_received :asked_init
     end
 
-    test "the manager of plugins: the branch still has what they brought", context do
+    test "the process of a plugin: the branch still has what it brought", context do
       plugins = [{First, init: gated(self())}, {Starting, fun: Starting.waits(self())}]
       starting = Task.async(fn -> Shifu.start_session(options(context, plugins)) end)
       answer(asked())
       {:ok, session} = Task.await(starting)
       assert_receive {:starting, one}
       send(one, :go_on)
+      await(fn -> match?(%{state: :ready}, Shifu.status(session)) end)
       supervisor = session(context)
 
-      Process.exit(Names.whereis({:plugin_manager, context.id}), :kill)
+      for plugin <- [First, Starting], do: Process.exit(plugin(context, plugin), :kill)
       assert_receive {:starting, two}, 2_000
       refute_received {:init, _pid}
       assert %{state: :starting} = Shifu.status(session)
@@ -647,36 +657,26 @@ defmodule Shifu.StartAndCloseTest do
       assert session(context) == supervisor
     end
 
-    test "the manager and the line: init is asked again", context do
-      plugins = [{First, init: gated(self())}]
+    test "the process of a plugin and the branch: init of that one is asked again", context do
+      plugins = [{First, init: gated(self())}, {Second, init: gated(self())}]
       starting = Task.async(fn -> Shifu.start_session(options(context, plugins)) end)
+      answer(asked())
       answer(asked())
       {:ok, session} = Task.await(starting)
       _state = rest(context)
+      other = plugin(context, Second)
 
-      # The manager asks the branch, which dies before it can answer.
+      # The branch dies before it can start another one.
       branch = suspend(context)
-      manager = Names.whereis({:plugin_manager, context.id})
-      Process.exit(manager, :kill)
-      await(fn -> match?({:messages, [_hello | _more]}, Process.info(branch, :messages)) end)
+      Process.exit(plugin(context, First), :kill)
       Process.exit(branch, :kill)
       answer(asked())
       await(fn -> match?(%{state: :ready}, Shifu.status(session)) end)
+      refute_received {:init, _another}
+      assert plugin(context, Second) == other
     end
 
-    test "the manager while init is asked: it starts over", context do
-      plugins = [{First, init: gated(self())}]
-      starting = Task.async(fn -> Shifu.start_session(options(context, plugins)) end)
-      orphan = asked()
-      monitor = Process.monitor(orphan)
-      Process.exit(Names.whereis({:plugin_manager, context.id}), :kill)
-
-      answer(asked())
-      assert_receive {:DOWN, ^monitor, :process, ^orphan, _reason}
-      assert {:ok, _session} = Task.await(starting)
-    end
-
-    test "the manager while a round goes on: the round starts over", context do
+    test "the process of a plugin while a round goes on: the round starts over", context do
       test = self()
 
       check = fn _session, _entry ->
@@ -688,7 +688,7 @@ defmodule Shifu.StartAndCloseTest do
       input = Task.async(fn -> send_and_wait(session, "m1", "hi") end)
       assert_receive {:asking, pipeline}
       monitor = Process.monitor(pipeline)
-      Process.exit(Names.whereis({:plugin_manager, context.id}), :kill)
+      Process.exit(plugin(context, Starting), :kill)
       assert_receive {:starting, child}, 2_000
       assert_receive {:DOWN, ^monitor, :process, ^pipeline, _reason}
       # A stop doesn't wait, and the round doesn't start over before it is ready.
@@ -888,15 +888,18 @@ defmodule Shifu.StartAndCloseTest do
       plugins = [{First, init: init}]
       starting = Task.async(fn -> Shifu.start_session(options(context, plugins)) end)
       assert_receive {:init, asking}
-      manager = Names.whereis({:plugin_manager, context.id})
-      send(manager, :stray)
+      process = plugin(context, First)
+      send(process, :stray)
+      # It is at it already.
+      {config, _later, _parts, true} = :sys.get_state(branch(context)).plugins.asking
+      :ok = Plugin.ask_init(process, config)
       send(asking, :go_on)
       {:ok, session} = Task.await(starting)
+      refute_received {:init, _another}
 
-      send(manager, :stray)
-      _state = :sys.get_state(manager)
-      GenServer.cast(Shifu.thread(session), {:setup, manager, {:error, :late}, false})
-      GenServer.cast(branch(context), {:plugin, First, {:failed, :late}})
+      send(process, :stray)
+      _state = :sys.get_state(process)
+      GenServer.cast(branch(context), {:plugin, process, First, {:init, :another, :late}})
       _state = rest(context)
       assert %{state: :ready, plugins: %{First => :no_processes}} = Shifu.status(session)
     end
@@ -920,7 +923,7 @@ defmodule Shifu.StartAndCloseTest do
       :ok = send_and_wait(session, "m0", "hi")
       input = Task.async(fn -> send_and_wait(session, "m1", "hi") end)
       assert_receive :asking
-      Process.exit(Names.whereis({:plugin_manager, context.id}), :kill)
+      Process.exit(plugin(context, Starting), :kill)
       assert_receive {:starting, child}, 2_000
 
       # The Tape stays broken until the test says otherwise.
@@ -950,10 +953,10 @@ defmodule Shifu.StartAndCloseTest do
       end
     end
 
-    test "the Tape, while the manager starts again: it is read without it", context do
+    test "the Tape, while a plugin starts again: it is read without it", context do
       session = held_up(context)
       :ok = send_and_wait(session, "m1", "hi")
-      Process.exit(Names.whereis({:plugin_manager, context.id}), :kill)
+      Process.exit(plugin(context, Starting), :kill)
       assert_receive {:starting, child}, 2_000
 
       FaultyTape.break(context.faults, :append, :error)

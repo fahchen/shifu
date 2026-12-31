@@ -13,7 +13,6 @@ defmodule Shifu.RewindTest do
   alias Shifu.Examples.SlackBridge
   alias Shifu.FaultyTape
   alias Shifu.Kernel.Names
-  alias Shifu.Kernel.PluginManager
   alias Shifu.LinesTape
   alias Shifu.Listed.Counter
   alias Shifu.PluginCrash
@@ -409,8 +408,8 @@ defmodule Shifu.RewindTest do
     test "is gone back to once for the same ID", context do
       %{pipeline: pipeline, first: first, again: again} = held(context)
       second = again.()
-      # Both are with the manager.
-      await(fn -> MapSet.size(:sys.get_state(branch(context)).changes) == 2 end)
+      # The other one waits in line.
+      await(fn -> :queue.len(:sys.get_state(branch(context)).plugins.queue) == 1 end)
       send(pipeline, :go)
 
       assert Task.await(first) == :ok
@@ -424,21 +423,21 @@ defmodule Shifu.RewindTest do
       assert {:error, _reason} = Task.await(first)
       send(pipeline, :go)
 
-      # The manager makes one change at a time, so this comes after it.
+      # One change is made at a time, so this would come after it.
       assert Shifu.add_plugin(session, {Counter, as: :next}) == :ok
       refute Enum.any?(all_entries(context), &(&1.type == :thread_rewound))
     end
   end
 
   describe "a rewind of which a part is killed" do
-    for step <- [:asked_manager, :init, :handed_back, :handed_to_agent, :written, :rebuilding],
-        part <- [:agent, :branch, :plugin_manager, :tape_writer] do
+    for step <- [:init, :handed_back, :handed_to_agent, :written, :rebuilding],
+        part <- [:agent, :branch, :plugin, :tape_writer] do
       test "goes through or not at all: #{part} at #{step}", context do
         %{session: session, position: position, answer: answer} = with_fragile(context)
         rewind = fn -> Shifu.rewind(session, "r1", position) end
         {task, release} = hold(unquote(step), context, answer, rewind)
 
-        pid = Names.whereis({unquote(part), context.id})
+        pid = part(context, unquote(part))
         monitor = Process.monitor(pid)
         Process.exit(pid, :kill)
         assert_receive {:DOWN, ^monitor, :process, ^pid, _reason}
@@ -455,14 +454,10 @@ defmodule Shifu.RewindTest do
       end
     end
 
-    # Starts the rewind and stops it at the step. The function lets it go on.
-    defp hold(:asked_manager, context, _answer, rewind) do
-      manager = suspend(context, :plugin_manager)
-      task = Task.async(rewind)
-      queued(manager)
-      {task, fn -> resume(manager) end}
-    end
+    defp part(context, :plugin), do: plugin(context, DefaultLoop)
+    defp part(context, part), do: Names.whereis({part, context.id})
 
+    # Starts the rewind and stops it at the step. The function lets it go on.
     defp hold(:init, _context, answer, rewind) do
       Agent.update(answer, fn _was ->
         fn ->
@@ -478,7 +473,7 @@ defmodule Shifu.RewindTest do
     end
 
     defp hold(:handed_back, context, answer, rewind) do
-      {task, release} = hold(:asked_manager, context, answer, rewind)
+      {task, release} = hold(:init, context, answer, rewind)
       branch = suspend(context, :branch)
       release.()
       queued(branch)
@@ -553,11 +548,6 @@ defmodule Shifu.RewindTest do
       FaultyTape.break(context.faults, :read, :error)
       assert Shifu.rewind(context.session, "r1", context.position) == {:error, :broken}
       assert Shifu.rewind(context.session, "r1", context.position) == :ok
-    end
-
-    test "because the manager of plugins is away", context do
-      :ok = Supervisor.terminate_child(Names.via({:plugins, context.id}), PluginManager)
-      assert Shifu.rewind(context.session, "r1", context.position) == {:error, :restarting}
     end
 
     test "because the Tape can't be written", context do

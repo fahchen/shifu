@@ -8,9 +8,9 @@ defmodule Shifu.Kernel.LineName do
 
   It goes up only for a key that isn't of the line itself: one that is must not be
   answered for with the process of another list, also while it is gone. The
-  `Shifu.Kernel.PluginManager` of a fork keeps the keys that its processes have
-  registered beside its own name, and nothing there while not all of them are
-  started. Without that the lookup finds nothing.
+  `Shifu.Kernel.Branch` of a fork keeps the keys that its processes have registered
+  beside its own name, and nothing there while not all of them are started. Without
+  that the lookup finds nothing.
 
   `init` of a plugin that a fork starts processes for gets `own/2` instead: a name
   is looked up before it is registered, so one that found the shared process could
@@ -81,7 +81,7 @@ defmodule Shifu.Kernel.LineName do
 
   # Known not to be a key of the line itself.
   defp shared?(line, key) do
-    case Names.lookup({:plugin_manager, line}) do
+    case Names.lookup({:branch, line}) do
       {_pid, %MapSet{} = own} -> not MapSet.member?(own, key)
       _not_known -> false
     end

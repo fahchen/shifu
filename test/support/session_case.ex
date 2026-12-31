@@ -99,6 +99,26 @@ defmodule Shifu.SessionCase do
   @spec branch(map()) :: pid() | nil
   def branch(context), do: Names.whereis({:branch, context.id})
 
+  @doc "The process that runs the code of a plugin of the main line."
+  @spec plugin(map(), Shifu.Plugin.id()) :: pid() | nil
+  def plugin(context, id), do: Names.whereis({:plugin, context.id, id})
+
+  @doc "Kills that one and waits for the next."
+  @spec crash_plugin(map(), Shifu.Plugin.id()) :: pid()
+  def crash_plugin(context, id) do
+    pid = plugin(context, id)
+    Process.exit(pid, :kill)
+    await(fn -> with next when next != pid <- plugin(context, id), do: next end)
+  end
+
+  @doc "As if the process of a plugin had broken five times in a row, just now."
+  @spec last_try(map(), Shifu.Plugin.id()) :: :ok
+  def last_try(context, id) do
+    now = System.monotonic_time(:millisecond)
+    :sys.replace_state(branch(context), &put_in(&1.plugins.crashes[id], {5, now}))
+    :ok
+  end
+
   @doc """
   Waits until the Session has nothing left to do, and returns the state of its
   branch.

@@ -2,8 +2,7 @@ defmodule Shifu.Kernel.Setup do
   @moduledoc """
   What plugins bring along, checked and put together.
 
-  `Shifu.Kernel.PluginManager` asks them, and a Session starts to work once that is
-  done.
+  `Shifu.Kernel.LinePlugins` has them asked, and a line starts to work once that is done.
   """
 
   use TypedStructor
@@ -19,15 +18,11 @@ defmodule Shifu.Kernel.Setup do
     @typedoc """
       * `state` - for an empty Tape
       * `children` - the processes of each plugin that has any, as its `init` names them:
-        `Shifu.Kernel.PluginStarter` asks for their child specs
+        `Shifu.Kernel.Plugin` asks for their child specs
       * `parts` - what each plugin brought, to not ask it again when others change
       * `data` - the list of plugins all of this is from
       * `base` - the list on the Tape that `data` is to replace, `data` itself if it
         is there
-      * `restart` - after a change, the plugins whose processes are not those from
-        before
-      * `draining` - the tools of each plugin that is gone and has processes, which
-        stay while one of these runs
     """
 
     field :state, State.t(), enforce: true
@@ -35,8 +30,6 @@ defmodule Shifu.Kernel.Setup do
     field :parts, [part()], default: []
     field :data, PluginList.t()
     field :base, PluginList.t()
-    field :restart, [Plugin.id()], default: []
-    field :draining, %{optional(Plugin.id()) => [String.t()]}, default: %{}
   end
 
   @typedoc "What one plugin brings."
@@ -76,10 +69,8 @@ defmodule Shifu.Kernel.Setup do
   end
 
   @doc "The names of the tools that a plugin brought."
-  @spec tool_names(t(), Plugin.id()) :: [String.t()]
-  def tool_names(%__MODULE__{parts: parts}, plugin) do
-    for {^plugin, brought} <- parts, tool <- Map.get(brought, :tools, []), do: tool.name
-  end
+  @spec tool_names(part()) :: [String.t()]
+  def tool_names({_plugin, brought}), do: for(tool <- Map.get(brought, :tools, []), do: tool.name)
 
   defp required(config, required_tools) do
     missing =
