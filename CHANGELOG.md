@@ -102,7 +102,7 @@ The first version. Nothing is released yet.
   `Shifu.variable/1` refer to them in the options of other plugins, and `Shifu.Secrets.fetch/2`
   reads them when they are used. A source is an environment variable, a module with the
   `Shifu.Secrets.Source` behaviour or a named function. Each read is a call on the Tape; the
-  value of a secret is not in it.
+  value of a secret is not in it. A source has 5 seconds to answer, or `:source_timeout`.
 - **Secrets are taken out of the Tape.** Before an entry is written, `Shifu.Secrets` replaces
   the secrets that were read since the line was idle with `[secret:name]`, unless
   `redact: false`. The model may repeat in one Run what a tool has read in another. While the
@@ -117,6 +117,9 @@ The first version. Nothing is released yet.
   is down. A Session under a supervisor of your own is started again when it keeps crashing. A
   stop is answered once it is written. By then the processes of the calls have been told to
   end.
+  - `:plugin_restart_delay` is how long the first restart of a plugin waits, 200 ms by default,
+    and `:leftover_timeout` how long what a killed process has left may take to end, 5 seconds
+    by default.
 - **One tree of processes per Session.** `start_session` waits for the `init` of the plugins,
   not for their processes. Until those have started the Session is `:starting`, and what is
   sent to it waits. `Shifu.status/1` says how the processes of each plugin are doing. Closing a
