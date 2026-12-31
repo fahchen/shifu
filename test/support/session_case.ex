@@ -168,7 +168,8 @@ defmodule Shifu.SessionCase do
       %{reading: reading, jobs: jobs} = state.runtime.news
 
       if ended? and reading == nil and :queue.is_empty(jobs) and
-           (at_rest?(state.runtime) or (retrying? and match?(%Task{}, state.runtime.group.task))),
+           (at_rest?(state.runtime) or
+              (retrying? and match?(%{by: by} when by != nil, state.runtime.group))),
          do: state
     end)
   end
@@ -199,7 +200,7 @@ defmodule Shifu.SessionCase do
     do: Runtime.current?(runtime) or not runtime.set_up?
 
   # It has tried to catch up with the Tape, and does so again after a while.
-  defp at_rest?(%{replays: tries, group: %{task: nil, timer: timer}})
+  defp at_rest?(%{replays: tries, group: %{by: nil, timer: timer}})
        when tries > 0 and timer != nil,
        do: true
 
@@ -260,8 +261,7 @@ defmodule Shifu.SessionCase do
   @spec try_now(pid()) :: :ok
   def try_now(thread) do
     :sys.replace_state(thread, fn state ->
-      :ok = Groups.retry_now(state.runtime)
-      state
+      %{state | runtime: Groups.retry_now(state.runtime)}
     end)
 
     :ok

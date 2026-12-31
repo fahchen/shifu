@@ -36,9 +36,9 @@ defmodule Shifu.Kernel.Runtime do
   catch up. The next group starts with that. After a restart that is the whole
   Tape, and a stop doesn't have to wait for it.
 
-  A plugin that breaks on that is tried again after a while, too, up to 5 times. The group
-  waits for it, and nothing but a stop is written meanwhile. What is being stopped waits
-  for no plugin: until that has ended, the group comes to nothing right away.
+  A plugin that breaks on that is tried again after a while, too, up to 5 times. Nothing but
+  a stop is written meanwhile. What is being stopped waits for no plugin: until that has
+  ended, whatever is about to be asked comes to nothing right away.
 
   ## Plugins may break
 
@@ -60,6 +60,7 @@ defmodule Shifu.Kernel.Runtime do
   alias Shifu.Kernel.Draft
   alias Shifu.Kernel.Group
   alias Shifu.Kernel.Groups
+  alias Shifu.Kernel.Job
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.ModelRewind
   alias Shifu.Kernel.Names
@@ -67,13 +68,13 @@ defmodule Shifu.Kernel.Runtime do
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.PluginList
   alias Shifu.Kernel.Rules
+  alias Shifu.Kernel.Run
   alias Shifu.Kernel.Setup
   alias Shifu.Kernel.State
   alias Shifu.Kernel.Storage
   alias Shifu.Kernel.Subscribers
   alias Shifu.Plugin
   alias Shifu.PluginCrash
-  alias Shifu.Secrets.Scope
   alias Shifu.Session
   alias Shifu.Tape
 
@@ -84,8 +85,6 @@ defmodule Shifu.Kernel.Runtime do
   # After the first crash.
   @retries 5
   @idle %{held: [], wait: nil, after: nil}
-  # Who has a say in what comes from outside.
-  @from_outside [:prepare_entry, :revise_entry, :check_entry, :apply_entry]
 
   typed_structor do
     @typedoc """
@@ -115,7 +114,10 @@ defmodule Shifu.Kernel.Runtime do
         since, so none is asked what to do next
       * `failing` - that plugin, and the Run that is to fail for it, `nil` if none was open,
         until the thread has seen to that
-      * `group` - what plugins are being asked right now, `nil` if nothing is
+      * `asked` - the jobs that somebody waits for, in the order they came
+      * `group` - the job that goes on, `nil` if none does
+      * `run` - the process of the open Run and its monitor, `nil` until that has something to
+        do
       * `wake` - a timer, until plugins are asked again because one wanted that
       * `idle` - why nothing was written the last time plugins were asked
       * `steps` - proposals since the last message
@@ -159,7 +161,9 @@ defmodule Shifu.Kernel.Runtime do
     field :crash, PluginCrash.t()
     field :gave_up?, boolean(), default: false
     field :failing, {Plugin.id(), Entry.position() | nil}
+    field :asked, :queue.queue(Job.t()), default: :queue.new()
     field :group, Groups.t()
+    field :run, {pid(), reference()}
     field :wake, reference()
     field :snapshot_at, non_neg_integer(), default: 0
     field :idle, Group.idle(), default: @idle
@@ -198,12 +202,7 @@ defmodule Shifu.Kernel.Runtime do
         }
 
   @typedoc "What is read of the Tape."
-  @type about ::
-          :load
-          | :look
-          | {:look_back, Entry.t(), from()}
-          | :open_line
-          | {:model_rewind, Entry.call_id(), ModelRewind.wanted()}
+  @type about :: :load | :look
 
   @typedoc """
   A group to write: that of a draft, one nobody can prevent, or one that has the line go on
@@ -386,12 +385,6 @@ defmodule Shifu.Kernel.Runtime do
   def if_current(%__MODULE__{} = runtime, fun),
     do: if(current?(runtime), do: fun.(runtime), else: runtime)
 
-  @doc "Whether plugins can be asked right now."
-  @spec free?(t()) :: boolean()
-  def free?(%__MODULE__{group: nil, starting?: false} = runtime), do: current?(runtime)
-
-  def free?(%__MODULE__{}), do: false
-
   @doc """
   Takes over what plugins brought.
 
@@ -431,89 +424,28 @@ defmodule Shifu.Kernel.Runtime do
   end
 
   @doc """
-  Takes a rewind: answers it at once if it is written already or can't be, and
-  otherwise finds out what the line has at the position it goes back to. That and
-  the list of plugins there are left in `asking`.
+  Writes the list of plugins of a setup, for whoever waits for that. For a rewind it writes
+  that instead, with the list.
+
+  `change` stays until the thread has seen what the Tape has: a write that failed may
+  be there all the same. Nothing is written if the plugins had to start over meanwhile, and
+  whoever asked has been told.
   """
-  @spec look_back(t(), Entry.t(), from()) :: t()
-  def look_back(%__MODULE__{kernel: kernel} = runtime, entry, from) do
-    %{from: position} = entry.data
-
+  @spec put_change(t()) :: t()
+  def put_change(%__MODULE__{change: %{from: from, setup: setup}} = runtime) do
     cond do
-      Session.find_duplicate(kernel.session, entry) ->
-        answer(runtime, from, :ok)
-
-      open?(kernel.session) ->
-        answer(runtime, from, {:error, :busy})
-
-      not goes_back_to?(kernel, position) ->
-        answer(runtime, from, {:error, {:no_such_position, position}})
-
-      true ->
-        %{tape: tape, initial: initial} = runtime
-        about = {:look_back, entry, from}
-        read(runtime, about, fn -> Storage.target(tape, initial, position) end)
+      runtime.kernel.session.configured != setup.base -> runtime
+      match?({_from, %{}}, from) -> put_rewind(runtime, elem(from, 1), setup)
+      true -> runtime |> force([Entry.plugins_changed(setup.data)]) |> elem(1)
     end
   end
 
-  defp answer(runtime, from, reply) do
-    :ok = reply(from, reply)
-    runtime
-  end
-
-  # Where the line has been, and where a finished fork ended: to go there takes over
-  # what that one has.
-  defp goes_back_to?(%{lines: lines, session: session}, {of, _number} = position) do
-    Lines.been_at?(lines, session.line, position) or
-      (lines.forks[of] == :finished and Lines.tip(lines, of) == position)
-  end
-
-  defp open?(%Session{run: run, calls: calls}),
-    do: run != nil or Enum.any?(calls, fn {_id, call} -> call.outcome == nil end)
-
-  @doc """
-  Writes the list of plugins of a setup, between two groups, unless it can't be for
-  now. For a rewind, which `from` says, it writes that instead, with the list.
-
-  `change` stays until the thread has seen what the Tape has: a write that failed may
-  be there all the same.
-  """
-  @spec change(t(), from(), Setup.t() | :kept) :: t()
-  def change(%__MODULE__{} = runtime, {{:call, _id}, _rewind} = from, setup),
-    do: ModelRewind.write(runtime, from, setup)
-
-  def change(%__MODULE__{} = runtime, from, %Setup{} = setup) do
-    runtime = %{runtime | change: %{from: from, setup: setup, refused: nil}}
-    job = fn draft -> {may_change(draft, from, setup), draft} end
-
-    Groups.run(runtime, [], job, fn
-      {{kind, reason}, _draft, runtime} when kind in [:error, :crash] ->
-        refuse(runtime, reason)
-
-      {:ok, _draft, runtime} ->
-        # Not if the plugins had to start over meanwhile: whoever asked has been told.
-        if runtime.change != nil and runtime.kernel.session.configured == setup.base,
-          do: put_change(runtime, from, setup),
-          else: runtime
-    end)
-  end
-
-  # Something may have started while the plugins were asked.
-  defp may_change(%{state: %{session: session}}, {_from, %{}}, _setup),
-    do: if(open?(session), do: {:error, :busy}, else: :ok)
-
-  # What a fork shares of the processes, `Shifu.Kernel.LinePlugins` has looked at.
-  defp may_change(draft, _from, setup), do: secrets_in_use(draft, setup)
-
-  defp put_change(runtime, {_from, %{} = rewind}, setup) do
-    # Another with the same ID may have been first.
+  # Another with the same ID may have been first.
+  defp put_rewind(runtime, rewind, setup) do
     if Session.find_duplicate(runtime.kernel.session, rewind.entry),
       do: runtime,
       else: go_back(runtime, group(rewind, setup.data, :rewound))
   end
-
-  defp put_change(runtime, _from, setup),
-    do: runtime |> force([Entry.plugins_changed(setup.data)]) |> elem(1)
 
   # What is open where the line goes on from is laid down, so nothing is done twice.
   # The list is written if the path doesn't have it: it has none, or the application
@@ -541,13 +473,14 @@ defmodule Shifu.Kernel.Runtime do
     do: runtime |> put({:elsewhere, place(runtime, group)}) |> elem(1)
 
   @doc """
-  Writes the group that opens a fork: it goes on from the position `from`, `nil` for
-  where the line is that opened it, and what is open there is laid down as by a rewind.
+  Writes the group that opens a fork, with what the line has that it goes on from: what is
+  open there is laid down as by a rewind.
   """
-  @spec open_line(t(), Entry.from() | nil) :: t()
-  def open_line(%__MODULE__{tape: tape, initial: initial} = runtime, from) do
-    from = from || Lines.tip(runtime.kernel.lines, Lines.parent(runtime.line))
-    read(runtime, :open_line, fn -> Storage.target(tape, initial, from) end)
+  @spec open_line(t(), map()) :: t()
+  def open_line(%__MODULE__{} = runtime, target) do
+    list = with {data, _base} <- runtime.list, do: data
+    opening = Map.put(target, :entry, Entry.fork_started(target.from))
+    go_back(runtime, group(opening, list || target.list, :forked))
   end
 
   @doc "Notes why a change of the plugins or a rewind can't be written."
@@ -555,26 +488,24 @@ defmodule Shifu.Kernel.Runtime do
   def refuse(%__MODULE__{} = runtime, reason),
     do: %{runtime | change: runtime.change && %{runtime.change | refused: reason}}
 
-  # Without `Shifu.Secrets` nothing takes out what was read, so that waits until the line is
-  # idle.
-  defp secrets_in_use(%{state: %{config: config, session: session}} = draft, setup) do
-    in_use? =
-      Enum.any?(config.plugins, fn plugin ->
-        id = PluginConfig.id(plugin)
+  # Jobs
 
-        plugin.module == Shifu.Secrets and
-          reads_left?(session.private[id], draft.fresh?) and
-          not redacts?(setup.state.config.plugins, id)
-      end)
+  @doc "Has a job wait for its turn, after those that somebody else waits for."
+  @spec queue(t(), Job.t()) :: t()
+  def queue(%__MODULE__{} = runtime, %Job{} = job),
+    do: %{runtime | asked: :queue.in(job, runtime.asked)}
 
-    if in_use?, do: {:error, :busy}, else: :ok
+  @doc "Has it wait to be the next, if somebody waits for it. Any other is found again."
+  @spec put_back(t(), Job.t() | :replay) :: t()
+  def put_back(%__MODULE__{} = runtime, :replay), do: runtime
+
+  def put_back(%__MODULE__{} = runtime, %Job{} = job) do
+    cond do
+      Job.asked?(job) -> %{runtime | asked: :queue.in_r(job, runtime.asked)}
+      match?({:rewind, _id, _wanted}, job.about) -> %{runtime | rewinding: nil}
+      true -> runtime
+    end
   end
-
-  defp reads_left?(%{reads: reads}, idle?),
-    do: map_size(if(idle?, do: Scope.idle(reads), else: reads)) > 0
-
-  defp redacts?(plugins, id),
-    do: Enum.any?(plugins, &(PluginConfig.id(&1) == id and Keyword.get(&1.opts, :redact, true)))
 
   @doc "Has this process look again shortly for what to do."
   @spec try_again(t()) :: t()
@@ -594,8 +525,7 @@ defmodule Shifu.Kernel.Runtime do
   Reads what has to be known before the line goes on, once the plugins have said what they
   bring.
 
-  A group that goes on is about a state that isn't there any more, so it starts over after
-  that.
+  What goes on is about a state that isn't there any more, so it comes to nothing.
   """
   @spec read_due(t()) :: t()
   def read_due(%__MODULE__{reading: nil, down: down, unsure: {_kind, _group}} = runtime)
@@ -607,7 +537,7 @@ defmodule Shifu.Kernel.Runtime do
   def read_due(%__MODULE__{reading: nil, down: down, outdated?: true, set_up?: true} = runtime)
       when down != :pause do
     %{tape: tape, initial: initial} = runtime
-    runtime = Groups.park(%{runtime | outdated?: false})
+    runtime = Groups.drop(%{runtime | outdated?: false})
     read(runtime, :load, fn -> Storage.load(tape, initial) end)
   end
 
@@ -637,25 +567,13 @@ defmodule Shifu.Kernel.Runtime do
     end
   end
 
-  defp found(runtime, about, {:error, reason}) when about in [:load, :look, :open_line],
+  defp found(runtime, about, {:error, reason}) when about in [:load, :look],
+    do: cant_read(runtime, reason)
+
+  @doc "Has the line look at the Tape again after a while, because it couldn't be read."
+  @spec cant_read(t(), term()) :: t()
+  def cant_read(%__MODULE__{} = runtime, reason),
     do: failed(runtime, "read the Tape", reason, :storage_down)
-
-  defp found(runtime, :open_line, {:ok, target}) do
-    list = with {data, _base} <- runtime.list, do: data
-    opening = Map.put(target, :entry, Entry.fork_started(target.from))
-    go_back(runtime, group(opening, list || target.list, :forked))
-  end
-
-  defp found(runtime, {:look_back, entry, from}, {:ok, target}) do
-    rewind = Map.merge(target, %{entry: entry, proof: entry})
-    write_stops(%{runtime | asking: {{from, rewind}, target.list}})
-  end
-
-  defp found(runtime, {:look_back, _entry, from}, {:error, reason}),
-    do: runtime |> answer(from, {:error, reason}) |> write_stops()
-
-  defp found(runtime, {:model_rewind, id, wanted}, answer),
-    do: runtime |> ModelRewind.looked(id, wanted, answer) |> write_stops()
 
   defp loaded(%{news: %{last: nil} = news} = runtime, last),
     do: runtime |> spread(News.start(news, last)) |> say_hello(last)
@@ -670,7 +588,6 @@ defmodule Shifu.Kernel.Runtime do
     |> if_current(&write_list/1)
     |> write_stops()
     |> if_current(&CallFlow.resume/1)
-    |> if_current(&Groups.resume/1)
     |> advance()
   end
 
@@ -684,40 +601,6 @@ defmodule Shifu.Kernel.Runtime do
   # What plugins brought may be newer than what a request was sent with.
   defp current(state, %State{config: config, session: %{tools: tools}}),
     do: %{state | config: config, session: %{state.session | tools: tools}}
-
-  @doc """
-  Takes an entry from outside, see `Shifu.Kernel.Group.take/3`.
-
-  Plugins are asked about it, so what became of it is known later. That goes to
-  `then`. The result of a call that is being stopped doesn't wait for a plugin that breaks.
-  """
-  @spec take(t(), Entry.t(), [Entry.t()], ({Shifu.reply() | {:refused, term()}, t()} -> t())) ::
-          t()
-  def take(%__MODULE__{} = runtime, entry, added \\ [], then) do
-    job = &Group.take(&1, entry, added)
-    Groups.run(runtime, @from_outside, job, &answered(&1, then), &stopping?(&1, entry))
-  end
-
-  defp stopping?(%{session: %{calls: calls}}, %{type: :call_finished, data: %{call_id: id}}),
-    do: match?(%{^id => %{stopping: true}}, calls)
-
-  defp stopping?(_state, _entry), do: false
-
-  defp answered({:ok, draft, runtime}, then), do: then.(write(runtime, draft))
-
-  defp answered({{:error, {:duplicate, _position}}, _draft, runtime}, then),
-    do: then.({:ok, runtime})
-
-  defp answered({{:error, violation}, _draft, runtime}, then),
-    do: then.({{:refused, violation}, runtime})
-
-  defp answered({{:rejected, reason}, _draft, runtime}, then),
-    do: then.({{:rejected, reason}, runtime})
-
-  defp answered({{:held, reason}, _draft, runtime}, then),
-    do: then.({{:error, {:held, reason}}, runtime})
-
-  defp answered({{:crash, crash}, _draft, runtime}, then), do: then.({{:error, crash}, runtime})
 
   @doc """
   Requests a stop. Nobody can prevent it, and asking twice does no harm.
@@ -899,8 +782,18 @@ defmodule Shifu.Kernel.Runtime do
   end
 
   defp run_changed(runtime, :run_started), do: %{runtime | idle?: false}
-  defp run_changed(runtime, :run_finished), do: %{runtime | failed: nil}
+  defp run_changed(runtime, :run_finished), do: %{end_run(runtime) | failed: nil}
   defp run_changed(runtime, _type), do: runtime
+
+  @doc "Ends the process of the Run, which has nothing more to do."
+  @spec end_run(t()) :: t()
+  def end_run(%__MODULE__{run: nil} = runtime), do: runtime
+
+  def end_run(%__MODULE__{run: {pid, monitor}} = runtime) do
+    Process.demonitor(monitor, [:flush])
+    :ok = Run.stop(pid)
+    %{runtime | run: nil}
+  end
 
   defp take_over(runtime, {:draft, draft}) do
     draft = %{draft | state: current(draft.state, runtime.initial)}

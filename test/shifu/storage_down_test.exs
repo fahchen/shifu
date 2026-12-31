@@ -62,7 +62,7 @@ defmodule Shifu.StorageDownTest do
 
   defp note(id), do: Entry.custom_recorded("note", id)
   defp runtime(context), do: :sys.get_state(thread(context)).runtime
-  defp put_off(context), do: :queue.len(:sys.get_state(thread(context)).put_off)
+  defp put_off(context), do: :queue.len(:sys.get_state(thread(context)).runtime.asked)
 
   defp ready(context),
     do: await(fn -> match?(%{state: :ready}, Shifu.status(Shifu.thread(context.id))) end, 2_000)

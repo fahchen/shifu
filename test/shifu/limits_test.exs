@@ -203,8 +203,8 @@ defmodule Shifu.LimitsTest do
         end
 
       more_tries(context, 4)
-      assert %{put_off: put_off} = :sys.get_state(thread(context))
-      assert :queue.len(put_off) == 19
+      assert %{runtime: %{asked: asked}} = :sys.get_state(thread(context))
+      assert :queue.len(asked) == 19
       told = notices()
       assert length(crashes(told)) == 5
       refute {:plugin_failed, Guard} in told
@@ -517,7 +517,7 @@ defmodule Shifu.LimitsTest do
       assert {:error, :broken} = send_and_wait(session, "m1", "hi")
       assert {_since, _last} = :sys.get_state(thread(context)).runtime.news.down
       await(fn -> send_and_wait(session, "m1", "hi") == :ok end)
-      assert :sys.get_state(thread(context)).runtime.news.down == nil
+      assert rest(context).runtime.news.down == nil
 
       FaultyTape.break(context.faults, :append, :error)
       assert {:error, :broken} = send_and_wait(session, "m2", "hi")

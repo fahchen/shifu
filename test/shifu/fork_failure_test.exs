@@ -191,7 +191,7 @@ defmodule Shifu.ForkFailureTest do
     assert await(fn -> outcome(context, "a") end) == {:cancelled, nil}
   end
 
-  test "a fork ends what it has called before it was told what to do", context do
+  test "a fork that is stopped while a plugin says what to do doesn't do that", context do
     toolbox = Map.put(context.toolbox, "held", held(self(), "held"))
     plugins = [{Unfinished, test: self()} | Forked.plugins()]
     session = start(context, plugins: plugins, toolbox: toolbox)
@@ -207,8 +207,6 @@ defmodule Shifu.ForkFailureTest do
     assert await(fn -> outcome(context, "a") end) == {:cancelled, nil}
     entries = line(context, name(context, "a"))
     asked = for %{type: :call_requested} = entry <- entries, do: Entry.position(entry)
-    ended = for %{type: :call_finished, data: data} <- entries, do: data.call_id
-    assert [_one] = asked
-    assert asked -- ended == []
+    assert asked == []
   end
 end

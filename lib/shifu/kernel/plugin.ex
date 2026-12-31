@@ -149,15 +149,21 @@ defmodule Shifu.Kernel.Plugin do
 
   @doc """
   Has it run a callback, a `Shifu.Kernel.Callback.job/4`, and waits for the answer or the crash
-  of the last try. Exits if this process ends before that.
+  of the last try. Exits if this process ends before that. It is `:gone` if the line needs no
+  answer any more, see `leave/2`.
   """
-  @spec ask(GenServer.server(), Execution.job()) :: {:ok, term()} | {:crash, PluginCrash.t()}
+  @spec ask(GenServer.server(), Execution.job()) ::
+          {:ok, term()} | {:crash, PluginCrash.t()} | :gone
   def ask(server, %{id: {:callback, _ref}} = job),
     do: GenServer.call(server, {:ask, job}, :infinity)
 
   @doc "Has the callbacks that wait for their next try begin with it now."
   @spec retry_now(GenServer.server()) :: :ok
   def retry_now(server), do: GenServer.cast(server, :retry_now)
+
+  @doc "Has it end the callback that a process waits for, which goes on without an answer."
+  @spec leave(GenServer.server(), pid()) :: :ok
+  def leave(server, asker), do: GenServer.cast(server, {:leave, asker})
 
   @doc """
   Has it end a call at once. The line still hears how that ended: as `:cancelled`, or with
@@ -200,6 +206,17 @@ defmodule Shifu.Kernel.Plugin do
       end)
 
     {:noreply, %{state | executions: executions}}
+  end
+
+  def handle_cast({:leave, pid}, state) do
+    case Enum.find(state.askers, fn {_id, {{asker, _tag}, _monitor}} -> asker == pid end) do
+      nil ->
+        {:noreply, state}
+
+      {id, {from, _monitor}} ->
+        GenServer.reply(from, :gone)
+        {:noreply, end_callback(state, id)}
+    end
   end
 
   # What became of one that isn't there any more is on its way to the line.
@@ -376,14 +393,16 @@ defmodule Shifu.Kernel.Plugin do
 
   defp asker_gone(state, {:DOWN, monitor, :process, _pid, _reason}) do
     Enum.find_value(state.askers, :none, fn {id, {_from, asked}} ->
-      if asked == monitor do
-        :ok = Execution.kill(state.executions[id])
-        forget(state, id)
-      end
+      if asked == monitor, do: end_callback(state, id)
     end)
   end
 
   defp asker_gone(_state, _message), do: :none
+
+  defp end_callback(state, id) do
+    :ok = Execution.kill(state.executions[id])
+    forget(state, id)
+  end
 
   defp forget(state, id) do
     {{_from, monitor}, askers} = Map.pop!(state.askers, id)

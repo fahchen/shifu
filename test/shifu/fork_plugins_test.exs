@@ -537,8 +537,8 @@ defmodule Shifu.ForkPluginsTest do
       assert_receive :hangs, 2_000
 
       await(fn ->
-        put_off = :queue.to_list(:sys.get_state(fork).put_off)
-        Enum.any?(put_off, &match?({:change, _change}, &1))
+        put_off = :queue.to_list(:sys.get_state(fork).runtime.asked)
+        Enum.any?(put_off, &match?(%{about: {:change, _change}}, &1))
       end)
 
       crash_plugin(context, {Tagged, :main})

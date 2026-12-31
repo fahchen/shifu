@@ -167,7 +167,7 @@ defmodule Shifu.PluginChangeFaultTest do
     :ok = Agent.update(way, fn _break -> :wait end)
     send(init, :go_on)
     assert_receive {:catches_up, first}
-    assert %{runtime: %{change: %{}}} = :sys.get_state(thread(context))
+    await(fn -> not :queue.is_empty(:sys.get_state(thread(context)).runtime.asked) end)
 
     last_try(context, Counter)
     Process.exit(plugin(context, Counter), :kill)
@@ -224,8 +224,8 @@ defmodule Shifu.PluginChangeFaultTest do
       assert Task.await(context.adding) == :ok
       assert_receive {:reading, reader}
       # The second one is ready, too. What plugins say now would wait for the Tape.
-      assert %{put_off: put_off, runtime: %{group: nil}} = :sys.get_state(thread(context))
-      assert :queue.any(&match?({:change, _change}, &1), put_off)
+      assert %{runtime: %{group: nil, asked: asked}} = :sys.get_state(thread(context))
+      assert :queue.any(&match?(%{about: {:change, _change}}, &1), asked)
       send(reader, :go_on)
       assert Task.await_many(removing) == [:ok, :ok]
       assert List.last(lists(context)) == [Step, Brings]
@@ -246,8 +246,8 @@ defmodule Shifu.PluginChangeFaultTest do
       send(context.init, :go_on)
 
       await(fn ->
-        waiting = :sys.get_state(before).put_off
-        :queue.any(&match?({:change, _change}, &1), waiting)
+        waiting = :sys.get_state(before).runtime.asked
+        :queue.any(&match?(%{about: {:change, _change}}, &1), waiting)
       end)
 
       # What was going on starts over once that one is back.

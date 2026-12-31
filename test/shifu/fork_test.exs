@@ -272,8 +272,8 @@ defmodule Shifu.ForkTest do
     fork = Names.whereis({:thread, Names.line(context.id, first)})
     rewind = {:rewind, Entry.thread_rewound({"main", 0}, "r")}
     asked = Task.async(fn -> GenServer.call(fork, rewind) end)
-    waits? = &match?({:call, ^rewind, _from}, &1)
-    await(fn -> :queue.any(waits?, :sys.get_state(fork).put_off) end)
+    waits? = &match?(%{about: {:look_back, _entry}}, &1)
+    await(fn -> :queue.any(waits?, :sys.get_state(fork).runtime.asked) end)
     send(reader, :go)
     assert Task.await(asked) == {:rejected, :fork_finished}
     passed_on_once(context, session, first, line(context, first))

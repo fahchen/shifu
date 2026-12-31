@@ -158,14 +158,14 @@ defmodule Shifu.SessionProcessTest do
       log =
         capture_log(fn ->
           # No clause takes that, and the stacktrace shows the arguments.
-          {{:function_clause, stacktrace}, _call} =
+          {{:shifu_kernel, {:function_clause, stacktrace}}, _call} =
             catch_exit(GenServer.call(Shifu.thread(session), {:unknown, "whisper result"}))
 
           refute inspect(stacktrace, limit: :infinity) =~ "whisper"
           await(fn -> match?(%{state: :ready}, Shifu.status(session)) end)
         end)
 
-      assert log =~ "Shifu.Kernel.Thread.request/3"
+      assert log =~ "Shifu.Kernel.Job.request/3"
       assert log =~ "Last message"
       assert log =~ "number: 4"
       refute log =~ "whisper"

@@ -42,7 +42,7 @@ defmodule Shifu.StartAndCloseTest do
 
   # How many messages the thread has put off.
   defp put_off(session),
-    do: :queue.len(:sys.get_state(Names.whereis({:thread, session})).put_off)
+    do: :queue.len(:sys.get_state(Names.whereis({:thread, session})).runtime.asked)
 
   defp other(context) do
     other = %{context | id: context.id <> " 2"}

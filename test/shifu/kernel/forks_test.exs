@@ -655,8 +655,8 @@ defmodule Shifu.Kernel.ForksTest do
     stopped = Task.async(fn -> stop(session, "s1", :run, first) end)
 
     await(fn ->
-      waiting = :sys.get_state(process(context, :thread, first)).put_off
-      :queue.any(&match?({:call, {:stop, _entry}, _from}, &1), waiting)
+      waiting = :sys.get_state(process(context, :thread, first)).runtime.asked
+      :queue.any(&match?(%{about: {:request, {:stop, _entry}}}, &1), waiting)
     end)
 
     send(pipeline, {:answer, :ok})

@@ -19,14 +19,12 @@ defmodule Shifu.Kernel.CallFlow do
   alias Shifu.Kernel.Calls
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.Execution
-  alias Shifu.Kernel.Lines
+  alias Shifu.Kernel.Job
   alias Shifu.Kernel.ModelRewind
   alias Shifu.Kernel.OpenCall
   alias Shifu.Kernel.Plugin
-  alias Shifu.Kernel.PluginList
   alias Shifu.Kernel.Runtime
   alias Shifu.PluginCrash
-  alias Shifu.Session
 
   # How often a fork that was killed as it started is started again.
   @kills 5
@@ -60,58 +58,31 @@ defmodule Shifu.Kernel.CallFlow do
   defp again?(%{calls: %{config: config}}, %{tool: tool}), do: Config.resend?(config, tool)
 
   @doc """
-  Does what is due, and `then` what comes after it: ends the calls that are stopped,
-  starts others, and writes the results that had to wait.
-
-  Stops if the Tape fails in between, or has to be read.
+  Starts the calls that have been requested, but those that a stop covers by now. Stops if the
+  Tape fails in between, or has to be read.
   """
-  @spec work(Runtime.t(), (Runtime.t() -> Runtime.t())) :: Runtime.t()
-  def work(%Runtime{} = runtime, then) do
-    runtime = end_stopped(runtime)
-    runtime.calls.open |> Map.keys() |> Enum.sort() |> work_on(runtime, then)
+  @spec start(Runtime.t()) :: Runtime.t()
+  def start(%Runtime{} = runtime) do
+    requested = for {id, %{status: :requested}} <- runtime.calls.open, do: id
+
+    Enum.reduce(Enum.sort(requested), runtime, fn id, runtime ->
+      Runtime.if_current(runtime, &start(&1, &1.calls.open[id], call(&1, id)))
+    end)
   end
 
-  defp work_on([], runtime, then), do: then.(runtime)
+  defp start(runtime, _open, %{stopping: true}), do: runtime
 
-  defp work_on([id | later], runtime, then) do
-    if Runtime.current?(runtime),
-      do: work_on(id, later, runtime, then),
-      else: then.(runtime)
-  end
-
-  # What was done for the calls before may have ended this one.
-  defp work_on(id, later, runtime, then) do
-    case runtime.calls.open do
-      %{^id => %{status: :requested} = open} ->
-        start(runtime, open, call(runtime, id), later, then)
-
-      %{^id => %{status: :finished} = open} ->
-        # It is written with the others that the stop covers, see `end_stopped/2`.
-        if OpenCall.cancelled?(open) and call(runtime, id).stopping,
-          do: work_on(later, runtime, then),
-          else: write_result(runtime, open, &work_on(later, &1, then))
-
-      _running_or_gone ->
-        work_on(later, runtime, then)
-    end
-  end
-
-  # A stop that was written since this began covers it. It is ended with the next look
-  # at what is due.
-  defp start(runtime, _open, %{stopping: true}, later, then), do: work_on(later, runtime, then)
-
-  defp start(runtime, open, %{fork: true} = call, later, then) do
+  defp start(runtime, open, %{fork: true} = call) do
     case Calls.fork(runtime.calls, open, call) do
       {:ok, calls} ->
-        work_on(later, %{runtime | calls: calls}, then)
+        %{runtime | calls: calls}
 
       {:killed, _reason} when open.kills < @kills ->
         open = %{open | kills: open.kills + 1}
         Runtime.try_again(%{runtime | calls: Calls.put(runtime.calls, open)})
 
       {_killed_or_error, reason} ->
-        runtime = finished(runtime, open, Execution.crashed(reason))
-        write_result(runtime, runtime.calls.open[open.id], &work_on(later, &1, then))
+        finished(runtime, open, Execution.crashed(reason))
 
       :unavailable ->
         Runtime.try_again(runtime)
@@ -119,28 +90,24 @@ defmodule Shifu.Kernel.CallFlow do
   end
 
   # The plugins that keep something on the Session of its request have yet to catch up.
-  defp start(%{behind: behind} = runtime, %{request: nil}, _call, later, then)
-       when behind != nil,
-       do: work_on(later, runtime, then)
+  defp start(%{behind: behind} = runtime, %{request: nil}, _call) when behind != nil,
+    do: runtime
 
   # That was requested before its tool said so, and the Tape wasn't read that far back.
-  defp start(runtime, %{id: id, request: nil}, _call, later, then),
-    do: work_on(later, lose(runtime, [id]), then)
+  defp start(runtime, %{id: id, request: nil}, _call), do: lose(runtime, [id])
 
   # The plugin of the tool may be gone since the call was requested.
-  defp start(runtime, open, %{tool: tool} = call, later, then)
+  defp start(runtime, open, %{tool: tool} = call)
        when is_map_key(runtime.calls.config.tools, tool) do
     case Calls.run(runtime.calls, open, call) do
-      {:ok, calls} -> work_on(later, %{runtime | calls: calls}, then)
+      {:ok, calls} -> %{runtime | calls: calls}
       # One that needs no `init` on this line may not be there yet.
       :unavailable -> Runtime.try_again(runtime)
     end
   end
 
-  defp start(runtime, %{id: id}, _call, later, then) do
-    entry = Entry.call_finished(id, :denied, :not_registered)
-    work_on(later, force(runtime, [entry]), then)
-  end
+  defp start(runtime, %{id: id}, _call),
+    do: force(runtime, [Entry.call_finished(id, :denied, :not_registered)])
 
   @doc """
   Ends the calls that a stop covers, which needs no plugin.
@@ -225,45 +192,66 @@ defmodule Shifu.Kernel.CallFlow do
     end
   end
 
-  # While the Session isn't ready, or something else is being done, it stays
-  # finished and is written when its turn comes. So does one that a stop has ended.
-  defp take_result(runtime, open, {outcome, _value, _added} = result) do
-    runtime = finished(runtime, open, result)
-
-    if outcome != :cancelled and Runtime.free?(runtime),
-      do: write_result(runtime, runtime.calls.open[open.id], & &1),
-      else: Runtime.advance(runtime)
-  end
+  # It is written when its turn comes, see `next_result/1`.
+  defp take_result(runtime, open, result), do: Runtime.advance(finished(runtime, open, result))
 
   defp finished(runtime, open, {outcome, value, added}) do
     result = {Entry.call_finished(open.id, outcome, value), added}
     %{runtime | calls: Calls.finished(runtime.calls, open, result)}
   end
 
-  defp write_result(runtime, %{result: {_entry, {:rewind, _to, _text}}} = open, then),
-    do: ModelRewind.due(runtime, open, then)
+  @doc """
+  The job of writing how the next call has ended, `nil` if nothing is due. The runtime changes
+  if a call wants to go back and can't, which is how it ends then.
 
-  defp write_result(runtime, %{result: {entry, added}} = open, then) do
-    Runtime.take(runtime, entry, added, fn
-      {{:error, %PluginCrash{} = crash}, runtime} -> unchecked(runtime, open, crash, then)
-      {_reply, runtime} -> then.(runtime)
+  A result of a call that is being stopped doesn't wait for a plugin that breaks.
+  """
+  @spec next_result(Runtime.t()) :: {Job.t() | nil, Runtime.t()}
+  def next_result(%Runtime{} = runtime) do
+    finished = for {id, %{status: :finished}} <- runtime.calls.open, do: id
+
+    Enum.reduce_while(Enum.sort(finished), {nil, runtime}, fn id, {nil, runtime} ->
+      case job(runtime, runtime.calls.open[id], call(runtime, id)) do
+        {nil, runtime} -> {:cont, {nil, runtime}}
+        found -> {:halt, found}
+      end
     end)
   end
 
-  # It is a fact that the call was made, but nobody could check the content of the result, so
-  # only the application gets that.
-  defp unchecked(runtime, %{id: id, result: {%{data: data}, _added}}, crash, then) do
-    %{outcome: outcome, value: value} = data
-    entry = denied(id, outcome, {:plugin_crashed, crash.plugin})
+  defp job(runtime, %{id: id, result: {entry, added}} = open, %{stopping: stopping?} = call) do
+    wanted = ModelRewind.wanted(open)
 
-    case Runtime.force(runtime, [entry]) do
-      {:ok, runtime} ->
-        runtime = Runtime.notify(runtime, {:unchecked_result, id, {outcome, value}})
-        # The Run fails before anything else is done for it.
-        if runtime.failing, do: Runtime.advance(runtime), else: then.(runtime)
+    cond do
+      # It is written with the others that the stop covers, see `end_stopped/1`.
+      stopping? and OpenCall.cancelled?(open) -> {nil, runtime}
+      wanted == nil -> {%Job{about: {:result, entry, added}, once?: stopping?}, runtime}
+      true -> rewind(ModelRewind.due(runtime, open), runtime, id, wanted, call)
+    end
+  end
 
-      {_error, runtime} ->
-        then.(runtime)
+  defp rewind(:go, runtime, id, wanted, _call),
+    do: {%Job{about: {:rewind, id, wanted}}, %{runtime | rewinding: id, new_input?: false}}
+
+  defp rewind(:wait, runtime, _id, _wanted, _call), do: {nil, runtime}
+
+  defp rewind({:error, reason}, runtime, id, _wanted, call) do
+    runtime = ModelRewind.fail(runtime, id, reason)
+    job(runtime, runtime.calls.open[id], call)
+  end
+
+  @doc """
+  Writes how a call has ended whose result a plugin broke on.
+
+  It is a fact that the call was made, but nobody could check the content of the result, so
+  only the application gets that.
+  """
+  @spec unchecked(Runtime.t(), Entry.t(), PluginCrash.t()) :: Runtime.t()
+  def unchecked(%Runtime{} = runtime, %{data: data}, crash) do
+    %{call_id: id, outcome: outcome, value: value} = data
+
+    case Runtime.force(runtime, [denied(id, outcome, {:plugin_crashed, crash.plugin})]) do
+      {:ok, runtime} -> Runtime.notify(runtime, {:unchecked_result, id, {outcome, value}})
+      {_error, runtime} -> runtime
     end
   end
 
@@ -286,71 +274,6 @@ defmodule Shifu.Kernel.CallFlow do
 
   defp force(runtime, []), do: runtime
   defp force(runtime, entries), do: runtime |> Runtime.force(entries) |> elem(1)
-
-  # From the application
-
-  @doc """
-  Takes a call that the application starts, and `then` answers whoever sent it.
-
-  It runs when its turn comes, as every other.
-  """
-  @spec request(Runtime.t(), Entry.t(), ({Shifu.reply(), Runtime.t()} -> Runtime.t())) ::
-          Runtime.t()
-  def request(%Runtime{} = runtime, %Entry{type: :call_requested} = entry, then) do
-    case from_elsewhere(runtime, entry) do
-      nil -> with_plugins(runtime, entry, then)
-      from -> then.({{:error, {:no_such_position, from}}, runtime})
-    end
-  end
-
-  # A fork is written with a list of plugins, never with the name of one. What was
-  # sent before is taken as it is: the name may be gone by now.
-  defp with_plugins(%{list: {list, _base}} = runtime, %{data: %{fork: true}} = entry, then) do
-    with nil <- Session.find_duplicate(runtime.kernel.session, entry),
-         {:ok, args} <- PluginList.for_fork(list, entry.data.args) do
-      take_request(runtime, put_in(entry.data.args, args), then)
-    else
-      {:error, reason} -> then.({{:error, reason}, runtime})
-      _duplicate -> take_request(runtime, entry, then)
-    end
-  end
-
-  defp with_plugins(runtime, entry, then), do: take_request(runtime, entry, then)
-
-  # The position that a new fork is to go on from, if it isn't on the path of the line.
-  defp from_elsewhere(%{kernel: kernel} = runtime, %{data: data} = entry) do
-    with %{fork: true, args: %{from: from}} when from != nil <- data,
-         %{lines: lines, session: session} <- kernel,
-         nil <- Session.find_duplicate(session, entry),
-         false <- Lines.on_path?(lines, Lines.tip(lines, runtime.line), from) do
-      from
-    else
-      _fine -> nil
-    end
-  end
-
-  defp take_request(runtime, entry, then) do
-    Runtime.take(runtime, entry, fn
-      # The next Run can have it.
-      {{:refused, :stopping}, runtime} -> then.({{:error, :stopping}, runtime})
-      result -> then.(result)
-    end)
-  end
-
-  @doc "Moves a call to the background, and `then` answers whoever asked for that."
-  @spec background(
-          Runtime.t(),
-          Entry.call_id(),
-          map(),
-          ({Shifu.reply(), Runtime.t()} -> Runtime.t())
-        ) :: Runtime.t()
-  def background(%Runtime{} = runtime, id, meta, then) do
-    Runtime.take(runtime, Entry.call_deferred(id, meta), fn
-      {{:refused, :in_background}, runtime} -> then.({:ok, runtime})
-      {{:refused, violation}, runtime} -> then.({{:rejected, violation}, runtime})
-      result -> then.(result)
-    end)
-  end
 
   @doc "Changes the time limit of a call that runs, also while the Tape can't be read."
   @spec set_timeout(Runtime.t(), Entry.call_id(), timeout()) :: Shifu.reply()

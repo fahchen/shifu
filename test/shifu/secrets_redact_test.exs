@@ -491,7 +491,7 @@ defmodule Shifu.SecretsRedactTest do
       send(held, :go_on)
       assert_receive {:shifu, _id, {:notice, {:plugin_crashed, %{plugin: Secrets}}}}
       waiting = Task.async(fn -> Shifu.call(session, "say", %{}, id: "c2") end)
-      await(fn -> not :queue.is_empty(:sys.get_state(thread(context)).put_off) end)
+      await(fn -> not :queue.is_empty(:sys.get_state(thread(context)).runtime.asked) end)
       _state = more_tries(context, 4)
       assert Task.yield(waiting, 0) == nil
       assert on_tape(context) == before

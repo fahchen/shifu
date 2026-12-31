@@ -294,7 +294,11 @@ defmodule Shifu.LineTest do
     assert_receive {:held, reader}
 
     requests = [
-      fn -> Shifu.subscribe(session, %{"main" => 1}) && receive(do: (message -> message)) end,
+      # A notice doesn't wait for the entries.
+      fn ->
+        Shifu.subscribe(session, %{"main" => 1})
+        receive(do: ({:shifu, _id, {:entry, _entry}} = message -> message))
+      end,
       # What starts now has to know the last number of each line.
       fn -> GenServer.call(thread(context), {:subscribe, self(), %{}, :now}) end
     ]
@@ -413,7 +417,7 @@ defmodule Shifu.LineTest do
     assert finished(context) == [{{"main", 4}, :cancelled}]
   end
 
-  test "what needs no plugin goes first while the Session isn't ready", context do
+  test "an input waits until the plugins are ready", context do
     session = start(context)
     :ok = send_and_wait(session, "m1", "hi")
     :ok = Shifu.close_session(context.id)
@@ -432,13 +436,11 @@ defmodule Shifu.LineTest do
     assert_receive {:starting, child}
     assert_receive {:held, reader}
     input = Task.async(fn -> send_and_wait(session, "m2", "hi") end)
-    await(fn -> :queue.len(:sys.get_state(thread(context)).put_off) == 1 end)
-    send(thread(context), :try_again)
-    await(fn -> Process.info(thread(context), :message_queue_len) == {:message_queue_len, 0} end)
-    await(fn -> :queue.len(:sys.get_state(thread(context)).put_off) == 2 end)
+    await(fn -> :queue.len(:sys.get_state(thread(context)).runtime.asked) == 1 end)
     send(reader, :go_on)
-
-    await(fn -> :queue.len(:sys.get_state(thread(context)).put_off) == 1 end)
+    # It is read by then, but there is no Session to ask about.
+    await(fn -> match?(%{reading: nil, kernel: %{}}, :sys.get_state(thread(context)).runtime) end)
+    assert Task.yield(input, 0) == nil
     send(child, :go_on)
     assert Task.await(input) == :ok
   end

@@ -332,17 +332,17 @@ defmodule Shifu.GroupsInSessionTest do
     end
 
     test "is started only if one has something to say", context do
-      # One for the input with one for each callback, where the start of the Run is applied, too.
-      # The same for what to do next, which is to end the Run, and once more after that.
-      assert processes(context, [Bad]) == 6 + 3 + 2
-      assert processes(context, [Preparer]) == 2
-      assert processes(context, [Reviser]) == 2
-      assert processes(context, [Checker]) == 2
-      assert processes(context, [Keeper]) == 3 + 2
-      assert processes(context, [Proposer]) == 2 + 2
-      assert processes(context, [Checker, Keeper, Proposer]) == 4 + 3 + 2
-      # The plugin that brings the tools is always there.
-      assert processes(context, []) == 0
+      # The line has three things done: to take the input, to find out what to do next, which is
+      # to end the Run, and to find that nothing is left.
+      assert processes(context, []) == 3
+      # One for each callback besides that.
+      assert processes(context, [Preparer]) == 3 + 1
+      assert processes(context, [Reviser]) == 3 + 1
+      assert processes(context, [Checker]) == 3 + 1
+      assert processes(context, [Keeper]) == 3 + 3
+      assert processes(context, [Proposer]) == 3 + 2
+      assert processes(context, [Checker, Keeper, Proposer]) == 3 + 1 + 3 + 2
+      assert processes(context, [Bad]) == 3 + 1 + 1 + 1 + 3 + 2
     end
 
     test "is not started for one that is skipped either", context do
@@ -357,7 +357,8 @@ defmodule Shifu.GroupsInSessionTest do
       :ok = send_and_wait(session, "m2", "hi")
       _delivered = :erlang.trace_delivered(groups)
       assert_receive {:trace_delivered, ^groups, _ref}
-      assert spawned(0) == 0
+      # What takes three without plugins, too.
+      assert spawned(0) == 3
       assert seen(context) == ["m1", "m2"]
     end
   end
@@ -550,7 +551,7 @@ defmodule Shifu.GroupsInSessionTest do
 
     defp test_pid, do: self()
 
-    defp put_off(context), do: :queue.len(:sys.get_state(thread(context)).put_off)
+    defp put_off(context), do: :queue.len(:sys.get_state(thread(context)).runtime.asked)
 
     # Those that the thread didn't take from its mailbox yet.
     test "a result is not lost, and a stop ends other calls at once", context do
@@ -616,9 +617,12 @@ defmodule Shifu.GroupsInSessionTest do
       assert_receive {:tool, a}
       spawn(fn -> send_and_wait(session, "m2", "hi") end)
       group = hanging()
-      before = put_off(context)
       send(a, {:ok, "a"})
-      await(fn -> put_off(context) != before end)
+
+      await(fn ->
+        [call] = Map.values(:sys.get_state(thread(context)).runtime.calls.open)
+        call.status == :finished
+      end)
 
       assert Shifu.stop(session, "s1", :run) == :ok
       await(fn -> not Process.alive?(group) end)

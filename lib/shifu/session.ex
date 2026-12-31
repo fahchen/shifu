@@ -142,6 +142,11 @@ defmodule Shifu.Session do
     %{session | run: %{session.run | stopping: true}, calls: calls}
   end
 
+  @doc "Whether a Run or a call is open."
+  @spec open?(t()) :: boolean()
+  def open?(%__MODULE__{run: run, calls: calls}),
+    do: run != nil or Enum.any?(calls, fn {_id, call} -> call.outcome == nil end)
+
   @doc """
   Drops finished calls once every plugin has seen the entry.
 

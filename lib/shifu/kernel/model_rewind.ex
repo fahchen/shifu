@@ -24,7 +24,6 @@ defmodule Shifu.Kernel.ModelRewind do
   alias Shifu.Kernel.Calls
   alias Shifu.Kernel.Draft
   alias Shifu.Kernel.Gate
-  alias Shifu.Kernel.Groups
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.OpenCall
   alias Shifu.Kernel.Runtime
@@ -33,9 +32,6 @@ defmodule Shifu.Kernel.ModelRewind do
   alias Shifu.Kernel.Storage
   alias Shifu.Plugin
   alias Shifu.Session
-
-  # Who has a say in the two entries.
-  @asked [:prepare_entry, :revise_entry, :check_entry, :apply_entry]
 
   @typedoc "Where to go back to, and what to say there."
   @type wanted :: {:rewind, Entry.from() | :last_input, String.t()}
@@ -51,19 +47,17 @@ defmodule Shifu.Kernel.ModelRewind do
   def from_outside?(%Entry{}), do: false
 
   @doc """
-  Takes the result of a call that wants to go back, and `then` what comes after it, unless
-  the Tape is read for it: then that follows once it is known what the line has there.
+  Whether the rewind of a call that has ended with one can start now. It has to `:wait` for
+  the other calls of the Run.
   """
-  @spec due(Runtime.t(), OpenCall.t(), (Runtime.t() -> Runtime.t())) :: Runtime.t()
-  def due(%Runtime{rewinding: id} = runtime, %OpenCall{id: id}, then), do: then.(runtime)
+  @spec due(Runtime.t(), OpenCall.t()) :: :go | :wait | {:error, term()}
+  def due(%Runtime{rewinding: id}, %OpenCall{id: id}), do: :wait
+  def due(%Runtime{} = runtime, %OpenCall{id: id} = open), do: may_go(runtime, id, wanted(open))
 
-  def due(%Runtime{} = runtime, %OpenCall{id: id, result: {_entry, wanted}}, then) do
-    case may_go(runtime, id, wanted) do
-      :go -> look(%{runtime | rewinding: id}, id, wanted)
-      :wait -> then.(look_again(runtime, id))
-      {:error, reason} -> then.(fail(runtime, id, reason))
-    end
-  end
+  @doc "What a call has ended with, if it is a rewind, `nil` otherwise."
+  @spec wanted(OpenCall.t()) :: wanted() | nil
+  def wanted(%OpenCall{result: {_entry, {:rewind, _to, _text} = wanted}}), do: wanted
+  def wanted(%OpenCall{}), do: nil
 
   # Whether the rewind of a call can start now.
   defp may_go(runtime, id, {:rewind, to, _text}) do
@@ -81,16 +75,6 @@ defmodule Shifu.Kernel.ModelRewind do
     end
   end
 
-  # A later rewind that is here already fails on the next look, which nothing else
-  # may bring about: a result that just came in is the only one that is written.
-  defp look_again(runtime, id) do
-    if Enum.any?(runtime.calls.open, fn {other, _open} ->
-         other > id and wants?(runtime, other)
-       end),
-       do: Runtime.advance(runtime),
-       else: runtime
-  end
-
   # What doesn't end by itself before the Run goes on, a fork, and the first of
   # several rewinds goes before the others.
   defp busy?(runtime, id, others) do
@@ -105,62 +89,13 @@ defmodule Shifu.Kernel.ModelRewind do
     # Nothing to do if the call, or the whole state, is gone meanwhile.
     do: if(wants?(runtime, id), do: fail(runtime, id, reason), else: runtime)
 
-  @doc """
-  Writes the group, once the plugins that come back are ready. See
-  `Shifu.Kernel.Runtime.change/3`.
-
-  A fork doesn't change the plugins, which are those of the main line, so its
-  rewind is written without asking for any: `:kept`.
-  """
-  @spec write(Runtime.t(), Runtime.from(), Setup.t() | :kept) :: Runtime.t()
-  def write(%Runtime{} = runtime, {{:call, id}, rewind} = from, :kept) do
-    refused = &answer(&1, from, &2)
-    ask(runtime, id, rewind, rewind.list, refused, fn _runtime -> true end)
-  end
-
-  def write(%Runtime{} = runtime, {{:call, id}, rewind} = from, %Setup{} = setup) do
-    runtime = %{runtime | change: %{from: from, setup: setup, refused: nil}}
-
-    # Not if the plugins had to start over meanwhile.
-    ask(runtime, id, rewind, setup.data, &Runtime.refuse/2, fn runtime ->
-      runtime.change != nil and runtime.kernel.session.configured == setup.base
-    end)
-  end
-
-  # A fork has asked nobody, so there is no change to note this on.
-  defp answer(runtime, from, reason) do
-    :ok = Runtime.reply(from, {:error, reason})
-    runtime
-  end
-
-  # Asks the plugins about the two entries, and writes what came of that if it still
-  # holds then.
-  defp ask(runtime, id, rewind, list, refused, holds?) do
-    job = &group(&1, id, rewind, list, runtime.new_input?)
-
-    Groups.run(runtime, @asked, job, fn
-      {{kind, reason}, _draft, runtime} when kind in [:error, :crash] ->
-        refused.(runtime, reason)
-
-      {answer, draft, runtime} ->
-        if holds?.(runtime),
-          do: put(runtime, answer, draft),
-          else: Runtime.advance(%{runtime | rewinding: nil})
-    end)
-  end
-
-  defp put(runtime, {:group, entries}, _draft), do: Runtime.go_back(runtime, entries)
-
-  # Nothing goes back: only what became of the call is written.
-  defp put(runtime, :instead, draft),
-    do: %{runtime | rewinding: nil} |> Runtime.write(draft) |> elem(1)
-
-  defp look(%{tape: tape, initial: initial} = runtime, id, {:rewind, to, _text} = wanted) do
-    Runtime.read(%{runtime | new_input?: false}, {:model_rewind, id, wanted}, fn ->
-      with {:ok, last, new?} <- Storage.inputs(tape, id),
-           {:ok, position} <- position(to, last, new?),
-           do: Storage.target(tape, initial, position)
-    end)
+  @doc "Finds out what the line has where a call goes back to, for a job."
+  @spec target(Shifu.Kernel.Job.context(), Entry.call_id(), wanted()) ::
+          {:ok, map()} | {:error, term()}
+  def target(%{tape: tape, initial: initial}, id, {:rewind, to, _text}) do
+    with {:ok, last, new?} <- Storage.inputs(tape, id),
+         {:ok, position} <- position(to, last, new?),
+         do: Storage.target(tape, initial, position)
   end
 
   defp position(_to, _last, true), do: {:error, :new_input}
@@ -169,24 +104,51 @@ defmodule Shifu.Kernel.ModelRewind do
   defp position(to, _last, false), do: {:ok, to}
 
   @doc "Goes on once it is known what the line has at the position it goes back to."
-  @spec looked(Runtime.t(), Entry.call_id(), wanted(), {:ok, map()} | {:error, term()}) ::
-          Runtime.t()
-  def looked(%Runtime{} = runtime, id, {:rewind, _to, text}, {:ok, target}) do
+  @spec looked(Runtime.t(), Entry.call_id(), wanted(), map()) :: Runtime.t()
+  def looked(%Runtime{} = runtime, id, {:rewind, _to, text}, target) do
     rewound = Entry.thread_rewound(target.from, nil)
     input = Entry.input_received({:rewind, id}, text, %{rewound_to: target.from})
     rewind = Map.merge(target, %{entry: rewound, proof: input})
     %{runtime | asking: {{{:call, id}, rewind}, target.list}}
   end
 
-  def looked(%Runtime{} = runtime, id, _wanted, {:error, reason}), do: fail(runtime, id, reason)
+  @doc """
+  Writes what came of `group/5`. For a refusal the change of the plugins is what is noted as
+  refused, or whoever waits hears it: a fork has no such change.
+  """
+  @spec go_back(Runtime.t(), Runtime.from(), term(), Draft.t()) :: Runtime.t()
+  def go_back(%Runtime{change: change} = runtime, from, answer, draft) do
+    # Not if the plugins had to start over meanwhile.
+    holds? = change == nil or runtime.kernel.session.configured == change.setup.base
 
-  defp group(
-         %Draft{state: %State{session: session}} = draft,
-         id,
-         rewind,
-         list,
-         new_input?
-       ) do
+    case answer do
+      {kind, reason} when kind in [:error, :crash] ->
+        if change == nil, do: :ok = Runtime.reply(from, {:error, reason})
+        Runtime.refuse(runtime, reason)
+
+      _written when not holds? ->
+        Runtime.advance(%{runtime | rewinding: nil})
+
+      {:group, entries} ->
+        Runtime.go_back(runtime, entries)
+
+      # Only what became of the call is written.
+      :instead ->
+        %{runtime | rewinding: nil} |> Runtime.write(draft) |> elem(1)
+    end
+  end
+
+  @doc """
+  Computes the group, once the plugins that come back are ready, for a job. A fork doesn't
+  change the plugins, so for it `setup` is `:kept`.
+
+  With `{:group, entries}` those are written in place of the draft: the line goes on from
+  elsewhere. With `:instead` nothing goes back, and the draft has what became of the call.
+  """
+  @spec group(Draft.t(), Entry.call_id(), map(), Setup.t() | :kept, boolean()) ::
+          {{:group, [Entry.t(), ...]} | :instead | {:error | :crash, term()}, Draft.t()}
+  def group(%Draft{state: %State{session: session}} = draft, id, rewind, setup, new_input?) do
+    list = if setup == :kept, do: rewind.list, else: setup.data
     outcome = Entry.call_finished(id, :ok, %{rewound_to: rewind.entry.data.from})
 
     with :ok <- ready(session, id, new_input?),
@@ -250,11 +212,12 @@ defmodule Shifu.Kernel.ModelRewind do
       (told == nil or not Session.later?(session, told, to))
   end
 
-  defp wants?(runtime, id),
-    do: match?(%{^id => %{result: {_entry, {:rewind, _to, _text}}}}, runtime.calls.open)
+  defp wants?(%{calls: %{open: open}}, id),
+    do: is_map_key(open, id) and wanted(open[id]) != nil
 
-  # Its result is written like any other, at its turn.
-  defp fail(runtime, id, reason) do
+  @doc "Has the call fail, whose result is written like any other then, at its turn."
+  @spec fail(Runtime.t(), Entry.call_id(), term()) :: Runtime.t()
+  def fail(%Runtime{} = runtime, id, reason) do
     open = %{runtime.calls.open[id] | result: {Entry.call_finished(id, :error, reason), []}}
     Runtime.advance(%{runtime | calls: Calls.put(runtime.calls, open), rewinding: nil})
   end
