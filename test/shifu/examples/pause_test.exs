@@ -38,7 +38,7 @@ defmodule Shifu.Examples.PauseTest do
     await(held)
 
     :ok = Shifu.append(session, "a2", Entry.custom_recorded("resumed", nil))
-    assert_receive {:asked, {"main", 12}, model}
+    assert_receive {:asked, {"main", 13}, model}
     send(model, {:answer, []})
     await_idle(context)
   end

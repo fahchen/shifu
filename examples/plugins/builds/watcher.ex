@@ -3,7 +3,9 @@ defmodule Shifu.Examples.Builds.Watcher do
   Looks after the builds that calls of `"start_build"` have started.
 
   It learns of them from the Tape and keeps nothing of its own, so it may start
-  over at any time. It hears of a call once its outcome is written:
+  over at any time. It hears of a call once its outcome is written. No entry says that of
+  one that was cut off, so it asks when a Run goes on or ends. What it does depends on the
+  outcome:
 
     * `:ok` - the value says which build it is
     * `:cancelled` - if there is a build nevertheless, it is stopped. With
@@ -132,6 +134,19 @@ defmodule Shifu.Examples.Builds.Watcher do
     else
       state
     end
+  end
+
+  defp handle(%{type: type, line: line}, id, state)
+       when type in [:run_restarted, :run_finished] do
+    over =
+      for {^line, _number} = call <- state.starting,
+          {:ok, {outcome, value}} <- [Shifu.call_state(state.thread, call)] do
+        data = %{outcome: outcome, value: value}
+        started(data, Context.idempotency_key(id, call), state.service)
+        call
+      end
+
+    %{state | starting: MapSet.difference(state.starting, MapSet.new(over))}
   end
 
   defp handle(_entry, _id, state), do: state

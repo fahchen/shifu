@@ -34,7 +34,7 @@ defmodule Shifu.Examples.FilesTest do
   defp done?(context) do
     match?(
       [%{type: :run_finished}, %{data: %{value: %{tools: []}}} | _earlier],
-      context |> entries() |> Enum.reverse()
+      context |> entries() |> Enum.reject(&(&1.type == :run_restarted)) |> Enum.reverse()
     )
   end
 
