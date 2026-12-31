@@ -1,0 +1,98 @@
+defmodule Shifu.PushTest do
+  # What comes from outside waits for the next Run, and what comes from inside doesn't.
+  use Shifu.SessionCase, async: true
+
+  @moduletag :capture_log
+
+  alias Shifu.Caller
+
+  defp blocks(test) do
+    [
+      run: fn _args, %{call_id: id} ->
+        send(test, {:runs, id, self()})
+        receive(do: (result -> result))
+      end
+    ]
+  end
+
+  defp entry(context, type), do: for(%{type: ^type, data: data} <- entries(context), do: data)
+
+  defp busy(context, tools \\ %{}) do
+    tools = Map.put(tools, "a", blocks(self()))
+    session = start(context, plugins: [{Caller, calls: [{"a", %{}, []}]}], toolbox: tools)
+    :ok = send_and_wait(session, "m1", "hi")
+    assert_receive {:runs, _id, pid}
+    {session, pid}
+  end
+
+  test "waits for the next Run, which takes all of it in its order", context do
+    {session, tool} = busy(context, %{"echo" => [run: fn _args, _context -> {:ok, 1} end]})
+    {:ok, two} = Shifu.push(session, {:user, "two"}, id: "m2")
+    {:ok, again} = Shifu.push(session, {:user, "two"}, id: "m2")
+    {:ok, three} = Shifu.push(session, {:call, "echo", %{}})
+    {:ok, four} = Shifu.push(session, {:sensor, %{t: 62}})
+    assert Shifu.await_reply(two, 20) == {:error, :timeout}
+    assert %{queue: 3} = Shifu.status(session)
+    send(tool, {:ok, 1})
+    for ref <- [two, again, three, four], do: assert(Shifu.await_reply(ref) == :ok)
+
+    assert [_one, %{content: "two", source: "user"}, %{content: %{t: 62}, source: "sensor"}] =
+             entry(context, :input_received)
+
+    assert [%{kind: :model}, %{kind: :model}] = entry(context, :run_started)
+  end
+
+  test "begins right after a stop", context do
+    {session, _tool} = busy(context)
+    {:ok, two} = Shifu.push(session, {:user, "two"}, id: "m2")
+    :ok = Shifu.stop(session, "s1", :run)
+    assert Shifu.await_reply(two) == :ok
+    assert [%{status: :cancelled} | _] = entry(context, :run_finished)
+  end
+
+  test "is lost with the line, and whoever sent it hears that", context do
+    {session, _tool} = busy(context)
+    {:ok, two} = Shifu.push(session, {:user, "two"})
+    Process.exit(thread(context), :kill)
+    assert {:error, {:no_reply, _killed}} = Shifu.await_reply(two)
+  end
+
+  test "from inside of a tool nothing waits for the Run", context do
+    test = self()
+
+    outer = fn _args, context ->
+      {:ok, {:ok, 2}} = Shifu.Tool.call(context, "inner", %{})
+      :rejected = Shifu.Tool.call(context, "none", %{}) |> elem(0)
+      send(test, :through)
+      {:ok, 3}
+    end
+
+    tools = %{"outer" => [run: outer], "inner" => [run: fn _args, _context -> {:ok, 2} end]}
+    session = start(context, toolbox: tools)
+
+    for background <- [false, true] do
+      :ok = push_and_wait(session, {:call, "outer", %{}}, id: background, background: background)
+      assert_receive :through
+      await(fn -> match?(%{run: nil, calls: calls} when calls == %{}, Shifu.status(session)) end)
+    end
+
+    assert [_outer, %{source: {:call, _id}, background: false}, _other, %{background: true}] =
+             entry(context, :call_requested)
+
+    assert {:ok, {:ok, 2}} = Shifu.Plugin.call_now(Shifu.thread(context.id), "inner", %{})
+  end
+
+  test "what a call has asked for from inside is stopped with it, and moves with it", context do
+    test = self()
+    outer = fn _args, context -> {:ok, inspect(Shifu.Tool.call(context, "a", %{}))} end
+    session = start(context, toolbox: %{"outer" => [run: outer], "a" => blocks(test)})
+    :ok = push_and_wait(session, {:call, "outer", %{}}, id: "c1")
+    assert_receive {:runs, inner, _pid}
+    [outer] = Map.keys(Shifu.status(session).calls) -- [inner]
+    :ok = Shifu.background(session, outer)
+    await(fn -> Shifu.status(session).run == nil end)
+    :ok = Shifu.stop(session, "s1", outer)
+    await(fn -> Shifu.status(session).calls == %{} end)
+    assert [%{outcome: :cancelled}, %{outcome: :cancelled}] = entry(context, :call_finished)
+  end
+end

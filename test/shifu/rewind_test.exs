@@ -190,7 +190,7 @@ defmodule Shifu.RewindTest do
 
     test "is refused while a Run or a call is open", context do
       session = open_session(context)
-      {:ok, ref} = Shifu.send_input(session, "m1", "use wait")
+      {:ok, ref} = Shifu.push(session, {:user, "use wait"}, id: "m1")
       assert_receive {:running, worker}
       before = all_entries(context)
       assert Shifu.rewind(session, "r1", {"main", 0}) == {:error, :busy}
@@ -236,7 +236,7 @@ defmodule Shifu.RewindTest do
 
     test "to where a call is open lays it down, and nothing is done again", context do
       session = open_session(context)
-      {:ok, ref} = Shifu.send_input(session, "m1", "use wait")
+      {:ok, ref} = Shifu.push(session, {:user, "use wait"}, id: "m1")
       assert_receive {:running, worker}
       send(worker, :go)
       :ok = Shifu.await_reply(ref)
@@ -393,7 +393,7 @@ defmodule Shifu.RewindTest do
 
     test "is not gone back to once something is open", context do
       %{session: session, pipeline: pipeline, first: first} = held(context)
-      {:ok, ref} = Shifu.send_input(session, "m2", "use wait")
+      {:ok, ref} = Shifu.push(session, {:user, "use wait"}, id: "m2")
       assert_receive {:running, worker}
       send(pipeline, :go)
 

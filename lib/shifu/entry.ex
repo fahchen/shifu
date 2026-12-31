@@ -26,7 +26,7 @@ defmodule Shifu.Entry do
   | `:run_started` | `kind`, `fresh` |
   | `:run_restarted` | `run`, `reason`, `kept` |
   | `:run_finished` | `run`, `status`, `reason` |
-  | `:input_received` | `input_id`, `content` |
+  | `:input_received` | `input_id`, `source`, `content` |
   | `:call_requested` | `tool`, `args`, `background`, `source`, and `fork` if it opens a fork |
   | `:call_deferred` | `call_id` |
   | `:call_finished` | `call_id`, `outcome`, `value` |
@@ -56,7 +56,7 @@ defmodule Shifu.Entry do
   | `:cancelled` | `:forked`, `:rewound` | a line goes on from the middle of it |
   | `:failed` | `{:model_failed, reason}` | what `Shifu.DefaultLoop` says of a request that failed. Another loop may give another reason. |
   | `:failed` | `{:plugin_crashed, plugin}` | a plugin broke with every try, see `:on_crash` in `Shifu.Plugin` |
-  | `:crashed` | `:max_run_restarts` | it kept breaking, see `:max_run_restarts` in `Shifu.start_session/1` |
+  | `:crashed` | `:run_crashed`, `:thread_restarted` | it kept breaking, last by that. See `:max_run_restarts` in `Shifu.start_session/1` |
 
   A Run that is cut off goes on, and `:run_restarted` says so. `reason` is `:run_crashed` if
   only its own process broke, `:thread_restarted` if that of the line did or the node, and
@@ -263,10 +263,21 @@ defmodule Shifu.Entry do
   @spec types() :: [type()]
   def types, do: @types
 
-  @doc "Something the user or another system sent to the Session."
-  @spec input_received(term(), term(), map()) :: t()
-  def input_received(input_id, content, meta \\ %{}) when is_map(meta),
-    do: new(:input_received, %{input_id: input_id, content: content, meta: meta})
+  @doc """
+  Something the user or another system sent to the Session.
+
+  ## Options
+
+    * `:source` - where it comes from, `"user"` by default, or a plugin, see
+      `t:Shifu.Plugin.id/0`
+    * `:meta` - see above
+  """
+  @spec input_received(term(), term(), source: term(), meta: map()) :: t()
+  def input_received(input_id, content, opts \\ []) do
+    opts = Keyword.validate!(opts, source: "user", meta: %{})
+    data = %{input_id: input_id, source: opts[:source], content: content, meta: opts[:meta]}
+    new(:input_received, data)
+  end
 
   @doc """
   The intent to run a call.

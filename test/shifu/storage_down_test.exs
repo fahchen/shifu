@@ -342,7 +342,7 @@ defmodule Shifu.StorageDownTest do
       # It can't be read at once either.
       for _time <- 1..2, do: FaultyTape.break(context.faults, :read, :error)
 
-      assert {:error, {:exit, :timeout}} = Shifu.call(session, "a", %{}, id: "c1")
+      assert {:error, {:exit, :timeout}} = push_and_wait(session, {:call, "a", %{}}, id: "c1")
       assert_receive {:runs, {"main", 3}}, 2_000
 
       await(fn ->
@@ -386,7 +386,7 @@ defmodule Shifu.StorageDownTest do
       # Its request is written, but not how it ended.
       FaultyTape.break(context.faults, :append, fn _id, _line, _at, _entries, _opts -> :ok end)
       for _time <- 1..3, do: FaultyTape.break(context.faults, :append, :error)
-      assert Shifu.call(session, "a", %{}, id: "c1") == :ok
+      assert push_and_wait(session, {:call, "a", %{}}, id: "c1") == :ok
       await(fn -> List.last(types(context)) == :run_finished end)
       assert without_runs(types(context)) == [:thread_rewound, :call_requested, :call_finished]
       assert_received :runs
@@ -436,7 +436,7 @@ defmodule Shifu.StorageDownTest do
 
       assert %{state: :storage_down, position: {"main", 4}, run: %{}} = Shifu.status(session)
       assert send_and_wait(session, "m2", "hi") == {:error, :storage_down}
-      assert Shifu.call(session, "a", %{}, id: "c1") == {:error, :storage_down}
+      assert push_and_wait(session, {:call, "a", %{}}, id: "c1") == {:error, :storage_down}
       assert Shifu.background(session, {"main", 4}) == {:error, :storage_down}
       assert Shifu.rewind(session, "r1", {"main", 1}) == {:error, :storage_down}
       assert Shifu.add_plugin(session, {Caller, as: :b}) == {:error, :storage_down}

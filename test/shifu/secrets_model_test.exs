@@ -89,7 +89,7 @@ defmodule Shifu.SecretsModelTest do
 
   # One call of the model, without a loop.
   defp ask(session, params \\ %{model: "m"}, id \\ "c1") do
-    :ok = Shifu.call(session, "model", params, id: id)
+    :ok = push_and_wait(session, {:call, "model", params}, id: id)
 
     assert_receive {:shifu, _id, {:entry, %{type: :call_requested, data: %{tool: "model"}} = e}},
                    10_000

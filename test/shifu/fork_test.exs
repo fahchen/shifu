@@ -89,7 +89,7 @@ defmodule Shifu.ForkTest do
   defp status(session, name), do: Shifu.status(session, line: name)
 
   defp running(context, session, id, opts \\ []) do
-    :ok = Shifu.fork(session, "wait #{id}", [id: id, meta: %{wake: true}] ++ opts)
+    :ok = fork_and_wait(session, "wait #{id}", [id: id, meta: %{wake: true}] ++ opts)
     {tool, held} = waiting(id)
     {tool, held, name(context, id)}
   end
@@ -130,23 +130,23 @@ defmodule Shifu.ForkTest do
     :ok = send_and_wait(session, "m1", "hi")
     at_rest(context, session)
 
-    assert Shifu.fork(session, "x", id: "f1", from: {"main", 99}) ==
+    assert fork_and_wait(session, "x", id: "f1", from: {"main", 99}) ==
              {:error, {:no_such_position, {"main", 99}}}
 
-    assert_raise ArgumentError, ~r/:id/, fn -> Shifu.fork(session, "x", []) end
+    assert_raise ArgumentError, ~r/:id/, fn -> fork_and_wait(session, "x", []) end
 
     assert_raise ArgumentError, ~r/:from/, fn ->
-      Shifu.fork(session, "x", id: "f", from: {"main", -1})
+      fork_and_wait(session, "x", id: "f", from: {"main", -1})
     end
 
     assert_raise ArgumentError, ~r/:timeout/, fn ->
-      Shifu.fork(session, "x", id: "f", timeout: 0)
+      fork_and_wait(session, "x", id: "f", timeout: 0)
     end
 
-    assert_raise ArgumentError, ~r/:meta/, fn -> Shifu.fork(session, "x", id: "f", meta: 1) end
+    assert_raise ArgumentError, ~r/:meta/, fn -> fork_and_wait(session, "x", id: "f", meta: 1) end
 
     assert_raise ArgumentError, ~r/:background/, fn ->
-      Shifu.fork(session, "x", id: "f", background: nil)
+      fork_and_wait(session, "x", id: "f", background: nil)
     end
   end
 
@@ -154,7 +154,7 @@ defmodule Shifu.ForkTest do
     session = open(context)
     {one, _held, first} = running(context, session, "a")
     {two, _held, second} = running(context, session, "b", background: false)
-    {:ok, ref} = Shifu.send_input(session, "m1", "wait main")
+    {:ok, ref} = Shifu.push(session, {:user, "wait main"}, id: "m1")
     :ok = Shifu.await_reply(ref)
 
     assert %{forks: forks} = Shifu.status(session)
@@ -170,7 +170,7 @@ defmodule Shifu.ForkTest do
 
   test "the main line waits for a fork only that it opened for that", context do
     session = open(context)
-    :ok = Shifu.fork(session, "wait a", id: "a", background: false)
+    :ok = fork_and_wait(session, "wait a", id: "a", background: false)
     {tool, _held} = waiting("a")
     :ok = send_and_wait(session, "m1", "wait main")
 
@@ -209,7 +209,7 @@ defmodule Shifu.ForkTest do
     session = open(context)
     {tool, _held, first} = running(context, session, "a")
 
-    {:ok, ref} = Shifu.send_input(session, "m1", "wait more", %{}, line: first)
+    {:ok, ref} = Shifu.push(session, {:user, "wait more"}, id: "m1", line: first)
     :ok = Shifu.await_reply(ref)
     send(tool, {:say, "so far"})
     # The model sees it in its next request, and that answer is the conclusion.
@@ -217,7 +217,7 @@ defmodule Shifu.ForkTest do
     assert Enum.any?(line(context, first), &match?(%{data: %{content: "wait more"}}, &1))
     # While its process ends nobody may answer, and whoever sends something does it again.
     late = fn ->
-      {:ok, ref} = Shifu.send_input(session, "m2", "late", %{}, line: first)
+      {:ok, ref} = Shifu.push(session, {:user, "late"}, id: "m2", line: first)
       Shifu.await_reply(ref)
     end
 
@@ -225,9 +225,9 @@ defmodule Shifu.ForkTest do
              {:rejected, :fork_finished}
 
     assert Shifu.status(session, line: first) == {:rejected, :fork_finished}
-    {:ok, ref} = Shifu.send_input(session, "m3", "x", %{}, line: "99")
+    {:ok, ref} = Shifu.push(session, {:user, "x"}, id: "m3", line: "99")
     assert Shifu.await_reply(ref) == {:error, {:no_such_line, "99"}}
-    assert Shifu.fork(session, "x", id: "f2", line: first) == {:rejected, :fork_finished}
+    assert fork_and_wait(session, "x", id: "f2", line: first) == {:rejected, :fork_finished}
   end
 
   # What it takes once its model has answered: the answer, the end of the Run and the
@@ -293,7 +293,7 @@ defmodule Shifu.ForkTest do
     send(tool, {:say, "found"})
     assert_receive {:reporting, writer, ^first, [:fork_reported]}
     stop = Task.async(fn -> Shifu.stop(session, "s1", :run, %{}, line: first) end)
-    {:ok, input} = Shifu.send_input(session, "m2", "more", %{}, line: first)
+    {:ok, input} = Shifu.push(session, {:user, "more"}, id: "m2", line: first)
     await_mail(writer, 2)
     send(writer, :go)
 
@@ -400,7 +400,7 @@ defmodule Shifu.ForkTest do
     end
 
     session = open(context, plugins: [{Gate, check_entry: check}])
-    assert Shifu.fork(session, "x", id: "f1") == {:rejected, :no_forks}
+    assert fork_and_wait(session, "x", id: "f1") == {:rejected, :no_forks}
   end
 
   test "a call of a fork can be held there and approved there", context do
@@ -415,11 +415,11 @@ defmodule Shifu.ForkTest do
     {_tool, _held, first} = running(context, session, "a")
     opts = [id: "c1", line: first]
 
-    assert Shifu.call(session, "held", %{}, opts) == {:error, {:held, :ask}}
+    assert push_and_wait(session, {:call, "held", %{}}, opts) == {:error, {:held, :ask}}
     :ok = Shifu.assign(session, :approved, true, line: first)
-    assert Shifu.call(session, "held", %{}, opts) == :ok
+    assert push_and_wait(session, {:call, "held", %{}}, opts) == :ok
     {call, _context} = waiting("tool")
-    assert Shifu.call(session, "held", %{}, id: "c2") == {:error, {:held, :ask}}
+    assert push_and_wait(session, {:call, "held", %{}}, id: "c2") == {:error, {:held, :ask}}
 
     [held] = for {id, %{tool: "held"}} <- status(session, first).calls, do: id
     :ok = Shifu.background(session, held, %{}, line: first)
@@ -446,7 +446,7 @@ defmodule Shifu.ForkTest do
     session = open(context, plugins: [Notes])
     :ok = send_and_wait(session, "m1", "hi")
     at_rest(context, session)
-    :ok = Shifu.fork(session, "try", id: "a")
+    :ok = fork_and_wait(session, "try", id: "a")
     first = await(fn -> name(context, "a") end)
     ended(context, "a")
     at_rest(context, session)
@@ -503,10 +503,10 @@ defmodule Shifu.ForkTest do
     :ok = Shifu.assign(session, :test, context.owner)
     {_tool, _held, first} = running(context, session, "a")
 
-    :ok = Shifu.call(session, "echo", %{}, id: "c1", line: first)
+    :ok = push_and_wait(session, {:call, "echo", %{}}, id: "c1", line: first)
 
     assert_receive {:read, ^first, "[secret:token]"}
-    :ok = Shifu.call(session, "echo", %{}, id: "c2", line: first)
+    :ok = push_and_wait(session, {:call, "echo", %{}}, id: "c2", line: first)
     assert_receive {:read, ^first, "[secret:token]"}
 
     assert await(fn ->
@@ -530,7 +530,7 @@ defmodule Shifu.ForkTest do
 
     context = %{context | toolbox: Map.put(context.toolbox, "late", run: late)}
     session = open(context, plugins: [{Secrets, secrets: %{"token" => {:env, @env}}}])
-    :ok = Shifu.call(session, "late", %{}, id: "c1", background: true)
+    :ok = push_and_wait(session, {:call, "late", %{}}, id: "c1", background: true)
     assert_receive {:holding, call, id}
 
     {_tool, _held, first} = running(context, session, "a")
@@ -551,7 +551,7 @@ defmodule Shifu.ForkTest do
   test "a budget counts the calls of all lines", context do
     session = open(context, plugins: [{Budget, max: 1}])
     {_tool, _held, _first} = running(context, session, "a")
-    :ok = Shifu.fork(session, "wait b", id: "b", from: {"main", 0})
+    :ok = fork_and_wait(session, "wait b", id: "b", from: {"main", 0})
     second = await(fn -> name(context, "b") end)
 
     assert await(fn ->
@@ -566,7 +566,7 @@ defmodule Shifu.ForkTest do
     context = put_in(context.toolbox["lint"], held(context.owner, "lint"))
     context = put_in(context.toolbox["edit_file"], run: fn _args, _context -> {:ok, "done"} end)
     session = open(context, plugins: [AutoLint], tools: %{"lint" => Toolbox})
-    :ok = Shifu.call(session, "edit_file", %{}, id: "c1")
+    :ok = push_and_wait(session, {:call, "edit_file", %{}}, id: "c1")
     {lint, %{call_id: call}} = waiting("lint")
 
     {tool, _held, first} = running(context, session, "a")
@@ -590,7 +590,7 @@ defmodule Shifu.ForkTest do
 
   test "the Slack bridge doesn't post what a fork answers", context do
     session = open(context, plugins: [{SlackBridge, channel: context.owner, slack: Slack}])
-    :ok = Shifu.fork(session, "try", id: "a", meta: %{wake: false})
+    :ok = fork_and_wait(session, "try", id: "a", meta: %{wake: false})
     ended(context, "a")
     at_rest(context, session)
 
@@ -607,7 +607,7 @@ defmodule Shifu.ForkTest do
     assert_receive {:posted, "done: \"hi\""}
     at_rest(context, session)
 
-    :ok = Shifu.fork(session, "try", id: "a", meta: %{wake: false})
+    :ok = fork_and_wait(session, "try", id: "a", meta: %{wake: false})
     assert ended(context, "a") == {:ok, "done: \"try\""}
     at_rest(context, session)
     assert %{broken: []} = Shifu.status(session)
@@ -650,7 +650,7 @@ defmodule Shifu.ForkTest do
 
         :ok = Shifu.append(session, "r1", DefaultLoop.retract_input("m2"), line: first)
         # With another call open the fork doesn't end if its request fails.
-        :ok = Shifu.call(session, "held", %{}, id: "h1", line: first)
+        :ok = push_and_wait(session, {:call, "held", %{}}, id: "h1", line: first)
         waiting("tool")
         # The model hasn't seen it then.
         for tool <- [fork, main], do: send(tool, {:return, {:error, {:no_retry, :down}}})

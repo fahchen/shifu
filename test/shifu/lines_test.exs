@@ -597,7 +597,7 @@ defmodule Shifu.LinesTest do
     assert %{position: {"main", 25}, run: %{id: {"main", 17}}} = Shifu.status(session)
 
     # The fork that isn't finished goes on, too.
-    assert {:ok, _ref} = Shifu.send_input(session, "m3", "and?", %{}, line: "22")
+    assert {:ok, _ref} = Shifu.push(session, {:user, "and?"}, id: "m3", line: "22")
     assert_receive {:shifu, _, {:entry, %{line: "22", number: 14, data: %{input_id: "m3"}}}}
     assert %{forks: %{"22" => %{run: %{id: {"22", 5}}}}} = Shifu.status(session)
   end

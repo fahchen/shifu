@@ -61,7 +61,7 @@ defmodule Shifu.LimitsTest do
     test = self()
 
     spawn_link(fn ->
-      send(test, {:reply, id, Shifu.call(session, "delete_files", %{}, id: id)})
+      send(test, {:reply, id, push_and_wait(session, {:call, "delete_files", %{}}, id: id)})
     end)
 
     assert_receive {:shifu, _id, {:notice, {:plugin_crashed, _crash}}}, 1_000
@@ -179,7 +179,7 @@ defmodule Shifu.LimitsTest do
 
       # Whatever else is sent goes well, and what broke gets all of its tries again.
       assert send_and_wait(session, "m1", "hi") == :ok
-      assert Shifu.call(session, "lint", %{}, id: "l1") == :ok
+      assert push_and_wait(session, {:call, "lint", %{}}, id: "l1") == :ok
       assert Shifu.status(session).broken == []
 
       delete(session, "d2")
@@ -198,7 +198,7 @@ defmodule Shifu.LimitsTest do
 
       inputs =
         for n <- 1..20 do
-          {:ok, input} = Shifu.send_input(session, "m#{n}", "hi")
+          {:ok, input} = Shifu.push(session, {:user, "hi"}, id: "m#{n}")
           input
         end
 
@@ -222,7 +222,7 @@ defmodule Shifu.LimitsTest do
       session = start(context, plugins: plugins)
       :ok = Shifu.subscribe(session)
 
-      {:ok, input} = Shifu.send_input(session, "m1", "hi")
+      {:ok, input} = Shifu.push(session, {:user, "hi"}, id: "m1")
       more_tries(context)
       assert {:error, %PluginCrash{} = crash} = Shifu.await_reply(input)
       assert Enum.count(notices(), &(&1 == {:plugin_failed, Guard})) == 1
@@ -247,7 +247,7 @@ defmodule Shifu.LimitsTest do
       plugins = [{Guard, on_crash: :fail_run, propose: propose}]
       session = start(context, plugins: plugins, toolbox: %{"wait" => [run: wait]})
       :ok = Shifu.subscribe(session)
-      :ok = Shifu.call(session, "wait", %{}, id: "c1", background: true)
+      :ok = push_and_wait(session, {:call, "wait", %{}}, id: "c1", background: true)
       _state = rest(context)
       %{calls: calls} = Shifu.status(session)
       [id] = Map.keys(calls)
@@ -382,7 +382,7 @@ defmodule Shifu.LimitsTest do
       switch = switch(true)
       session = guarded(context, :skip, switch, &input?/1)
 
-      {:ok, input} = Shifu.send_input(session, "m7", "hi")
+      {:ok, input} = Shifu.push(session, {:user, "hi"}, id: "m7")
       more_tries(context)
       assert {:plugin_failed, Guard} in notices()
       assert Shifu.await_reply(input) == :ok
@@ -416,7 +416,7 @@ defmodule Shifu.LimitsTest do
 
       await(fn -> Shifu.status(session)[:broken] == [] end)
       set(switch, true)
-      {:ok, _input} = Shifu.send_input(session, "m10", "hi")
+      {:ok, _input} = Shifu.push(session, {:user, "hi"}, id: "m10")
 
       assert_receive {:shifu, _id, {:notice, {:plugin_crashed, %PluginCrash{plugin: Guard}}}},
                      1_000
@@ -430,7 +430,7 @@ defmodule Shifu.LimitsTest do
       session =
         start(context, plugins: plugins ++ Forked.plugins(), toolbox: Forked.toolbox(self()))
 
-      :ok = Shifu.fork(session, "run delete_files", id: "f1")
+      :ok = fork_and_wait(session, "run delete_files", id: "f1")
       await(fn -> Forked.name(context, "f1") end)
       %{context | id: Names.line(context.id, Forked.name(context, "f1"))}
     end
@@ -457,7 +457,7 @@ defmodule Shifu.LimitsTest do
     guard = {Guard, on_crash: :fail_run, init: init(switch)}
     toolbox = {Shifu.Toolbox, tools: Forked.toolbox(self())}
     own = Held.name([guard, Shifu.DefaultLoop, toolbox])
-    :ok = Shifu.fork(session, "wait here", id: "f1", plugins: own)
+    :ok = fork_and_wait(session, "wait here", id: "f1", plugins: own)
     assert_receive {:waiting, "here", _model, _context}, 2_000
 
     :ok = Shifu.close_session(context.id)

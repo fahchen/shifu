@@ -179,6 +179,25 @@ defmodule Shifu.Session do
     %{session | run: %{session.run | stopping: true}}
   end
 
+  @doc """
+  Whether a request belongs to no Run: it comes from inside of a call that is in the
+  background, see `Shifu.Tool.call/3`.
+  """
+  @spec background?(t(), Entry.t()) :: boolean()
+  def background?(%__MODULE__{calls: calls}, %Entry{data: %{source: {:call, holder}}}),
+    do: match?(%{^holder => %{mode: :background, outcome: nil}}, calls)
+
+  def background?(%__MODULE__{}, %Entry{}), do: false
+
+  @doc "The open calls that a call has made from inside, with those that they have."
+  @spec inside(t(), Entry.call_id()) :: [Entry.call_id()]
+  def inside(%__MODULE__{calls: calls} = session, holder) do
+    Enum.flat_map(Enum.sort(calls), fn
+      {id, %{source: {:call, ^holder}, outcome: nil}} -> [id | inside(session, id)]
+      _other -> []
+    end)
+  end
+
   @doc "Whether a Run or a call is open."
   @spec open?(t()) :: boolean()
   def open?(%__MODULE__{run: run, calls: calls}),
@@ -287,8 +306,10 @@ defmodule Shifu.Session do
 
   defp update(session, _at, :stop_requested, %{target: :run}), do: stop_run(session)
 
-  defp update(session, _at, :stop_requested, %{target: call_id}),
-    do: update_call(session, call_id, &%{&1 | stopping: true})
+  defp update(session, _at, :stop_requested, %{target: call_id}) do
+    [call_id | inside(session, call_id)]
+    |> Enum.reduce(session, &update_call(&2, &1, fn call -> %{call | stopping: true} end))
+  end
 
   defp update(session, _at, type, _data)
        when type in [

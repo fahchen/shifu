@@ -113,7 +113,7 @@ defmodule Shifu.RestartTest do
     assert_receive {:runs, ^id, _pid}
     kill_run(context)
     await(fn -> :run_finished in types(context) end)
-    assert [%{status: :crashed, reason: :max_run_restarts}] = entry(context, :run_finished)
+    assert [%{status: :crashed, reason: :run_crashed}] = entry(context, :run_finished)
     assert length(entry(context, :run_restarted)) == 2
     assert Shifu.status(session).run == nil
     assert Names.whereis({:thread, context.id})

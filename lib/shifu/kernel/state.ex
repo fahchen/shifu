@@ -8,6 +8,8 @@ defmodule Shifu.Kernel.State do
     * `skipped` - the last crash of each plugin with `on_crash: :skip` that broke with
       every try. They are not called any more until the line is started again.
     * `forked_at` - when the line was opened, if it is a fork
+    * `last_input` - the position of the last input on the path, without those that a
+      rewind has left
     * `last_run` - how the last Run of the line ended
     * `restarts` - how often in a row Runs of the line were cut off by a crash
     * `closed?` - the Session was closed after whatever came last
@@ -33,6 +35,7 @@ defmodule Shifu.Kernel.State do
     field :lines, Lines.t(), default: %Lines{}
     field :skipped, %{optional(Plugin.id()) => PluginCrash.t()}, default: %{}
     field :forked_at, DateTime.t()
+    field :last_input, Entry.position()
     field :last_run, {Entry.status(), reason :: term()}
     field :restarts, non_neg_integer(), default: 0
     field :closed?, boolean(), default: false
@@ -63,13 +66,21 @@ defmodule Shifu.Kernel.State do
 
   def record(%__MODULE__{} = state, entry) do
     session = state |> record_in_session(entry) |> Session.prune(entry)
-    %{note(state, entry) | lines: Lines.add(state.lines, entry), session: session}
+    %{note_on_path(state, entry) | lines: Lines.add(state.lines, entry), session: session}
   end
 
   @doc "The Session with that entry. The tools say which calls go on that were cut off."
   @spec record_in_session(t(), Entry.t()) :: Session.t()
   def record_in_session(%__MODULE__{session: session, config: config}, %Entry{} = entry),
     do: Session.record(session, entry, &Config.again?(config, &1))
+
+  @doc "The same as `note/2` for an entry that is on the path of the line."
+  @spec note_on_path(t(), Entry.t()) :: t()
+  def note_on_path(%__MODULE__{} = state, %Entry{type: :input_received, data: data} = entry)
+      when data.source != "rewind",
+      do: %{note(state, entry) | last_input: Entry.position(entry)}
+
+  def note_on_path(%__MODULE__{} = state, %Entry{} = entry), do: note(state, entry)
 
   @doc "Takes note of what an entry says of the line itself, which the Session doesn't keep."
   @spec note(t(), Entry.t()) :: t()

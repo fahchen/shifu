@@ -178,7 +178,7 @@ defmodule Shifu.GroupsInSessionTest do
       call = fn _session, _entry -> Shifu.status(Shifu.thread(context.id)) end
       session = start(context, plugins: [{Bad, check_entry: call}])
       :ok = Shifu.subscribe(session)
-      {:ok, _ref} = Shifu.send_input(session, "m1", "hi")
+      {:ok, _ref} = Shifu.push(session, {:user, "hi"}, id: "m1")
       assert %PluginCrash{reason: %RuntimeError{message: message}} = crash_notice()
       assert message =~ "waits for it"
     end
@@ -192,7 +192,7 @@ defmodule Shifu.GroupsInSessionTest do
         session =
           start(context, plugins: [{Bad, [on_crash: :skip, timeout: timeout(way)] ++ script}])
 
-        {:ok, input} = Shifu.send_input(session, "m1", "hi")
+        {:ok, input} = Shifu.push(session, {:user, "hi"}, id: "m1")
         more_tries(context)
         assert [%PluginCrash{plugin: Bad}] = Shifu.status(session).broken
         assert Shifu.await_reply(input) == :ok
@@ -349,7 +349,7 @@ defmodule Shifu.GroupsInSessionTest do
       check = fn _session, _entry -> raise "oops" end
       session = start(context, plugins: [{Checker, on_crash: :skip, check_entry: check}])
 
-      {:ok, input} = Shifu.send_input(session, "m1", "hi")
+      {:ok, input} = Shifu.push(session, {:user, "hi"}, id: "m1")
       more_tries(context)
       assert Shifu.await_reply(input) == :ok
       groups = Names.whereis({:workers, context.id})
@@ -378,7 +378,7 @@ defmodule Shifu.GroupsInSessionTest do
           toolbox: Forked.toolbox(self())
         )
 
-      :ok = Shifu.fork(session, "wait here", id: "f1")
+      :ok = fork_and_wait(session, "wait here", id: "f1")
       assert_receive {:waiting, "here", _model, _context}, 2_000
       _state = rest(context)
 
@@ -408,7 +408,7 @@ defmodule Shifu.GroupsInSessionTest do
 
       session = start(context, plugins: [{Bad, check_entry: check}])
       :ok = Shifu.subscribe(session)
-      {:ok, input} = Shifu.send_input(session, "m1", "hi")
+      {:ok, input} = Shifu.push(session, {:user, "hi"}, id: "m1")
       first = hanging()
       _next = crash_plugin(context, Bad)
       assert %PluginCrash{callback: nil} = crash_notice()
@@ -426,7 +426,7 @@ defmodule Shifu.GroupsInSessionTest do
       end
 
       session = start(context, plugins: [{Bad, on_crash: :skip, check_entry: check}])
-      {:ok, input} = Shifu.send_input(session, "m1", "hi")
+      {:ok, input} = Shifu.push(session, {:user, "hi"}, id: "m1")
       hanging()
       :ok = last_try(context, Bad)
       Process.exit(plugin(context, Bad), :kill)
@@ -444,7 +444,7 @@ defmodule Shifu.GroupsInSessionTest do
 
       session = start(context, plugins: [{Bad, check_entry: check}])
       :ok = Shifu.subscribe(session)
-      {:ok, input} = Shifu.send_input(session, "m1", "hi")
+      {:ok, input} = Shifu.push(session, {:user, "hi"}, id: "m1")
       first = hanging()
       :ok = Supervisor.stop(Names.whereis({:workers, context.id}), :shutdown)
       refute Process.alive?(first)

@@ -77,7 +77,7 @@ Send it an input, and wait until nothing is left to do:
 
 ```elixir
 :ok = Shifu.subscribe(session)
-{:ok, ref} = Shifu.send_input(session, "m_1", "Roll two dice, and tell me what they show.")
+{:ok, ref} = Shifu.push(session, {:user, "Roll two dice, and tell me what they show."})
 :ok = Shifu.await_reply(ref)
 
 receive do
@@ -150,7 +150,7 @@ These are in Chinese:
 conversation so far while yours stays free:
 
 ```elixir
-:ok = Shifu.fork(session, "Find out why the tests are slow", id: "f_1")
+{:ok, _ref} = Shifu.fork(session, "Find out why the tests are slow", id: "f_1")
 ```
 
 It is a call like any other: plugins are asked, a stop ends it, and what the fork

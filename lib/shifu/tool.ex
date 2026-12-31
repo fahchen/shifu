@@ -125,6 +125,21 @@ defmodule Shifu.Tool do
   call is in the background if `"background"` is `true`. What the fork concludes is
   the result of the call. See `Shifu.Forking`.
 
+  ## A tool that uses another one
+
+  `call/4` runs another tool from inside of this one, and waits for how that ends:
+
+      run: fn %{"path" => path}, context ->
+        case Shifu.Tool.call(context, "read_file", %{path: path}) do
+          {:ok, {:ok, text}} -> {:ok, summary(text)}
+          other -> {:error, other}
+        end
+      end
+
+  It is a call like any other: plugins are asked, it is on the Tape, and a stop ends it. It
+  doesn't wait for the next Run, and belongs to whatever this call belongs to: it moves to the
+  background along with it, and is stopped with it. The model doesn't see it.
+
   ## Setting values
 
   A tool can set values in `assigns` of the Session, for plugins, other tools and the
@@ -219,5 +234,21 @@ defmodule Shifu.Tool do
     field :resend, boolean(), default: false
     field :background, boolean(), default: false
     field :internal, boolean(), default: false
+  end
+
+  @doc """
+  Runs another tool from inside of the one whose context this is, see above.
+
+  It waits until that has ended, for as long as it takes. `{:ok, {outcome, value}}` is how,
+  see `t:Shifu.Entry.outcome/0`. `{:rejected, reason}` means that a plugin denied it or that
+  it is a mistake, as with `Shifu.push/3`. The source of the call is `{:call, call_id}`.
+
+  `:meta` is a map that is written with the call.
+  """
+  @spec call(Context.t(), String.t(), term(), meta: map()) ::
+          {:ok, {Entry.outcome(), term()}} | {:rejected, term()} | {:error, term()}
+  def call(%Context{} = context, tool, args, opts \\ []) do
+    entry = Entry.call_requested(tool, args, source: {:call, context.call_id})
+    Shifu.call_now(context.thread, context.line, put_in(entry.data.meta, opts[:meta] || %{}))
   end
 end

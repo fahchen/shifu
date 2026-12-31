@@ -97,7 +97,7 @@ defmodule Shifu.RandomKillTest do
 
       for id <- 1..@forks do
         Process.sleep(:rand.uniform(8) - 1)
-        retry(seed, "fork #{id}", fn -> Shifu.fork(session, "task #{id}", id: id) end)
+        retry(seed, "fork #{id}", fn -> fork_and_wait(session, "task #{id}", id: id) end)
         if :rand.uniform(2) == 1, do: kill_a_fork(context)
         send_until(context, session, id, seed)
       end

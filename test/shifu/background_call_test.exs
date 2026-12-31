@@ -124,11 +124,11 @@ defmodule Shifu.BackgroundCallTest do
     session = start(context, plugins: [{Caller, calls: []}], toolbox: toolbox)
     :ok = Shifu.subscribe(session)
 
-    assert Shifu.call(session, "server", %{}, id: "c1", background: true) == :ok
+    assert push_and_wait(session, {:call, "server", %{}}, id: "c1", background: true) == :ok
     worker = running({"main", 3})
     assert %{type: :run_finished} = entry({"main", 5})
     # The second one isn't written, whatever it says.
-    assert Shifu.call(session, "server", %{}, id: "c1", background: false) == :ok
+    assert push_and_wait(session, {:call, "server", %{}}, id: "c1", background: false) == :ok
     assert Shifu.stop(session, "s1", :run) == :ok
 
     send(worker, {:return, {:ok, "up"}})
@@ -141,7 +141,7 @@ defmodule Shifu.BackgroundCallTest do
     session = start(context, plugins: [DefaultLoop], toolbox: toolbox)
 
     opts = [id: "c1", background: true, meta: %{wake: false}]
-    assert Shifu.call(session, "server", %{}, opts) == :ok
+    assert push_and_wait(session, {:call, "server", %{}}, opts) == :ok
     await(fn -> length(entries(context)) == 5 end)
     assert %{run: nil, calls: calls} = rest(context) && Shifu.status(session)
     assert calls == %{}

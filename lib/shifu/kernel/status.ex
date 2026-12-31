@@ -4,6 +4,7 @@ defmodule Shifu.Kernel.Status do
   """
 
   alias Shifu.Kernel.PluginState
+  alias Shifu.Kernel.Queue
   alias Shifu.Kernel.Runtime
   alias Shifu.Plugin
 
@@ -19,6 +20,7 @@ defmodule Shifu.Kernel.Status do
       behind: behind(runtime.behind),
       run: session.run,
       calls: Map.filter(session.calls, fn {_id, call} -> call.outcome == nil end),
+      queue: Queue.count(runtime.queue),
       held: runtime.idle.held,
       wait: runtime.idle.wait,
       broken: List.wrap(runtime.crash) ++ Map.values(kernel.skipped),

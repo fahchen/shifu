@@ -75,7 +75,7 @@ defmodule Shifu.SecretsRedactTest do
   end
 
   defp call(session, tool, id, opts \\ []),
-    do: :ok = Shifu.call(session, tool, %{}, [id: id] ++ opts)
+    do: :ok = push_and_wait(session, {:call, tool, %{}}, [id: id] ++ opts)
 
   defp result_of(context, id) do
     call =
@@ -160,7 +160,7 @@ defmodule Shifu.SecretsRedactTest do
         Shifu.append(session, "a1", Entry.custom_recorded("note", [@token], meta: %{m: @token}))
 
       :ok = Shifu.assign(session, :pasted, {@token})
-      :ok = Shifu.call(session, "ok", %{"token" => @token}, id: "args")
+      :ok = push_and_wait(session, {:call, "ok", %{"token" => @token}}, id: "args")
       result_of(context, "args")
       send(held, :go_on)
       result_of(context, "c0")
@@ -225,7 +225,7 @@ defmodule Shifu.SecretsRedactTest do
       call(session, "hold", "c1")
       assert_receive {:holding, held}
 
-      :ok = Shifu.call(session, "model", %{}, id: "r1")
+      :ok = push_and_wait(session, {:call, "model", %{}}, id: "r1")
 
       assert %{outcome: :ok, value: value} = result_of(context, "r1")
       assert value == %{text: "it is " <> @placeholder, tools: [], reasoning: @placeholder}
@@ -490,7 +490,7 @@ defmodule Shifu.SecretsRedactTest do
 
       send(held, :go_on)
       assert_receive {:shifu, _id, {:notice, {:plugin_crashed, %{plugin: Secrets}}}}
-      waiting = Task.async(fn -> Shifu.call(session, "say", %{}, id: "c2") end)
+      waiting = Task.async(fn -> push_and_wait(session, {:call, "say", %{}}, id: "c2") end)
       await(fn -> not :queue.is_empty(:sys.get_state(thread(context)).runtime.asked) end)
       _state = more_tries(context, 4)
       assert Task.yield(waiting, 0) == nil

@@ -42,6 +42,7 @@ defmodule Shifu.Kernel.Snapshot do
          plugins: fingerprint(state.config),
          session: without_tools(state),
          lines: state.lines,
+         last_input: state.last_input,
          line: Map.take(state, @of_line)
        }}
 
@@ -59,7 +60,7 @@ defmodule Shifu.Kernel.Snapshot do
     if plugins == fingerprint(state.config) and session.id == state.session.id do
       state = if session.line == state.session.line, do: struct!(state, known), else: state
       session = of_line(%{session | tools: state.session.tools}, state.session.line)
-      {:ok, %{state | session: session, lines: lines}}
+      {:ok, %{state | session: session, lines: lines, last_input: snapshot.last_input}}
     else
       :error
     end

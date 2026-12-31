@@ -91,7 +91,7 @@ defmodule Shifu.RunsTest do
     toolbox = Map.put(toolbox, "sync", run: fn _args, _context -> {:ok, "synced"} end)
     session = start(context, plugins: [DefaultLoop], toolbox: toolbox)
     :ok = Shifu.subscribe(session)
-    assert Shifu.call(session, "sync", %{}, id: "c1") == :ok
+    assert push_and_wait(session, {:call, "sync", %{}}, id: "c1") == :ok
     idle()
     assert runs(context) == [{:call, true, @done}]
     refute_received {:asked, _count}
@@ -107,7 +107,7 @@ defmodule Shifu.RunsTest do
     toolbox = %{"serve" => [run: hangs(), background: true]}
     session = start(context, toolbox: toolbox)
     :ok = Shifu.subscribe(session)
-    assert Shifu.call(session, "serve", %{}, id: "c1") == :ok
+    assert push_and_wait(session, {:call, "serve", %{}}, id: "c1") == :ok
     assert_receive {:running, id, _worker}
     idle()
     assert runs(context) == [{:call, true, @done}]

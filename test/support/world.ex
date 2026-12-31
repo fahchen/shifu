@@ -37,7 +37,14 @@ defmodule Shifu.World do
   import ExUnit.Assertions, only: [flunk: 1]
 
   import Shifu.SessionCase,
-    only: [await: 1, calls_settled?: 1, send_and_wait: 3, without_delay: 1, worker: 2]
+    only: [
+      await: 1,
+      calls_settled?: 1,
+      push_and_wait: 3,
+      send_and_wait: 3,
+      without_delay: 1,
+      worker: 2
+    ]
 
   alias Shifu.DefaultLoop
   alias Shifu.Entry
@@ -462,7 +469,7 @@ defmodule Shifu.World do
 
   defp tell(session, {:call, number, background}) do
     opts = [id: "call #{number}", background: background]
-    Shifu.call(session, "search", %{for: number}, opts)
+    push_and_wait(session, {:call, "search", %{for: number}}, opts)
   end
 
   defp tell(session, {:decide, answer, decision}),

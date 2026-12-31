@@ -62,11 +62,11 @@ defmodule Shifu.Kernel.Runtime do
   alias Shifu.Kernel.Groups
   alias Shifu.Kernel.Job
   alias Shifu.Kernel.Lines
-  alias Shifu.Kernel.ModelRewind
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.News
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.PluginList
+  alias Shifu.Kernel.Queue
   alias Shifu.Kernel.Rules
   alias Shifu.Kernel.Run
   alias Shifu.Kernel.Setup
@@ -104,7 +104,6 @@ defmodule Shifu.Kernel.Runtime do
       * `asking` - a rewind whose plugins have yet to be got ready, see
         `Shifu.Kernel.LinePlugins`
       * `rewinding` - the call whose rewind goes on, `nil` if none
-      * `new_input?` - an input was written since that rewind began
       * `kernel` - the state as of the last entry this knows of, `nil` until the Tape was
         read once
       * `behind` - `nil`, or the state plugins have last seen and the entries since
@@ -114,6 +113,8 @@ defmodule Shifu.Kernel.Runtime do
         since, so none is asked what to do next
       * `failing` - that plugin, and the Run that is to fail for it, `nil` if none was open,
         until the thread has seen to that
+      * `queue` - what was pushed and waits for the next Run
+      * `callers` - who waits for the outcome of a call that was made from inside
       * `asked` - the jobs that somebody waits for, in the order they came
       * `group` - the job that goes on, `nil` if none does
       * `own_run` - the open Run, if this process has started it or had it go on. Any other
@@ -154,7 +155,6 @@ defmodule Shifu.Kernel.Runtime do
     field :change, change()
     field :asking, {from(), PluginList.t() | nil}
     field :rewinding, Entry.call_id()
-    field :new_input?, boolean(), default: false
     field :calls, Calls.t(), enforce: true
     field :snapshot_every, pos_integer(), enforce: true
     field :max_proposals, pos_integer() | :infinity, enforce: true
@@ -164,6 +164,8 @@ defmodule Shifu.Kernel.Runtime do
     field :crash, PluginCrash.t()
     field :gave_up?, boolean(), default: false
     field :failing, {Plugin.id(), Entry.position() | nil}
+    field :queue, Queue.t(), default: %Queue{}
+    field :callers, %{optional(Entry.call_id()) => GenServer.from()}, default: %{}
     field :asked, :queue.queue(Job.t()), default: :queue.new()
     field :group, Groups.t()
     field :own_run, Entry.position()
@@ -371,7 +373,7 @@ defmodule Shifu.Kernel.Runtime do
     do: fork_finished(lines, line, request)
 
   # What was written before it finished needn't be refused when it is sent again.
-  defp fork_finished(lines, line, {op, entry}) when op in [:take, :start],
+  defp fork_finished(lines, line, {op, entry}) when op in [:take, :push],
     do: if(Lines.sent?(lines, line, entry), do: :ok, else: {:rejected, :fork_finished})
 
   defp fork_finished(_lines, _line, _request), do: {:rejected, :fork_finished}
@@ -491,6 +493,61 @@ defmodule Shifu.Kernel.Runtime do
   @spec refuse(t(), term()) :: t()
   def refuse(%__MODULE__{} = runtime, reason),
     do: %{runtime | change: runtime.change && %{runtime.change | refused: reason}}
+
+  # What waits for the next Run
+
+  @doc """
+  Has something wait for the next Run, and whoever sent it hears once it is written. What is
+  on the Tape already doesn't wait, and nor does anybody for a Tape that doesn't work.
+  """
+  @spec push(t(), Entry.t(), GenServer.from()) :: t()
+  def push(%__MODULE__{down: down} = runtime, entry, from) do
+    session = session(runtime)
+
+    cond do
+      session != nil and Session.find_duplicate(session, entry) != nil ->
+        answer(runtime, from, :ok)
+
+      down != nil ->
+        answer(runtime, from, {:error, :storage_down})
+
+      true ->
+        %{runtime | queue: Queue.add(runtime.queue, entry, from)}
+    end
+  end
+
+  defp answer(runtime, from, reply) do
+    :ok = reply(from, reply)
+    runtime
+  end
+
+  @doc "The job of writing what the Run has taken, or a new one takes now, `nil` if there is none."
+  @spec next_pushed(t()) :: {Job.t() | nil, t()}
+  def next_pushed(%__MODULE__{queue: queue, kernel: %{session: %{run: run}}} = runtime) do
+    queue = if run == nil, do: Queue.take(queue), else: queue
+    job = with %Entry{} = entry <- Queue.next(queue), do: %Job{about: {:push, entry, queue.kind}}
+    {job, %{runtime | queue: queue}}
+  end
+
+  @doc "Tells whoever sent it what became of what was pushed."
+  @spec pushed(t(), Entry.t(), term()) :: t()
+  def pushed(%__MODULE__{} = runtime, entry, reply) do
+    {froms, queue} = Queue.done(runtime.queue, entry)
+    Enum.each(froms, &reply(&1, reply))
+    advance(%{runtime | queue: queue})
+  end
+
+  @doc "Refuses whatever waits, because a fork that is finished takes nothing more."
+  @spec refuse_pushed(t()) :: t()
+  def refuse_pushed(%__MODULE__{} = runtime) do
+    {items, queue} = Queue.empty(runtime.queue)
+
+    for {entry, froms} <- items,
+        from <- froms,
+        do: reply(from, fork_finished(runtime, {:push, entry}))
+
+    %{runtime | queue: queue}
+  end
 
   # Jobs
 
@@ -787,7 +844,14 @@ defmodule Shifu.Kernel.Runtime do
     do: %{runtime | own_run: run, run: nil, calls: Calls.again(runtime.calls)}
 
   defp run_changed(runtime, %{type: :run_finished}),
-    do: %{end_run(runtime) | failed: nil, own_run: nil}
+    do: %{end_run(runtime) | failed: nil, own_run: nil, queue: Queue.give_back(runtime.queue)}
+
+  # Whoever has asked for it from inside.
+  defp run_changed(runtime, %{type: :call_finished, data: %{call_id: id} = data}) do
+    {from, callers} = Map.pop(runtime.callers, id)
+    :ok = reply(from, {:ok, {data.outcome, data.value}})
+    %{runtime | callers: callers}
+  end
 
   defp run_changed(runtime, _entry), do: runtime
 
@@ -879,10 +943,8 @@ defmodule Shifu.Kernel.Runtime do
   defp unrecorded(%{inbox: inbox, kernel: %{lines: known}}),
     do: inbox |> Enum.reverse() |> Enum.reject(&(&1.number <= Lines.last(known, &1.line)))
 
-  defp written(runtime, entries, requests) do
-    new? = runtime.new_input? or Enum.any?(entries, &ModelRewind.from_outside?/1)
-    %{runtime | new_input?: new?, calls: Calls.written(runtime.calls, entries, requests)}
-  end
+  defp written(runtime, entries, requests),
+    do: %{runtime | calls: Calls.written(runtime.calls, entries, requests)}
 
   @doc """
   Takes over the state of a draft. Its entries are written, or there are none.

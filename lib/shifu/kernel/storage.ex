@@ -15,7 +15,6 @@ defmodule Shifu.Kernel.Storage do
   alias Shifu.Entry
   alias Shifu.Kernel.Crash
   alias Shifu.Kernel.Lines
-  alias Shifu.Kernel.ModelRewind
   alias Shifu.Kernel.PluginList
   alias Shifu.Kernel.Snapshot
   alias Shifu.Kernel.State
@@ -144,45 +143,6 @@ defmodule Shifu.Kernel.Storage do
     with {:error, reason} <- guard(tape, fn -> Tape.load_snapshot(tape, @main, at_most) end),
          do: {:none, reason}
   end
-
-  @doc """
-  What a rewind that a call of a line asks for needs to know of its inputs, without the
-  texts that rewinds have left: the position of the last one, `nil` if there is none, and
-  whether one has come that whoever asked for the call hasn't seen.
-
-  That is one after the request of the call, or, if the call comes from the answer
-  of another one, such as of a model, after the request of that one.
-  """
-  @spec inputs(Tape.t(), Entry.call_id()) ::
-          {:ok, Entry.position() | nil, boolean()} | {:error, term()}
-  def inputs(%Tape{} = tape, {line, _number} = call_id) do
-    with {:ok, entries, lines} <- read_on(tape, %Lines{}, %{}) do
-      path =
-        for %Entry{} = entry <- steps(lines, Lines.tip(lines, line), entries), do: entry
-
-      asked_at = asked_at(path, call_id)
-      {before, later} = Enum.split_while(path, &(Entry.position(&1) != asked_at))
-      new = last_input(later)
-      {:ok, new || last_input(before), new != nil}
-    end
-  end
-
-  defp last_input(entries) do
-    with %Entry{} = last <- entries |> Enum.filter(&ModelRewind.from_outside?/1) |> List.last(),
-         do: Entry.position(last)
-  end
-
-  # A source of `{position, index}` names the outcome that asked for the call.
-  defp asked_at(path, call_id) do
-    with %{data: %{source: {answer, _index}}} <- find(path, call_id),
-         %{type: :call_finished, data: data} <- find(path, answer) do
-      data.call_id
-    else
-      _not_from_an_answer -> call_id
-    end
-  end
-
-  defp find(path, position), do: Enum.find(path, &(Entry.position(&1) == position))
 
   @doc """
   The list of plugins on the path of a line, `nil` if there is none there, or the line

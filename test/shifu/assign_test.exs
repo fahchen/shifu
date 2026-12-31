@@ -347,7 +347,7 @@ defmodule Shifu.AssignTest do
 
       session = start(context, plugins: [{First, prepare_entry: add}])
       :ok = Shifu.subscribe(session)
-      {:ok, _input} = Shifu.send_input(session, "m1", "hi")
+      {:ok, _input} = Shifu.push(session, {:user, "hi"}, id: "m1")
       assert_receive {:shifu, _id, {:notice, {:plugin_crashed, crash}}}, 2_000
       assert %PluginCrash{reason: {:too_many_added, 100}} = crash
     end

@@ -279,7 +279,7 @@ defmodule Shifu.Kernel.PluginTest do
     end
 
     defp which(context, session, id) do
-      :ok = Shifu.call(session, "which", %{}, id: id)
+      :ok = push_and_wait(session, {:call, "which", %{}}, id: id)
 
       await(fn ->
         Enum.find_value(entries(context), &(&1.type == :call_finished and &1.data.value))

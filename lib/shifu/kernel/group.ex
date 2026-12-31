@@ -50,16 +50,17 @@ defmodule Shifu.Kernel.Group do
   @idle %{held: [], wait: nil, after: nil}
 
   @doc """
-  Takes an entry that came from outside. An input or a call opens a Run if there is none.
+  Takes an entry that came from outside. An input or a call opens a Run if there is none, of
+  that `kind`.
 
   That is an input, a call or another entry of the application, a move to the
   background, or the result of a call, with the values that the tool has `added` for
   `assigns`. Plugins are asked about it. A stop goes through
   `Shifu.Kernel.Runtime.force/3` instead.
   """
-  @spec take(Draft.t(), Entry.t(), [Entry.t()]) :: {:ok | refusal(), Draft.t()}
-  def take(%Draft{} = draft, %Entry{} = entry, added \\ []) do
-    with {:ok, opened} <- open_for(draft, entry),
+  @spec take(Draft.t(), Entry.t(), [Entry.t()], Entry.kind()) :: {:ok | refusal(), Draft.t()}
+  def take(%Draft{} = draft, %Entry{} = entry, added \\ [], kind \\ :call) do
+    with {:ok, opened} <- open_for(draft, entry, kind),
          :ok <- Rules.check(opened.state.session, entry),
          {:ok, written} <- Gate.put(opened, from_app(entry), added) do
       {:ok, written}
@@ -71,14 +72,14 @@ defmodule Shifu.Kernel.Group do
     end
   end
 
-  defp open_for(%{state: %{session: %{run: nil} = session}} = draft, %{type: type} = entry)
+  defp open_for(%{state: %{session: %{run: nil} = session}} = draft, %{type: type} = entry, kind)
        when type in [:input_received, :call_requested] do
-    if Session.find_duplicate(session, entry),
+    if Session.find_duplicate(session, entry) != nil or Session.background?(session, entry),
       do: {:ok, draft},
-      else: Draft.open_run(draft, if(type == :input_received, do: :model, else: :call))
+      else: Draft.open_run(draft, kind)
   end
 
-  defp open_for(draft, _entry), do: {:ok, draft}
+  defp open_for(draft, _entry, _kind), do: {:ok, draft}
 
   @doc """
   Decides what to do next.
@@ -140,7 +141,7 @@ defmodule Shifu.Kernel.Group do
   defp propose(draft, plugin, later, entries) do
     call = Enum.find(entries, &match?(%Entry{type: :call_requested}, &1))
 
-    case if(call, do: open_for(draft, call), else: {:ok, draft}) do
+    case if(call, do: open_for(draft, call, :call), else: {:ok, draft}) do
       {:ok, opened} -> propose(draft, opened, plugin, later, entries)
       crash -> {crash, draft}
     end
@@ -199,16 +200,18 @@ defmodule Shifu.Kernel.Group do
   defp owned(%{data: %{source: nil} = data} = entry, :call_requested, plugin_id),
     do: {:ok, %{entry | data: %{data | source: plugin_id}}}
 
-  # Or it would use up an ID of the application.
-  defp owned(%{data: %{source: {:app, _id}}}, :call_requested, _plugin_id),
-    do: {:error, :not_the_application}
+  # Or it would use up an ID of the application, or pass for another call.
+  defp owned(%{data: %{source: {from, _id}}}, :call_requested, _plugin_id)
+       when from in [:app, :call],
+       do: {:error, :not_the_application}
 
   defp owned(%{data: data} = entry, type, plugin_id)
        when type in [:custom_recorded, :assigns_changed],
        do: {:ok, %{entry | data: %{data | by: plugin_id, beside: nil, entry_id: nil}}}
 
-  defp owned(%{data: data} = entry, :input_received, _plugin_id),
-    do: {:ok, %{entry | data: %{data | input_id: nil}}}
+  defp owned(%{data: %{source: source} = data} = entry, :input_received, plugin_id)
+       when is_binary(source) or is_nil(source),
+       do: {:ok, %{entry | data: %{data | input_id: nil, source: source || plugin_id}}}
 
   defp owned(%{data: %{target: :run}}, :stop_requested, _plugin_id), do: {:error, :stops_the_run}
 

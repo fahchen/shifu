@@ -76,7 +76,21 @@ defmodule Shifu.SessionCase do
   @doc "Sends an input and waits for its answer."
   @spec send_and_wait(Shifu.session(), term(), term(), map()) :: Shifu.reply()
   def send_and_wait(session, input_id, content, meta \\ %{}) do
-    {:ok, ref} = Shifu.send_input(session, input_id, content, meta)
+    {:ok, ref} = Shifu.push(session, {:user, content}, id: input_id, meta: meta)
+    Shifu.await_reply(ref)
+  end
+
+  @doc "Pushes something and waits for its answer."
+  @spec push_and_wait(Shifu.session(), tuple(), keyword()) :: Shifu.reply()
+  def push_and_wait(session, what, opts) do
+    {:ok, ref} = Shifu.push(session, what, opts)
+    Shifu.await_reply(ref)
+  end
+
+  @doc "Opens a fork and waits for the answer to that."
+  @spec fork_and_wait(Shifu.session(), term(), keyword()) :: Shifu.reply()
+  def fork_and_wait(session, text, opts) do
+    {:ok, ref} = Shifu.fork(session, text, opts)
     Shifu.await_reply(ref)
   end
 

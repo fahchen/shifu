@@ -100,7 +100,7 @@ id = "research-demo"
   )
 
 :ok = Shifu.subscribe(session)
-{:ok, ref} = Shifu.send_input(session, "research", "Research Elixir, Erlang and OTP")
+{:ok, ref} = Shifu.push(session, {:user, "Research Elixir, Erlang and OTP"})
 :ok = Shifu.await_reply(ref)
 
 :ok = ResearchPrinter.run(id)

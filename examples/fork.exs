@@ -71,6 +71,6 @@ id = "fork-demo"
 # The fork works while the main line stays free. Its last answer comes back as
 # the result of a call. With `wake: true` the model of the main line is asked about it,
 # and otherwise hears of it with its next request.
-:ok = Shifu.fork(session, "count the tests", id: "count", meta: %{wake: true})
+{:ok, _ref} = Shifu.fork(session, "count the tests", id: "count", meta: %{wake: true})
 :ok = ForkPrinter.run(id)
 :ok = Shifu.close_session(id)

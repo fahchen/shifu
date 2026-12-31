@@ -81,7 +81,7 @@ defmodule Shifu.Examples.Builds.Watcher do
 
   defp send_on(build, result, tries, state) do
     text = "Build #{build} is over: #{result}"
-    {:ok, ref} = Shifu.send_input(state.thread, {:build, build}, text)
+    {:ok, ref} = Shifu.push(state.thread, {:ci, text}, id: {:build, build})
     put_in(state.waiting[ref], {build, result, tries})
   end
 

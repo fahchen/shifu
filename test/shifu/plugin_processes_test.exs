@@ -301,7 +301,7 @@ defmodule Shifu.PluginProcessesTest do
     Process.exit(plugin(context, Shifu.Toolbox), :kill)
     await(fn -> plugin(context, Shifu.Toolbox) == nil end)
 
-    :ok = Shifu.call(session, "note", %{}, id: "c1")
+    :ok = push_and_wait(session, {:call, "note", %{}}, id: "c1")
     # By then the line has tried to start it.
     %{runtime: runtime} = rest(context)
     assert [%{status: :requested}] = Map.values(runtime.calls.open)

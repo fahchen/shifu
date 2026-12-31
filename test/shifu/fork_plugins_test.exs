@@ -127,7 +127,7 @@ defmodule Shifu.ForkPluginsTest do
   end
 
   defp running(context, session, id, opts \\ []) do
-    :ok = Shifu.fork(session, "wait #{id}", [id: id] ++ opts)
+    :ok = fork_and_wait(session, "wait #{id}", [id: id] ++ opts)
     assert_receive {:waiting, ^id, tool, held}
     {tool, held, name(context, id)}
   end
@@ -148,7 +148,7 @@ defmodule Shifu.ForkPluginsTest do
 
   # What a tool of `Tagged` answers on a line.
   defp tag(context, session, line, as, id) do
-    :ok = Shifu.call(session, "tag_#{as}", %{}, id: id, line: line)
+    :ok = push_and_wait(session, {:call, "tag_#{as}", %{}}, id: id, line: line)
 
     await(fn ->
       entries = line(context, line)
@@ -182,7 +182,7 @@ defmodule Shifu.ForkPluginsTest do
            end)
 
     # Sent again, it is the same one, whatever it names by now.
-    assert Shifu.fork(session, "x", id: "a", config: "gone") == :ok
+    assert fork_and_wait(session, "x", id: "a", config: "gone") == :ok
   end
 
   test "a fork with a list that can't be is refused, and nothing is written", context do
@@ -192,17 +192,17 @@ defmodule Shifu.ForkPluginsTest do
     rest(context)
     before = tape(context)
 
-    assert Shifu.fork(session, "x", id: "a", config: "research") ==
+    assert fork_and_wait(session, "x", id: "a", config: "research") ==
              {:error, {:no_such_config, "research"}}
 
-    assert Shifu.fork(session, "x", id: "a", plugins: [String]) ==
+    assert fork_and_wait(session, "x", id: "a", plugins: [String]) ==
              {:error, {:no_callbacks, String}}
 
     assert {:error, {:unstorable_option, Notes, :pid}} =
-             Shifu.fork(session, "x", id: "a", plugins: [{Notes, pid: self()}])
+             fork_and_wait(session, "x", id: "a", plugins: [{Notes, pid: self()}])
 
     assert_raise ArgumentError, ~r/:config or :plugins/, fn ->
-      Shifu.fork(session, "x", id: "a", config: "research", plugins: [])
+      fork_and_wait(session, "x", id: "a", config: "research", plugins: [])
     end
 
     assert tape(context) == before
@@ -286,7 +286,7 @@ defmodule Shifu.ForkPluginsTest do
     {tool, _held, first} = running(context, session, "a", plugins: own)
     await(fn -> processes(context, first, {Tagged, :own}) end)
 
-    :ok = Shifu.fork(session, "wait b", id: "b", line: first)
+    :ok = fork_and_wait(session, "wait b", id: "b", line: first)
     assert_receive {:waiting, "b", inner, held}
     second = held.line
     assert second =~ "#{first}/"
@@ -334,7 +334,7 @@ defmodule Shifu.ForkPluginsTest do
     GenServer.cast(answers, :wait)
 
     :ok =
-      Shifu.fork(session, "x", id: "a", plugins: list(context, [{Asking, ask: answers}]))
+      fork_and_wait(session, "x", id: "a", plugins: list(context, [{Asking, ask: answers}]))
 
     assert_receive {:init, from}
     fork = Names.whereis({:thread, Names.line(context.id, name(context, "a"))})
@@ -383,7 +383,7 @@ defmodule Shifu.ForkPluginsTest do
 
     change = Task.async(fn -> Shifu.add_plugin(session, {Asking, Held.name(ask: answers)}) end)
     assert_receive {:init, from}
-    :ok = Shifu.fork(session, "wait a", id: "a")
+    :ok = fork_and_wait(session, "wait a", id: "a")
     first = await(fn -> name(context, "a") end)
     await(fn -> Names.whereis({:thread, Names.line(context.id, first)}) end)
     await(fn -> :sys.get_state(thread(context)).plugins.askers != [] end)
@@ -416,7 +416,7 @@ defmodule Shifu.ForkPluginsTest do
     # It has to wait for this change.
     change = Task.async(fn -> Shifu.add_plugin(session, {Asking, Held.name(ask: answers)}) end)
     assert_receive {:init, _from}
-    :ok = Shifu.fork(session, "wait a", id: "a")
+    :ok = fork_and_wait(session, "wait a", id: "a")
     await(fn -> :sys.get_state(thread(context)).plugins.askers != [] end)
     Process.exit(thread(context), :kill)
     assert {:error, _reason} = Task.await(change)
@@ -461,7 +461,7 @@ defmodule Shifu.ForkPluginsTest do
     {:ok, answers} = GenServer.start_link(Answers, self())
     session = open(context)
     :ok = GenServer.cast(answers, :wait)
-    :ok = Shifu.fork(session, "hi", id: "a", plugins: list(context, [{Asking, ask: answers}]))
+    :ok = fork_and_wait(session, "hi", id: "a", plugins: list(context, [{Asking, ask: answers}]))
     assert_receive {:init, _from}
     GenServer.cast(answers, :ok)
     first = Names.line(context.id, name(context, "a"))
@@ -525,7 +525,7 @@ defmodule Shifu.ForkPluginsTest do
       own = list(context, [{Step, apply_entry: apply}])
       {_tool, _held, second} = running(context, session, "b", plugins: own)
       # What is stopped is another call, so the fork has something to do all along.
-      :ok = Shifu.call(session, "hold", %{}, id: "c1", line: second)
+      :ok = push_and_wait(session, {:call, "hold", %{}}, id: "c1", line: second)
       assert_receive {:waiting, "hold", _tool, held}
       :ok = Shifu.stop(session, "s1", held.call_id, %{}, line: second)
       fork = Names.whereis({:thread, Names.line(context.id, second)})
@@ -581,7 +581,7 @@ defmodule Shifu.ForkPluginsTest do
       tools = %{"slow" => Forked.held(self(), "slow")}
       session = open(context, plugins: [{Toolbox, as: :slow, tools: tools, on_crash: :skip}])
       {_tool, _held, fork} = running(context, session, "a")
-      :ok = Shifu.call(session, "slow", %{}, id: "c1", line: fork)
+      :ok = push_and_wait(session, {:call, "slow", %{}}, id: "c1", line: fork)
       assert_receive {:waiting, "slow", tool, %{call_id: call_id}}
       :ok = Shifu.subscribe(session)
 
@@ -612,7 +612,7 @@ defmodule Shifu.ForkPluginsTest do
       assert await(fn -> result(context, fork, call_id) end) == {:ok, "slowly"}
       assert_receive {:DOWN, ^monitor, :process, ^own, _reason}
       # It is there for that call only.
-      again = Shifu.call(context.session, "slow", %{}, id: "c2", line: fork)
+      again = push_and_wait(context.session, {:call, "slow", %{}}, id: "c2", line: fork)
       assert again == {:rejected, :not_registered}
     end
 
@@ -679,7 +679,7 @@ defmodule Shifu.ForkPluginsTest do
     await(fn -> Shifu.status(session).run == nil end)
     rest(context)
 
-    :ok = Shifu.fork(session, "go on", id: "a", plugins: Held.name(model.("http://two.test")))
+    :ok = fork_and_wait(session, "go on", id: "a", plugins: Held.name(model.("http://two.test")))
 
     assert_receive {:asked, "http://two.test" <> _path, %{"messages" => messages}}
     refute inspect(messages) =~ "thought"
@@ -714,7 +714,7 @@ defmodule Shifu.ForkPluginsTest do
   end
 
   defp fetch_fails(%{session: session, line: line}) do
-    :ok = Shifu.call(session, "fetch", %{}, id: "c1", line: line)
+    :ok = push_and_wait(session, {:call, "fetch", %{}}, id: "c1", line: line)
     assert_receive {:fetched, got}, 2_000
     assert got == {:error, {:secret_unavailable, "token"}}
   end
@@ -759,7 +759,7 @@ defmodule Shifu.ForkPluginsTest do
 
     :ok = :sys.resume(plugins)
     await(fn -> GenServer.whereis(name) end)
-    :ok = Shifu.call(keepers.session, "fetch", %{}, id: "c1", line: first)
+    :ok = push_and_wait(keepers.session, {:call, "fetch", %{}}, id: "c1", line: first)
     assert_receive {:fetched, {:ok, @other}}, 2_000
     written_without_secrets(context, keepers)
   end
@@ -775,8 +775,8 @@ defmodule Shifu.ForkPluginsTest do
     own = list(context, [{Secrets, secrets: %{"token" => {:env, @other_env}}}])
     {_tool, _held, first} = running(context, session, "a", plugins: own)
 
-    :ok = Shifu.call(session, "echo", %{}, id: "c1", line: first)
-    :ok = Shifu.call(session, "echo", %{}, id: "c2")
+    :ok = push_and_wait(session, {:call, "echo", %{}}, id: "c1", line: first)
+    :ok = push_and_wait(session, {:call, "echo", %{}}, id: "c2")
 
     results = fn line ->
       for %{type: :call_finished, data: %{value: "it is " <> value}} <- line(context, line),

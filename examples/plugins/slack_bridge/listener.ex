@@ -59,7 +59,7 @@ defmodule Shifu.Examples.SlackBridge.Listener do
   end
 
   defp send_on(message, tries, state) do
-    {:ok, ref} = Shifu.send_input(state.thread, message.id, message.text)
+    {:ok, ref} = Shifu.push(state.thread, {:user, message.text}, id: message.id)
     put_in(state.waiting[message.id], {ref, message, tries})
   end
 

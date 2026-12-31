@@ -13,7 +13,9 @@ defmodule Shifu.Kernel.Job do
 
   ## What a job is about
 
-    * `{:request, request}` - what the application sent
+    * `{:push, entry, kind}` - what the next Run has taken of what was pushed, see
+      `Shifu.Kernel.Queue`, and what that is for
+    * `{:request, request}` - what doesn't wait for the next Run
     * `{:look_back, entry}` - what the line has where a rewind of the application goes back to
     * `{:change, {setup, rewind?}}` - whether the list of plugins may change now, or that
       rewind be written
@@ -56,10 +58,11 @@ defmodule Shifu.Kernel.Job do
   end
 
   @type request ::
-          {:take | :start | :stop, Entry.t()} | {:background, Entry.call_id(), meta :: map()}
+          {:take | :stop | :call_now, Entry.t()} | {:background, Entry.call_id(), meta :: map()}
 
   @type about ::
-          {:request, request()}
+          {:push, Entry.t(), Entry.kind()}
+          | {:request, request()}
           | {:look_back, Entry.t()}
           | {:change, {Setup.t(), rewind? :: boolean()}}
           | {:result, Entry.t(), added :: [Entry.t()]}
@@ -73,8 +76,7 @@ defmodule Shifu.Kernel.Job do
   @type context :: %{
           tape: Tape.t(),
           initial: State.t(),
-          list: PluginList.t(),
-          new_input?: boolean()
+          list: PluginList.t()
         }
 
   @typedoc "What came of it. If the draft has entries, they are to be written."
@@ -108,7 +110,8 @@ defmodule Shifu.Kernel.Job do
   defp compute_about({:result, entry, added}, draft, _context),
     do: Group.take(draft, entry, added)
 
-  defp compute_about({:request, request}, draft, context), do: request(request, draft, context)
+  defp compute_about({:push, entry, kind}, draft, context), do: push(entry, kind, draft, context)
+  defp compute_about({:request, request}, draft, _context), do: request(request, draft)
 
   defp compute_about({:look_back, entry}, draft, context),
     do: {look_back(draft.state, entry, context), draft}
@@ -120,30 +123,47 @@ defmodule Shifu.Kernel.Job do
   defp compute_about({:change, {setup, false}}, draft, _context),
     do: {Setup.may_replace(setup, draft.state, draft.fresh?), draft}
 
-  defp compute_about({:rewind, id, wanted}, draft, context),
-    do: {ModelRewind.target(context, id, wanted), draft}
+  defp compute_about({:rewind, _id, wanted}, draft, context),
+    do: {ModelRewind.target(context, draft.state, wanted), draft}
 
-  defp compute_about({:go_back, id, rewind, setup}, draft, context),
-    do: ModelRewind.group(draft, id, rewind, setup, context.new_input?)
+  defp compute_about({:go_back, id, rewind, setup}, draft, _context),
+    do: ModelRewind.group(draft, id, rewind, setup)
 
   defp compute_about({:open, from}, %{state: %{lines: lines, session: session}} = draft, context) do
     from = from || Lines.tip(lines, Lines.parent(session.line))
     {Storage.target(context.tape, context.initial, from), draft}
   end
 
-  defp request({:take, entry}, draft, _context), do: Group.take(draft, entry)
+  defp request({:take, entry}, draft), do: Group.take(draft, entry)
 
-  defp request({:background, id, meta}, draft, _context),
-    do: Group.take(draft, Entry.call_deferred(id, meta))
+  # From inside of another call, or of a process of a plugin.
+  defp request({:call_now, entry}, draft) do
+    background? = Session.background?(draft.state.session, entry)
+    Group.take(draft, put_in(entry.data.background, background?))
+  end
+
+  # What a call has asked for from inside goes along.
+  defp request({:background, id, meta}, draft) do
+    with {:ok, moved} <- Group.take(draft, Entry.call_deferred(id, meta)) do
+      inside = Session.inside(moved.state.session, id)
+
+      Enum.reduce_while(inside, {:ok, moved}, fn inner, {:ok, moved} ->
+        case Group.take(moved, Entry.call_deferred(inner, %{})) do
+          {:ok, moved} -> {:cont, {:ok, moved}}
+          {refusal, _moved} -> {:halt, {refusal, draft}}
+        end
+      end)
+    end
+  end
 
   # What was sent before is taken as it is: the name of a list may be gone by now.
-  defp request({:start, entry}, %{state: state} = draft, %{list: list}) do
+  defp push(entry, kind, %{state: state} = draft, %{list: list}) do
     with nil <- Session.find_duplicate(state.session, entry),
          {:ok, entry} <- opening(entry, state, list) do
-      Group.take(draft, entry)
+      Group.take(draft, entry, [], kind)
     else
       {:error, reason} -> {{:error, reason}, draft}
-      _duplicate -> Group.take(draft, entry)
+      position -> {{:error, {:duplicate, position}}, draft}
     end
   end
 
@@ -183,8 +203,8 @@ defmodule Shifu.Kernel.Job do
       (lines.forks[of] == :finished and Lines.tip(lines, of) == position)
   end
 
-  @doc "What the application hears of its request, which wasn't written."
-  @spec refusal(request(), Group.refusal() | {:error, term()}) :: Shifu.reply()
+  @doc "What the application hears of what it sent and wasn't written, `nil` for a push."
+  @spec refusal(request() | nil, Group.refusal() | {:error, term()}) :: Shifu.reply()
   def refusal(_request, {:error, {:duplicate, _position}}), do: :ok
   def refusal(_request, {:rejected, _reason} = rejected), do: rejected
   def refusal(_request, {:held, _reason} = held), do: {:error, held}

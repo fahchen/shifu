@@ -271,7 +271,7 @@ defmodule Shifu.StartAndCloseTest do
       assert map_size(status) == 2
       assert Shifu.subscribe(session) == :ok
 
-      call = Task.async(fn -> Shifu.call(session, "wait", %{}, id: "c1") end)
+      call = Task.async(fn -> push_and_wait(session, {:call, "wait", %{}}, id: "c1") end)
       await(fn -> put_off(session) == 1 end)
       refute_received {:asked, _number}
       refute_received :ran
@@ -416,7 +416,7 @@ defmodule Shifu.StartAndCloseTest do
         await(fn -> Names.whereis({:workers, context.id}) == nil end)
       end)
 
-      _lost_or_not = Shifu.call(session, "wait", %{}, id: "c1")
+      _lost_or_not = push_and_wait(session, {:call, "wait", %{}}, id: "c1")
       await(fn -> session(context) == nil end)
       assert types(context) == [:run_started, :call_requested]
       refute_received :ran
@@ -442,7 +442,7 @@ defmodule Shifu.StartAndCloseTest do
 
             receive do
               {:EXIT, _supervisor, _reason} ->
-                {:ok, ref} = Shifu.send_input(session, "last", "words")
+                {:ok, ref} = Shifu.push(session, {:user, "words"}, id: "last")
                 send(test, {:said, Shifu.await_reply(ref, 50)})
             end
           end)
@@ -735,7 +735,7 @@ defmodule Shifu.StartAndCloseTest do
         hold(supervisor, context, :workers)
       end)
 
-      assert Shifu.call(session, "wait", %{}, id: "c1") == :ok
+      assert push_and_wait(session, {:call, "wait", %{}}, id: "c1") == :ok
       input = Task.async(fn -> send_and_wait(session, "m1", "hi") end)
       assert Task.yield(input, 30) == nil
       assert length(entries(context)) == 2
@@ -756,7 +756,7 @@ defmodule Shifu.StartAndCloseTest do
       supervisor = Names.whereis({:session, context.id})
       thread = suspend(context)
 
-      call = Task.async(fn -> Shifu.call(session, "wait", %{}, id: "c1") end)
+      call = Task.async(fn -> push_and_wait(session, {:call, "wait", %{}}, id: "c1") end)
       await(fn -> Process.info(thread, :message_queue_len) == {:message_queue_len, 1} end)
 
       FaultyTape.after_group(context.faults, 1, fn ->

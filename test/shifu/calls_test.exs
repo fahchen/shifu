@@ -574,7 +574,7 @@ defmodule Shifu.CallsTest do
       _state = rest(context)
       plugin = plugin(context, Shifu.Toolbox)
       Process.exit(plugin, :kill)
-      assert Shifu.call(session, "lint", %{}, id: "1") == :ok
+      assert push_and_wait(session, {:call, "lint", %{}}, id: "1") == :ok
       send(running({"main", 3}), {:return, {:ok, 1}})
       await(fn -> types(context) == [:run_started, :call_requested, :call_finished] end)
       assert %{data: %{outcome: :ok}} = List.last(entries(context))
@@ -630,7 +630,7 @@ defmodule Shifu.CallsTest do
       session = start(context, toolbox: %{"deploy" => [run: waits()]})
       assert Shifu.set_timeout(session, {"main", 1}, 1) == {:rejected, :not_open}
 
-      :ok = Shifu.call(session, "deploy", %{}, id: "1")
+      :ok = push_and_wait(session, {:call, "deploy", %{}}, id: "1")
       send(running({"main", 3}), {:return, :ok})
       await(fn -> length(entries(context)) == 2 end)
       _state = rest(context)
@@ -645,7 +645,7 @@ defmodule Shifu.CallsTest do
       session =
         start(context, plugins: Shifu.Forked.plugins(), toolbox: Shifu.Forked.toolbox(self()))
 
-      :ok = Shifu.fork(session, "wait a", id: "f1")
+      :ok = fork_and_wait(session, "wait a", id: "f1")
       assert_receive {:waiting, "a", tool, held}
       assert Shifu.set_timeout(session, {"main", 3}, 1) == {:rejected, :fork}
       # What the fork calls has limits of its own.
@@ -1469,9 +1469,9 @@ defmodule Shifu.CallsTest do
        context do
     test = self()
     session = start(context, toolbox: %{"a" => [run: waits()], "b" => [run: waits()]})
-    :ok = Shifu.call(session, "a", %{}, id: "1")
+    :ok = push_and_wait(session, {:call, "a", %{}}, id: "1")
     assert_receive {:running, _first, a}
-    :ok = Shifu.call(session, "b", %{}, id: "2")
+    :ok = push_and_wait(session, {:call, "b", %{}}, id: "2")
     assert_receive {:running, second, _b}
     thread = thread(context)
 

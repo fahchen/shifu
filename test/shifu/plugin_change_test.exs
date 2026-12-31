@@ -115,12 +115,12 @@ defmodule Shifu.PluginChangeTest do
 
     test "leaves calls that run, and a new tool is there for the next", context do
       session = running(context, [Held.name(toolbox(%{"a" => [run: waits()]}))])
-      :ok = Shifu.call(session, "a", %{}, id: "1")
+      :ok = push_and_wait(session, {:call, "a", %{}}, id: "1")
       assert_receive {:running, _id, a}
 
       echo = toolbox(%{"b" => [run: &__MODULE__.echo/2]}, :more)
       changed(context, Shifu.add_plugin(session, echo))
-      :ok = Shifu.call(session, "b", %{}, id: "2")
+      :ok = push_and_wait(session, {:call, "b", %{}}, id: "2")
       send(a, {:return, "done"})
 
       await(fn -> Enum.count(types(context), &(&1 == :call_finished)) == 2 end)
@@ -160,7 +160,7 @@ defmodule Shifu.PluginChangeTest do
                {:error, {:invalid_option, Counter, {:as, :x}}}
 
       assert lists(context) == [[Toolbox, Counter]]
-      assert :ok = Shifu.call(session, "a", %{}, id: "1")
+      assert :ok = push_and_wait(session, {:call, "a", %{}}, id: "1")
       :ok = send_and_wait(session, "m2", "hi")
       assert Shifu.status(session).assigns == %{counted: 2}
     end
@@ -216,12 +216,12 @@ defmodule Shifu.PluginChangeTest do
       session = running(context, [Held.name({Brings, parts: parts})])
       await(fn -> match?(%{plugins: %{Brings => :running}}, Shifu.status(session)) end)
       child = session |> Shifu.thread() |> name() |> GenServer.whereis()
-      :ok = Shifu.call(session, "slow", %{}, id: "1")
+      :ok = push_and_wait(session, {:call, "slow", %{}}, id: "1")
       assert_receive {:running, id, tool}
 
       changed(context, Shifu.remove_plugin(session, Brings))
       assert Process.alive?(child)
-      assert Shifu.call(session, "slow", %{}, id: "2") == {:rejected, :not_registered}
+      assert push_and_wait(session, {:call, "slow", %{}}, id: "2") == {:rejected, :not_registered}
 
       monitor = Process.monitor(child)
       send(tool, {:return, "done"})
@@ -241,7 +241,7 @@ defmodule Shifu.PluginChangeTest do
         receive(do: (:go_on -> :ok))
       end)
 
-      call = Task.async(fn -> Shifu.call(session, "a", %{}, id: "1") end)
+      call = Task.async(fn -> push_and_wait(session, {:call, "a", %{}}, id: "1") end)
       assert_receive {:writing, writer}
       remove = Task.async(fn -> Shifu.remove_plugin(session, Toolbox) end)
       await_mail(writer)
@@ -287,8 +287,8 @@ defmodule Shifu.PluginChangeTest do
 
       # The rest goes on: it is written, a call waits, and a stop works.
       :ok = send_and_wait(session, "m1", "hi")
-      :ok = Shifu.call(session, "b", %{}, id: "1")
-      :ok = Shifu.call(session, "b", %{}, id: "2")
+      :ok = push_and_wait(session, {:call, "b", %{}}, id: "1")
+      :ok = push_and_wait(session, {:call, "b", %{}}, id: "2")
       _state = rest(context)
       flush()
       assert :ok = Shifu.stop(session, "s1", Entry.position(List.last(entries(context))))
@@ -349,7 +349,7 @@ defmodule Shifu.PluginChangeTest do
 
       tools = %{"use" => [run: use_it]}
       session = running(context, [secrets() | more] ++ [Held.name(toolbox(tools))])
-      :ok = Shifu.call(session, "use", %{}, id: "1")
+      :ok = push_and_wait(session, {:call, "use", %{}}, id: "1")
       assert_receive {:read, tool}
       {session, tool}
     end

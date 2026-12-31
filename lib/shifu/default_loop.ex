@@ -115,7 +115,7 @@ defmodule Shifu.DefaultLoop do
       ask for such a call, the note that it is in the background doesn't wake it either.
     * foreground calls of a Run that is stopped or fails. What came in during that Run and
       the model hasn't been asked about is a reason for the next one.
-    * background calls that were stopped
+    * background calls that were stopped, or cut off by a restart
   """
 
   use Shifu.Plugin, on_crash: :fail_run
@@ -135,7 +135,6 @@ defmodule Shifu.DefaultLoop do
   @left [:forked, :rewound]
 
   @model "model"
-  @retract_input "retract_input"
   @retry_model "retry_model"
   @compacted "compacted"
 
@@ -220,21 +219,6 @@ defmodule Shifu.DefaultLoop do
   def answer_schema, do: @answer_schema
 
   @doc """
-  An entry that takes back an input.
-
-  If the model has not seen the input yet, it is removed from the conversation
-  and no longer a reason to ask the model. While a request that contains it is
-  running, that request decides: the input stays if it succeeds. An input the
-  model has seen, or an ID that is not on the Tape, changes nothing.
-
-  The application appends the entry. One that it built in another form is rejected with
-  `{:invalid_data, "retract_input"}`. An input proposed by a plugin has no ID and
-  can't be taken back.
-  """
-  @spec retract_input(term()) :: Entry.t()
-  def retract_input(input_id), do: custom(@retract_input, %{input_id: input_id})
-
-  @doc """
   An entry that makes the loop ask the model again after a Run has failed. After any other
   Run it changes nothing.
   """
@@ -291,9 +275,6 @@ defmodule Shifu.DefaultLoop do
   #               it is an input, or an outcome or note, which only wakes the model if its
   #               Run ends by itself
   #   :seen       position of the last request that succeeded
-  #   :inputs     position of each input that has an ID, by that. `ids` of the Session
-  #               has those of its own line only.
-  #   :retracted  positions of inputs to remove once no request is running
   #   :taken      up to where the inputs are what this Run is about: the position of the
   #               request, or of a stop before that, `nil` until then. The start of the Tape
   #               if it is about none.
@@ -308,8 +289,6 @@ defmodule Shifu.DefaultLoop do
       todo: [],
       news: [],
       seen: @start,
-      inputs: %{},
-      retracted: [],
       taken: nil,
       failed: nil,
       summed_up: @start,
@@ -331,8 +310,7 @@ defmodule Shifu.DefaultLoop do
   @impl Shifu.Plugin
   def apply_entry(session, %{type: :input_received, data: data} = entry) do
     session
-    |> say(entry, %{role: :user, content: data.content})
-    |> note_input(data.input_id, entry)
+    |> say(entry, %{role: :user, content: said(data)})
     |> add_news(entry, :input)
     |> put_private(:repeats, %{})
   end
@@ -385,7 +363,7 @@ defmodule Shifu.DefaultLoop do
 
     cond do
       model_request?(session, call) ->
-        session |> finish_request(call, entry) |> remove_retracted()
+        finish_request(session, call, entry)
 
       hidden?(call) ->
         session
@@ -395,7 +373,7 @@ defmodule Shifu.DefaultLoop do
 
       true ->
         session = session |> reply(entry, call, {data.outcome, data.value}) |> count_repeats(call)
-        if quiet?(call), do: session, else: add_news(session, entry, :outcome)
+        if quiet?(call, data.value), do: session, else: add_news(session, entry, :outcome)
     end
   end
 
@@ -427,20 +405,6 @@ defmodule Shifu.DefaultLoop do
       ),
       do: add_news(session, entry, :input)
 
-  def apply_entry(session, %{
-        type: :custom_recorded,
-        data: %{name: @retract_input, data: %{input_id: id}}
-      }) do
-    case session.private.inputs[id] do
-      nil ->
-        session
-
-      position ->
-        session = put_private(session, :retracted, [position | session.private.retracted])
-        if request_running?(session), do: session, else: remove_retracted(session)
-    end
-  end
-
   def apply_entry(
         session,
         %{
@@ -468,6 +432,14 @@ defmodule Shifu.DefaultLoop do
   # What was cut off with the Run has no entry of its own.
   defp lost(session, entry),
     do: entry |> lost_calls(session) |> Enum.reduce(session, &apply_entry(&2, &1))
+
+  # Where it comes from, unless that is somebody who talks to the model. A plugin that wants
+  # it to read another way changes it before.
+  defp said(%{source: source, content: text})
+       when is_binary(source) and is_binary(text) and source not in ["user", "parent", "rewind"],
+       do: "From #{source}: #{text}"
+
+  defp said(%{content: content}), do: content
 
   @impl Shifu.Plugin
   def propose(%{run: nil, private: private}), do: if(private.news == [], do: :pass, else: :run)
@@ -507,7 +479,7 @@ defmodule Shifu.DefaultLoop do
 
   # One that is wrong does nothing, and somebody has to say so.
   def check_entry(_session, %{type: :custom_recorded, data: %{by: by, name: name, data: data}})
-      when name in [@retract_input, @compacted] do
+      when name == @compacted do
     cond do
       valid?(name, data) -> :ok
       by == :app -> {:deny, {:invalid_data, name}}
@@ -522,8 +494,6 @@ defmodule Shifu.DefaultLoop do
         "Shifu.DefaultLoop can't read, so it changes nothing"
     )
   end
-
-  defp valid?(@retract_input, %{input_id: _id} = data), do: map_size(data) == 1
 
   defp valid?(@compacted, %{upto: upto, summary: summary} = data),
     do: map_size(data) == 2 and is_from(upto) and is_binary(summary)
@@ -544,10 +514,6 @@ defmodule Shifu.DefaultLoop do
   # it too. Only the source tells whose request it is.
   defp model_request?(%{plugin: me}, %Call{tool: tool, source: source}),
     do: tool == @model and source == me
-
-  defp request_running?(%Session{calls: calls} = session) do
-    Enum.any?(calls, fn {_id, call} -> model_request?(session, call) and call.outcome == nil end)
-  end
 
   defp finish_request(session, call, %{data: data} = entry) do
     cond do
@@ -641,19 +607,6 @@ defmodule Shifu.DefaultLoop do
     |> put_private(:todo, [])
   end
 
-  defp remove_retracted(%{private: private} = session) do
-    unseen = Enum.filter(private.retracted, &later?(session, &1, private.seen))
-    messages = Enum.reject(messages(session), &input_at?(&1, unseen))
-
-    session
-    |> assign(:messages, messages)
-    |> put_private(:news, Enum.reject(private.news, fn {at, _what} -> at in unseen end))
-    |> put_private(:retracted, [])
-  end
-
-  defp input_at?(message, positions),
-    do: message[:role] == :user and message[:position] in positions
-
   # The model hasn't asked for it, so it only hears how it ended.
   defp forked_by_others?(call), do: call.fork and not asked_by_model?(call)
 
@@ -670,6 +623,7 @@ defmodule Shifu.DefaultLoop do
 
   # A tool the model asked for needs its result, whatever a plugin did to its
   # metadata.
+  defp hidden?(%Call{source: {:call, _holder}}), do: true
   defp hidden?(call), do: call.meta[:message] == false and not asked_by_model?(call)
 
   # The model goes on as soon as it hears that its own call is in the background.
@@ -679,8 +633,10 @@ defmodule Shifu.DefaultLoop do
   defp asked_by_model?(_call), do: false
 
   # Results that don't wake the model.
-  defp quiet?(%Call{mode: :background, stopping: true}), do: true
-  defp quiet?(call), do: not wakes?(call)
+  defp quiet?(%Call{mode: :background, stopping: true}, _value), do: true
+  # Or every restart would cost a request.
+  defp quiet?(%Call{mode: :background, outcome: :unknown}, :restarted), do: true
+  defp quiet?(call, _value), do: not wakes?(call)
 
   # Whoever asked for it is told. For a call of the application that is the application.
   defp wakes?(%Call{source: {:app, _id}, meta: meta}), do: meta[:wake] == true
@@ -736,12 +692,4 @@ defmodule Shifu.DefaultLoop do
 
   defp add_news(session, entry, what),
     do: put_private(session, :news, [{Entry.position(entry), what} | session.private.news])
-
-  # To find it again when the application takes it back.
-  defp note_input(session, nil, _entry), do: session
-
-  defp note_input(session, id, entry) do
-    inputs = Map.put(session.private.inputs, id, Entry.position(entry))
-    put_private(session, :inputs, inputs)
-  end
 end

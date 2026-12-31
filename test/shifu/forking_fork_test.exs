@@ -317,7 +317,7 @@ defmodule Shifu.ForkingForkTest do
       _task, _results -> :ask
     end)
 
-    :ok = Shifu.fork(session, "a", id: "f1")
+    :ok = fork_and_wait(session, "a", id: "f1")
     pid = waiting("a")
     :ok = send_and_wait(session, "m1", "go")
     await(fn -> Shifu.status(session).run == nil end)
@@ -423,7 +423,7 @@ defmodule Shifu.ForkingForkTest do
       :ok = send_and_wait(session, "m1", "go")
       pid = waiting("a")
       [{name, _status}] = Map.to_list(Shifu.status(session).forks)
-      {:ok, ref} = Shifu.send_input(session, "m2", "wait", %{}, line: name)
+      {:ok, ref} = Shifu.push(session, {:user, "wait"}, id: "m2", line: name)
       :ok = Shifu.await_reply(ref)
       send(pid, {:say, [rewind("seen")]})
       over(context, session)

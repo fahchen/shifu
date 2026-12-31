@@ -547,6 +547,24 @@ defmodule Shifu.Plugin do
   end
 
   @doc """
+  Runs a tool from a process that the plugin has brought along, and waits for how that ends.
+
+  It doesn't wait for the next Run: it goes with the one that is open, and opens one if there
+  is none. The model doesn't see it. The answers are those of `Shifu.Tool.call/4`, which is
+  for a tool. `thread` is the one that `init` got. `:line` is for a fork that uses the process.
+  Never call it from a callback.
+  """
+  @spec call_now(Shifu.thread(), String.t(), term(), meta: map(), line: Entry.line()) ::
+          {:ok, {Entry.outcome(), term()}} | {:rejected, term()} | {:error, term()}
+  def call_now(thread, tool, args, opts \\ []) do
+    opts = Keyword.validate!(opts, meta: %{}, line: nil)
+    source = {:app, Base.url_encode64(:crypto.strong_rand_bytes(12))}
+    meta = Map.put_new(opts[:meta], :message, false)
+    entry = Entry.call_requested(tool, args, source: source)
+    Shifu.call_now(thread, opts[:line], put_in(entry.data.meta, meta))
+  end
+
+  @doc """
   How the calls have ended that end with an entry though it is no `:call_finished`: with the
   `:run_restarted` or the `:run_finished` of a Run that was cut off.
 
@@ -596,9 +614,13 @@ defmodule Shifu.Plugin do
   @spec defer(Entry.call_id(), map()) :: Entry.t()
   def defer(call_id, meta \\ %{}), do: Entry.call_deferred(call_id, meta)
 
-  @doc "Proposes an input, for instance one that was kept waiting."
-  @spec input(term(), map()) :: Entry.t()
-  def input(content, meta \\ %{}), do: Entry.input_received(nil, content, meta)
+  @doc """
+  Proposes an input, for instance one that was kept waiting. Its source is the plugin,
+  unless `:source` says something else, which is a string.
+  """
+  @spec input(term(), source: String.t(), meta: map()) :: Entry.t()
+  def input(content, opts \\ []),
+    do: Entry.input_received(nil, content, Keyword.put_new(opts, :source, nil))
 
   @doc """
   Builds a custom entry, to propose it or to write it next to another one.

@@ -59,12 +59,12 @@ defmodule Shifu.SendInputTest do
   test "returns at once while the storage hangs, and says later that it is written", context do
     session = start(context)
     hang_append(context)
-    assert {:ok, ref} = Shifu.send_input(session, 0, "hi")
+    assert {:ok, ref} = Shifu.push(session, {:user, "hi"}, id: 0)
     assert_receive {:held, writer}
 
     times =
       for id <- 1..21 do
-        {time, {:ok, _ref}} = :timer.tc(fn -> Shifu.send_input(session, id, "hi") end)
+        {time, {:ok, _ref}} = :timer.tc(fn -> Shifu.push(session, {:user, "hi"}, id: id) end)
         time
       end
 
@@ -79,14 +79,14 @@ defmodule Shifu.SendInputTest do
   test "an input that a plugin refuses is answered with that", context do
     check = fn _session, _entry -> {:deny, :rude} end
     session = start(context, plugins: [{Gate, check_entry: check}])
-    {:ok, ref} = Shifu.send_input(session, "m1", "hi")
+    {:ok, ref} = Shifu.push(session, {:user, "hi"}, id: "m1")
     assert answered_once(session, ref) == {:rejected, :rude}
   end
 
   test "without a thread there is one error, and the same input is written once", context do
     session = start(context)
     :ok = Shifu.close_session(context.id)
-    {:ok, ref} = Shifu.send_input(session, "m1", "hi")
+    {:ok, ref} = Shifu.push(session, {:user, "hi"}, id: "m1")
     assert Shifu.await_reply(ref) == {:error, {:no_reply, :noproc}}
     refute_received _second
 
@@ -98,14 +98,14 @@ defmodule Shifu.SendInputTest do
   test "a thread that crashes while it writes: one error", context do
     session = start(context)
     hang_append(context)
-    {:ok, ref} = Shifu.send_input(session, "m1", "hi")
+    {:ok, ref} = Shifu.push(session, {:user, "hi"}, id: "m1")
     assert_receive {:held, line}
     send(line, :fail)
     assert {:error, _reason} = answered_once(session, ref)
 
     ready(session)
     hang_append(context)
-    {:ok, ref} = Shifu.send_input(session, "m1", "hi")
+    {:ok, ref} = Shifu.push(session, {:user, "hi"}, id: "m1")
     assert_receive {:held, _writer}
     kill(:thread, context)
     assert {:error, {:no_reply, :killed}} = Shifu.await_reply(ref)
@@ -132,7 +132,7 @@ defmodule Shifu.SendInputTest do
     end
 
     session = start(context, plugins: [{Gate, check_entry: check}])
-    {:ok, ref} = Shifu.send_input(session, "m1", "hi")
+    {:ok, ref} = Shifu.push(session, {:user, "hi"}, id: "m1")
     assert_receive {:asking, _pipeline}
     kill(:thread, context)
     assert answered_once(session, ref) == {:error, {:no_reply, :killed}}
@@ -159,7 +159,7 @@ defmodule Shifu.SendInputTest do
             Process.exit(pid, :kill)
           end
 
-          {:ok, ref} = Shifu.send_input(session, id, "hi")
+          {:ok, ref} = Shifu.push(session, {:user, "hi"}, id: id)
           {ref, id}
         end
 
@@ -198,7 +198,7 @@ defmodule Shifu.SendInputTest do
 
   test "another message is not the answer, and is left to the caller", context do
     session = start(context)
-    {:ok, ref} = Shifu.send_input(session, "m1", "hi")
+    {:ok, ref} = Shifu.push(session, {:user, "hi"}, id: "m1")
     assert Shifu.check_reply(:other, ref) == :no_reply
     assert Shifu.check_reply({make_ref(), :ok}, ref) == :no_reply
     assert answered_once(session, ref) == :ok
@@ -207,7 +207,7 @@ defmodule Shifu.SendInputTest do
   test "an answer that was waited for too short can be waited for again", context do
     session = start(context)
     hang_append(context)
-    {:ok, ref} = Shifu.send_input(session, "m1", "hi")
+    {:ok, ref} = Shifu.push(session, {:user, "hi"}, id: "m1")
     assert_receive {:held, writer}
     assert Shifu.await_reply(ref, 10) == {:error, :timeout}
 
@@ -226,7 +226,7 @@ defmodule Shifu.SendInputTest do
       )
 
     assert_receive {:starting, child}
-    {:ok, ref} = Shifu.send_input(session, "m1", "hi")
+    {:ok, ref} = Shifu.push(session, {:user, "hi"}, id: "m1")
     assert %{state: :starting} = Shifu.status(session)
     assert Shifu.await_reply(ref, 0) == {:error, :timeout}
 

@@ -167,7 +167,7 @@ defmodule Shifu.Examples.BuildsTest do
 
     :ok = send_and_wait(context.session, "m1", "build main")
     assert_receive :started
-    :ok = Shifu.fork(context.session, "hello", id: "f1")
+    :ok = fork_and_wait(context.session, "hello", id: "f1")
     # The fork cancels the call, which is open where it goes on from.
     await(fn -> {:cancelled, :forked} in outcome(context, "start_build") end)
 

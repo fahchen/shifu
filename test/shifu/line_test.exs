@@ -138,10 +138,10 @@ defmodule Shifu.LineTest do
       Process.exit(named(:thread, context), :kill)
     end)
 
-    assert {:error, {:no_reply, _killed}} = Shifu.call(session, "a", %{}, id: "c1")
+    assert {:error, {:no_reply, _killed}} = push_and_wait(session, {:call, "a", %{}}, id: "c1")
     await(fn -> finished(context) == [{{"main", 3}, :unknown}] end)
     ready(session)
-    assert Shifu.call(session, "a", %{}, id: "c1") == :ok
+    assert push_and_wait(session, {:call, "a", %{}}, id: "c1") == :ok
     assert [:run_started, :call_requested, :call_finished | _run] = types(context)
     refute_received {:running, _pid}
   end
@@ -217,7 +217,7 @@ defmodule Shifu.LineTest do
 
     session = start(context, toolbox: %{"a" => [run: run]})
     :ok = Shifu.subscribe(session)
-    :ok = Shifu.call(session, "a", %{}, id: "c1")
+    :ok = push_and_wait(session, {:call, "a", %{}}, id: "c1")
     assert_receive {:emit, emit}
     assert_receive {:shifu, _id, {:entry, %Entry{type: :call_finished}}}
     :ok = emit.("late")

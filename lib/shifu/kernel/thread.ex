@@ -87,12 +87,14 @@ defmodule Shifu.Kernel.Thread do
   alias Shifu.Kernel.Closing
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.Crash
+  alias Shifu.Kernel.Draft
   alias Shifu.Kernel.Groups
   alias Shifu.Kernel.Job
   alias Shifu.Kernel.LinePlugins
   alias Shifu.Kernel.ModelRewind
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.News
+  alias Shifu.Kernel.Queue
   alias Shifu.Kernel.Replay
   alias Shifu.Kernel.Runtime
   alias Shifu.Kernel.SessionSupervisor
@@ -285,6 +287,13 @@ defmodule Shifu.Kernel.Thread do
   # The plugins are asked while this goes on.
   def handle_call({:configure, change}, from, thread),
     do: {:noreply, coordinate(thread, &LinePlugins.change(&1, from, change))}
+
+  def handle_call({:push, entry}, from, thread) do
+    thread = message(thread, &Runtime.push(&1, entry, from))
+    # An open Run has nothing to do with it.
+    due? = match?(%{kernel: %{session: %{run: nil}}}, thread.runtime)
+    {:noreply, settle(%{thread | look?: thread.look? or due?})}
+  end
 
   def handle_call({:rewind, entry}, from, thread),
     do: {:noreply, asked_for(thread, {:look_back, entry}, from)}
@@ -565,7 +574,10 @@ defmodule Shifu.Kernel.Thread do
 
   defp tell(%{closing: nil, runtime: %{refused: nil}} = thread) do
     %{text: text} = thread.fork.args.()
-    begin(thread, %Job{about: {:tell, Entry.input_received(told_id(thread), text)}})
+
+    begin(thread, %Job{
+      about: {:tell, Entry.input_received(told_id(thread), text, source: "parent")}
+    })
   end
 
   defp tell(%{closing: nil} = thread),
@@ -622,7 +634,7 @@ defmodule Shifu.Kernel.Thread do
   end
 
   # Whether something is still to be done that doesn't wait for the fork to have its word.
-  defp waiting?(thread), do: next_asked(thread) != nil
+  defp waiting?(thread), do: next_asked(thread) != nil or Queue.count(thread.runtime.queue) > 0
 
   # The last word is up to the Loop.
   defp conclusion({:completed, _reason}, assigns), do: {:ok, assigns[:conclusion]}
@@ -646,7 +658,8 @@ defmodule Shifu.Kernel.Thread do
     end
 
     # It won't start a call, so it holds no processes of the line it is from.
-    coordinate(%{thread | reported: outcome}, &LinePlugins.done/1)
+    %{update(thread, &Runtime.refuse_pushed/1) | reported: outcome}
+    |> coordinate(&LinePlugins.done/1)
   end
 
   defp close(%{reported: nil, closing: nil} = thread, outcome),
@@ -959,8 +972,16 @@ defmodule Shifu.Kernel.Thread do
   defp finish_stopped(%{runtime: %{kernel: %{session: session}} = runtime} = thread) do
     cond do
       Plugin.stopping?(session) -> at_rest(update(thread, &Runtime.finish_run/1))
-      ready?(runtime) -> look(thread)
+      ready?(runtime) -> next_pushed(thread)
       true -> at_rest(thread)
+    end
+  end
+
+  # What was pushed comes first, and if no Run is open it opens one.
+  defp next_pushed(thread) do
+    case Runtime.next_pushed(thread.runtime) do
+      {nil, runtime} -> look(%{thread | runtime: runtime})
+      {job, runtime} -> begin(%{thread | runtime: runtime}, job)
     end
   end
 
@@ -1036,6 +1057,29 @@ defmodule Shifu.Kernel.Thread do
   defp wait(runtime, ms), do: %{runtime | wake: Process.send_after(self(), :wake, ms)}
 
   # What came of a job other than the look at what to do next.
+
+  defp came_of(runtime, %{about: {:push, entry, _kind}}, {answer, draft}) do
+    {reply, runtime} =
+      if answer == :ok,
+        do: Runtime.write(runtime, draft),
+        else: {Job.refusal(nil, answer), runtime}
+
+    Runtime.pushed(runtime, entry, reply)
+  end
+
+  # Whoever asked waits for the outcome.
+  defp came_of(runtime, %{about: {:request, {:call_now, _entry}}, from: from}, {:ok, draft}) do
+    %{} = made = Enum.find(Draft.entries(draft), &(&1.type == :call_requested))
+
+    case Runtime.write(runtime, draft) do
+      {:ok, runtime} ->
+        put_in(runtime.callers[Entry.position(made)], from)
+
+      {error, runtime} ->
+        Runtime.reply(from, error)
+        runtime
+    end
+  end
 
   defp came_of(runtime, %{about: {:request, request}, from: from}, {answer, draft}) do
     {reply, runtime} =

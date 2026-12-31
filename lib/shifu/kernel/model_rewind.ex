@@ -15,9 +15,7 @@ defmodule Shifu.Kernel.ModelRewind do
 
   If it can't be done, nothing goes back, and the call fails with the reason.
 
-  An input that the model hasn't seen is never left behind: with one, the reason
-  is `:new_input`. Those on the Tape are found when the rewind begins, and
-  `new_input?` of the runtime says whether one was written since.
+  No input is left behind that the model hasn't seen: those wait for the next Run.
   """
 
   alias Shifu.Entry
@@ -35,16 +33,6 @@ defmodule Shifu.Kernel.ModelRewind do
 
   @typedoc "Where to go back to, and what to say there."
   @type wanted :: {:rewind, Entry.from() | :last_input, String.t()}
-
-  @doc "Whether an input is the text a rewind has left."
-  @spec input?(term()) :: boolean()
-  def input?({:rewind, _call_id}), do: true
-  def input?(_input_id), do: false
-
-  @doc "Whether an entry is an input that no rewind has left."
-  @spec from_outside?(Entry.t()) :: boolean()
-  def from_outside?(%Entry{type: :input_received, data: %{input_id: id}}), do: not input?(id)
-  def from_outside?(%Entry{}), do: false
 
   @doc """
   Whether the rewind of a call that has ended with one can start now. It has to `:wait` for
@@ -90,30 +78,26 @@ defmodule Shifu.Kernel.ModelRewind do
     do: if(wants?(runtime, id), do: fail(runtime, id, reason), else: runtime)
 
   @doc "Finds out what the line has where a call goes back to, for a job."
-  @spec target(Shifu.Kernel.Job.context(), Entry.call_id(), wanted()) ::
+  @spec target(Shifu.Kernel.Job.context(), State.t(), wanted()) ::
           {:ok, map()} | {:error, term()}
-  def target(%{tape: tape, initial: initial}, id, {:rewind, to, _text}) do
-    with {:ok, last, new?} <- Storage.inputs(tape, id),
-         {:ok, position} <- position(to, last, new?),
-         do: Storage.target(tape, initial, position)
-  end
+  def target(_context, %State{last_input: nil}, {:rewind, :last_input, _text}),
+    do: {:error, :no_input}
 
-  defp position(_to, _last, true), do: {:error, :new_input}
-  defp position(:last_input, nil, false), do: {:error, :no_input}
-  defp position(:last_input, last, false), do: {:ok, last}
-  defp position(to, _last, false), do: {:ok, to}
+  def target(%{tape: tape, initial: initial}, %State{last_input: last}, {:rewind, to, _text}),
+    do: Storage.target(tape, initial, if(to == :last_input, do: last, else: to))
 
   @doc "Goes on once it is known what the line has at the position it goes back to."
   @spec looked(Runtime.t(), Entry.call_id(), wanted(), map()) :: Runtime.t()
   def looked(%Runtime{} = runtime, id, {:rewind, _to, text}, target) do
     rewound = Entry.thread_rewound(target.from, nil)
-    input = Entry.input_received({:rewind, id}, text, %{rewound_to: target.from})
+    meta = %{rewound_to: target.from}
+    input = Entry.input_received({:rewind, id}, text, source: "rewind", meta: meta)
     rewind = Map.merge(target, %{entry: rewound, proof: input})
     %{runtime | asking: {{{:call, id}, rewind}, target.list}}
   end
 
   @doc """
-  Writes what came of `group/5`. For a refusal the change of the plugins is what is noted as
+  Writes what came of `group/4`. For a refusal the change of the plugins is what is noted as
   refused, or whoever waits hears it: a fork has no such change.
   """
   @spec go_back(Runtime.t(), Runtime.from(), term(), Draft.t()) :: Runtime.t()
@@ -145,13 +129,13 @@ defmodule Shifu.Kernel.ModelRewind do
   With `{:group, entries}` those are written in place of the draft: the line goes on from
   elsewhere. With `:instead` nothing goes back, and the draft has what became of the call.
   """
-  @spec group(Draft.t(), Entry.call_id(), map(), Setup.t() | :kept, boolean()) ::
+  @spec group(Draft.t(), Entry.call_id(), map(), Setup.t() | :kept) ::
           {{:group, [Entry.t(), ...]} | :instead | {:error | :crash, term()}, Draft.t()}
-  def group(%Draft{state: %State{session: session}} = draft, id, rewind, setup, new_input?) do
+  def group(%Draft{state: %State{session: session}} = draft, id, rewind, setup) do
     list = if setup == :kept, do: rewind.list, else: setup.data
     outcome = Entry.call_finished(id, :ok, %{rewound_to: rewind.entry.data.from})
 
-    with :ok <- ready(session, id, new_input?),
+    with :ok <- ready(session, id),
          {:ok, left} <- Gate.put(draft, outcome),
          # A plugin may deny the result.
          true <- Enum.any?(left.entries, &match?(%{data: %{call_id: ^id, outcome: :ok}}, &1)),
@@ -190,12 +174,11 @@ defmodule Shifu.Kernel.ModelRewind do
   defp shift(entry, _by), do: entry
 
   # Something may have happened while the plugins were asked.
-  defp ready(%Session{calls: calls} = session, id, new_input?) do
+  defp ready(%Session{calls: calls} = session, id) do
     open = for {other, %{outcome: nil}} <- calls, do: other
 
     cond do
       Plugin.stopping?(session) or match?(%{stopping: true}, calls[id]) -> {:error, :stopped}
-      new_input? -> {:error, :new_input}
       open == [id] -> :ok
       true -> {:error, :busy}
     end

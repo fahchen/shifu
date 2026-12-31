@@ -129,8 +129,7 @@ defmodule Shifu.Kernel.Groups do
     %{
       tape: runtime.tape,
       initial: runtime.initial,
-      list: with({data, _base} <- list, do: data),
-      new_input?: runtime.new_input?
+      list: with({data, _base} <- list, do: data)
     }
   end
 

@@ -244,7 +244,7 @@ defmodule Shifu.ForkingTest do
     test "waits for the other calls of the answer", context do
       session = open_session(context)
       script(context, [[rewind("back"), {"wait", %{}}]])
-      {:ok, ref} = Shifu.send_input(session, "m1", "look")
+      {:ok, ref} = Shifu.push(session, {:user, "look"}, id: "m1")
       assert_receive {:running, worker}
       :ok = Shifu.await_reply(ref)
       _state = rest(context)
@@ -259,7 +259,7 @@ defmodule Shifu.ForkingTest do
     test "leaves no input behind that came while the model was answering", context do
       session = open_session(context)
       script(context, [{:held, [rewind("back")]}])
-      {:ok, ref} = Shifu.send_input(session, "m1", "look")
+      {:ok, ref} = Shifu.push(session, {:user, "look"}, id: "m1")
       assert_receive {:answering, model}
       :ok = send_and_wait(session, "m2", "stop that")
       send(model, :go)
@@ -312,7 +312,12 @@ defmodule Shifu.ForkingTest do
       session = open_session(context)
       script(context, [[{"rewind", %{"summary" => "back"}}]])
 
-      :ok = Shifu.call(session, "rewind", %{"summary" => "back"}, id: "c1", background: true)
+      :ok =
+        push_and_wait(session, {:call, "rewind", %{"summary" => "back"}},
+          id: "c1",
+          background: true
+        )
+
       over(context, session)
       await(fn -> outcomes(context, "rewind") != [] end)
 
@@ -322,7 +327,7 @@ defmodule Shifu.ForkingTest do
     test "of a call of the application goes back, too", context do
       session = open_session(context)
       :ok = say(context, session, "m1", "look")
-      :ok = Shifu.call(session, "rewind", %{"summary" => "back"}, id: "c1")
+      :ok = push_and_wait(session, {:call, "rewind", %{"summary" => "back"}}, id: "c1")
       over(context, session)
 
       assert went_back(context) == 1
@@ -331,7 +336,7 @@ defmodule Shifu.ForkingTest do
 
     test "without any input is refused", context do
       session = open_session(context)
-      :ok = Shifu.call(session, "rewind", %{"summary" => "back"}, id: "c1")
+      :ok = push_and_wait(session, {:call, "rewind", %{"summary" => "back"}}, id: "c1")
       over(context, session)
       assert outcomes(context, "rewind") == [{:error, :no_input}]
     end
@@ -640,7 +645,7 @@ defmodule Shifu.ForkingTest do
 
       :ok = send_and_wait(session, "m2", "go on")
       assert_receive {:init, pipeline}
-      :ok = Shifu.call(session, "wait", %{}, id: "c1")
+      :ok = push_and_wait(session, {:call, "wait", %{}}, id: "c1")
       assert_receive {:running, worker}
       send(pipeline, :go)
       await(fn -> outcomes(context, "rewind") != [] end)

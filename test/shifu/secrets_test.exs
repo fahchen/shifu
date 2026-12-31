@@ -116,7 +116,7 @@ defmodule Shifu.SecretsTest do
   end
 
   defp open_issue(session, id \\ "c1", opts \\ []),
-    do: :ok = Shifu.call(session, "open_issue", %{}, [id: id] ++ opts)
+    do: :ok = push_and_wait(session, {:call, "open_issue", %{}}, [id: id] ++ opts)
 
   defp finished(call) do
     assert_receive {:shifu, _id, {:entry, %{type: :call_finished, data: %{call_id: ^call} = d}}},
@@ -737,7 +737,7 @@ defmodule Shifu.SecretsTest do
     test "nothing when the application reads by itself", context do
       session = session(context, [secrets: %{"a" => {:env, @env}}], [])
 
-      :ok = Shifu.call(session, "read_secret", %{name: "a"}, id: "r1")
+      :ok = push_and_wait(session, {:call, "read_secret", %{name: "a"}}, id: "r1")
 
       assert %{outcome: :ok, value: "[secret:a]"} = finished({"main", 3})
       refute_on_tape(context, @token)

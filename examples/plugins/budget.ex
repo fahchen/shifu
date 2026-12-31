@@ -18,7 +18,7 @@ defmodule Shifu.Examples.Budget do
   that for a yes:
 
       :ok = Shifu.append(session, {:budget, id}, Entry.custom_recorded("budget_reset", nil))
-      {:ok, ref} = Shifu.send_input(session, id, text)
+      {:ok, ref} = Shifu.push(session, {:user, text}, id: id)
 
   A request that `Shifu.Model` sends again because it failed is still the same call, and
   counts once: no plugin hears of those tries. How many there may be is its `:max_retries`,

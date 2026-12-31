@@ -34,7 +34,7 @@ defmodule Shifu.Kernel.Rules do
     run_started: [:fresh, :kind, :meta],
     run_restarted: [:kept, :meta, :reason, :run],
     run_finished: [:meta, :reason, :run, :status],
-    input_received: [:content, :input_id, :meta],
+    input_received: [:content, :input_id, :meta, :source],
     call_requested: [:args, :background, :meta, :source, :tool],
     call_deferred: [:call_id, :meta],
     call_finished: [:call_id, :meta, :outcome, :value],
@@ -88,6 +88,16 @@ defmodule Shifu.Kernel.Rules do
 
   defp check(%{run: nil}, :run_started, _data), do: :ok
   defp check(_session, :run_started, _data), do: {:error, :run_open}
+
+  # One from inside of another call goes with that.
+  defp check(session, :call_requested, %{source: {:call, holder}} = data) do
+    case open_call(session, holder) do
+      nil -> {:error, :not_open}
+      %Call{stopping: true} -> {:error, :stopping}
+      %Call{mode: :background} -> if(data.background, do: :ok, else: {:error, :no_run})
+      %Call{} -> :ok
+    end
+  end
 
   defp check(%{run: nil}, :call_requested, _data), do: {:error, :no_run}
   defp check(%{run: %{stopping: true}}, :call_requested, _data), do: {:error, :stopping}

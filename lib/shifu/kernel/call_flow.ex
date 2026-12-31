@@ -44,8 +44,8 @@ defmodule Shifu.Kernel.CallFlow do
     entries =
       cond do
         run.stopping -> give_up(runtime, :cancelled, :stopped)
-        exhausted?(runtime) -> give_up(runtime, :crashed, :max_run_restarts)
         runtime.kernel.closed? -> [Entry.run_restarted(id, :session_closed)]
+        exhausted?(runtime) -> give_up(runtime, :crashed, :thread_restarted)
         true -> [Entry.run_restarted(id, :thread_restarted)]
       end
 
@@ -108,7 +108,7 @@ defmodule Shifu.Kernel.CallFlow do
     cond do
       Enum.any?(open, &(&1.status == :running)) -> runtime
       run == nil or run.stopping -> %{runtime | run: nil}
-      exhausted?(runtime) -> Runtime.fail_run(%{runtime | run: nil}, :max_run_restarts, :crashed)
+      exhausted?(runtime) -> Runtime.fail_run(%{runtime | run: nil}, :run_crashed, :crashed)
       true -> go_on(runtime, run, open)
     end
   end
@@ -328,7 +328,7 @@ defmodule Shifu.Kernel.CallFlow do
   end
 
   defp rewind(:go, runtime, id, wanted, _call),
-    do: {%Job{about: {:rewind, id, wanted}}, %{runtime | rewinding: id, new_input?: false}}
+    do: {%Job{about: {:rewind, id, wanted}}, %{runtime | rewinding: id}}
 
   defp rewind(:wait, runtime, _id, _wanted, _call), do: {nil, runtime}
 
