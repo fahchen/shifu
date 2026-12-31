@@ -46,8 +46,12 @@ defmodule Shifu.Kernel.GroupsTest do
     runtime = going_on(fn -> Process.sleep(:infinity) end)
     Process.exit(runtime.group.task.pid, :kill)
     assert_receive {:DOWN, _ref, :process, _pid, :killed} = down
-    assert {:ok, runtime} = Groups.news(runtime, down)
-    waits(runtime)
+    assert {:ok, again} = Groups.news(runtime, down)
+    waits(again)
+
+    # It may be gone before anybody watches it.
+    assert {:ok, again} = Groups.news(runtime, put_elem(down, 4, :noproc))
+    waits(again)
   end
 
   test "so does one that has lost the process of a plugin" do

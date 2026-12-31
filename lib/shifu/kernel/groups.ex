@@ -255,8 +255,9 @@ defmodule Shifu.Kernel.Groups do
         %Runtime{group: %__MODULE__{task: %Task{ref: ref}} = group} = runtime,
         {:DOWN, ref, :process, _pid, reason}
       ) do
-    # Somebody ended it, most likely its supervisor. Anything else is a mistake in the kernel.
-    if reason in [:killed, :shutdown],
+    # Somebody ended it, most likely its supervisor, maybe before it was monitored. Anything
+    # else is a mistake in the kernel.
+    if reason in [:killed, :shutdown, :noproc],
       do: {:ok, wait(runtime, group, @soon)},
       else: exit({:shifu_kernel, reason})
   end
