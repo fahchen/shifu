@@ -78,6 +78,67 @@ defmodule Shifu.RestartTest do
     assert [%{status: :completed}] = entry(context, :run_finished)
   end
 
+  test "with the last try that is left, also after the thread broke or the Session was closed",
+       context do
+    tools = %{"a" => blocks(self(), max_retries: 1)}
+    options = [plugins: [{Caller, calls: [{"a", %{}, []}]}], toolbox: tools]
+    session = start(context, options)
+    :ok = send_and_wait(session, "m1", "hi")
+    assert_receive {:runs, id, _pid}
+    Process.exit(thread(context), :kill)
+    assert_receive {:runs, ^id, _pid}
+    assert [%{reason: :thread_restarted, again: [^id]}] = entry(context, :run_restarted)
+
+    # That is no failure.
+    :ok = Shifu.close_session(context.id)
+    start(context, options)
+    assert_receive {:runs, ^id, _pid}
+
+    Process.exit(thread(context), :kill)
+    await(fn -> :run_finished in types(context) end)
+    assert outcomes(context) == [{id, :unknown, :lost}]
+  end
+
+  test "with the same calls whatever plugins the Session has later", context do
+    tools = %{"a" => blocks(self(), max_retries: 1)}
+    session = open(context, tools, [{"a", %{}, []}])
+    :ok = send_and_wait(session, "m1", "hi")
+    assert_receive {:runs, id, _pid}
+    kill_run(context)
+    assert_receive {:runs, ^id, pid}
+
+    # The state is computed again, without the tool. Its call goes on.
+    line = thread(context)
+    assert Shifu.remove_plugin(session, Shifu.Toolbox) == :ok
+    _state = rest(context)
+    assert Shifu.call_state(session, id) == {:ok, :running}
+    send(pid, {:ok, "done"})
+    await(fn -> :run_finished in types(context) end)
+    assert outcomes(context) == [{id, :ok, "done"}]
+    assert thread(context) == line
+  end
+
+  test "but not with a call that was to stop meanwhile, which ends once", context do
+    tools = %{"a" => blocks(self(), max_retries: 1)}
+    session = start(context, plugins: [{Caller, calls: [{"a", %{}, []}]}], toolbox: tools)
+    :ok = send_and_wait(session, "m1", "hi")
+    assert_receive {:runs, id, _pid}
+
+    # The stop comes after the end of the Run, and before the thread hears how the call ended.
+    {run, _monitor} = :sys.get_state(thread(context)).runtime.run
+    toolbox = plugin(context, Shifu.Toolbox)
+    :ok = :sys.suspend(toolbox)
+    monitor = Process.monitor(run)
+    Process.exit(run, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^run, :killed}
+    await(fn -> :sys.get_state(thread(context)).runtime.run == :broken end)
+    assert Shifu.stop(session, "s1", id) == :ok
+    :ok = :sys.resume(toolbox)
+    await(fn -> :run_finished in types(context) end)
+    assert outcomes(context) == [{id, :cancelled, nil}]
+    refute_received {:runs, _id, _pid}
+  end
+
   test "after the thread broke, and nobody has written how the call ended", context do
     session = open(context, %{"a" => blocks(self())}, [{"a", %{}, []}])
     :ok = send_and_wait(session, "m1", "hi")

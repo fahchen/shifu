@@ -24,7 +24,7 @@ defmodule Shifu.Entry do
   | type | data |
   | --- | --- |
   | `:run_started` | `kind`, `fresh` |
-  | `:run_restarted` | `run`, `reason`, `kept` |
+  | `:run_restarted` | `run`, `reason`, `kept`, `again` |
   | `:run_finished` | `run`, `status`, `reason` |
   | `:input_received` | `input_id`, `source`, `content` |
   | `:call_requested` | `tool`, `args`, `background`, `source`, and `fork` if it opens a fork |
@@ -61,7 +61,8 @@ defmodule Shifu.Entry do
   A Run that is cut off goes on, and `:run_restarted` says so. `reason` is `:run_crashed` if
   only its own process broke, `:thread_restarted` if that of the line did or the node, and
   `:session_closed` if the Session was closed in between. `kept` are the calls that were not
-  cut off with it, because they had not started yet, or had ended already.
+  cut off with it, because they had not started yet, or had ended already. `again` are those
+  that were, and run again. That is decided when it is written, by what their tools say then.
 
   `:session_closed` is written when a Session is closed that has something left to do. So
   what comes next is no crash.
@@ -143,9 +144,9 @@ defmodule Shifu.Entry do
   A call that the Run waits for may have no `:call_finished`: nobody was there to write it
   when the line or the node broke. Such a call ends with the next `:run_restarted`, or with
   the `:run_finished` of its Run. It is `:unknown` then, or `:cancelled` if it was being
-  stopped. One that `:run_restarted` names in `kept` doesn't end with that, nor does one
-  whose tool has another try left, or `:resend`, nor a fork. The Session knows all of that,
-  see `Shifu.Plugin.lost_calls/2`, and `Shifu.call_state/3` says how one call is.
+  stopped. One that `:run_restarted` names in `kept` or `again` doesn't end with that, nor
+  does a fork. The Session knows all of that, see `Shifu.Plugin.lost_calls/2`, and
+  `Shifu.call_state/2` says how one call is.
   """
 
   use TypedStructor
@@ -341,13 +342,13 @@ defmodule Shifu.Entry do
 
   @doc """
   The Run that started at that position goes on after it was cut off. `kept` are the calls
-  of it that were not.
+  of it that were not, and `again` those that were and run again.
   """
-  @spec run_restarted(position(), cut_off(), [call_id()], map()) :: t()
-  def run_restarted(run, reason, kept \\ [], meta \\ %{})
-      when is_position(run) and is_list(kept) and is_map(meta) and
+  @spec run_restarted(position(), cut_off(), [call_id()], [call_id()], map()) :: t()
+  def run_restarted(run, reason, kept \\ [], again \\ [], meta \\ %{})
+      when is_position(run) and is_list(kept) and is_list(again) and is_map(meta) and
              reason in [:run_crashed, :thread_restarted, :session_closed],
-      do: new(:run_restarted, %{run: run, reason: reason, kept: kept, meta: meta})
+      do: new(:run_restarted, %{run: run, reason: reason, kept: kept, again: again, meta: meta})
 
   @doc "The end of the Run that started at that position."
   @spec run_finished(position(), status(), term(), map()) :: t()

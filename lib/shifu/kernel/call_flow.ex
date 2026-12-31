@@ -10,7 +10,8 @@ defmodule Shifu.Kernel.CallFlow do
       of the plugin breaks, the call has failed.
     * If the Run that waits for it is cut off, it ends. If its tool has another try left, or
       doesn't count that, it runs again once the Run goes on. Otherwise nobody knows what
-      became of it, and that is its outcome.
+      became of it, and that is its outcome. Which of them it is gets decided once, and
+      `:run_restarted` says so.
     * A stop ends it. A result that was there first is written as it is.
     * A call that opens a fork is run by the fork. A restart doesn't lose it: the
       fork is on the Tape and goes on.
@@ -44,9 +45,9 @@ defmodule Shifu.Kernel.CallFlow do
     entries =
       cond do
         run.stopping -> give_up(runtime, :cancelled, :stopped)
-        runtime.kernel.closed? -> [Entry.run_restarted(id, :session_closed)]
+        runtime.kernel.closed? -> [restarted(runtime, :session_closed)]
         exhausted?(runtime) -> give_up(runtime, :crashed, :thread_restarted)
-        true -> [Entry.run_restarted(id, :thread_restarted)]
+        true -> [restarted(runtime, :thread_restarted)]
       end
 
     runtime |> force(entries) |> Runtime.if_current(&resume/1)
@@ -56,30 +57,35 @@ defmodule Shifu.Kernel.CallFlow do
     ids = open_ids(runtime)
     runtime = %{runtime | calls: Calls.keep(runtime.calls, ids)}
 
-    {again, lost} =
+    {forks, lost} =
       ids
       |> Enum.reject(&is_map_key(runtime.calls.open, &1))
-      |> Enum.split_with(&again?(runtime, call(runtime, &1)))
+      |> Enum.split_with(&match?(%{fork: true, stopping: false}, call(runtime, &1)))
 
-    put = fn id, calls ->
-      failures = failures(runtime, call(runtime, id))
-      Calls.put(calls, %OpenCall{id: id, status: :requested, failures: failures})
-    end
-
-    %{runtime | calls: Enum.reduce(again, runtime.calls, put)}
+    %{runtime | calls: Calls.again(runtime.calls, forks)}
     |> lose(lost)
     |> Runtime.if_current(&end_stopped/1)
   end
 
-  defp again?(_runtime, %{stopping: true}), do: false
-  defp again?(_runtime, %{fork: true}), do: true
-  defp again?(_runtime, %{mode: :background}), do: false
-  defp again?(%{calls: %{config: config}}, call), do: Config.again?(config, call)
+  # This process knows of none of its calls.
+  defp restarted(%{kernel: %{session: %{run: run}}} = runtime, reason) do
+    closed? = reason == :session_closed
 
-  defp failures(_runtime, %{fork: true}), do: 0
+    again =
+      for id <- open_ids(runtime),
+          %{fork: false} = call <- [call(runtime, id)],
+          again?(runtime, call, closed?),
+          do: id
 
-  defp failures(%{calls: %{config: config}}, %{tool: tool, interrupted: interrupted}),
-    do: if(Config.resend?(config, tool), do: 0, else: interrupted)
+    Entry.run_restarted(run.id, reason, [], again)
+  end
+
+  defp again?(_runtime, %{stopping: true}, _closed?), do: false
+  defp again?(_runtime, %{fork: true}, _closed?), do: true
+  defp again?(_runtime, %{mode: :background}, _closed?), do: false
+
+  defp again?(%{calls: %{config: config}}, call, closed?),
+    do: Config.again?(config, call, closed?)
 
   defp exhausted?(%{kernel: %{restarts: restarts}, max_run_restarts: max}), do: restarts >= max
 
@@ -115,17 +121,19 @@ defmodule Shifu.Kernel.CallFlow do
 
   defp go_on(runtime, run, open) do
     {interrupted, kept} = Enum.split_with(open, &(&1.status == :interrupted))
-    lost = Enum.reject(interrupted, &tries_again?(runtime, &1))
-    unknown = for %{id: id} <- lost, do: Entry.call_finished(id, :unknown, :lost)
-    restarted = Entry.run_restarted(run.id, :run_crashed, for(%{id: id} <- kept, do: id))
-    force(runtime, Enum.concat(unknown, [restarted]))
+    {again, over} = Enum.split_with(interrupted, &tries_again?(runtime, &1))
+    ended = for %{id: id} <- over, do: lost(runtime, id)
+    restarted = Entry.run_restarted(run.id, :run_crashed, ids(kept), ids(again))
+    force(runtime, Enum.concat(ended, [restarted]))
   end
 
-  # The process of the plugin knows of more failures than the Tape does.
-  defp tries_again?(%{calls: %{config: config}} = runtime, %{id: id, failures: failures}) do
-    %{tool: tool} = call = call(runtime, id)
-    failed = if Config.resend?(config, tool), do: 0, else: failures - 1
-    Config.again?(config, %{call | interrupted: max(call.interrupted, failed)})
+  defp ids(open), do: for(%{id: id} <- open, do: id)
+
+  # Its failures have this one already.
+  defp tries_again?(%{calls: %{config: config}} = runtime, %{failures: failures} = open) do
+    call = call(runtime, open.id)
+    failed = Calls.failures(config, call, %{open | failures: failures - 1})
+    again?(runtime, %{call | interrupted: failed}, false)
   end
 
   @doc """
@@ -135,7 +143,11 @@ defmodule Shifu.Kernel.CallFlow do
   @spec cut_off(Runtime.t()) :: [Entry.t()]
   def cut_off(%Runtime{} = runtime),
     do:
-      for(id <- open_ids(runtime), not again?(runtime, call(runtime, id)), do: lost(runtime, id))
+      for(
+        id <- open_ids(runtime),
+        not again?(runtime, call(runtime, id), true),
+        do: lost(runtime, id)
+      )
 
   @doc """
   Starts the calls that have been requested, but those that a stop covers by now. Stops if the

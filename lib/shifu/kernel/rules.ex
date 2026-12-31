@@ -32,7 +32,7 @@ defmodule Shifu.Kernel.Rules do
 
   @keys %{
     run_started: [:fresh, :kind, :meta],
-    run_restarted: [:kept, :meta, :reason, :run],
+    run_restarted: [:again, :kept, :meta, :reason, :run],
     run_finished: [:meta, :reason, :run, :status],
     input_received: [:content, :input_id, :meta, :source],
     call_requested: [:args, :background, :meta, :source, :tool],

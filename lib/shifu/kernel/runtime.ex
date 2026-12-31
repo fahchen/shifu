@@ -849,8 +849,8 @@ defmodule Shifu.Kernel.Runtime do
   defp run_changed(runtime, %{type: :run_started} = entry),
     do: %{runtime | idle?: false, own_run: Entry.position(entry)}
 
-  defp run_changed(runtime, %{type: :run_restarted, data: %{run: run}}),
-    do: %{runtime | own_run: run, run: nil, calls: Calls.again(runtime.calls)}
+  defp run_changed(runtime, %{type: :run_restarted, data: %{run: run, again: again}}),
+    do: %{runtime | own_run: run, run: nil, calls: Calls.again(runtime.calls, again)}
 
   defp run_changed(runtime, %{type: :run_finished}),
     do: %{end_run(runtime) | failed: nil, own_run: nil, queue: Queue.give_back(runtime.queue)}
@@ -1147,7 +1147,7 @@ defmodule Shifu.Kernel.Runtime do
 
   defp resends?(%{kernel: %{config: config, session: %{calls: calls}}}) do
     Enum.any?(calls, fn {_id, call} ->
-      call.outcome == nil and call.mode == :foreground and Config.again?(config, call)
+      call.outcome == nil and call.mode == :foreground and Config.again?(config, call, true)
     end)
   end
 

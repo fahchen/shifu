@@ -179,9 +179,8 @@ defmodule Shifu.SessionCase do
        when not is_map_key(calls, id),
        do: session
 
-  # A request to the model is sent again.
   defp follow(session, entry),
-    do: Session.record(%{session | number: entry.number - 1}, entry, &(&1.tool == "model"))
+    do: Session.record(%{session | number: entry.number - 1}, entry)
 
   @doc "Opens a fork and waits for the answer to that, as `push_and_wait/3` does with a call."
   @spec fork_and_wait(Shifu.session(), term(), keyword()) :: Shifu.reply()

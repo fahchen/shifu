@@ -418,7 +418,7 @@ defmodule Stress.Check do
     session =
       Enum.reduce(path, Session.new(""), fn %{line: line, number: number} = entry, session ->
         session = %{session | line: line, number: number - 1}
-        Session.record(session, entry, &(&1.tool == "again"))
+        Session.record(session, entry)
       end)
 
     for {id, %{lost_at: at, outcome: outcome}} when at != nil and outcome != nil <-

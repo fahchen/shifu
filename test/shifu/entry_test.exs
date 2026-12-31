@@ -39,7 +39,7 @@ defmodule Shifu.EntryTest do
 
     entries = [
       Entry.run_started(:model, true, meta),
-      Entry.run_restarted({"main", 1}, :run_crashed, [], meta),
+      Entry.run_restarted({"main", 1}, :run_crashed, [], [], meta),
       Entry.run_finished({"main", 1}, :failed, :down, meta),
       Entry.input_received("m1", "hi", meta: meta),
       Entry.call_requested("model", %{}, user: "U7"),

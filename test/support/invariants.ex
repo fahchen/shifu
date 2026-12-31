@@ -68,13 +68,13 @@ defmodule Shifu.Invariants do
     for rule <- rules, {false, position, problem} <- rule.(tape), do: "#{problem} (#{position})"
   end
 
-  # How calls have ended that nobody wrote the end of. Only the model is asked again.
+  # How calls have ended that nobody wrote the end of.
   defp lost(entries) do
     session = %{Session.new("") | number: List.first(entries).number - 1}
 
     {lost, _session} =
       Enum.flat_map_reduce(entries, session, fn entry, session ->
-        session = Session.record(session, entry, &(&1.tool == "model"))
+        session = Session.record(session, entry)
         {Plugin.lost_calls(entry, session), session}
       end)
 

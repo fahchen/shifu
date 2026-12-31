@@ -116,14 +116,18 @@ defmodule Shifu.Kernel.Config do
 
   @doc """
   Whether a call that is cut off now runs again. For most tools that is a failure, so they
-  need to have another try left. Nobody waits any more for one from inside of another call.
+  need to have another try left. If the Session was `closed?` it is none, but only a tool
+  that may be tried again runs twice. Nobody waits any more for one from inside of another
+  call.
   """
-  @spec again?(t(), Call.t()) :: boolean()
-  def again?(%__MODULE__{}, %Call{source: {:call, _holder}}), do: false
+  @spec again?(t(), Call.t(), closed? :: boolean()) :: boolean()
+  def again?(config, call, closed? \\ false)
+  def again?(%__MODULE__{}, %Call{source: {:call, _holder}}, _closed?), do: false
 
-  def again?(%__MODULE__{tools: tools}, %Call{tool: name, interrupted: interrupted}) do
+  def again?(%__MODULE__{tools: tools}, %Call{tool: name, interrupted: interrupted}, closed?) do
     case tools do
       %{^name => {%Tool{resend: true}, _input, _output}} -> true
+      %{^name => {%Tool{max_retries: max}, _input, _output}} when closed? -> max > 0
       %{^name => {%Tool{max_retries: max}, _input, _output}} -> max > interrupted
       _gone -> false
     end

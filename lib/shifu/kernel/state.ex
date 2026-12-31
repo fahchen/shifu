@@ -65,14 +65,9 @@ defmodule Shifu.Kernel.State do
   end
 
   def record(%__MODULE__{} = state, entry) do
-    session = state |> record_in_session(entry) |> Session.prune(entry)
+    session = state.session |> Session.record(entry) |> Session.prune(entry)
     %{note_on_path(state, entry) | lines: Lines.add(state.lines, entry), session: session}
   end
-
-  @doc "The Session with that entry. The tools say which calls go on that were cut off."
-  @spec record_in_session(t(), Entry.t()) :: Session.t()
-  def record_in_session(%__MODULE__{session: session, config: config}, %Entry{} = entry),
-    do: Session.record(session, entry, &Config.again?(config, &1))
 
   @doc "The same as `note/2` for an entry that is on the path of the line."
   @spec note_on_path(t(), Entry.t()) :: t()

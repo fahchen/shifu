@@ -18,6 +18,7 @@ defmodule Shifu.Kernel.Storage do
   alias Shifu.Kernel.PluginList
   alias Shifu.Kernel.Snapshot
   alias Shifu.Kernel.State
+  alias Shifu.Session
   alias Shifu.Tape
 
   @main Lines.main()
@@ -220,7 +221,7 @@ defmodule Shifu.Kernel.Storage do
     do: {found(entry, nil, found, id), State.record(state, step)}
 
   defp follow(entry, {found, state}, id) do
-    session = State.record_in_session(state, entry)
+    session = Session.record(state.session, entry)
     {found(entry, session.calls[id], found, id), State.record(state, entry)}
   end
 

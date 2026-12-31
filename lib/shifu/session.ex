@@ -83,33 +83,12 @@ defmodule Shifu.Session do
   One of its own line must have the number right after the Session's. It is not checked
   against the rules for writing: that happens before an entry gets this far.
 
-  If a Run was cut off, its calls end there, or go on if `again?` says so of one. That is up
-  to its tool, which the Session doesn't know.
+  If a Run was cut off, its calls end there, but for those that the entry says go on.
   """
-  @spec record(t(), Entry.t(), (Call.t() -> boolean())) :: t()
-  def record(%__MODULE__{} = session, %Entry{} = entry, again? \\ fn _call -> false end) do
+  @spec record(t(), Entry.t()) :: t()
+  def record(%__MODULE__{} = session, %Entry{} = entry) do
     session = session |> skip(entry) |> go_on(entry)
-    at = Entry.position(entry)
-
-    if entry.type == :run_restarted,
-      do: cut_off(session, at, entry.data, again?),
-      else: update(session, at, entry.type, entry.data)
-  end
-
-  # What was closed on purpose didn't fail.
-  defp cut_off(session, at, %{kept: kept, reason: reason}, again?) do
-    count = if reason == :session_closed, do: 0, else: 1
-
-    cut_off = fn call ->
-      if again?.(call) and not call.stopping,
-        do: %{call | interrupted: call.interrupted + count},
-        else: lost(call, at)
-    end
-
-    each_open(session, fn
-      _id, %{fork: true} = call -> call
-      id, call -> if id in kept, do: call, else: cut_off.(call)
-    end)
+    update(session, Entry.position(entry), entry.type, entry.data)
   end
 
   defp lost(call, at),
@@ -279,6 +258,19 @@ defmodule Shifu.Session do
 
   defp update(session, at, :run_started, data),
     do: %{session | run: %Run{id: at, kind: data.kind}}
+
+  # What was closed on purpose didn't fail.
+  defp update(session, at, :run_restarted, %{kept: kept, again: again, reason: reason}) do
+    count = if reason == :session_closed, do: 0, else: 1
+
+    each_open(session, fn id, call ->
+      cond do
+        call.fork or id in kept -> call
+        id in again -> %{call | interrupted: call.interrupted + count}
+        true -> lost(call, at)
+      end
+    end)
+  end
 
   defp update(session, at, :run_finished, _data),
     do: %{each_open(session, fn _id, call -> lost(call, at) end) | run: nil}

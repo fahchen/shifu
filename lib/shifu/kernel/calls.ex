@@ -149,13 +149,22 @@ defmodule Shifu.Kernel.Calls do
 
       pid ->
         tool = Map.fetch!(config.tools, call.tool)
-        job = ToolCall.job(tool, call.args, about(calls, open), open.failures)
+        failures = failures(config, call, open)
+        job = ToolCall.job(tool, call.args, about(calls, open), failures)
         :ok = Plugin.run(pid, job, run)
         request = if run != nil and Config.again?(config, call), do: open.request
         open = %{open | status: :running, request: request, plugin: {pid, plugin}}
-        {:ok, put(calls, %{open | try: open.failures + 1})}
+        {:ok, put(calls, %{open | try: failures + 1})}
     end
   end
+
+  @doc """
+  How often a call has failed. The process of the plugin knows of more failures than the Tape
+  does, unless the thread broke in between.
+  """
+  @spec failures(Config.t(), Call.t(), OpenCall.t()) :: non_neg_integer()
+  def failures(%Config{} = config, %Call{} = call, %OpenCall{failures: failures}),
+    do: if(Config.resend?(config, call.tool), do: failures, else: max(failures, call.interrupted))
 
   @doc "Takes note that a call moves to the background, so that it doesn't end with the Run."
   @spec deferred(t(), Entry.call_id()) :: t()
@@ -175,11 +184,13 @@ defmodule Shifu.Kernel.Calls do
   def interrupted(%__MODULE__{} = calls, %OpenCall{} = open, failures),
     do: put(calls, %{open | status: :interrupted, failures: failures})
 
-  @doc "Has the calls that were interrupted start again."
-  @spec again(t()) :: t()
-  def again(%__MODULE__{open: open} = calls) do
-    for {_id, %{status: :interrupted} = call} <- open, reduce: calls do
-      calls -> put(calls, %{call | status: :requested, plugin: nil})
+  @doc "Has calls start again that were cut off, also those of a process before this one."
+  @spec again(t(), [Entry.call_id()]) :: t()
+  def again(%__MODULE__{open: open} = calls, ids) do
+    for id <- ids, reduce: calls do
+      calls ->
+        call = Map.get(open, id, %OpenCall{id: id, status: :requested})
+        put(calls, %{call | status: :requested, plugin: nil})
     end
   end
 
