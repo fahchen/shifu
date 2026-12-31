@@ -1,10 +1,12 @@
 ---
 id: TDR-0040
 title: 发输入先返回，写进 Tape 再告诉发送的人
-status: accepted
+status: superseded
 date: 2026-12-27
 summary: send_input 马上返回 {:ok, ref}，之后恰好有一个结果，写进去了、被拒绝或出错。用 OTP 的 send_request。脚本和测试可以等。代价是发送的人要留着输入，直到收到结果。
 ---
+
+被 [TDR-0048](TDR-0048-one-way-in.md) 取代：仍是先返回再通知，但先回的是“已排队”，下一个 Run 开始时才写进 Tape。
 
 ## Context
 
@@ -24,7 +26,7 @@ summary: send_input 马上返回 {:ok, ref}，之后恰好有一个结果，写�
 
 `:gen_server.send_request` 正好是这样：发出去就返回，同时监视对方，对方不在或崩溃也会有结果。
 
-见[发输入](../../architecture/processes.md#发输入)。
+见[发输入](../../architecture/runs.md#shifupush)。
 
 ## Consequences
 

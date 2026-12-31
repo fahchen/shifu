@@ -1,10 +1,12 @@
 ---
 id: TDR-0026
 title: 写不进 Tape 时，Agent 不退出，原地重建
-status: accepted
+status: superseded
 date: 2026-12-26
 summary: 写入失败时，Agent 丢掉内存里的状态，从 Tape 重建，间隔越来越长。存储恢复之前不收新的输入，已经在跑的任务照跑，停止仍然有效。2026-12-28 起，连续坏满 1 分钟就放弃整个 Session，见 TDR-0041。
 ---
+
+被 [TDR-0046](TDR-0046-each-line-writes-its-own.md) 取代：每条线由自己的 `Thread` 写，写不进时在原处重试，不丢掉状态。
 
 ## Context
 

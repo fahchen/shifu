@@ -1,10 +1,12 @@
 ---
 id: TDR-0029
 title: 应用启动工具也走 shifu，被要求等就不写，由应用再发
-status: accepted
+status: superseded
 date: 2026-12-26
 summary: Shifu.call 让应用启动工具，照样问插件、写 Tape。放行回 :ok，结果从订阅里来。被要求等就什么都不写，回 {:error, {:held, reason}}，应用用同一个 ID 再发。同一个 ID 不会跑第二次。
 ---
+
+被 [TDR-0048](TDR-0048-one-way-in.md) 取代：应用跑工具也用 `Shifu.push`，先排队。
 
 ## Context
 

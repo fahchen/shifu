@@ -1,10 +1,12 @@
 ---
 id: TDR-0039
 title: 主线也是一条分支，每条线自带一整套进程
-status: accepted
+status: superseded
 date: 2026-12-27
 summary: 主线和分支用同一套代码和同一棵子树，里面有自己的 Branch、EntryPipelines、Plugins、ToolRunners 和 Branches。停一条线就停它的子树。Branch 崩溃时，它的工具和它开的分支照跑。取代 TDR-0034。
 ---
+
+被 [TDR-0044](TDR-0044-one-thread-per-line.md) 取代：每条线仍自带一整套进程，但只有一个协调的 `Thread`，后面的跟着它重来。
 
 取代 [TDR-0034](TDR-0034-a-process-per-branch.md)。每条分支一个独立的进程、只有 `Agent` 写 Tape，这两条没有变。变的是分支放在哪里，和工具归谁。
 
@@ -26,7 +28,7 @@ summary: 主线和分支用同一套代码和同一棵子树，里面有自己�
 
 - `Agent` 崩溃时分支不停。对它们来说这和写不进 Tape 一样，等 `Agent` 回来，从 Tape 重建。
 
-见[进程](../../architecture/processes.md)和[分支的进程](../../architecture/branches.md#进程)。
+见[进程](../../architecture/processes.md)和[分支的进程](../../architecture/forks.md#进程)。
 
 ## Consequences
 

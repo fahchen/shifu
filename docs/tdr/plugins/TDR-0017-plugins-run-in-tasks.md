@@ -1,10 +1,12 @@
 ---
 id: TDR-0017
 title: 插件在 Task 里跑，坏了默认停住新的调用
-status: accepted
+status: superseded
 date: 2026-12-25
 summary: 插件不能当成纯函数。每一轮的回调在一个 Task 里跑，每个回调默认最多 5 秒，init 30 秒。坏了怎么办，已被 TDR-0041 取代。
 ---
+
+被 [TDR-0045](TDR-0045-the-plugin-runs-every-execution.md) 取代：插件的代码仍在 Task 里跑，由每个插件自己的 `Plugin` 进程来管。坏了怎么办见 [TDR-0041](../architecture/TDR-0041-every-retry-has-a-limit.md)。
 
 ## Context
 
@@ -46,13 +48,13 @@ summary: 插件不能当成纯函数。每一轮的回调在一个 Task 里跑�
 
 约定：`apply_entry` 只能用传进来的 Session 和 Entry，因为重建时会再算一遍。其他回调可以查外面，但可能被多问一次。
 
-具体的处理见[插件出错时](../../architecture/plugins.md#插件出错时)。小错不算坏，见 [TDR-0002](../architecture/TDR-0002-strict-only-where-data-would-be-wrong.md)。
+具体的处理见[插件出错时](../../architecture/plugins.md#插件坏了)。小错不算坏，见 [TDR-0002](../architecture/TDR-0002-strict-only-where-data-would-be-wrong.md)。
 
 ## Consequences
 
 - 问插件时，Agent 仍然收消息，但除了停止、状态和工具的流式输出，都等这一轮做完才处理。
 - 复制 Session：一千条消息约 0.5 毫秒，一万条约 4.4 毫秒。
-- 把关的插件标了跳过，没批准的也会执行，密钥可能写进 Tape。标之前要看[跳过它会怎样](../../architecture/plugins.md#坏了以后照跑还是让-run-失败)。
+- 把关的插件标了跳过，没批准的也会执行，密钥可能写进 Tape。标之前要看[跳过它会怎样](../../architecture/plugins.md#插件坏了)。
 - 插件坏掉、还在再试的时候，新的输入也不收，发送方要重发。
 - 真有 bug 的插件会被反复调用，2026-12-28 起最多再试 5 次。
 - 修好之前，模型看不到别的插件拒绝的原因。

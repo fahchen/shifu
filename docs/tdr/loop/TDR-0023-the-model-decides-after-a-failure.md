@@ -1,10 +1,12 @@
 ---
 id: TDR-0023
 title: 失败之后由 Loop 决定，默认交给模型
-status: accepted
+status: superseded
 date: 2026-12-25
 summary: 内核不重试，也不为结果不明的调用停下。默认 Loop 把工具的每个结局交给模型，附一句可能做了一部分。模型请求失败，重发还有用的话，隔一会儿重发，最多 3 次。同样的调用连续失败 3 次就拒绝。不限制请求模型的次数，要限制就写插件。
 ---
+
+被 [TDR-0049](../calls/TDR-0049-retry-by-kind.md) 取代：失败之后仍交给模型，重试改由 `Plugin` 在同一个调用里做。
 
 ## Context
 

@@ -1,10 +1,12 @@
 ---
 id: TDR-0043
 title: 每个插件自己启动它的进程，child_spec 坏了只停这个插件
-status: accepted
+status: superseded
 date: 2026-12-28
 summary: child_spec 不再在 PluginManager 里算。每个插件用一个临时的进程启动自己的子进程，写坏的或卡住的只影响它自己，记 :stopped 并通知，start_session 照样成功。改选项时先停旧的，再启动新的。
 ---
+
+被 [TDR-0045](TDR-0045-the-plugin-runs-every-execution.md) 取代：插件自带的进程由它的 `Plugin` 启动，写坏了仍只停它自己。
 
 ## Context
 

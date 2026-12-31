@@ -2,98 +2,119 @@
 
 几种情况下，Tape 上依次写了什么，在哪里崩溃会怎样。规则在别的文件里，这里只是把它们走一遍。
 
-E 后面的数字是 Tape 位置。提交前崩溃，就等于上一行的状态，所以表里只写提交后崩溃。这里的崩溃指整个节点重启，没有结局的调用先记 `unknown`，后面的位置顺延。“重发”是指再写一条新的模型请求。如果只是 Agent 崩溃，本地任务还在跑，重启后直接接回来。
+都在主线上，数字是编号，1 是插件列表。提交前崩溃，就等于上一行的状态，所以表里只写提交后崩溃。这里的崩溃指整个节点崩溃后重启，`Thread` 自己崩溃也一样：没结束的 Run 先写一条 `run_restarted`，后面的编号顺延。表里只写它接着做什么。工具都没有写 `max_retries`。
 
-## 正常的 Run，两个 Turn
+## 两个 Run，中间跑一次工具
 
 用户问“这个函数在哪定义？”
 
-| 位置 | 写入 | 这里崩溃，重启后 |
+| 编号 | 写入 | 这里崩溃，恢复后 |
 | --- | --- | --- |
-| E1 | `input_received` | 模型没看过 E1，接着请求。发送方重发会被输入 ID 挡住 |
-| E2 | `call_requested` 模型 | 可能已发出，重发 |
-| E3 | `call_finished` E2，要求搜索 | 有还没创建的工具调用，接着创建 |
-| E4 | `call_requested` 搜索 | 记 `unknown`，请求模型，由它决定要不要再搜 |
-| E5 | `call_finished` E4 | 模型没看过 E5，接着请求 |
-| E6 | `call_requested` 模型 | 重发 |
-| E7 | `call_finished` E6，最终回答 | 没有没看过的内容，结束 Run |
-| E8 | `run_finished` | Run 已结束，等新输入 |
+| 2 | `run_started` `:model` | 没有要做的，Run 2 正常结束。输入还没写进 Tape，发送方收到错误，重发，进下一个 Run |
+| 3 | `input_received` | 请求模型。发送方重发会被输入 ID 挡住 |
+| 4 | `call_requested` 模型 | 重新发这次请求，还是调用 4 |
+| 5 | `call_finished` 4，要求搜索 | 创建搜索 |
+| 6 | `call_requested` 搜索 | 6 算 `unknown`，不写。Run 2 结束，下一个 Run 里模型决定要不要再搜 |
+| 7 | `call_finished` 6 | Run 2 结束 |
+| 8 | `run_finished` 2 `:completed` | 没有断掉的 Run。模型没看过 7，开下一个 |
+| 9 | `run_started` `:model` | 请求模型 |
+| 10 | `call_requested` 模型 | 重新发这次请求 |
+| 11 | `call_finished` 10，最终回答 | Run 9 结束 |
+| 12 | `run_finished` 9 `:completed` | 空闲，等新输入 |
 
 ## 等批准
 
-用户说“发布”。`Approval` 拦住 deploy，等人批准。
+用户说“发布”。`Approval` 拦住 deploy，等人批准。这个 Run 一直开着。
 
-| 位置 | 写入 | 这里崩溃，重启后 |
+| 编号 | 写入 | 这里崩溃，恢复后 |
 | --- | --- | --- |
-| E3 | `call_finished` E2，要求发布 | 接着等审批，不会标成结果不明，deploy 肯定没启动过 |
-| E4 | `custom` `approved`，注明来源是 E3 的第 1 个工具和当时的参数 | 已批准，接着提议 |
-| E5 | `call_requested` deploy | 可能启动过，记 `unknown`，模型先看发布了没有。再要发布，就要重新批准 |
+| 5 | `call_finished` 4，要求发布 | deploy 肯定没启动过。再提议一次，又被拦住，接着等批准 |
+| 6 | `custom_recorded` `approved`，应用用 `append` 写的，注明来源是 5 的第 1 个工具和当时的参数 | 来源没变，批准仍然有效，启动 deploy |
+| 7 | `call_requested` deploy | 可能启动过，算 `unknown`。下一个 Run 里模型先看发布了没有 |
+
+等的时候用户又说了一句话，它就排队，等 deploy 有了结局再进下一个 Run。用户等不及，应用就停止这个 Run。
+
+等的时候发一次新版本，应用正常关掉再打开：
+
+| 编号 | 写入 | |
+| --- | --- | --- |
+| 6 | `session_closed` | 有没结束的 Run，所以记一笔 |
+| 7 | `run_restarted`，`:session_closed` | 不算崩溃，一天发几次都行 |
+| 8 | `custom_recorded` `approved` | 接着等到了批准，启动 deploy |
 
 ## 停止时有两个工具在跑
 
-E4 是跑测试，E5 是建工单，同一组写入，都已启动，都在前台。
+6 是跑测试，7 是建工单，同一组写入，都已启动，都在前台。
 
-| 位置 | 写入 | 这里崩溃，重启后 |
+| 编号 | 写入 | 这里崩溃，恢复后 |
 | --- | --- | --- |
-| E6 | `stop_requested` | 停止已记下，不再启动。两个调用都没有进程了，记 `cancelled` |
-| E7、E8 | `call_finished` E4 和 E5 `cancelled`，同一组 | 全部有了结局，写 `run_finished` |
-| E9 | `run_finished` `stopped` | 等新输入 |
+| 8 | `stop_requested` | 停止已记下，所以不接着跑，写 `run_finished` `:cancelled`。两个调用没有结局，算 `cancelled`。空闲 |
+| 9、10 | `call_finished` 6 和 7 `cancelled`，同一组 | 写 `run_finished` `:cancelled`。空闲 |
+| 11 | `run_finished` `:cancelled` | 空闲，等新输入。有排着的，发送方收到错误，重发 |
 
 工单可能已经建好了。模型下次会看到，这两个调用被停掉，可能做了一部分。
 
-- **停止在写入前丢了。** 没有回复，Run 继续，要用同一个 ID 再发一次。
-- **停止已在 Mailbox 里，工具还没启动。** 停止排在 `:advance` 前面，两个工具都不会启动，直接记 `cancelled`。
-- **工具的结果比停止先到。** 按 `ok` 记录，停止时已经没有要取消的调用。
+- **停止在写入前丢了。** 没有回复，要用同一个 ID 再发一次。
+- **工具还没启动。** 两个工具都不会启动，直接记 `cancelled`。
+- **工具的结果比停止先到。** 按 `ok` 记录。
 
-## 停止过程中来了新消息
+## Run 在跑时来了新消息
 
-E4 是跑测试，正在运行。
+用户说“改这个函数”，模型在想的时候，又说“顺便把测试也改了”。
 
-| 位置 | 写入 | 这里崩溃，重启后 |
+| 编号 | 写入 | 排着的 |
 | --- | --- | --- |
-| E5 | `stop_requested` | 继续取消 E4 |
-| E6 | `input_received` “只跑单元测试” | 归到下一个 Run，先继续取消 E4 |
-| E7 | `call_finished` E4 `cancelled` | 写 `run_finished` |
-| E8 | `run_finished` `stopped` | 下一个 Run 从 E6 开始，模型没看过它，接着请求 |
-| E9 | `call_requested` 模型，内容含 E6 | 重发 |
+| 4 | `call_requested` 模型 | |
+| | | “顺便把测试也改了” |
+| 5 | `call_finished` 4，要求改文件 | 同上 |
+| 6、7 | 改文件，有了结局 | 同上 |
+| 8 | `run_finished` `:completed` | 同上 |
+| 9、10 | `run_started`，`input_received` “顺便把测试也改了” | |
+| 11 | `call_requested` 模型，内容含 7 和 10 | |
 
-如果 E6 之后又来一次停止，E6 也不再处理，E4 取消后没有新的 Run。
+在 10 之前崩溃，排着的就没了，发送方收到错误，重发。
+
+如果用户说完这句又按了停止，停的只是第一个 Run，8 是 `:cancelled`。9 到 11 照样马上来，模型去改测试。
 
 ## 崩溃丢了工具结果
 
-E4 是建工单，启动后节点重启，结果没写入，进程也没了。
+6 是建工单，启动后节点重启，结果没写入，进程也没了。
 
-| 位置 | 写入 | 谁决定下一步 |
+| 编号 | 写入 | 谁决定的 |
 | --- | --- | --- |
-| E5 | `call_finished` E4 `unknown`，`:lost` | Loop：请求模型，附上“没人知道做没做成，先看看” |
-| E6、E7 | 模型请求和回答，要求查工单列表 | Loop：调用 |
-| E8、E9 | 查到工单已经建好 | Loop：请求模型 |
-| E10、E11 | 模型请求和回答“已建好” | Loop：结束 Run |
+| 7 | `run_restarted` 2 | 内核，恢复时。6 从这里起算 `unknown` |
+| 8 | `run_finished` 2 `:completed` | 内核：没有别的要做了 |
+| 9 到 14 | 下一个 Run：请求模型，附上“没人知道做没做成，先看看”，模型查工单列表 | Loop：模型没看过 6 怎样了 |
+| 15 到 18 | 再一个 Run：模型看到工单已经建好，回答“已建好” | Loop |
 
 查不到的话，模型再建一次，那是一个新的调用。没有查工单的工具时，它只能问用户。
 
-## 请求模型时来了新消息
+## 每次都崩溃
 
-| 位置 | 写入 | 这里崩溃，重启后 |
+模型的回答里有一段内容，每次处理都让 Run 的进程崩溃。
+
+| 编号 | 写入 | 连续几次 |
 | --- | --- | --- |
-| E2 | `call_requested` 模型 | 重发 |
-| E3 | `input_received` “顺便把测试也改了” | 重发，新的请求内容含 E3 |
-| E4 | `call_finished` E2 | E3 在 E2 之后，模型没看过，接着请求 |
-| E5 | `call_requested` 模型，内容含 E3 | 重发 |
-
-如果 E4 里还要求调用工具，就先跑完工具，再请求模型，那次请求会同时带上工具结果和 E3。
+| 2、3 | `run_started`，`input_received` | 0 |
+| 6 | `run_restarted` 2，`:run_crashed` | 1 |
+| 7 到 10 | 又崩溃 4 次，每次一条 `run_restarted` | 5 |
+| 11 | `run_finished` 2 `:crashed` | 超过上限，不再试。空闲，等新的输入 |
+| 12、13 | 用户换了个说法：`run_started`，`input_received` | 从 0 数起 |
 
 ## 后台任务比 Run 活得久
 
-| 位置 | 写入 | 这里崩溃，重启后 |
+| 编号 | 写入 | 这里崩溃，恢复后 |
 | --- | --- | --- |
-| E4、E5 | `call_requested` 跑完整测试，`call_deferred` E4，同一组 | 测试丢了，E4 记 `unknown`，请求模型，由它决定要不要再跑 |
-| E6、E7 | 模型请求和回答“测试在跑” | 同上 |
-| E8 | `run_finished` | 没有 Run，也记 `unknown`，开始新的 Run |
-| E9 | `call_finished` E4，2 个测试失败 | 模型没看过 E9，接着请求 |
-| E10 | `call_requested` 模型，内容含 E9 | 新的 Run 从这里开始，重发 |
-| E11、E12 | 回答、`run_finished` | 同正常的 Run |
+| 6、7 | `call_requested` 跑完整测试，`call_deferred` 6，同一组 | 测试断了，给 6 补一条 `unknown`。Run 2 结束，不为它开新的 Run，通知应用 |
+| 8 | `run_finished` `:completed` | 没有断掉的 Run。给 6 补一条 `unknown`，通知应用。空闲，用户下次说话时模型会看到 |
+| 9 到 12 | 下一个 Run：模型回答“测试在跑” | 同 6、7 |
+| | 空闲，测试还在跑，属于 background Run | 同 8。只补一次，以后重启不再提 |
+| 13 | `call_finished` 6，2 个测试失败 | 模型没看过 13，开一个 Run |
+| 14 到 16 | `run_started`，`call_requested` 模型，内容含 13，回答 | 同正常的 Run |
 
-- **E6 之后停止 Run。** 只取消模型请求。测试继续跑，跑完后照样自动开始新的 Run。
-- **E8 之后单独停掉 E4。** 写入 `stop_requested` 和 E4 的结局 `cancelled`，不开始新的 Run。下次有输入时模型会看到。
-- **结果到来时已有别的 Run。** 结果进入那个 Run，正在进行的模型请求结束后再请求一次。
+- **停止 Run。** 测试继续跑，跑完后照样自动开新的 Run。
+- **前台的 Run 崩溃。** 它自己的工具停掉，测试继续跑。
+- **background Run 或带来测试的插件崩溃。** 测试停掉。
+- **单独停掉 6。** 写入 `stop_requested` 和 6 的结局 `cancelled`，不开新的 Run。下次有输入时模型会看到。
+- **应用把 6 转到前台。** 没有 Run 时开一个 `:call` 的 Run，写下 13 以后结束它，再开 14。
+- **结局到来时已有别的 Run。** 13 马上写进 Tape，那个 Run 结束后再开一个。

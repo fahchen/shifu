@@ -12,7 +12,7 @@ plugins: [
 ]
 ```
 
-`:request_timeout` 是一个请求最多花多少毫秒，默认不限，因为 Provider 会发现服务不出声。不叫 `:timeout`，因为那是内核给每个插件的选项。选项写错，`init` 崩溃，Session 启动失败。
+`:request_timeout` 是一个请求最多花多少毫秒，按每一次尝试算，默认不限，因为 Provider 会发现服务不出声。不叫 `:timeout`，因为那是内核给每个插件的选项。选项写错，`init` 崩溃，Session 启动失败。
 
 HTTP 用 Req。自带三个 Provider：`Shifu.Model.OpenAI` 接 OpenAI Chat Completions 兼容接口，`Shifu.Model.OpenAI.Responses` 接 OpenAI Responses API，`Shifu.Model.Anthropic` 接 Anthropic Messages API。历史上的先接兼容接口决定见 [TDR-0025](../tdr/loop/TDR-0025-openai-compatible-first.md)。下面标（已定）的，最早的随 [#10](https://github.com/fahchen/shifu/pull/10) 定下，后来的随各自的 PR 定下。有一套连真实服务的测试，三种接口都能跑，默认不跑，见 [README](../../README.md#test-against-a-real-model)。OpenAI 和 Anthropic 自己的服务还没有试过，见 [TDR-0025](../tdr/loop/TDR-0025-openai-compatible-first.md#后续实现)。
 
@@ -32,7 +32,7 @@ HTTP 用 Req。自带三个 Provider：`Shifu.Model.OpenAI` 接 OpenAI Chat Comp
 
 - **参数原样发出。** `Shifu.DefaultLoop` 的 `:model_params` 里写什么，每个请求就发什么，比如 `model` 和 `temperature`。Loop 不检查它。它在 Loop 启动时定下，整个 Session 都不变。它作为调用的参数写进 Tape，所以里面不能直接放密钥。密钥放在带来 `model` 工具的插件的选项里，比如 `Shifu.Model` 的，那些选项不写进 Tape 和 Snapshot。
 - **参数里可以写引用。** map 和列表里任意深处的[引用](secrets.md)，在每次请求时取值再发出。Tape 上的参数还是引用，值在读取的结果里。
-- **对话的顺序。** 模型要求每个工具调用后面紧跟一个结果，所以中间来的输入排到结果后面。请求期间来的内容排在回答后面，因为模型回答时还没看到。（已定）
+- **来源。** `source` 是 `"user"` 的输入照原样发。别的带上来源，比如“来自 sensor：温度 62 度”。（提案）
 - **迟到的后台结果写成一条用户消息。** 那个调用已经有了“在后台运行”的结果，不能再有第二个。插件自己发起的调用也这样写。（已定）
 - **密钥只能是函数或引用。** 直接写密钥，启动失败，因为进程崩溃时选项会出现在日志里。服务返回的错误里带着密钥的话，会先去掉。（已定）
 - **引用由 `Shifu.Model` 换成函数。** `api_key` 和 `headers` 里某个头的值都能写引用，每次请求时取值，读取记在这次 `model` 调用名下。自己写的 Provider 不用改。它的 `init` 在启动时调一次，这时还没有值；选项里有引用的，每次请求再调一次。有引用的 `Shifu.Model` 要 `read_secret` 或 `read_variable`，没配 `Shifu.Secrets` 就启动失败。（已定）
@@ -40,15 +40,35 @@ HTTP 用 Req。自带三个 Provider：`Shifu.Model.OpenAI` 接 OpenAI Chat Comp
 - **这些请求头不能直接写值。** `authorization`、`x-api-key`、`api-key`、`x-goog-api-key`、`proxy-authorization` 和 `cookie`，不分大小写。直接写了，启动失败，报错里只有头的名字。别的头照样能直接写，整个 `headers` 写成一个函数也照样。（已定）
 - **取不到时。** 见[启动和取不到](secrets.md#启动和取不到)。
 
-## 回答和失败
+## message
+
+`message` 是发给模型的对话里的一条，由 `Shifu.Model.Conversation` 从 `assigns.messages` 整理出来。（已定，[TDR-0047](../tdr/calls/TDR-0047-one-model-request-per-run.md)）有三种：
+
+```elixir
+{:user, "修好登录测试"}                               # 外面来的输入
+{:assistant, answer, ["A 的内容", "B 的内容"]}        # 模型的一次回答，和它要的工具的结果
+{:note, "Result of run_tests: 2 failed"}              # 接不到回答后面的结果，比如后台的晚到了
+```
+
+- **回答和工具结果放在一起。** 两样必须成对发，少一个结果，服务就报错。（已定）
+- **发送前由 Provider 拆开。** 一条 `:assistant` 发给 Chat Completions 是一条回答加上每个结果各一条，发给 Anthropic 是两条，发给 Responses 是每个调用和每个结果各一项。（已定）
+- **和 Entry 不一样。** Entry 是流水账，发生什么记什么，不会改。message 是每次请求前整理出来的：几条 Entry 合成一条，Run 的开始和结束不放进去。
+
+## 失败和重试
+
+- **次数写在 `Shifu.Model` 的选项里，** `max_retries: 3`、`retry_delay: 2_000`、`max_retry_delay: 60_000`，由它的 `Plugin` 去做，和别的工具一样。（已定，[TDR-0049](../tdr/calls/TDR-0049-retry-by-kind.md)）默认失败后再试 3 次，加上第一次一共 4 次，分别等 2、4、8 秒。（已定）次数调大以后，每次最多等 60 秒。（提案）
+- **Req 自己的重试关掉了，** 不然片段会重复。（已定）
+- **由 Provider 说明重试有没有用。** 只有它知道错误是什么意思。原因写成 `{:no_retry, 原因}`，表示同样的请求还会失败；写成 `{:retry_after, 毫秒, 原因}`，表示服务要求先等，超过 `max_retry_delay` 就不再试。别的原因照常重试。（已定）三种协议用同一套规则：
+  - **不重试：** 300 到 499 的状态码，密钥不能用，额度用完（也用 429，但等多久都没用），以及回答到一半时服务说请求本身有错。
+  - **重试：** 408、409、425、429、500 以上，超时、断线和不完整的回答。
+  - **服务自己说的优先：** 响应头 `x-should-retry` 盖过状态码，`retry-after-ms` 和 `retry-after` 说明等多久。
+- **请求时 Run 崩溃或节点重启，** 接着跑时重新发，还是同一个调用，不算进次数。（提案）
+- **都失败了，** 这次请求记 `error`，Run 记 `:failed`，见[失败之后](default-loop.md#失败之后)。（已定）
+
+## 回答
 
 - **边生成边显示。** 回答的片段用 `emit` 发出，见[流式输出](tools.md#流式输出)。
-- **不完整的回答算失败。** 断掉的、工具调用读不出来的，整条回答作废，由 Loop 重发。（已定）服务自己说中断了的也一样：`finish_reason` 是 vLLM 的 `abort` 和 `error`，或 DeepSeek 的 `insufficient_system_resource` 和 `aborted`。只是文字到了长度上限的，照样留下。
-- **自己不重试。** Req 的重试关掉了，不然片段会重复。重试由 Loop 负责，见[失败之后](default-loop.md#失败之后)。（已定）
-- **由 Provider 说明重发有没有用。** 只有它知道错误是什么意思，Loop 只管次数和等多久。原因写成 `{:no_retry, 原因}`，表示同样的请求还会失败；写成 `{:retry_after, 毫秒, 原因}`，表示服务要求先等。别的原因照常重发。（已定）三种协议用同一套规则：
-  - **不重发：** 300 到 499 的状态码，密钥不能用，额度用完（也用 429，但等多久都没用），以及回答到一半时服务说请求本身有错。
-  - **重发：** 408、409、425、429、500 以上，超时、断线和不完整的回答。
-  - **服务自己说的优先：** 响应头 `x-should-retry` 盖过状态码，`retry-after-ms` 和 `retry-after` 说明等多久。
+- **不完整的回答算失败。** 断掉的、工具调用读不出来的，整条回答作废，再请求一次。（已定）服务自己说中断了的也一样：`finish_reason` 是 vLLM 的 `abort` 和 `error`，或 DeepSeek 的 `insufficient_system_resource` 和 `aborted`。只是文字到了长度上限的，照样留下。
 - **停止就断开连接。** 服务不会接着生成没人看的回答。（已定）
 - **并发。** 同一个服务默认最多同时 50 个请求，超过就排队。代理、证书和超时都通过 `:req_options` 传给 Req。（已定）
 - **原样发回。** Responses 和 Anthropic 的回答里，除了文字和工具调用，还有加密或签名的推理内容，下次请求要带上。Provider 把服务发来的每一项原样存在回答的 `:native` 里，回答没被改过就原样发回。别家的服务读不了，换了服务就只发文字和工具调用。

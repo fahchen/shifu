@@ -6,7 +6,7 @@ date: 2026-12-27
 summary: 分支自己保存状态、问插件、决定下一步，由排在 Agent 后面的 BranchSupervisor 监督。Agent 开分支、停分支、合并，也只有它写 Tape。Worker 不挂在分支下面。
 ---
 
-被 [TDR-0039](TDR-0039-a-supervisor-per-line.md) 取代：主线也是一条分支，每条线自带一整套进程，工具放在自己那条线下面。
+被 [TDR-0039](TDR-0039-a-supervisor-per-line.md) 取代：主线也是一条分支，每条线自带一整套进程，工具放在自己那条线下面。现在的规则见 [TDR-0044](TDR-0044-one-thread-per-line.md)。
 
 ## Context
 
@@ -28,7 +28,7 @@ summary: 分支自己保存状态、问插件、决定下一步，由排在 Agen
 - 分支都放在同一层。分支 21 开的 21/25，关系写在 Tape 上，不靠监督树，所以 21 崩溃时 21/25 照跑。
 - 对开它的那条线来说，分支像一个 Worker：报告结论，等写进 Tape 才退出。
 
-现在的写法见[进程](../../architecture/branches.md#进程)。
+现在的写法见[进程](../../architecture/forks.md#进程)。
 
 ## Consequences
 
