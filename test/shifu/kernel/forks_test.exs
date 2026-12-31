@@ -465,7 +465,9 @@ defmodule Shifu.Kernel.ForksTest do
     {tool, _context} = waiting(id)
     send(tool, {:say, id})
     assert {:ok, _value} = run_of(context, id)
-    name(context, id)
+    name = name(context, id)
+    await(fn -> process(context, :thread, name) == nil end)
+    name
   end
 
   # Holds up the text that a fork is told until the test says so.
