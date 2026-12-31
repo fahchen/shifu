@@ -72,6 +72,7 @@ defmodule Shifu.Examples.FilesTest do
       ask(context, [
         new.(".env"),
         new.("config/.env.prod/a"),
+        new.(".ENV"),
         new.("../a"),
         new.("/etc/a"),
         {"new_file", %{"path" => 1}},
@@ -79,6 +80,7 @@ defmodule Shifu.Examples.FilesTest do
       ])
 
     assert [
+             denied: ".env is off limits",
              denied: ".env is off limits",
              denied: ".env is off limits",
              denied: "outside of the project",

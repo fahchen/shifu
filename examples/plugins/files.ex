@@ -39,7 +39,8 @@ defmodule Shifu.Examples.Files do
   @impl Shifu.Plugin
   def check_entry(_session, %{type: :call_requested, data: %{tool: tool, args: args}})
       when tool in @tools do
-    parts = Path.split(args["path"])
+    # Some file systems take `.ENV` for the same file.
+    parts = args["path"] |> String.downcase() |> Path.split()
 
     cond do
       ".." in parts or Path.type(args["path"]) != :relative -> {:deny, "outside of the project"}
