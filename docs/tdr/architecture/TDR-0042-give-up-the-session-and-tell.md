@@ -34,6 +34,6 @@ summary: 存储坏满 1 分钟，或进程反复崩溃，就放弃整个 Session
 
 ## Consequences
 
-- 重新启动后从 Tape 接着跑，当时在跑的工具记 `unknown`，内容是 `:lost`。
+- 重新启动后从 Tape 接着跑，没结束的 Run 也接着跑，见 [TDR-0051](../calls/TDR-0051-an-unfinished-run-goes-on.md)。
 - `close_session` 停下的，监视的人也收到 `:DOWN`。要不要再启动，应用自己分清。
 - `:DOWN` 里的原因是 `:shutdown`，不说明为什么。原因在通知和日志里。

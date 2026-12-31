@@ -2,7 +2,7 @@
 
 几种情况下，Tape 上依次写了什么，在哪里崩溃会怎样。规则在别的文件里，这里只是把它们走一遍。
 
-都在主线上，数字是编号，1 是插件列表。提交前崩溃，就等于上一行的状态，所以表里只写提交后崩溃。这里的崩溃指整个节点重启，`Thread` 自己崩溃也一样：没有结局的调用先记 `unknown`，没结束的 Run 补成 `:aborted`，后面的编号顺延。已经写下停止的除外，见[停止时有两个工具在跑](#停止时有两个工具在跑)。表里只写然后做什么。“再开一个 Run”是指 Loop 看到还有模型没看过的，开新的 Run 请求模型。
+都在主线上，数字是编号，1 是插件列表。提交前崩溃，就等于上一行的状态，所以表里只写提交后崩溃。这里的崩溃指整个节点重启，`Thread` 自己崩溃也一样：没结束的 Run 先写一条 `run_restarted`，后面的编号顺延。表里只写它接着做什么。工具都没有写 `max_retries`。
 
 ## 两个 Run，中间跑一次工具
 
@@ -10,16 +10,16 @@
 
 | 编号 | 写入 | 这里崩溃，恢复后 |
 | --- | --- | --- |
-| 2 | `run_started` `:model` | 输入还没写进 Tape，发送方收到错误，重发 |
-| 3 | `input_received` | 模型没看过 3，再开一个 Run。发送方重发会被输入 ID 挡住 |
-| 4 | `call_requested` 模型 | 可能已发出，再开一个 Run，重新请求 |
-| 5 | `call_finished` 4，要求搜索 | 再开一个 Run。还没创建的搜索，对话里记作没有启动过，由模型决定要不要再搜 |
-| 6 | `call_requested` 搜索 | 记 `unknown`，再开一个 Run，由模型决定要不要再搜 |
-| 7 | `call_finished` 6 | 模型没看过 7，再开一个 Run |
-| 8 | `run_finished` 2 `:completed` | 同上 |
-| 9 | `run_started` `:model` | 同上 |
-| 10 | `call_requested` 模型 | 同上 |
-| 11 | `call_finished` 10，最终回答 | 没有没看过的内容，空闲 |
+| 2 | `run_started` `:model` | 没有要做的，Run 2 正常结束。输入还没写进 Tape，发送方收到错误，重发，进下一个 Run |
+| 3 | `input_received` | 请求模型。发送方重发会被输入 ID 挡住 |
+| 4 | `call_requested` 模型 | 重新发这次请求，还是调用 4 |
+| 5 | `call_finished` 4，要求搜索 | 创建搜索 |
+| 6 | `call_requested` 搜索 | 6 算 `unknown`，不写。Run 2 结束，下一个 Run 里模型决定要不要再搜 |
+| 7 | `call_finished` 6 | Run 2 结束 |
+| 8 | `run_finished` 2 `:completed` | 没有断掉的 Run。模型没看过 7，开下一个 |
+| 9 | `run_started` `:model` | 请求模型 |
+| 10 | `call_requested` 模型 | 重新发这次请求 |
+| 11 | `call_finished` 10，最终回答 | Run 9 结束 |
 | 12 | `run_finished` 9 `:completed` | 空闲，等新输入 |
 
 ## 等批准
@@ -28,9 +28,9 @@
 
 | 编号 | 写入 | 这里崩溃，恢复后 |
 | --- | --- | --- |
-| 5 | `call_finished` 4，要求发布 | deploy 肯定没启动过。再开一个 Run，模型重新要求，再等批准 |
-| 6 | `custom` `approved`，应用用 `append` 写的，注明来源是 5 的第 1 个工具和当时的参数 | 批准对的是上一次的要求。模型重新要求时来源变了，要再批准一次 |
-| 7 | `call_requested` deploy | 可能启动过，记 `unknown`，模型先看发布了没有 |
+| 5 | `call_finished` 4，要求发布 | deploy 肯定没启动过。再提议一次，又被拦住，接着等批准 |
+| 6 | `custom` `approved`，应用用 `append` 写的，注明来源是 5 的第 1 个工具和当时的参数 | 来源没变，批准仍然有效，启动 deploy |
+| 7 | `call_requested` deploy | 可能启动过，算 `unknown`。下一个 Run 里模型先看发布了没有 |
 
 等的时候用户又说了一句话，它就排队，等 deploy 有了结局再进下一个 Run。用户等不及，应用就停止这个 Run。
 
@@ -40,8 +40,8 @@
 
 | 编号 | 写入 | 这里崩溃，恢复后 |
 | --- | --- | --- |
-| 8 | `stop_requested` | 停止已记下。两个调用都没有进程了，记 `cancelled`，再写 `run_finished` `:cancelled`。空闲，不开新的 Run |
-| 9、10 | `call_finished` 6 和 7 `cancelled`，同一组 | 写 `run_finished` `:cancelled`。空闲，不开新的 Run |
+| 8 | `stop_requested` | 停止已记下，所以不接着跑，写 `run_finished` `:cancelled`。两个调用没有结局，算 `cancelled`。空闲 |
+| 9、10 | `call_finished` 6 和 7 `cancelled`，同一组 | 写 `run_finished` `:cancelled`。空闲 |
 | 11 | `run_finished` `:cancelled` | 空闲，等新输入 |
 
 工单可能已经建好了。模型下次会看到，这两个调用被停掉，可能做了一部分。
@@ -74,22 +74,34 @@
 
 | 编号 | 写入 | 谁决定的 |
 | --- | --- | --- |
-| 7 | `call_finished` 6 `unknown`，`:lost` | 内核，恢复时 |
-| 8 | `run_finished` 2 `:aborted`，`:restarted` | 内核，恢复时 |
-| 9 到 14 | 新的 Run：请求模型，附上“没人知道做没做成，先看看”，模型查工单列表 | Loop：7 模型没看过 |
+| 7 | `run_restarted` 2 | 内核，恢复时。6 从这里起算 `unknown` |
+| 8 | `run_finished` 2 `:completed` | 内核：没有别的要做了 |
+| 9 到 14 | 下一个 Run：请求模型，附上“没人知道做没做成，先看看”，模型查工单列表 | Loop：模型没看过 6 怎样了 |
 | 15 到 18 | 再一个 Run：模型看到工单已经建好，回答“已建好” | Loop |
 
 查不到的话，模型再建一次，那是一个新的调用。没有查工单的工具时，它只能问用户。
+
+## 每次都崩溃
+
+模型的回答里有一段内容，每次处理都让 Run 的进程崩溃。
+
+| 编号 | 写入 | 连续几次 |
+| --- | --- | --- |
+| 2、3 | `run_started`，`input_received` | 0 |
+| 6 | `run_restarted` 2，`:run_crashed` | 1 |
+| 7 到 10 | 又崩溃 4 次，每次一条 `run_restarted` | 5 |
+| 11 | `run_finished` 2 `:crashed` | 超过上限，不再试。空闲，等新的输入 |
+| 12、13 | 用户换了个说法：`run_started`，`input_received` | 从 0 数起 |
 
 ## 后台任务比 Run 活得久
 
 | 编号 | 写入 | 这里崩溃，恢复后 |
 | --- | --- | --- |
-| 6、7 | `call_requested` 跑完整测试，`call_deferred` 6，同一组 | 测试丢了，6 记 `unknown`，再开一个 Run，由模型决定要不要再跑 |
-| 8 | `run_finished` `:completed` | 同上 |
-| 9 到 12 | 下一个 Run：模型回答“测试在跑” | 同上 |
-| | 空闲，测试还在跑 | 同上 |
-| 13 | `call_finished` 6，2 个测试失败 | 模型没看过 13，再开一个 Run |
+| 6、7 | `call_requested` 跑完整测试，`call_deferred` 6，同一组 | 测试丢了，6 算 `unknown`。Run 2 结束，下一个 Run 里模型决定要不要再跑 |
+| 8 | `run_finished` `:completed` | 没有断掉的 Run。6 算 `unknown`，开一个 Run 告诉模型 |
+| 9 到 12 | 下一个 Run：模型回答“测试在跑” | 同 6、7 |
+| | 空闲，测试还在跑 | 同 8。每次重开怎样不重复告诉，[还没有答案](kernel.md#还没有答案的) |
+| 13 | `call_finished` 6，2 个测试失败 | 模型没看过 13，开一个 Run |
 | 14 到 16 | `run_started`，`call_requested` 模型，内容含 13，回答 | 同正常的 Run |
 
 - **停止 Run。** 测试继续跑，跑完后照样自动开新的 Run。

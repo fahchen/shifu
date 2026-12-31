@@ -24,7 +24,7 @@ summary: 每条线一个 SessionSupervisor，rest_for_one，依次是 Thread、P
 
 **`Thread` 崩溃时，正在跑的怎么办**
 
-1. **后面的全部停掉，从 Tape 重来。** 恢复只有一种，和节点重启一样。代价是正在跑的工具被打断，记 `unknown`。
+1. **后面的全部停掉，从 Tape 重来。** 恢复只有一种，和节点重启一样，没结束的 Run 接着跑，见 [TDR-0051](../calls/TDR-0051-an-unfinished-run-goes-on.md)。代价是正在跑的工具被打断，做没做完说不清。
 2. **工具照跑，回来以后接上。** 不丢进度。但要记住谁在跑、结果送到哪里，两边对不上时很难查。
 
 **Run 和 Task 放哪里**

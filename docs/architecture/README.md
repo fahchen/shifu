@@ -31,8 +31,8 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 ## 框架保证什么
 
 - **没有错误的数据。** 一组 Entries 要么全部写入，要么都不写。（已定）
-- **崩溃后能恢复。** 状态都从 Tape 重放出来。断掉的 Run 和调用都有明确的记录，然后接着做没做完的事，见[恢复](kernel.md#恢复)。（已定）
-- **不擅自重试。** 工具默认只跑一次，写了 `max_retries` 的才再试。崩溃时正在跑的，恢复后不自动重跑。（已定）
+- **崩溃后能恢复。** 状态都从 Tape 重放出来，没结束的 Run 接着跑，见[恢复](kernel.md#恢复)。（已定）
+- **不擅自重试。** 工具默认只跑一次，写了 `max_retries` 的才再试，崩溃时正在跑的也一样。（已定）
 - **能停止。** 用户或应用发的停止，任何插件都拦不住。（已定）
 - **插件坏了不拖垮内核。** 它崩溃或卡住，影响不到 `Thread`，停止也照样能用。（已定）
 - **重试都有上限。** 到了就往上交，由监视的进程或 supervisor 处理，见[重试的上限](processes.md#重试的上限)。（已定）
@@ -81,7 +81,7 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 3. **每个插件一个 `Plugin` 进程。** `init`、自带的进程和重启。
 4. **工具由 `Plugin` 跑。** Task、时限、改时限、重试，请求模型的重试也搬过来。
 5. **回调由 `Plugin` 跑。**
-6. **Run 和 `Shifu.push`。** Run 进程，开始和结束的记录，空闲，默认 Loop 跟着改，密钥遮到空闲。然后另一个 PR 做 `push` 和排队。
+6. **Run 和 `Shifu.push`。** Run 进程，开始、结束和接着跑的记录，空闲，默认 Loop 跟着改，密钥遮到空闲。然后另一个 PR 做 `push` 和排队。
 7. **`Thread` 和新的监督树。** 一条线一个 `SessionSupervisor`，`Thread` 自己写 Tape。
 8. **转到前台。**
 9. **收尾。** README、例子、压力测试，再查一遍旧的名字。
@@ -92,7 +92,7 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 
 **进程和重试**
 
-- [插件崩溃时，它的 Task 和自带的进程一起停，等着的 Run 收到失败；Run 崩溃时前台调用怎么记；三个 supervisor 自己坏了；内核发错消息就崩溃](processes.md#谁坏了会怎样)
+- [插件崩溃时，它的 Task 和自带的进程一起停，等着的 Run 收到失败；Run 崩溃时它的工具照跑；三个 supervisor 自己坏了；`Thread` 5 秒内最多崩溃几次；内核发错消息就崩溃](processes.md#谁坏了会怎样)
 - [从里面发起的调用不排队，算在当前的 Run 里](processes.md#控制一次执行)，和[它的函数](tools.md#在工具里再调用工具)
 - [重试前通知](processes.md#失败和重试)，[`retry_delay`，用原因说明重试有没有用](tools.md)，[请求模型的默认次数和间隔](model.md#失败和重试)
 - [存储怎样算连续坏，fork 里坏满也放弃整个 Session，放弃时的 `reason`](processes.md#重试的上限)
@@ -101,7 +101,9 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 **Run 和输入**
 
 - [Run 的 ID，`reason` 的写法，`fresh`](runs.md#开始和结束)
-- [`kind` 怎样定，Loop 用 `:run` 开 Run，崩溃恢复后接着开新的 Run](runs.md#什么时候开)
+- [`kind` 怎样定，Loop 用 `:run` 开 Run](runs.md#什么时候开)
+- [`run_restarted` 的 `reason`，上限的选项，已经要求停止的不接着跑](runs.md#崩溃以后接着跑)
+- [没有结局的调用怎样算，`resend`，`Shifu.call_state`](calls.md#没有结局的)，和[还没有答案的 3 点](kernel.md#还没有答案的)
 - [`run_finished` 只由内核写，`{:fail, reason}`，Run 等着被拦住的调用，不在 Run 里等用户](runs.md#里面怎样走)
 - [`source`，`push` 的选项](runs.md#shifupush)，[停止不清空队列](runs.md#排队)，[先回“已排队”再通知](runs.md#先回已排队写进去再通知)
 - [插件要的调用默认请求模型，应用能用 `wake` 盖过](runs.md#谁要的结果就告诉谁)，[`append` 和 `assign` 不排队](runs.md#不排队的)

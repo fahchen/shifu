@@ -19,9 +19,7 @@ Run 3  带着结果请求模型 → “修好了”
 
 ### 开始和结束
 
-每个 Run 写一条 `run_started` 和一条 `run_finished`，都由 `Thread` 写。（已定）
-
-**什么时候一一对应。** Session 打开并恢复完以后，除了正在跑的那个，每条 `run_started` 都有自己的 `run_finished`。在那之前，每条线的最后一个 Run 可能没有结束，因为 `Thread` 崩溃时自己什么都写不了，要等[恢复](kernel.md#恢复)来补。[被放弃的 fork](forks.md#进程) 不再恢复，所以可能一直缺着。
+每个 Run 写一条 `run_started` 和一条 `run_finished`，都由 `Thread` 写。每条线上，只有最后一个 Run 可能还没有结束：正在跑，或崩溃了还没接上。（已定）
 
 | `kind` | 开它做什么 |
 | --- | --- |
@@ -34,19 +32,22 @@ Run 3  带着结果请求模型 → “修好了”
 | `:completed` | 正常跑完 | `nil` |
 | `:cancelled` | 有人要求停止 | `:stopped`。换到别的地方接着写时是 `:forked` 或 `:rewound`，见 [fork 和 rewind](forks.md) |
 | `:failed` | 出错了 | 比如 `{:model_failed, reason}`，或 `{:plugin_crashed, plugin}` |
-| `:aborted` | 进程没了，来不及自己结束，也没有人要求停止，由 `Thread` 补写 | `:run_crashed` 或 `:restarted` |
+| `:crashed` | 一直崩溃，不再试了，见[崩溃以后接着跑](#崩溃以后接着跑) | 最后一次的，`:run_crashed` 或 `:thread_restarted` |
 
 三种 `kind` 和四种 `status` 已定，`reason` 的写法是（提案）。
 
 ```text
-main 12  run_started   kind: :model
+main 12  run_started    kind: :model
 main 13  input_received
 main 14  call_requested ……
-main 18  run_finished  run: {"main", 12}, status: :completed
-main 19  run_started   kind: :wait, call_id: {"main", 6}
-         （节点重启，读到 19 没有结束）
-main 20  call_finished {"main", 6} unknown，:lost
-main 21  run_finished  run: {"main", 19}, status: :aborted, reason: :restarted
+main 18  run_finished   run: {"main", 12}, status: :completed
+main 19  run_started    kind: :model
+main 20  call_requested 请求模型
+         （节点重启，19 还没有结束）
+main 21  run_restarted  run: {"main", 19}, reason: :thread_restarted
+         （重新发 20 这次请求）
+main 22  call_finished  {"main", 20} ok
+main 23  run_finished   run: {"main", 19}, status: :completed
 ```
 
 - **Run 的 ID 是 `run_started` 的位置，** 和调用 ID 一样。（提案）
@@ -65,11 +66,7 @@ main 21  run_finished  run: {"main", 19}, status: :aborted, reason: :restarted
 
 - **停止。** 停止之后不再开下一个 Run。（已定）
 - **Run 失败，** `status` 是 `:failed`。（已定）
-- **Run 自己崩溃，** `reason` 是 `:run_crashed`。不自动重开。（已定）
-
-崩溃前已经写下停止的 Run，恢复时补成 `:cancelled`，也照“停止”这一条，不接着开。（已定）
-
-别的 `Thread` 崩溃或节点重启不算在里面：没结束的 Run 补成 `:aborted`，调用记 `unknown`，然后照常看上面 4 步。模型没看过的输入和 `unknown` 的结局还在，所以 Loop 会开新的 Run 接着做，由模型决定要不要再跑一次。（提案）
+- **Run 一直崩溃，** `status` 是 `:crashed`。只等新的输入，有了新的结局也不开。（已定）
 
 ### 里面怎样走
 
@@ -82,6 +79,30 @@ main 21  run_finished  run: {"main", 19}, status: :aborted, reason: :restarted
 - **`run_finished` 只由内核写，** 插件不用提议它。Loop 觉得做不下去时，回答 `{:fail, reason}`，这个 Run 就记 `:failed`。（提案）
 - **被拦住的调用，Run 等着它。** 插件返回 `{:hold, reason}` 或 `{:wait, reason}` 时，Run 不结束，新的输入接着排队。所以批准和恢复要用 [`Shifu.append`](#不排队的) 写，它不排队。（提案）
 - **不要在 Run 里等用户说话。** 用户的话要等这个 Run 结束才进得来。想等用户，就在没有 Run 时回答 `{:wait, reason}`，Loop 就不开下一个。（提案）
+
+### 崩溃以后接着跑
+
+不管是 Run 自己的进程崩溃，还是 `Thread` 或节点重启，没结束的 Run 都接着跑，不另外开一个。（已定，[TDR-0051](../tdr/calls/TDR-0051-an-unfinished-run-goes-on.md)）
+
+1. `Thread` 写一条 `run_restarted`。
+2. 已经有结局的调用不重跑。没有结局的，见[没有结局的](calls.md#没有结局的)。
+3. 照[里面怎样走](#里面怎样走)从现在的状态继续：该请求模型就请求，模型要了还没创建的工具接着创建，等批准的接着等。
+
+- **`run_restarted` 用来数次数。**（已定）`reason` 是 `:run_crashed`，或 `:thread_restarted`：前一种只有 Run 的进程没了，后一种在跑的全没了。（提案）
+- **连续崩溃有上限，默认 5 次。** 数的是最近一个 `:completed` 或 `:crashed` 的 Run 之后，这条线上有几条 `run_restarted`。中间某个工具成功了不清零。（已定）选项叫 `max_run_restarts`。（提案）
+- **超过上限，** 写 `run_finished`，`status` 是 `:crashed`，订阅的人收到它和空闲的通知。Session 不关，也不自动开新的 Run。有了新的输入就开，从 0 数起。（已定）
+- **已经要求停止的不接着跑。** Tape 上有停这个 Run 的 `stop_requested`，就直接写 `run_finished`，`status` 是 `:cancelled`。（提案）
+- **崩溃时不写 `run_finished`。** 只有正常跑完、失败、要求停止或超过上限才写。（已定）
+
+```text
+12  run_started     A
+14  run_restarted   A            ← 连续 1 次
+15  call_finished   ok           ← 不清零
+16  run_restarted   A            ← 连续 2 次
+18  run_finished    A :completed ← 清零
+19  run_started     B
+20  run_restarted   B            ← 又从 1 开始
+```
 
 ### 空闲
 

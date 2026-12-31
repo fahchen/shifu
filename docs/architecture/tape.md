@@ -12,6 +12,7 @@ Tape 只记录发生过的事实，没有消费进度，也没有 Ack。（已�
 | --- | --- | --- |
 | `input_received` | 输入 ID、来源、内容 | 应用推来，或插件提议 |
 | `run_started` | `kind`，之前是不是空闲，`:wait` 时等哪个调用，见 [Run](runs.md#开始和结束) | 只有内核 |
+| `run_restarted` | 哪个 Run 崩溃后接着跑，`reason` | 只有内核 |
 | `run_finished` | 哪个 Run，`status`，`reason` | 只有内核 |
 | `call_requested` | 工具的名字、参数、来源，是不是一启动就在后台 | 插件提议，或应用推来 |
 | `call_deferred` | 调用 ID。从这里起 Run 不再等它 | 插件提议，应用发来，或工具或调用写了 `background: true` 时由内核写 |
@@ -25,7 +26,7 @@ Tape 只记录发生过的事实，没有消费进度，也没有 Ack。（已�
 | `rewound` | 这条线改从哪个位置接着写 | 只有内核 |
 | `fork_finished` | 这个 fork 做完了，结局和结论 | 只有内核 |
 
-`run_started` 已定。`call_awaited`、`forked`、`rewound` 和 `fork_finished` 这几个类型和名字是（提案）。
+`run_started` 和 `run_restarted` 已定。`call_awaited`、`forked`、`rewound` 和 `fork_finished` 这几个类型和名字是（提案）。
 
 ## 结构
 
@@ -101,7 +102,7 @@ main   15    收到结论
 违反下面任何一条，整组都不写：（已定）
 
 - 同一条路径上，每个调用只有一条 `call_finished`。
-- 有 Run 时不能再写 `run_started`。`run_finished` 要对上开着的那个 Run，而且它的前台调用都有了结局。
+- 有 Run 时不能再写 `run_started`。`run_restarted` 和 `run_finished` 要对上开着的那个 Run。写 `run_finished` 时，它的前台调用都要有了结局，或已经[算出来](calls.md#没有结局的)。
 - `call_requested` 只能写在 Run 里。
 - 停止之后，这个 Run 不能再有新的调用，也不能再把调用转到后台。
 - 同一个输入 ID、停止 ID、调用 ID 只写一次，应用发来的 `custom` 和 `assigned` 也一样。

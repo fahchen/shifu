@@ -43,6 +43,7 @@
 | [TDR-0047](calls/TDR-0047-one-model-request-per-run.md) | 一个 Run 是一次模型请求加上它的工具，有开始也有结束 | 2026-12-31 |
 | [TDR-0048](calls/TDR-0048-one-way-in.md) | 外面来的只有一个入口，叫 push，都排队 | 2026-12-31 |
 | [TDR-0049](calls/TDR-0049-retry-by-kind.md) | 按种类决定重试几次，都由 Plugin 去做 | 2026-12-31 |
+| [TDR-0051](calls/TDR-0051-an-unfinished-run-goes-on.md) | 没结束的 Run 接着跑，连续崩溃才放弃 | 2026-12-31 |
 
 ## 插件
 

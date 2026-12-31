@@ -132,14 +132,16 @@ Run 怎样开始和结束、消息怎样排队，见 [Run 和输入](runs.md)。
 | `Task` | `Plugin` 收到 `:DOWN`，按[失败和重试](#失败和重试)再试或放弃（已定） |
 | `Plugin` | `Thread` 重启它，最多再试 5 次，间隔和回调一样（已定）。它的 Task 和自带的进程一起停，等着的 Run 收到失败（提案） |
 | 插件自带的一个进程 | 按它自己写的方式重启。5 秒内超过 3 次就放弃，记 `:stopped`，通知应用（已定） |
-| `Run` | `Thread` 收到 `:DOWN`，补写 `run_finished`，`status` 是 `:aborted`，不自动重开（已定）。它在等的前台调用一起停，记 `error`（提案） |
-| `Thread` | 后面的全部停掉，再从 Tape 恢复。正在跑的调用记 `unknown`，不自动重跑，开起来的 fork 接着做。没结束的 Run 补成 `:aborted`，已经写下停止的补成 `:cancelled`（已定） |
-| `Plugins`、`Workers` 或 `Forks` | 排在它后面的一起重来。`Thread` 还在，像刚恢复一样，重新启动插件，补写没有结局的调用和 Run（提案） |
+| `Run` | `Thread` 收到 `:DOWN`，写 `run_restarted`，让同一个 Run [接着跑](runs.md#崩溃以后接着跑)（已定）。工具的 Task 不受影响，接着跑的 Run 继续等它们（提案） |
+| `Thread` | 后面的全部停掉，再从 Tape [恢复](kernel.md#恢复)。没结束的 Run 接着跑，开起来的 fork 接着做（已定）。正在跑的调用见[没有结局的](calls.md#没有结局的) |
+| `Plugins` | `Workers` 和 `Forks` 一起重来。`Thread` 还在，像每个 `Plugin` 都崩溃了一样：正在跑的调用记 `error`，重新启动插件，Run 接着跑，fork 开回来（提案） |
+| `Workers` | `Forks` 一起重来。`Plugin` 还在，像每个 Task 都崩溃了一样，再试或记 `error`。Run 接着跑，fork 开回来（提案） |
+| `Forks` | fork 开回来接着做，别的不受影响（提案） |
 | 写不进 Tape | `Thread` 隔一会儿再试，满 1 分钟放弃整个 Session，见[写入失败](kernel.md#写入失败)（已定） |
 | `Registry` | 这个节点上的 Session 全停，由应用重新启动（已定） |
 
 - **插件不交给 `Plugins` 自动重启。** `DynamicSupervisor` 的重启次数是合着算的，一个插件一直崩，会把别的插件也带走。（已定）
-- **`Thread` 5 秒内崩溃超过 3 次，** 这条线就放弃。主线就是[放弃 Session](#放弃-session)，fork 是开它的调用记 `error`。（已定）
+- **`Thread` 反复崩溃，** 这条线就放弃。主线就是[放弃 Session](#放弃-session)，fork 是开它的调用记 `error`。（已定）次数要比 [Run 的上限](runs.md#崩溃以后接着跑)多，不然 Run 还没到上限，整个 Session 先被放弃了。默认 5 秒内超过 10 次；应用把 Run 的上限调大，它跟着变成两倍。（提案）
 - **反复恢复。** `Thread` 每次恢复都要重放 Tape，正在跑的长任务会被打断。它只协调和写 Tape，不跑别人的代码，很少会崩溃。（已定）
 - **内核发错了消息，收到的进程就崩溃，** 日志里看得到，不悄悄丢掉。晚到的回答和工具、插件留下的消息不算，照样丢掉。（提案）
 
@@ -155,7 +157,8 @@ Run 怎样开始和结束、消息怎样排队，见 [Run 和输入](runs.md)。
 | `Plugin` 崩溃，或启动以后 `init` 出错 | `Thread` | 再试 5 次，约 6 秒 | 照插件的标记：不带它接着跑，或放弃这条线 |
 | 插件自带的进程 | 它的 `PluginChildren` | 5 秒内超过 3 次 | 记 `:stopped`，通知应用 |
 | fork 开不起来 | 不再试 | | 开它的调用记 `error` 和原因 |
-| `Thread` | `SessionSupervisor` | 5 秒内超过 3 次 | 放弃这条线 |
+| Run 崩溃，或被 `Thread` 的崩溃打断 | `Thread` | 连续 5 次，跑完一个 Run 才清零 | Run 记 `:crashed`，空闲，等新的输入 |
+| `Thread` | `SessionSupervisor` | 5 秒内超过 10 次 | 放弃这条线 |
 
 - **为什么不全交给 supervisor。** 它立刻重启，几毫秒就用完次数。所以由监视的进程隔一会儿再试。
 - **存储怎样算连续坏。** 从第一次出错算起，写成一组就清零。15 秒没有再出错，也重新算。只在又出错时才看满没满。（提案）
