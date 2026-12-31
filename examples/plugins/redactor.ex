@@ -51,6 +51,8 @@ defmodule Shifu.Examples.Redactor do
   defp keys(%{type: :assigns_changed}), do: [:assigns, :meta]
   defp keys(_entry), do: [:meta]
 
+  defp replace(term, [], count), do: {term, count}
+
   defp replace(text, secrets, count) when is_binary(text) do
     found = text |> :binary.matches(secrets) |> length()
     {String.replace(text, secrets, "***"), count + found}
@@ -64,7 +66,12 @@ defmodule Shifu.Examples.Redactor do
     {List.to_tuple(list), count}
   end
 
-  defp replace(map, secrets, count) when is_map(map) and not is_struct(map) do
+  defp replace(%module{} = struct, secrets, count) do
+    {fields, count} = struct |> Map.from_struct() |> replace(secrets, count)
+    {Map.put(fields, :__struct__, module), count}
+  end
+
+  defp replace(map, secrets, count) when is_map(map) do
     {pairs, count} = map |> Map.to_list() |> replace(secrets, count)
     {Map.new(pairs), count}
   end

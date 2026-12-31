@@ -11,6 +11,7 @@ defmodule Shifu.Examples.RedactorTest do
   def recall(_text), do: ["The token for deploying is sk-1."]
 
   def secrets, do: ["secret", "sk-1"]
+  def no_secrets, do: []
 
   @redactor {Redactor, secrets: {__MODULE__, :secrets, []}}
 
@@ -141,6 +142,27 @@ defmodule Shifu.Examples.RedactorTest do
              Redactor.prepare_entry(session, Entry.call_finished({"main", 1}, :ok, value))
 
     assert clean == %{value | text: "***", tools: [%{name: "a", args: %{"key" => "my ***"}}]}
+  end
+
+  defmodule Account do
+    @moduledoc false
+    defstruct [:name, :token]
+  end
+
+  test "secrets are found in structs, too, and without any nothing is looked for" do
+    session = &%{private: %{secrets: {__MODULE__, &1, []}}}
+    account = %Account{name: "a", token: "sk-1"}
+    entry = Entry.call_finished({"main", 1}, :ok, [account])
+
+    assert Redactor.revise_entry(session.(:secrets), entry).data.value ==
+             [%Account{name: "a", token: "***"}]
+
+    assert Redactor.revise_entry(session.(:no_secrets), entry) == entry
+  end
+
+  test "a secret at the end of a long result is found by the other one" do
+    entry = Entry.call_finished({"main", 1}, :ok, String.duplicate("a", 5_000) <> "secret")
+    assert Guard.check_entry(nil, entry) == {:deny, "it has a password in it"}
   end
 
   test "what somebody assigns is cleaned as well, or denied by the other one", context do
