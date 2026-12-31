@@ -233,7 +233,7 @@ defmodule Shifu.Kernel.LinePlugins do
 
   @doc """
   Knows nothing yet, and waits for `supervised/1`. Takes the options of
-  `Shifu.Kernel.Branch`.
+  `Shifu.Kernel.Thread`.
   """
   @spec new(keyword()) :: t()
   def new(opts) do
@@ -1029,7 +1029,7 @@ defmodule Shifu.Kernel.LinePlugins do
     known = if settled?(plugins), do: plugins.keys
 
     _value =
-      Registry.update_value(Shifu.Registry, {:branch, key(plugins)}, fn _before -> known end)
+      Registry.update_value(Shifu.Registry, {:thread, key(plugins)}, fn _before -> known end)
 
     plugins
   end
@@ -1053,7 +1053,7 @@ defmodule Shifu.Kernel.LinePlugins do
   defp cast_parent(%{line: @main}, _message), do: :ok
 
   defp cast_parent(plugins, message),
-    do: GenServer.cast(Names.via({:branch, parent_key(plugins)}), message)
+    do: GenServer.cast(Names.via({:thread, parent_key(plugins)}), message)
 
   defp tell_sharers(plugins) do
     for {fork, _ids} <- plugins.sharers, do: GenServer.cast(fork, :share_again)

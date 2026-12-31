@@ -101,8 +101,8 @@ defmodule Shifu.ForkPluginsTest do
     def handle_cast(answer, {test, _earlier}), do: {:noreply, {test, answer}}
   end
 
-  @env "SHIFU_BRANCH_PLUGINS_TEST_SECRET"
-  @other_env "SHIFU_BRANCH_PLUGINS_TEST_OTHER"
+  @env "SHIFU_FORK_PLUGINS_TEST_SECRET"
+  @other_env "SHIFU_FORK_PLUGINS_TEST_OTHER"
   @token "made-up-token-of-main"
   @other "made-up-token-of-a-fork"
 
@@ -138,7 +138,7 @@ defmodule Shifu.ForkPluginsTest do
     do: for(%{type: :plugins_changed, data: data} <- line(context, line), do: data)
 
   defp runtime(context, line),
-    do: :sys.get_state(Names.whereis({:branch, Names.line(context.id, line)})).runtime
+    do: :sys.get_state(Names.whereis({:thread, Names.line(context.id, line)})).runtime
 
   defp private(context, line, plugin),
     do: runtime(context, line).kernel.session.private[plugin]
@@ -337,7 +337,7 @@ defmodule Shifu.ForkPluginsTest do
       Shifu.fork(session, "x", id: "a", plugins: list(context, [{Asking, ask: answers}]))
 
     assert_receive {:init, from}
-    fork = Names.whereis({:branch, Names.line(context.id, name(context, "a"))})
+    fork = Names.whereis({:thread, Names.line(context.id, name(context, "a"))})
     test = self()
 
     # The fork is ended once the main line has that, so until then its process goes on.
@@ -365,7 +365,7 @@ defmodule Shifu.ForkPluginsTest do
     GenServer.cast(answers, :fail)
     _session = open(context)
 
-    fork = await(fn -> Names.whereis({:branch, Names.line(context.id, first)}) end)
+    fork = await(fn -> Names.whereis({:thread, Names.line(context.id, first)}) end)
     await(fn -> :sys.get_state(fork).plugins.tries != %{} end)
     refute outcome(context, "a")
     GenServer.cast(answers, :ok)
@@ -384,8 +384,8 @@ defmodule Shifu.ForkPluginsTest do
     assert_receive {:init, from}
     :ok = Shifu.fork(session, "wait a", id: "a")
     first = await(fn -> name(context, "a") end)
-    await(fn -> Names.whereis({:branch, Names.line(context.id, first)}) end)
-    await(fn -> :sys.get_state(branch(context)).plugins.askers != [] end)
+    await(fn -> Names.whereis({:thread, Names.line(context.id, first)}) end)
+    await(fn -> :sys.get_state(thread(context)).plugins.askers != [] end)
     refute_received {:waiting, "a", _tool, _held}
 
     GenServer.reply(from, :ok)
@@ -416,8 +416,8 @@ defmodule Shifu.ForkPluginsTest do
     change = Task.async(fn -> Shifu.add_plugin(session, {Asking, Held.name(ask: answers)}) end)
     assert_receive {:init, _from}
     :ok = Shifu.fork(session, "wait a", id: "a")
-    await(fn -> :sys.get_state(branch(context)).plugins.askers != [] end)
-    Process.exit(branch(context), :kill)
+    await(fn -> :sys.get_state(thread(context)).plugins.askers != [] end)
+    Process.exit(thread(context), :kill)
     assert {:error, _reason} = Task.await(change)
 
     assert_receive {:waiting, "a", _tool, _held}, 2_000
@@ -438,7 +438,7 @@ defmodule Shifu.ForkPluginsTest do
 
     assert Shifu.add_plugin(session, Quiet, line: first) == :ok
     assert_received :written
-    assert :sys.get_state(Names.whereis({:branch, line})).plugins.telling == Quiet
+    assert :sys.get_state(Names.whereis({:thread, line})).plugins.telling == Quiet
     assert tag(context, session, first, :main, "t1") == "main"
     :ok = :sys.resume(Names.whereis({:plugin, line, Quiet}))
   end
@@ -478,7 +478,7 @@ defmodule Shifu.ForkPluginsTest do
     end
 
     defp sharing?(context) do
-      with pid when pid != nil <- branch(context) do
+      with pid when pid != nil <- thread(context) do
         %{plugins: %{sharers: sharers}} = :sys.get_state(pid)
         Enum.any?(sharers, fn {_fork, ids} -> {Tagged, :main} in ids end)
       end
@@ -487,7 +487,7 @@ defmodule Shifu.ForkPluginsTest do
     test "with a main line whose process started again", context do
       %{session: session, fork: first} = context
       shared = processes(context, "main", {Tagged, :main})
-      crash_branch(context)
+      crash_thread(context)
       await(fn -> sharing?(context) end)
       assert Shifu.remove_plugin(session, {Tagged, :main}) == {:error, :busy}
       assert tag(context, session, first, :main, "t1") == "main"
@@ -527,7 +527,7 @@ defmodule Shifu.ForkPluginsTest do
       :ok = Shifu.call(session, "hold", %{}, id: "c1", line: second)
       assert_receive {:waiting, "hold", _tool, held}
       :ok = Shifu.stop(session, "s1", held.call_id, %{}, line: second)
-      fork = Names.whereis({:branch, Names.line(context.id, second)})
+      fork = Names.whereis({:thread, Names.line(context.id, second)})
 
       # It breaks on that stop, and hangs with the next try, which the change waits behind.
       await(fn -> :sys.get_state(fork).runtime.replays > 0 end)

@@ -262,7 +262,7 @@ defmodule Shifu.ForkTest do
 
     report(context, tool, first, {:after, fn -> Process.exit(self(), :kill) end})
     assert_receive {:reading, reader}
-    fork = Names.whereis({:branch, Names.line(context.id, first)})
+    fork = Names.whereis({:thread, Names.line(context.id, first)})
     :ok = GenServer.cast(fork, {:request, make_ref(), {:rewind, "r", {"main", 0}, %{}}})
     waits? = &match?({:call, {:rewind, "r", _from, _meta}, _ref}, &1)
     await(fn -> :queue.any(waits?, :sys.get_state(fork).put_off) end)
@@ -662,7 +662,7 @@ defmodule Shifu.ForkTest do
   test "a status doesn't wait long for a fork that doesn't answer", context do
     session = open(context)
     {_tool, _held, first} = running(context, session, "a")
-    :ok = :sys.suspend(Names.whereis({:branch, {context.id, first}}))
+    :ok = :sys.suspend(Names.whereis({:thread, {context.id, first}}))
 
     assert %{state: :ready, forks: %{^first => %{state: :starting}}} = Shifu.status(session)
   end

@@ -1,4 +1,4 @@
-defmodule Shifu.Kernel.Branches do
+defmodule Shifu.Kernel.Forks do
   @moduledoc """
   The forks that a line has opened, each under a `Shifu.Kernel.BranchSupervisor`
   of its own.
@@ -25,7 +25,7 @@ defmodule Shifu.Kernel.Branches do
   def start(parent, opts) do
     spec = Supervisor.child_spec({BranchSupervisor, opts}, restart: :temporary)
 
-    case DynamicSupervisor.start_child(Names.via({:branches, parent}), spec) do
+    case DynamicSupervisor.start_child(Names.via({:forks, parent}), spec) do
       {:ok, pid} -> {:ok, pid}
       {:error, {:already_started, pid}} -> {:ok, pid}
       {:error, reason} -> {if(killed?(reason), do: :killed, else: :error), reason}
@@ -38,7 +38,7 @@ defmodule Shifu.Kernel.Branches do
   defp killed?(reason), do: reason == :killed
 
   @doc """
-  Ends a fork with everything below it, without waiting for that. Its `Branches`
+  Ends a fork with everything below it, without waiting for that. Its `Forks`
   would answer nobody else while it ended the fork itself.
   """
   @spec stop(pid()) :: :ok

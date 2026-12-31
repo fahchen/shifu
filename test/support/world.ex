@@ -422,32 +422,32 @@ defmodule Shifu.World do
   defp sets(result, _id, _world), do: result
 
   @doc false
-  # The stop is first in the queue of the branch, and the answer is right behind.
+  # The stop is first in the queue of the thread, and the answer is right behind.
   # Public, so that a test can ask for it in a Session that is gone: only a kill in
   # time would get there otherwise.
   @spec answer_after(map(), (-> term())) :: term()
   def answer_after(world, stop) do
-    branch = Names.whereis({:branch, world.id})
+    thread = Names.whereis({:thread, world.id})
     %{calls: calls} = Shifu.status(world.id)
     entries = entries(world)
-    :ok = :sys.suspend(branch)
+    :ok = :sys.suspend(thread)
     task = Task.async(stop)
-    queued(branch, 1)
+    queued(thread, 1)
 
     for {id, %{tool: "model"}} <- calls,
         worker = worker(world, id),
         do: send(worker, {:world, answer(world.scenario, entries), false})
 
-    :ok = :sys.resume(branch)
+    :ok = :sys.resume(thread)
     Task.await(task)
   catch
     # What was waited for and never came is a failure, not a broken world.
     _kind, broken when not is_struct(broken, ExUnit.AssertionError) -> :ok
   end
 
-  defp queued(branch, count) do
+  defp queued(thread, count) do
     await(fn ->
-      {:message_queue_len, waiting} = Process.info(branch, :message_queue_len)
+      {:message_queue_len, waiting} = Process.info(thread, :message_queue_len)
       waiting >= count
     end)
   end
@@ -546,17 +546,17 @@ defmodule Shifu.World do
   end
 
   @doc false
-  # Public, so that a test can ask about a Session that has no branch right now.
+  # Public, so that a test can ask about a Session that has no thread right now.
   #
-  # What a plugin has told the branch meanwhile may have started something there, so that
+  # What a plugin has told the thread meanwhile may have started something there, so that
   # is looked at after the plugins. It is also looked at before them, which is a lot cheaper
   # than asking them all in vain.
   @spec quiet?(%{:id => String.t(), optional(atom()) => term()}) :: boolean()
   def quiet?(%{id: id} = world),
-    do: branch_quiet?(id) and calls_settled?(world) and branch_quiet?(id)
+    do: thread_quiet?(id) and calls_settled?(world) and thread_quiet?(id)
 
-  defp branch_quiet?(id) do
-    %{runtime: runtime} = :sys.get_state(Names.whereis({:branch, id}))
+  defp thread_quiet?(id) do
+    %{runtime: runtime} = :sys.get_state(Names.whereis({:thread, id}))
 
     not runtime.advancing? and runtime.group == nil and Runtime.current?(runtime) and
       Enum.all?(runtime.calls.open, fn {_id, open} -> open.status == :running end)

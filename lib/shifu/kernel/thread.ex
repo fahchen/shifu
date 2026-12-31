@@ -1,4 +1,4 @@
-defmodule Shifu.Kernel.Branch do
+defmodule Shifu.Kernel.Thread do
   @moduledoc """
   The process that holds one line of a Session, and decides what happens on it.
 
@@ -152,7 +152,7 @@ defmodule Shifu.Kernel.Branch do
     GenServer.start_link(
       __MODULE__,
       opts,
-      [name: Names.via({:branch, Names.line(session_id, Keyword.fetch!(opts, :line))})] ++ idle
+      [name: Names.via({:thread, Names.line(session_id, Keyword.fetch!(opts, :line))})] ++ idle
     )
   end
 
@@ -164,186 +164,186 @@ defmodule Shifu.Kernel.Branch do
 
     name = opts[:line]
     state = State.new(config, session_id, %{})
-    branch_opts = Keyword.take(opts, [:tape, :snapshot_every, :max_proposals, :hibernate_after])
+    fork_opts = Keyword.take(opts, [:tape, :snapshot_every, :max_proposals, :hibernate_after])
 
     runtime = %Runtime{
       line: name,
       initial: put_in(state.session.line, name),
       tape: Keyword.fetch!(opts, :tape),
-      calls: %Calls{session_id: session_id, line: name, branch_opts: branch_opts, config: config},
+      calls: %Calls{session_id: session_id, line: name, fork_opts: fork_opts, config: config},
       snapshot_every: Keyword.fetch!(opts, :snapshot_every),
       max_proposals: Keyword.fetch!(opts, :max_proposals)
     }
 
-    branch = %__MODULE__{
+    thread = %__MODULE__{
       fork: opts[:fork],
       runtime: runtime,
       plugins: LinePlugins.new(opts),
       asked: Closing.new()
     }
 
-    {:ok, attach(branch)}
+    {:ok, attach(thread)}
   end
 
   # What the agent hands over. None of the answers waits for a group.
 
   @impl GenServer
-  def handle_cast({:request, ref, :status}, branch) do
+  def handle_cast({:request, ref, :status}, thread) do
     status =
-      if untold?(branch),
-        do: Status.starting(LinePlugins.states(branch.plugins)),
-        else: Status.of(branch.runtime, LinePlugins.states(branch.plugins))
+      if untold?(thread),
+        do: Status.starting(LinePlugins.states(thread.plugins)),
+        else: Status.of(thread.runtime, LinePlugins.states(thread.plugins))
 
-    Runtime.reply(branch.runtime, ref, status)
-    {:noreply, branch}
+    Runtime.reply(thread.runtime, ref, status)
+    {:noreply, thread}
   end
 
   # A fork that ends takes nothing more.
-  def handle_cast({:request, ref, _request}, %{closing: closing, reported: reported} = branch)
+  def handle_cast({:request, ref, _request}, %{closing: closing, reported: reported} = thread)
       when closing != nil or reported != nil do
-    Runtime.reply(branch.runtime, ref, {:rejected, :fork_finished})
-    {:noreply, branch}
+    Runtime.reply(thread.runtime, ref, {:rejected, :fork_finished})
+    {:noreply, thread}
   end
 
   # A stop before there is anything to stop waits, or it would be what opens the line.
-  def handle_cast({:request, ref, {:stop, entry} = request}, %{fork: %{}} = branch) do
-    session = Runtime.session(branch.runtime)
+  def handle_cast({:request, ref, {:stop, entry} = request}, %{fork: %{}} = thread) do
+    session = Runtime.session(thread.runtime)
 
-    if session == nil or not told?(branch, session),
-      do: {:noreply, arrived(branch, {:call, request, ref})},
-      else: {:noreply, stop_now(branch, entry, ref)}
+    if session == nil or not told?(thread, session),
+      do: {:noreply, arrived(thread, {:call, request, ref})},
+      else: {:noreply, stop_now(thread, entry, ref)}
   end
 
   # The line that opened this fork, or its time limit, wants it to end.
-  def handle_cast({:close, outcome}, branch), do: {:noreply, close(branch, outcome)}
+  def handle_cast({:close, outcome}, thread), do: {:noreply, close(thread, outcome)}
 
-  def handle_cast({:request, ref, {:stop, entry}}, branch),
-    do: {:noreply, stop_now(branch, entry, ref)}
+  def handle_cast({:request, ref, {:stop, entry}}, thread),
+    do: {:noreply, stop_now(thread, entry, ref)}
 
-  def handle_cast({:request, ref, {:set_timeout, id, timeout}}, branch) do
-    :ok = Runtime.reply(branch.runtime, ref, CallFlow.set_timeout(branch.runtime, id, timeout))
-    {:noreply, branch}
+  def handle_cast({:request, ref, {:set_timeout, id, timeout}}, thread) do
+    :ok = Runtime.reply(thread.runtime, ref, CallFlow.set_timeout(thread.runtime, id, timeout))
+    {:noreply, thread}
   end
 
   # That is what a group may wait for.
-  def handle_cast({:request, ref, :ask_again}, branch) do
-    Runtime.reply(branch.runtime, ref, :ok)
-    :ok = Groups.retry_now(branch.runtime)
-    {:noreply, message(branch, &Runtime.advance/1)}
+  def handle_cast({:request, ref, :ask_again}, thread) do
+    Runtime.reply(thread.runtime, ref, :ok)
+    :ok = Groups.retry_now(thread.runtime)
+    {:noreply, message(thread, &Runtime.advance/1)}
   end
 
   # The plugins are asked while this goes on.
-  def handle_cast({:request, ref, {:configure, change}}, branch),
-    do: {:noreply, coordinate(branch, &LinePlugins.change(&1, ref, change))}
+  def handle_cast({:request, ref, {:configure, change}}, thread),
+    do: {:noreply, coordinate(thread, &LinePlugins.change(&1, ref, change))}
 
-  def handle_cast({:request, ref, request}, branch),
-    do: {:noreply, arrived(branch, {:call, request, ref})}
+  def handle_cast({:request, ref, request}, thread),
+    do: {:noreply, arrived(thread, {:call, request, ref})}
 
   # How calls have ended. That is noted at once, whatever goes on.
 
-  def handle_cast({:plugin, _pid, _plugin, {:result, id, outcome}}, branch),
-    do: {:noreply, branch |> message(&CallFlow.result(&1, id, outcome)) |> settle()}
+  def handle_cast({:plugin, _pid, _plugin, {:result, id, outcome}}, thread),
+    do: {:noreply, thread |> message(&CallFlow.result(&1, id, outcome)) |> settle()}
 
-  def handle_cast({:fork, pid, outcome}, branch),
-    do: {:noreply, branch |> message(&CallFlow.reported(&1, pid, outcome)) |> settle()}
+  def handle_cast({:fork, pid, outcome}, thread),
+    do: {:noreply, thread |> message(&CallFlow.reported(&1, pid, outcome)) |> settle()}
 
   # What concerns the plugins. None of it waits for a group, which may be waiting for the next
   # try of what broke.
 
-  def handle_cast({:plugin, _pid, _plugin, {:crashed, crash}}, branch),
-    do: {:noreply, update(branch, &Runtime.crashed(&1, crash))}
+  def handle_cast({:plugin, _pid, _plugin, {:crashed, crash}}, thread),
+    do: {:noreply, update(thread, &Runtime.crashed(&1, crash))}
 
-  def handle_cast({:plugin, _pid, _plugin, {:notice, notice}}, branch),
-    do: {:noreply, update(branch, &Runtime.notify_once(&1, notice))}
+  def handle_cast({:plugin, _pid, _plugin, {:notice, notice}}, thread),
+    do: {:noreply, update(thread, &Runtime.notify_once(&1, notice))}
 
-  def handle_cast(:plugins_supervised, branch),
-    do: {:noreply, coordinate(branch, &LinePlugins.supervised/1)}
+  def handle_cast(:plugins_supervised, thread),
+    do: {:noreply, coordinate(thread, &LinePlugins.supervised/1)}
 
-  def handle_cast({:plugin, pid, plugin, news}, branch),
-    do: {:noreply, heard(branch, LinePlugins.hear(branch.plugins, pid, plugin, news))}
+  def handle_cast({:plugin, pid, plugin, news}, thread),
+    do: {:noreply, heard(thread, LinePlugins.hear(thread.plugins, pid, plugin, news))}
 
   # From the agent: the plugins can't be had, but the Session has worked before.
-  def handle_cast(:retry, branch), do: {:noreply, coordinate(branch, &LinePlugins.retry/1)}
+  def handle_cast(:retry, thread), do: {:noreply, coordinate(thread, &LinePlugins.retry/1)}
 
   # From a fork of this line.
-  def handle_cast({:share, fork}, branch),
-    do: {:noreply, coordinate(branch, &LinePlugins.share(&1, fork))}
+  def handle_cast({:share, fork}, thread),
+    do: {:noreply, coordinate(thread, &LinePlugins.share(&1, fork))}
 
-  def handle_cast({:shares, fork, plugins}, branch),
-    do: {:noreply, coordinate(branch, &LinePlugins.shares(&1, fork, plugins))}
+  def handle_cast({:shares, fork, plugins}, thread),
+    do: {:noreply, coordinate(thread, &LinePlugins.shares(&1, fork, plugins))}
 
   # From the line this fork is from.
-  def handle_cast({:shared, list, inherited}, branch),
-    do: {:noreply, coordinate(branch, &LinePlugins.inherit(&1, list, inherited))}
+  def handle_cast({:shared, list, inherited}, thread),
+    do: {:noreply, coordinate(thread, &LinePlugins.inherit(&1, list, inherited))}
 
-  def handle_cast(:share_again, branch),
-    do: {:noreply, coordinate(branch, &LinePlugins.share_again/1)}
+  def handle_cast(:share_again, thread),
+    do: {:noreply, coordinate(thread, &LinePlugins.share_again/1)}
 
   # From the task that has the plugins catch up. Some come too late.
-  def handle_cast({Replay, _id, _news} = message, branch),
-    do: {:noreply, arrived(branch, {:cast, message})}
+  def handle_cast({Replay, _id, _news} = message, thread),
+    do: {:noreply, arrived(thread, {:cast, message})}
 
   # Only the kernel casts to this, so that is a bug in it.
-  def handle_cast(_unknown, branch), do: {:stop, {:bad_cast, __MODULE__}, branch}
+  def handle_cast(_unknown, thread), do: {:stop, {:bad_cast, __MODULE__}, thread}
 
   @impl GenServer
-  def handle_info(:attach, branch), do: {:noreply, attach(branch)}
+  def handle_info(:attach, thread), do: {:noreply, attach(thread)}
 
   # A while after the Tape has failed.
-  def handle_info(:read_again, branch),
-    do: {:noreply, settle(put_in(branch.runtime.down, :due))}
+  def handle_info(:read_again, thread),
+    do: {:noreply, settle(put_in(thread.runtime.down, :due))}
 
-  def handle_info({ref, answer}, %{runtime: %{reading: {ref, about}}} = branch) do
+  def handle_info({ref, answer}, %{runtime: %{reading: {ref, about}}} = thread) do
     Process.demonitor(ref, [:flush])
-    {:noreply, branch |> update(&Runtime.have_read(&1, about, answer)) |> settle()}
+    {:noreply, thread |> update(&Runtime.have_read(&1, about, answer)) |> settle()}
   end
 
-  def handle_info({:DOWN, monitor, :process, _pid, _reason}, %{monitor: monitor} = branch) do
-    branch = update(branch, &Runtime.agent_gone/1)
-    put_off = :queue.filter(&(not match?({:call, _request, _from}, &1)), branch.put_off)
-    {:noreply, attach(%{branch | monitor: nil, put_off: put_off})}
+  def handle_info({:DOWN, monitor, :process, _pid, _reason}, %{monitor: monitor} = thread) do
+    thread = update(thread, &Runtime.agent_gone/1)
+    put_off = :queue.filter(&(not match?({:call, _request, _from}, &1)), thread.put_off)
+    {:noreply, attach(%{thread | monitor: nil, put_off: put_off})}
   end
 
-  def handle_info({Agent, :entries, entries}, branch),
-    do: {:noreply, branch |> update(&Runtime.heard(&1, entries)) |> settle()}
+  def handle_info({Agent, :entries, entries}, thread),
+    do: {:noreply, thread |> update(&Runtime.heard(&1, entries)) |> settle()}
 
-  def handle_info({:close_timeout, pid}, branch),
-    do: {:noreply, branch |> update(&CallFlow.close_timeout(&1, pid)) |> settle()}
+  def handle_info({:close_timeout, pid}, thread),
+    do: {:noreply, thread |> update(&CallFlow.close_timeout(&1, pid)) |> settle()}
 
-  def handle_info(:fork_timeout, branch),
-    do: {:noreply, close(branch, {:error, :timeout})}
+  def handle_info(:fork_timeout, thread),
+    do: {:noreply, close(thread, {:error, :timeout})}
 
   # Otherwise it starts over once the Tape can be written.
-  def handle_info(:resume_group, branch) do
+  def handle_info(:resume_group, thread) do
     resume = &Runtime.if_current(&1, fn runtime -> Groups.resume(runtime) end)
-    {:noreply, branch |> update(resume) |> settle()}
+    {:noreply, thread |> update(resume) |> settle()}
   end
 
-  def handle_info(message, branch) do
-    case LinePlugins.handle(branch.plugins, message) do
-      :none -> {:noreply, asked(branch, message)}
-      news -> {:noreply, heard(branch, news)}
+  def handle_info(message, thread) do
+    case LinePlugins.handle(thread.plugins, message) do
+      :none -> {:noreply, asked(thread, message)}
+      news -> {:noreply, heard(thread, news)}
     end
   end
 
   # Says hello to the agent, once there is one.
-  defp attach(branch) do
-    case Names.whereis({:agent, Runtime.session_id(branch.runtime)}) do
+  defp attach(thread) do
+    case Names.whereis({:agent, Runtime.session_id(thread.runtime)}) do
       nil ->
         Process.send_after(self(), :attach, 10)
-        branch
+        thread
 
       agent ->
         monitor = Process.monitor(agent)
-        :ok = GenServer.cast(agent, {:branch, branch.runtime.line, self()})
-        :ok = tell_agent(branch, LinePlugins.outcome(branch.plugins))
-        settle(put_in(%{branch | monitor: monitor}.runtime.agent, agent))
+        :ok = GenServer.cast(agent, {:thread, thread.runtime.line, self()})
+        :ok = tell_agent(thread, LinePlugins.outcome(thread.plugins))
+        settle(put_in(%{thread | monitor: monitor}.runtime.agent, agent))
     end
   end
 
   # The agent goes by the plugins of the main line. Without that there is no Session, so it
   # is for the agent to end.
-  defp tell_agent(%{fork: nil} = branch, outcome) do
+  defp tell_agent(%{fork: nil} = thread, outcome) do
     message =
       case outcome do
         {:ok, _setup} -> :set_up
@@ -352,97 +352,97 @@ defmodule Shifu.Kernel.Branch do
         nil -> nil
       end
 
-    if message, do: cast_agent(branch, message), else: :ok
+    if message, do: cast_agent(thread, message), else: :ok
   end
 
   defp tell_agent(_of_a_fork, _outcome), do: :ok
 
-  defp cast_agent(branch, message),
-    do: GenServer.cast(Names.via({:agent, Runtime.session_id(branch.runtime)}), message)
+  defp cast_agent(thread, message),
+    do: GenServer.cast(Names.via({:agent, Runtime.session_id(thread.runtime)}), message)
 
   # Goes on with what waited for the Tape or for a group.
-  defp settle(branch),
-    do: branch |> update(&Runtime.absorb/1) |> follow_tape() |> ready() |> catch_up()
+  defp settle(thread),
+    do: thread |> update(&Runtime.absorb/1) |> follow_tape() |> ready() |> catch_up()
 
   # Looks at which list of plugins the Tape has, once the state is what is there. Each step
   # may begin something, and the others then have to wait.
-  defp follow_tape(branch) do
+  defp follow_tape(thread) do
     steps = [&fail/1, &ask_to_rewind/1, &conclude/1, &drain/1, &carry_on/1]
-    Enum.reduce(steps, branch, &if(still?(&2), do: &1.(&2), else: &2))
+    Enum.reduce(steps, thread, &if(still?(&2), do: &1.(&2), else: &2))
   end
 
   defp still?(%{runtime: runtime}), do: runtime.group == nil and Runtime.current?(runtime)
 
   # Has the Run fail for which a plugin was given up. What it was about when that began may
   # be over. Without one, nothing else would have the plugins of a fork asked again.
-  defp fail(%{runtime: %{failing: {plugin, run}}} = branch) do
-    branch = put_in(branch.runtime.failing, nil)
+  defp fail(%{runtime: %{failing: {plugin, run}}} = thread) do
+    thread = put_in(thread.runtime.failing, nil)
 
     cond do
-      run == nil and branch.fork != nil -> close(branch, {:error, {:plugin_crashed, plugin}})
-      run == nil or run != Runtime.run_of(branch.runtime) -> branch
-      true -> stop_now(branch, Entry.stop_failed(plugin), nil)
+      run == nil and thread.fork != nil -> close(thread, {:error, {:plugin_crashed, plugin}})
+      run == nil or run != Runtime.run_of(thread.runtime) -> thread
+      true -> stop_now(thread, Entry.stop_failed(plugin), nil)
     end
   end
 
-  defp fail(branch), do: branch
+  defp fail(thread), do: thread
 
   # A fork changes no plugins, so there is nobody to ask.
   defp ask_to_rewind(
-         %{fork: %{}, runtime: %{asking: {{{:call, _id}, _rewind} = from, _list}}} = branch
+         %{fork: %{}, runtime: %{asking: {{{:call, _id}, _rewind} = from, _list}}} = thread
        ) do
-    branch = put_in(branch.runtime.asking, nil)
-    arrived(branch, {:info, {:rewind_ready, from}})
+    thread = put_in(thread.runtime.asking, nil)
+    arrived(thread, {:info, {:rewind_ready, from}})
   end
 
   # The plugins that come back are got ready, one change at a time.
-  defp ask_to_rewind(%{runtime: %{asking: {from, list}}} = branch) do
-    branch = put_in(branch.runtime.asking, nil)
-    coordinate(branch, &LinePlugins.change(&1, from, {:rewind, list}))
+  defp ask_to_rewind(%{runtime: %{asking: {from, list}}} = thread) do
+    thread = put_in(thread.runtime.asking, nil)
+    coordinate(thread, &LinePlugins.change(&1, from, {:rewind, list}))
   end
 
-  defp ask_to_rewind(branch), do: branch
+  defp ask_to_rewind(thread), do: thread
 
-  defp conclude(%{runtime: %{change: %{} = change, kernel: kernel}} = branch) do
-    branch = put_in(branch.runtime.change, nil)
+  defp conclude(%{runtime: %{change: %{} = change, kernel: kernel}} = thread) do
+    thread = put_in(thread.runtime.change, nil)
 
     if written?(change, kernel.session),
-      do: adopt(branch, change),
-      else: drop(branch, change)
+      do: adopt(thread, change),
+      else: drop(thread, change)
   end
 
   # A fork that isn't opened yet has no list on the Tape.
-  defp conclude(%{answered?: true, runtime: %{list: {data, base}, kernel: kernel}} = branch)
-       when branch.fork == nil or kernel.forked_at != nil do
+  defp conclude(%{answered?: true, runtime: %{list: {data, base}, kernel: kernel}} = thread)
+       when thread.fork == nil or kernel.forked_at != nil do
     case kernel.session.configured do
       on_tape when on_tape in [data, base] ->
-        branch
+        thread
 
       # One that was written after the list was read.
       _another ->
-        branch = update(%{branch | answered?: false}, &%{&1 | starting?: true})
-        coordinate(branch, &LinePlugins.outdated/1)
+        thread = update(%{thread | answered?: false}, &%{&1 | starting?: true})
+        coordinate(thread, &LinePlugins.outdated/1)
     end
   end
 
-  defp conclude(branch), do: branch
+  defp conclude(thread), do: thread
 
   defp written?(%{from: {_ref, rewind}}, session),
     do: Session.find_duplicate(session, rewind.proof) != nil
 
   defp written?(%{setup: setup}, session), do: session.configured == setup.data
 
-  defp drop(branch, %{from: from, refused: reason}) do
-    Runtime.reply(branch.runtime, from, {:error, reason || :not_written})
-    coordinate(branch, &LinePlugins.not_written(&1, from))
+  defp drop(thread, %{from: from, refused: reason}) do
+    Runtime.reply(thread.runtime, from, {:error, reason || :not_written})
+    coordinate(thread, &LinePlugins.not_written(&1, from))
   end
 
-  defp adopt(branch, %{from: from, setup: setup}) do
+  defp adopt(thread, %{from: from, setup: setup}) do
     setup = %{setup | base: setup.data}
-    Runtime.reply(branch.runtime, from, :ok)
+    Runtime.reply(thread.runtime, from, :ok)
 
     # The next change may be ready by then, and waits until the Tape is read.
-    branch
+    thread
     |> update(&%{Runtime.set_up(&1, setup) | crash: nil, outdated?: true})
     |> coordinate(&LinePlugins.written(&1, setup.data))
     |> hold()
@@ -450,51 +450,51 @@ defmodule Shifu.Kernel.Branch do
   end
 
   # Until new processes are up, nothing is proposed and no call starts.
-  defp hold(branch),
-    do: put_in(branch.runtime.holding?, LinePlugins.starting?(branch.plugins))
+  defp hold(thread),
+    do: put_in(thread.runtime.holding?, LinePlugins.starting?(thread.plugins))
 
   # The processes of a plugin that is gone stay as long as one of its tools runs.
-  defp drain(%{plugins: %{draining: []}} = branch), do: branch
+  defp drain(%{plugins: %{draining: []}} = thread), do: thread
 
-  defp drain(branch),
-    do: coordinate(branch, &LinePlugins.drain(&1, Calls.plugins(branch.runtime.calls)))
+  defp drain(thread),
+    do: coordinate(thread, &LinePlugins.drain(&1, Calls.plugins(thread.runtime.calls)))
 
   # What a fork does of its own accord: open its line, take what it is told, and
   # report once it is done.
-  defp carry_on(%{fork: %{}, reported: nil, runtime: %{starting?: false}} = branch) do
-    %{runtime: %{kernel: %{forked_at: forked_at}} = runtime} = branch
+  defp carry_on(%{fork: %{}, reported: nil, runtime: %{starting?: false}} = thread) do
+    %{runtime: %{kernel: %{forked_at: forked_at}} = runtime} = thread
 
     cond do
-      runtime.kernel.reported != nil -> report(branch, runtime.kernel.reported)
+      runtime.kernel.reported != nil -> report(thread, runtime.kernel.reported)
       # Something is on its way.
-      runtime.advancing? -> branch
-      forked_at == nil -> open(branch)
-      untold?(branch) -> tell(arm(branch))
-      true -> end_if_done(arm(branch))
+      runtime.advancing? -> thread
+      forked_at == nil -> open(thread)
+      untold?(thread) -> tell(arm(thread))
+      true -> end_if_done(arm(thread))
     end
   end
 
-  defp carry_on(branch), do: branch
+  defp carry_on(thread), do: thread
 
-  defp open(%{closing: nil} = branch) do
-    %{from: from} = branch.fork.args.()
-    message(branch, &Runtime.open_line(&1, from))
+  defp open(%{closing: nil} = thread) do
+    %{from: from} = thread.fork.args.()
+    message(thread, &Runtime.open_line(&1, from))
   end
 
-  defp open(branch), do: report(branch, branch.closing)
+  defp open(thread), do: report(thread, thread.closing)
 
-  defp tell(%{closing: nil, runtime: %{refused: nil}} = branch) do
-    %{text: text} = branch.fork.args.()
-    entry = Entry.input_received(told_id(branch), text)
+  defp tell(%{closing: nil, runtime: %{refused: nil}} = thread) do
+    %{text: text} = thread.fork.args.()
+    entry = Entry.input_received(told_id(thread), text)
 
-    message(branch, &Runtime.take(&1, entry, fn result -> told(result) end))
+    message(thread, &Runtime.take(&1, entry, fn result -> told(result) end))
   end
 
   # A plugin may have called something before the fork was told, which it ends first.
-  defp tell(%{closing: nil} = branch),
-    do: end_if_done(%{branch | closing: branch.runtime.refused})
+  defp tell(%{closing: nil} = thread),
+    do: end_if_done(%{thread | closing: thread.runtime.refused})
 
-  defp tell(branch), do: end_if_done(branch)
+  defp tell(thread), do: end_if_done(thread)
 
   defp told({:ok, runtime}), do: runtime
 
@@ -505,52 +505,52 @@ defmodule Shifu.Kernel.Branch do
   # The Tape failed, after which this is tried again, or a plugin was given up.
   defp told({{:error, _reason}, runtime}), do: runtime
 
-  defp told_id(branch), do: {:shifu_fork, branch.runtime.line}
+  defp told_id(thread), do: {:shifu_fork, thread.runtime.line}
 
   # Whether it is a fork that doesn't have what it is told yet.
-  defp untold?(%{fork: %{}, runtime: %{kernel: %{session: session}}} = branch),
-    do: not told?(branch, session)
+  defp untold?(%{fork: %{}, runtime: %{kernel: %{session: session}}} = thread),
+    do: not told?(thread, session)
 
-  defp untold?(_branch), do: false
+  defp untold?(_thread), do: false
 
-  defp told?(branch, session), do: is_map_key(session.ids, {:input_received, told_id(branch)})
+  defp told?(thread, session), do: is_map_key(session.ids, {:input_received, told_id(thread)})
 
   # The time limit counts from when the line was opened, also after a restart.
-  defp arm(%{deadline: nil} = branch) do
-    case branch.fork.args.() do
+  defp arm(%{deadline: nil} = thread) do
+    case thread.fork.args.() do
       %{timeout: timeout} when is_integer(timeout) ->
-        passed = DateTime.diff(Runtime.now(), branch.runtime.kernel.forked_at, :millisecond)
+        passed = DateTime.diff(Runtime.now(), thread.runtime.kernel.forked_at, :millisecond)
         timer = Process.send_after(self(), :fork_timeout, max(timeout - passed, 0))
-        %{branch | deadline: timer}
+        %{thread | deadline: timer}
 
       _no_limit ->
-        branch
+        thread
     end
   end
 
-  defp arm(branch), do: branch
+  defp arm(thread), do: thread
 
-  defp end_if_done(branch) do
-    %{session: session} = branch.runtime.kernel
+  defp end_if_done(thread) do
+    %{session: session} = thread.runtime.kernel
     open = open_calls(session)
 
     cond do
-      branch.closing != nil and uncovered?(session, open) ->
-        stop_all(branch)
+      thread.closing != nil and uncovered?(session, open) ->
+        stop_all(thread)
 
-      session.run != nil or open != [] or waiting?(branch) ->
-        branch
+      session.run != nil or open != [] or waiting?(thread) ->
+        thread
 
       # What it was told opened a Run, so without that this is how one after it ended.
       true ->
-        write_report(branch, branch.closing || conclusion(branch.runtime.kernel.ended))
+        write_report(thread, thread.closing || conclusion(thread.runtime.kernel.ended))
     end
   end
 
   # Whether something is still to be handled. Before a fork has its word, what the
   # application sends waits for that.
-  defp waiting?(branch),
-    do: Enum.any?(:queue.to_list(branch.put_off), &(not waits?(branch, &1)))
+  defp waiting?(thread),
+    do: Enum.any?(:queue.to_list(thread.put_off), &(not waits?(thread, &1)))
 
   # What the Loop says of the Run that ended last.
   defp conclusion({_reason, %{error: reason}}), do: {:error, reason}
@@ -559,36 +559,36 @@ defmodule Shifu.Kernel.Branch do
 
   # Whatever has come meanwhile is refused, so it reports before that has its turn. If it isn't
   # written, `carry_on/1` tries again once the Tape works.
-  defp write_report(branch, {outcome, value}) do
-    entry = Entry.fork_reported(branch.runtime.line, outcome, value)
-    branch = message(branch, &elem(Runtime.force(&1, [entry]), 1))
-    if still?(branch), do: report(branch, {outcome, value}), else: branch
+  defp write_report(thread, {outcome, value}) do
+    entry = Entry.fork_reported(thread.runtime.line, outcome, value)
+    thread = message(thread, &elem(Runtime.force(&1, [entry]), 1))
+    if still?(thread), do: report(thread, {outcome, value}), else: thread
   end
 
-  defp report(branch, {kind, value} = outcome) do
-    line = Runtime.line(branch.runtime)
+  defp report(thread, {kind, value} = outcome) do
+    line = Runtime.line(thread.runtime)
 
     with supervisor when supervisor != nil <- Names.whereis({:branch_supervisor, line}) do
       report = {:fork, supervisor, {kind, value, []}}
-      :ok = GenServer.cast(Names.via({:branch, branch.fork.parent}), report)
+      :ok = GenServer.cast(Names.via({:thread, thread.fork.parent}), report)
     end
 
     # It won't start a call, so it holds no processes of the line it is from.
-    coordinate(%{branch | reported: outcome}, &LinePlugins.done/1)
+    coordinate(%{thread | reported: outcome}, &LinePlugins.done/1)
   end
 
-  defp close(%{reported: nil, closing: nil} = branch, outcome),
-    do: %{branch | closing: outcome} |> cover() |> settle()
+  defp close(%{reported: nil, closing: nil} = thread, outcome),
+    do: %{thread | closing: outcome} |> cover() |> settle()
 
-  defp close(branch, _outcome), do: branch
+  defp close(thread, _outcome), do: thread
 
   # What goes on is stopped at once, also while nothing can be written.
-  defp cover(branch) do
-    with %Session{} = session <- Runtime.session(branch.runtime),
+  defp cover(thread) do
+    with %Session{} = session <- Runtime.session(thread.runtime),
          true <- uncovered?(session, open_calls(session)) do
-      stop_all(branch)
+      stop_all(thread)
     else
-      _nothing -> branch
+      _nothing -> thread
     end
   end
 
@@ -598,114 +598,114 @@ defmodule Shifu.Kernel.Branch do
   defp uncovered?(%{run: %{stopped_at: nil}}, _open), do: true
   defp uncovered?(_session, open), do: Enum.any?(open, &(not &1.stopping))
 
-  defp stop_all(branch), do: stop_now(branch, Entry.stop_all(), nil)
+  defp stop_all(thread), do: stop_now(thread, Entry.stop_all(), nil)
 
   # A stop doesn't wait for a group.
-  defp stop_now(branch, entry, ref),
-    do: branch |> update(&Groups.stop(&1, entry, ref)) |> settle()
+  defp stop_now(thread, entry, ref),
+    do: thread |> update(&Groups.stop(&1, entry, ref)) |> settle()
 
   # Whether something of a plugin broke, its supervisor has to say, see `asked/2`.
-  defp heard(branch, {:lost, loss}), do: ask(branch, {:lost, loss})
-  defp heard(branch, {:ok, plugins}), do: coordinate(branch, fn _before -> plugins end)
+  defp heard(thread, {:lost, loss}), do: ask(thread, {:lost, loss})
+  defp heard(thread, {:ok, plugins}), do: coordinate(thread, fn _before -> plugins end)
 
   # Has `Shifu.Kernel.LinePlugins` go on, and does what comes of it.
-  defp coordinate(branch, fun) do
-    {events, plugins} = branch.plugins |> fun.() |> LinePlugins.take_events()
+  defp coordinate(thread, fun) do
+    {events, plugins} = thread.plugins |> fun.() |> LinePlugins.take_events()
 
     events
-    |> Enum.reduce(%{branch | plugins: plugins}, &happened(&2, &1))
+    |> Enum.reduce(%{thread | plugins: plugins}, &happened(&2, &1))
     |> ready()
     |> unhold()
   end
 
-  defp happened(branch, {:setup, setup}) do
-    branch = update(%{branch | answered?: true}, &Runtime.set_up(&1, setup))
-    :ok = tell_agent(branch, {:ok, setup})
-    settle(branch)
+  defp happened(thread, {:setup, setup}) do
+    thread = update(%{thread | answered?: true}, &Runtime.set_up(&1, setup))
+    :ok = tell_agent(thread, {:ok, setup})
+    settle(thread)
   end
 
   # The agent decides what comes of that. A fork whose plugins can't be had before it is
   # opened ends with that.
-  defp happened(%{fork: nil} = branch, {:not_set_up, reason}) do
-    :ok = tell_agent(branch, {:error, reason})
-    branch
+  defp happened(%{fork: nil} = thread, {:not_set_up, reason}) do
+    :ok = tell_agent(thread, {:error, reason})
+    thread
   end
 
-  defp happened(branch, {:not_set_up, reason}), do: report(branch, {:error, reason})
+  defp happened(thread, {:not_set_up, reason}), do: report(thread, {:error, reason})
 
   # Whoever follows the Session hears first what broke. Whatever runs is ended with it.
-  defp happened(%{fork: nil} = branch, {:give_up, reason}) do
-    :ok = tell_agent(branch, {:gone, reason})
-    branch
+  defp happened(%{fork: nil} = thread, {:give_up, reason}) do
+    :ok = tell_agent(thread, {:gone, reason})
+    thread
   end
 
-  defp happened(branch, {:give_up, reason}),
-    do: report(branch, branch.reported || {:error, reason})
+  defp happened(thread, {:give_up, reason}),
+    do: report(thread, thread.reported || {:error, reason})
 
-  defp happened(branch, {:storage_failed, _reason} = message) do
-    :ok = cast_agent(branch, message)
-    branch
+  defp happened(thread, {:storage_failed, _reason} = message) do
+    :ok = cast_agent(thread, message)
+    thread
   end
 
-  defp happened(branch, {:gone, plugin, pid}),
-    do: message(branch, &CallFlow.plugin_gone(&1, pid, plugin))
+  defp happened(thread, {:gone, plugin, pid}),
+    do: message(thread, &CallFlow.plugin_gone(&1, pid, plugin))
 
-  defp happened(branch, {:notice, notice}), do: update(branch, &Runtime.notify(&1, notice))
+  defp happened(thread, {:notice, notice}), do: update(thread, &Runtime.notify(&1, notice))
 
-  defp happened(branch, {:refused, from, reason}) do
-    Runtime.reply(branch.runtime, from, {:error, reason})
-    branch
+  defp happened(thread, {:refused, from, reason}) do
+    Runtime.reply(thread.runtime, from, {:error, reason})
+    thread
   end
 
-  defp happened(branch, {:change, from, setup}), do: arrived(branch, {:change, {from, setup}})
+  defp happened(thread, {:change, from, setup}), do: arrived(thread, {:change, {from, setup}})
 
-  defp happened(branch, :down),
-    do: update(branch, &Groups.park(%{&1 | starting?: true}))
+  defp happened(thread, :down),
+    do: update(thread, &Groups.park(%{&1 | starting?: true}))
 
   # A change that waits for its turn goes, too, and one that is about to be written.
-  defp happened(branch, :over_again) do
+  defp happened(thread, :over_again) do
     {changes, others} =
-      branch.put_off |> :queue.to_list() |> Enum.split_with(&match?({:change, _change}, &1))
+      thread.put_off |> :queue.to_list() |> Enum.split_with(&match?({:change, _change}, &1))
 
-    writing = if branch.runtime.change, do: [branch.runtime.change.from], else: []
+    writing = if thread.runtime.change, do: [thread.runtime.change.from], else: []
 
     for from <- writing ++ for({:change, {from, _setup}} <- changes, do: from),
-        do: Runtime.reply(branch.runtime, from, {:error, :restarted})
+        do: Runtime.reply(thread.runtime, from, {:error, :restarted})
 
-    branch = %{branch | answered?: false, put_off: :queue.from_list(others)}
-    update(branch, &Groups.park(%{&1 | starting?: true, change: nil}))
+    thread = %{thread | answered?: false, put_off: :queue.from_list(others)}
+    update(thread, &Groups.park(%{&1 | starting?: true, change: nil}))
   end
 
-  defp asked(branch, message) do
-    case Closing.answer(branch.asked, message) do
-      {:broke, label, asked} -> broke(%{branch | asked: asked}, label)
-      {:closing, asked} -> %{branch | asked: asked}
-      :none -> info(branch, message)
+  defp asked(thread, message) do
+    case Closing.answer(thread.asked, message) do
+      {:broke, label, asked} -> broke(%{thread | asked: asked}, label)
+      {:closing, asked} -> %{thread | asked: asked}
+      :none -> info(thread, message)
     end
   end
 
-  defp info(branch, {:DOWN, monitor, :process, pid, reason}) do
-    if Calls.find(branch.runtime.calls, pid),
-      do: ask(branch, {:fork, pid, reason}),
-      else: arrived(branch, {:info, {:DOWN, monitor, :process, pid, reason}})
+  defp info(thread, {:DOWN, monitor, :process, pid, reason}) do
+    if Calls.find(thread.runtime.calls, pid),
+      do: ask(thread, {:fork, pid, reason}),
+      else: arrived(thread, {:info, {:DOWN, monitor, :process, pid, reason}})
   end
 
-  defp info(branch, message), do: arrived(branch, {:info, message})
+  defp info(thread, message), do: arrived(thread, {:info, message})
 
-  defp ask(branch, label),
-    do: %{branch | asked: Closing.ask(branch.asked, Runtime.line(branch.runtime), label)}
+  defp ask(thread, label),
+    do: %{thread | asked: Closing.ask(thread.asked, Runtime.line(thread.runtime), label)}
 
-  defp broke(branch, {:lost, loss}), do: coordinate(branch, &LinePlugins.broke(&1, loss))
+  defp broke(thread, {:lost, loss}), do: coordinate(thread, &LinePlugins.broke(&1, loss))
 
-  defp broke(branch, {:fork, pid, reason}),
-    do: branch |> message(&CallFlow.fork_gone(&1, pid, reason)) |> settle()
+  defp broke(thread, {:fork, pid, reason}),
+    do: thread |> message(&CallFlow.fork_gone(&1, pid, reason)) |> settle()
 
   # For the log, if this process breaks. The state holds the whole Session and the
   # options of the plugins. A message may be a result that no plugin has checked.
   @impl GenServer
   def format_status(status) do
     Map.new(status, fn
-      {:state, branch} -> {:state, outline(branch.runtime)}
+      {:state, thread} -> {:state, outline(thread.runtime)}
       {:message, _message} -> {:message, :hidden}
       {:log, _events} -> {:log, []}
       {:reason, reason} -> {:reason, Crash.without_args(reason)}
@@ -722,140 +722,140 @@ defmodule Shifu.Kernel.Branch do
     }
   end
 
-  defp arrived(%{runtime: runtime} = branch, message) do
+  defp arrived(%{runtime: runtime} = thread, message) do
     cond do
-      runtime.down != nil and needs_plugins?(message) -> refuse(message, branch)
-      not Runtime.current?(runtime) or waits?(branch, message) -> put_off(branch, message)
-      runtime.starting? or runtime.group == nil -> branch |> handle(message) |> catch_up()
-      true -> during_group(branch, message)
+      runtime.down != nil and needs_plugins?(message) -> refuse(message, thread)
+      not Runtime.current?(runtime) or waits?(thread, message) -> put_off(thread, message)
+      runtime.starting? or runtime.group == nil -> thread |> handle(message) |> catch_up()
+      true -> during_group(thread, message)
     end
   end
 
-  defp during_group(branch, {:call, _request, _from} = message), do: put_off(branch, message)
+  defp during_group(thread, {:call, _request, _from} = message), do: put_off(thread, message)
 
-  defp during_group(branch, {_kind, content} = message) do
-    case Crash.private(fn -> Groups.news(branch.runtime, content) end) do
-      {:ok, runtime} -> settle(%{branch | runtime: runtime})
-      :none -> put_off(branch, message)
+  defp during_group(thread, {_kind, content} = message) do
+    case Crash.private(fn -> Groups.news(thread.runtime, content) end) do
+      {:ok, runtime} -> settle(%{thread | runtime: runtime})
+      :none -> put_off(thread, message)
     end
   end
 
   # Nothing can be written, and nobody knows for how long.
-  defp refuse({:call, _request, from}, branch) do
-    Runtime.reply(branch.runtime, from, {:error, :storage_down})
-    branch
+  defp refuse({:call, _request, from}, thread) do
+    Runtime.reply(thread.runtime, from, {:error, :storage_down})
+    thread
   end
 
-  defp refuse({:change, {from, _setup}}, branch),
-    do: drop(branch, %{from: from, refused: :storage_down})
+  defp refuse({:change, {from, _setup}}, thread),
+    do: drop(thread, %{from: from, refused: :storage_down})
 
   # While the Session isn't ready, what may ask a plugin. In a fork that has yet
   # to take what it is told, what the application sends.
-  defp waits?(%{runtime: %{starting?: true}} = branch, message),
-    do: needs_plugins?(message) or waits_for_word?(branch, message)
+  defp waits?(%{runtime: %{starting?: true}} = thread, message),
+    do: needs_plugins?(message) or waits_for_word?(thread, message)
 
-  defp waits?(branch, message), do: waits_for_word?(branch, message)
+  defp waits?(thread, message), do: waits_for_word?(thread, message)
 
-  defp waits_for_word?(branch, {:call, _request, _from}), do: untold?(branch)
-  defp waits_for_word?(_branch, _message), do: false
+  defp waits_for_word?(thread, {:call, _request, _from}), do: untold?(thread)
+  defp waits_for_word?(_thread, _message), do: false
 
   # What may end in asking a plugin.
   defp needs_plugins?({:call, _request, _from}), do: true
   defp needs_plugins?({:change, _change}), do: true
   defp needs_plugins?(_other), do: false
 
-  defp put_off(branch, message), do: %{branch | put_off: :queue.in(message, branch.put_off)}
+  defp put_off(thread, message), do: %{thread | put_off: :queue.in(message, thread.put_off)}
 
   # Until one of them has plugins asked, or the Tape read, again. While the Session isn't
   # ready, only what needs no plugin is taken up.
-  defp catch_up(branch) do
-    branch = update(branch, &Runtime.read_due/1)
-    %{runtime: %{down: down, starting?: starting?, group: group} = runtime} = branch
+  defp catch_up(thread) do
+    thread = update(thread, &Runtime.read_due/1)
+    %{runtime: %{down: down, starting?: starting?, group: group} = runtime} = thread
 
     cond do
-      down != nil -> refuse_waiting(branch)
-      not Runtime.current?(runtime) -> branch
-      starting? or (group == nil and untold?(branch)) -> take_any(branch)
-      group == nil -> take_next(branch)
-      true -> branch
+      down != nil -> refuse_waiting(thread)
+      not Runtime.current?(runtime) -> thread
+      starting? or (group == nil and untold?(thread)) -> take_any(thread)
+      group == nil -> take_next(thread)
+      true -> thread
     end
   end
 
-  defp refuse_waiting(branch) do
-    {refused, others} = Enum.split_with(:queue.to_list(branch.put_off), &needs_plugins?/1)
-    Enum.reduce(refused, %{branch | put_off: :queue.from_list(others)}, &refuse/2)
+  defp refuse_waiting(thread) do
+    {refused, others} = Enum.split_with(:queue.to_list(thread.put_off), &needs_plugins?/1)
+    Enum.reduce(refused, %{thread | put_off: :queue.from_list(others)}, &refuse/2)
   end
 
-  defp take_next(branch) do
-    case :queue.out(branch.put_off) do
-      {{:value, message}, left} -> %{branch | put_off: left} |> handle(message) |> catch_up()
-      {:empty, _nothing} -> branch
+  defp take_next(thread) do
+    case :queue.out(thread.put_off) do
+      {{:value, message}, left} -> %{thread | put_off: left} |> handle(message) |> catch_up()
+      {:empty, _nothing} -> thread
     end
   end
 
   # The first that doesn't have to wait.
-  defp take_any(branch) do
-    waiting = :queue.to_list(branch.put_off)
+  defp take_any(thread) do
+    waiting = :queue.to_list(thread.put_off)
 
-    case Enum.split_while(waiting, &waits?(branch, &1)) do
+    case Enum.split_while(waiting, &waits?(thread, &1)) do
       {_all, []} ->
-        branch
+        thread
 
       {before, [message | later]} ->
-        branch = %{branch | put_off: :queue.from_list(before ++ later)}
-        branch |> handle(message) |> catch_up()
+        thread = %{thread | put_off: :queue.from_list(before ++ later)}
+        thread |> handle(message) |> catch_up()
     end
   end
 
   # What came while the last entry of a fork was being written.
-  defp handle(%{reported: reported} = branch, {:call, _request, from}) when reported != nil do
-    Runtime.reply(branch.runtime, from, {:rejected, :fork_finished})
-    branch
+  defp handle(%{reported: reported} = thread, {:call, _request, from}) when reported != nil do
+    Runtime.reply(thread.runtime, from, {:rejected, :fork_finished})
+    thread
   end
 
-  defp handle(branch, {:change, {from, setup}}),
-    do: branch |> message(&Runtime.change(&1, from, setup)) |> follow_tape()
+  defp handle(thread, {:change, {from, setup}}),
+    do: thread |> message(&Runtime.change(&1, from, setup)) |> follow_tape()
 
-  defp handle(branch, {:call, {:stop, entry}, from}), do: stop_now(branch, entry, from)
+  defp handle(thread, {:call, {:stop, entry}, from}), do: stop_now(thread, entry, from)
 
   # A fork that isn't done has a Run or a call open.
-  defp handle(%{fork: %{}} = branch, {:call, {:rewind, entry}, from}) do
+  defp handle(%{fork: %{}} = thread, {:call, {:rewind, entry}, from}) do
     reply =
-      if Session.find_duplicate(branch.runtime.kernel.session, entry),
+      if Session.find_duplicate(thread.runtime.kernel.session, entry),
         do: :ok,
         else: {:error, :busy}
 
-    Runtime.reply(branch.runtime, from, reply)
-    branch
+    Runtime.reply(thread.runtime, from, reply)
+    thread
   end
 
-  defp handle(branch, {:call, {:rewind, entry}, from}),
-    do: message(branch, &Runtime.look_back(&1, entry, from))
+  defp handle(thread, {:call, {:rewind, entry}, from}),
+    do: message(thread, &Runtime.look_back(&1, entry, from))
 
-  defp handle(branch, {:call, request, from}) do
-    message(branch, fn runtime -> request(request, runtime, &answer(&1, from)) end)
+  defp handle(thread, {:call, request, from}) do
+    message(thread, fn runtime -> request(request, runtime, &answer(&1, from)) end)
   end
 
-  defp handle(branch, {:info, :try_again}), do: update(branch, &Runtime.advance/1)
-  defp handle(branch, {:info, :wake}), do: message(branch, &Runtime.advance/1)
+  defp handle(thread, {:info, :try_again}), do: update(thread, &Runtime.advance/1)
+  defp handle(thread, {:info, :wake}), do: message(thread, &Runtime.advance/1)
 
   # Nothing comes after what a fork has concluded with.
-  defp handle(%{runtime: %{kernel: %{reported: reported}}} = branch, {:info, :advance})
+  defp handle(%{runtime: %{kernel: %{reported: reported}}} = thread, {:info, :advance})
        when reported != nil,
-       do: follow_tape(put_in(branch.runtime.advancing?, false))
+       do: follow_tape(put_in(thread.runtime.advancing?, false))
 
-  defp handle(branch, {:info, :advance}),
-    do: branch |> update(&step(Runtime.snapshot(%{&1 | advancing?: false}))) |> follow_tape()
+  defp handle(thread, {:info, :advance}),
+    do: thread |> update(&step(Runtime.snapshot(%{&1 | advancing?: false}))) |> follow_tape()
 
-  defp handle(branch, {:info, {:rewind_ready, from}}),
-    do: branch |> message(&Runtime.change(&1, from, :kept)) |> follow_tape()
+  defp handle(thread, {:info, {:rewind_ready, from}}),
+    do: thread |> message(&Runtime.change(&1, from, :kept)) |> follow_tape()
 
-  defp handle(branch, {:info, {:rewind_failed, id, reason}}),
-    do: message(branch, &ModelRewind.failed(&1, id, reason))
+  defp handle(thread, {:info, {:rewind_failed, id, reason}}),
+    do: message(thread, &ModelRewind.failed(&1, id, reason))
 
   # From a group that was ended, or an adapter that ran into a timeout and got its
   # answer after that.
-  defp handle(branch, _late), do: branch
+  defp handle(thread, _late), do: thread
 
   defp answer({reply, runtime}, from) do
     Runtime.reply(runtime, from, reply)
@@ -870,24 +870,24 @@ defmodule Shifu.Kernel.Branch do
     do: CallFlow.background(runtime, call_id, meta, then)
 
   # Gets ready if nothing is missing.
-  defp ready(%{runtime: %{starting?: true} = runtime, answered?: true} = branch) do
-    if Runtime.current?(runtime) and not LinePlugins.starting?(branch.plugins) do
-      branch
+  defp ready(%{runtime: %{starting?: true} = runtime, answered?: true} = thread) do
+    if Runtime.current?(runtime) and not LinePlugins.starting?(thread.plugins) do
+      thread
       |> update(&(%{&1 | starting?: false} |> Groups.resume() |> Runtime.advance()))
       |> catch_up()
     else
-      branch
+      thread
     end
   end
 
-  defp ready(branch), do: branch
+  defp ready(thread), do: thread
 
-  defp unhold(%{runtime: %{holding?: true}} = branch) do
-    branch = hold(branch)
-    if branch.runtime.holding?, do: branch, else: update(branch, &Runtime.advance/1)
+  defp unhold(%{runtime: %{holding?: true}} = thread) do
+    thread = hold(thread)
+    if thread.runtime.holding?, do: thread, else: update(thread, &Runtime.advance/1)
   end
 
-  defp unhold(branch), do: branch
+  defp unhold(thread), do: thread
 
   # What to do next. Calls come first: one that ends may be what a plugin waits
   # for.
@@ -963,8 +963,8 @@ defmodule Shifu.Kernel.Branch do
 
   # Something happened, so plugins may propose again as often as before, also after one was
   # given up.
-  defp message(branch, fun), do: update(branch, &fun.(%{&1 | steps: 0, gave_up?: false}))
+  defp message(thread, fun), do: update(thread, &fun.(%{&1 | steps: 0, gave_up?: false}))
 
-  defp update(branch, fun),
-    do: %{branch | runtime: Crash.private(fn -> fun.(branch.runtime) end)}
+  defp update(thread, fun),
+    do: %{thread | runtime: Crash.private(fn -> fun.(thread.runtime) end)}
 end

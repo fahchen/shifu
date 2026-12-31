@@ -25,7 +25,7 @@ defmodule Shifu.Kernel.OpenCall do
 
     * `line` - its name
     * `worker` - the supervisor of its processes, and the monitor of that
-    * `branches` - what that supervisor was started under
+    * `forks` - what that supervisor was started under
     * `timer` - once it was asked to end, until it is ended without its answer
     * `kills` - how often it was killed as it started
   """
@@ -44,7 +44,7 @@ defmodule Shifu.Kernel.OpenCall do
     field :plugin, {pid(), Shifu.Plugin.id()}
     field :line, String.t()
     field :worker, {pid(), reference()}
-    field :branches, pid()
+    field :forks, pid()
     field :timer, reference()
     field :kills, non_neg_integer(), default: 0
   end

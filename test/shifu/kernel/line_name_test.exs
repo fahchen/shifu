@@ -7,7 +7,7 @@ defmodule Shifu.Kernel.LineNameTest do
   defp via({:via, LineName, name}), do: name
 
   defp manages(id, line, keys),
-    do: {:ok, _owner} = Registry.register(Shifu.Registry, {:branch, {id, line}}, keys)
+    do: {:ok, _owner} = Registry.register(Shifu.Registry, {:thread, {id, line}}, keys)
 
   test "each line of a Session has the same agent" do
     id = "#{__MODULE__} #{System.unique_integer()}"

@@ -1,6 +1,6 @@
 defmodule Shifu.Kernel.Runtime do
   @moduledoc """
-  What the branch holds of its line, and the steps every message has in common.
+  What the thread holds of its line, and the steps every message has in common.
 
   Entries go to the Tape first and to the state and the calls after that. A line writes
   its own part of the Tape, in its own process, which waits for that. The
@@ -13,7 +13,7 @@ defmodule Shifu.Kernel.Runtime do
   for plugins that see the whole Tape.
 
   Reading takes long, so a task does that, one at a time, and `reading` says what about.
-  Until it is done the branch puts everything off but a stop and a question for the status.
+  Until it is done the thread puts everything off but a stop and a question for the status.
   A stop ends what it covers at once and is written next.
 
   ## The Tape may fail
@@ -111,7 +111,7 @@ defmodule Shifu.Kernel.Runtime do
       * `gave_up?` - a plugin was given up that can't be left out, and nothing has happened
         since, so none is asked what to do next
       * `failing` - that plugin, and the Run that is to fail for it, `nil` if none was open,
-        until the branch has seen to that
+        until the thread has seen to that
       * `group` - what plugins are being asked right now, `nil` if nothing is
       * `wake` - a timer, until plugins are asked again because one wanted that
       * `idle` - why nothing was written the last time plugins were asked
@@ -368,7 +368,7 @@ defmodule Shifu.Kernel.Runtime do
   Writes the list of plugins of a setup, between two groups, unless it can't be for
   now. For a rewind, which `from` says, it writes that instead, with the list.
 
-  `change` stays until the branch has seen what the Tape has: a write that failed may
+  `change` stays until the thread has seen what the Tape has: a write that failed may
   be there all the same.
   """
   @spec change(t(), from(), Setup.t() | :kept) :: t()
@@ -885,7 +885,7 @@ defmodule Shifu.Kernel.Runtime do
 
   @doc """
   Gives a plugin up that broke with every try. The line goes on `:without` it, or its Run is
-  to fail, which the branch sees to.
+  to fail, which the thread sees to.
   """
   @spec give_up(t(), PluginCrash.t()) :: {:without | :failed, t()}
   def give_up(%__MODULE__{} = runtime, %PluginCrash{plugin: id} = crash) do

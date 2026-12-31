@@ -199,7 +199,7 @@ defmodule Shifu.LimitsTest do
         end
 
       more_tries(context, 4)
-      assert %{put_off: put_off} = :sys.get_state(branch(context))
+      assert %{put_off: put_off} = :sys.get_state(thread(context))
       assert :queue.len(put_off) == 19
       told = notices()
       assert length(crashes(told)) == 5
@@ -252,7 +252,7 @@ defmodule Shifu.LimitsTest do
       happens = [
         fn -> :ok = Shifu.append(session, "a1", custom("note", 1)) end,
         fn -> send(worker(context, id), :go_on) end,
-        fn -> send(branch(context), :wake) end,
+        fn -> send(thread(context), :wake) end,
         fn -> :ok = Shifu.ask_again(session) end
       ]
 
@@ -263,7 +263,7 @@ defmodule Shifu.LimitsTest do
         assert {:plugin_failed, Guard} in notices()
         assert [%PluginCrash{callback: :propose}] = Shifu.status(session).broken
         # Nobody asks it again by itself.
-        send(branch(context), :advance)
+        send(thread(context), :advance)
         _state = rest(context)
         assert notices() == []
       end
@@ -356,7 +356,7 @@ defmodule Shifu.LimitsTest do
       assert types(context) == [:input_received]
       assert Task.yield(input, 0) == nil
 
-      :ok = try_now(branch(context))
+      :ok = try_now(thread(context))
       assert {:error, %PluginCrash{plugin: Guard}} = Task.await(input)
       await(fn -> match?([%{reason: :plugin_failed}], ended(context)) end)
       _state = rest(context)
@@ -629,8 +629,8 @@ defmodule Shifu.LimitsTest do
       _state = rest(context)
 
       # As it is after the last try, with what it said then lost.
-      :sys.replace_state(branch(context), fn branch ->
-        put_in(branch.plugins.given_up, {:gone, {:plugin_crashed, Guard}})
+      :sys.replace_state(thread(context), fn thread ->
+        put_in(thread.plugins.given_up, {:gone, {:plugin_crashed, Guard}})
       end)
 
       {:ok, ref} = Shifu.monitor_session(session)

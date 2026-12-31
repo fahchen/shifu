@@ -24,10 +24,10 @@ defmodule Shifu.PluginProcessesTest do
   # Besides those of the test there is the one that `start/2` adds.
   defp same?(some, plugins), do: Map.take(plugins, Map.keys(some)) == some
 
-  defp kill_branch(context) do
-    old = branch(context)
+  defp kill_thread(context) do
+    old = thread(context)
     Process.exit(old, :kill)
-    await(fn -> branch(context) not in [nil, old] end)
+    await(fn -> thread(context) not in [nil, old] end)
   end
 
   defp now(session, some),
@@ -130,8 +130,8 @@ defmodule Shifu.PluginProcessesTest do
     assert send_and_wait(session, "m1", "hi") == :ok
     await(fn -> types(context) == [:input_received, :run_finished] end)
 
-    # The next branch tries again.
-    kill_branch(context)
+    # The next thread tries again.
+    kill_thread(context)
     assert_receive {:starting, one}
     send(one, {:fail, :no_network})
     now(session, stopped)
@@ -172,8 +172,8 @@ defmodule Shifu.PluginProcessesTest do
     assert send_and_wait(session, "m1", "hi") == :ok
     refute_received {:shifu, _id, {:notice, _notice}}
 
-    # The next branch tries again.
-    crash_branch(context)
+    # The next thread tries again.
+    crash_thread(context)
     now(session, %{Echo => :running, {Echo, :docs} => :running})
   end
 
@@ -245,7 +245,7 @@ defmodule Shifu.PluginProcessesTest do
     refute log =~ "whisper of a child"
   end
 
-  test "end with the branch, and the next one starts them", context do
+  test "end with the thread, and the next one starts them", context do
     plugins = [Echo, {Starting, fun: fn -> {:error, :no_network} end}, Finisher]
     states = %{Echo => :running, Starting => :stopped, Finisher => :no_processes}
     session = start(context, plugins: plugins)
@@ -254,7 +254,7 @@ defmodule Shifu.PluginProcessesTest do
     children = Names.whereis({:plugin_children, context.id, Echo})
     ended = for pid <- [process, children, child_of(children)], do: Process.monitor(pid)
 
-    crash_branch(context)
+    crash_thread(context)
     for monitor <- ended, do: assert_receive({:DOWN, ^monitor, :process, _pid, _reason})
     now(session, states)
     assert plugin(context, Echo) not in [nil, process]
@@ -262,7 +262,7 @@ defmodule Shifu.PluginProcessesTest do
     assert send_and_wait(session, "m1", "hi") == :ok
   end
 
-  test "end with the branch also while they start", context do
+  test "end with the thread also while they start", context do
     options = [
       id: context.id,
       tape: context.storage,
@@ -272,7 +272,7 @@ defmodule Shifu.PluginProcessesTest do
     {:ok, session} = Shifu.start_session(options)
     assert_receive {:starting, one}
     monitor = Process.monitor(one)
-    kill_branch(context)
+    kill_thread(context)
     assert_receive {:DOWN, ^monitor, :process, ^one, _reason}
     assert_receive {:starting, two}
     send(two, :go_on)
@@ -304,14 +304,14 @@ defmodule Shifu.PluginProcessesTest do
     refute_received :ran
   end
 
-  test "that nobody is there for any more end when the next branch looks", context do
+  test "that nobody is there for any more end when the next thread looks", context do
     session = start(context, plugins: [Echo])
-    # Killed with the branch, so nobody sees to it.
+    # Killed with the thread, so nobody sees to it.
     supervisor = Names.whereis({:branch_supervisor, context.id})
     children = Names.whereis({:plugin_children, context.id, Echo})
     monitor = Process.monitor(children)
     :ok = :sys.suspend(supervisor)
-    for pid <- [branch(context), plugin(context, Echo)], do: Process.exit(pid, :kill)
+    for pid <- [thread(context), plugin(context, Echo)], do: Process.exit(pid, :kill)
     :ok = :sys.resume(supervisor)
 
     assert_receive {:DOWN, ^monitor, :process, ^children, _reason}, 2_000

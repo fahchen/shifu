@@ -373,14 +373,14 @@ defmodule Shifu.Kernel.PluginTest do
       _session = open(context, [{Brings, children: []}])
       _state = rest(context)
       # As if it was back for longer than 15 seconds.
-      :sys.replace_state(branch(context), fn branch ->
-        put_in(branch.plugins.crashes[Brings], {5, System.monotonic_time(:millisecond) - 15_001})
+      :sys.replace_state(thread(context), fn thread ->
+        put_in(thread.plugins.crashes[Brings], {5, System.monotonic_time(:millisecond) - 15_001})
       end)
 
       _next = crash_plugin(context, Brings)
 
       await(fn ->
-        match?(%{Brings => {1, _since}}, :sys.get_state(branch(context)).plugins.crashes)
+        match?(%{Brings => {1, _since}}, :sys.get_state(thread(context)).plugins.crashes)
       end)
     end
 
@@ -435,7 +435,7 @@ defmodule Shifu.Kernel.PluginTest do
       {:ok, pid} = DynamicSupervisor.start_child(plugins, {Plugin, arg})
 
       await(fn ->
-        match?(%{Brings => {:starting, _}}, :sys.get_state(branch(context)).plugins.processes)
+        match?(%{Brings => {:starting, _}}, :sys.get_state(thread(context)).plugins.processes)
       end)
 
       :ok = Plugin.stop(pid)
@@ -451,7 +451,7 @@ defmodule Shifu.Kernel.PluginTest do
     end
 
     defp in_question(context),
-      do: await(fn -> :gen_server.reqids_size(:sys.get_state(branch(context)).asked) > 0 end)
+      do: await(fn -> :gen_server.reqids_size(:sys.get_state(thread(context)).asked) > 0 end)
 
     test "may be gone when it is removed", context do
       session = open(context, [{Brings, children: []}, {Brings, as: :b, children: []}])
@@ -462,13 +462,13 @@ defmodule Shifu.Kernel.PluginTest do
       assert Shifu.remove_plugin(session, Brings) == :ok
 
       await(fn ->
-        match?(%{Brings => {:leaving, _}}, :sys.get_state(branch(context)).plugins.processes)
+        match?(%{Brings => {:leaving, _}}, :sys.get_state(thread(context)).plugins.processes)
       end)
 
       :ok = :sys.resume(supervisor)
 
       await(fn ->
-        Map.keys(:sys.get_state(branch(context)).plugins.processes) == [{Brings, :b}]
+        Map.keys(:sys.get_state(thread(context)).plugins.processes) == [{Brings, :b}]
       end)
 
       assert notices() == []
@@ -501,10 +501,10 @@ defmodule Shifu.Kernel.PluginTest do
       in_question(context)
       two = Held.name([child, {Child, {2, &right/1, &runs/1}}])
       assert Shifu.update_plugin(session, Brings, children: two) == :ok
-      await(fn -> match?(%{telling: nil, left: []}, :sys.get_state(branch(context)).plugins) end)
+      await(fn -> match?(%{telling: nil, left: []}, :sys.get_state(thread(context)).plugins) end)
       now(session, %{Brings => :running})
       :ok = :sys.resume(supervisor)
-      await(fn -> :gen_server.reqids_size(:sys.get_state(branch(context)).asked) == 0 end)
+      await(fn -> :gen_server.reqids_size(:sys.get_state(thread(context)).asked) == 0 end)
       now(session, %{Brings => :running})
       assert length(children(context)) == 2
     end
@@ -576,12 +576,12 @@ defmodule Shifu.Kernel.PluginTest do
       session = open(context, [{Brings, children: []}])
       now(session, %{Brings => :no_processes})
 
-      :sys.replace_state(branch(context), fn branch ->
-        asked = Closing.ask(branch.asked, {context.id, "nobody"}, {:lost, :whatever})
-        %{branch | asked: asked}
+      :sys.replace_state(thread(context), fn thread ->
+        asked = Closing.ask(thread.asked, {context.id, "nobody"}, {:lost, :whatever})
+        %{thread | asked: asked}
       end)
 
-      await(fn -> :gen_server.reqids_size(:sys.get_state(branch(context)).asked) == 0 end)
+      await(fn -> :gen_server.reqids_size(:sys.get_state(thread(context)).asked) == 0 end)
       now(session, %{Brings => :no_processes})
     end
 

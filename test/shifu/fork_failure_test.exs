@@ -100,13 +100,13 @@ defmodule Shifu.ForkFailureTest do
       for line <- lines, do: {:ok, _owner} = Registry.register(Shifu.Registry, {part, line}, nil)
     end
 
-    # Names that are taken before the start are waited for, and the one of the branch is
+    # Names that are taken before the start are waited for, and the one of the thread is
     # looked at last. So once that is waited for, one of its processes finds its name taken.
     test = self()
 
     before =
       spawn_link(fn ->
-        take.(:branch)
+        take.(:thread)
         send(test, :taken)
         receive(do: (:give_back -> :ok))
       end)
@@ -162,7 +162,7 @@ defmodule Shifu.ForkFailureTest do
     Process.monitor(model)
 
     cut(context, [:reads])
-    process = {:branch, {context.id, line}}
+    process = {:thread, {context.id, line}}
     before = Names.whereis(process)
     Process.exit(before, :kill)
     await(fn -> Names.whereis(process) not in [nil, before] end)

@@ -118,7 +118,7 @@ defmodule Shifu.SendInputTest do
     assert inputs(context) == ["m1"]
   end
 
-  test "a branch that crashes before it is written: one error", context do
+  test "a thread that crashes before it is written: one error", context do
     test = self()
     asked = :counters.new(1, [])
 
@@ -135,7 +135,7 @@ defmodule Shifu.SendInputTest do
     session = start(context, plugins: [{Gate, check_entry: check}])
     {:ok, ref} = Shifu.send_input(session, "m1", "hi")
     assert_receive {:asking, _pipeline}
-    kill(:branch, context)
+    kill(:thread, context)
     assert answered_once(session, ref) == {:error, :killed}
 
     ready(session)

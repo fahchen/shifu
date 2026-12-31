@@ -10,15 +10,15 @@ defmodule Shifu.Kernel.Calls do
   and what they say is kept here.
 
   A call that opens a fork is run by the fork, under a supervisor of its own, see
-  `Shifu.Kernel.Branches`. That isn't killed: the fork is asked to end, and writes
+  `Shifu.Kernel.Forks`. That isn't killed: the fork is asked to end, and writes
   what it has open first. Without an answer in time it is ended all the same.
   """
 
   use TypedStructor
 
   alias Shifu.Entry
-  alias Shifu.Kernel.Branches
   alias Shifu.Kernel.Config
+  alias Shifu.Kernel.Forks
   alias Shifu.Kernel.LineName
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
@@ -36,12 +36,12 @@ defmodule Shifu.Kernel.Calls do
       * `open` - every call without an outcome
       * `line` - the one the calls are of
       * `config` - has the tools
-      * `branch_opts` - for the processes of a fork that a call opens
+      * `fork_opts` - for the processes of a fork that a call opens
     """
 
     field :session_id, String.t(), enforce: true
     field :line, Entry.line(), enforce: true
-    field :branch_opts, keyword(), default: []
+    field :fork_opts, keyword(), default: []
     field :config, Config.t(), enforce: true
     field :open, %{optional(Entry.call_id()) => OpenCall.t()}, default: %{}
   end
@@ -103,7 +103,7 @@ defmodule Shifu.Kernel.Calls do
   defp release(%OpenCall{worker: {pid, monitor}} = open) do
     Process.demonitor(monitor, [:flush])
     stop_timer(open)
-    Branches.stop(pid)
+    Forks.stop(pid)
   end
 
   defp release(open), do: stop_timer(open)
@@ -184,13 +184,13 @@ defmodule Shifu.Kernel.Calls do
     name = Lines.child(open.id)
     args = told(args)
     fork = %{parent: line(calls), args: fn -> args end}
-    opts = [id: calls.session_id, line: name, fork: fork] ++ calls.branch_opts
+    opts = [id: calls.session_id, line: name, fork: fork] ++ calls.fork_opts
 
-    with {:ok, pid} <- Branches.start(line(calls), opts) do
+    with {:ok, pid} <- Forks.start(line(calls), opts) do
       worker = {pid, Process.monitor(pid)}
-      branches = Names.whereis({:branches, line(calls)})
+      forks = Names.whereis({:forks, line(calls)})
       open = %{open | status: :running, request: nil, line: name}
-      {:ok, put(calls, %{open | worker: worker, branches: branches})}
+      {:ok, put(calls, %{open | worker: worker, forks: forks})}
     end
   end
 
@@ -209,15 +209,15 @@ defmodule Shifu.Kernel.Calls do
   line have gone at once: it isn't what broke then.
   """
   @spec fork_gone(t(), OpenCall.t()) :: {:again, t()} | :broke
-  def fork_gone(%__MODULE__{} = calls, %OpenCall{branches: branches} = open) do
-    if branches != nil and Process.alive?(branches),
+  def fork_gone(%__MODULE__{} = calls, %OpenCall{forks: forks} = open) do
+    if forks != nil and Process.alive?(forks),
       do: :broke,
-      else: {:again, put(calls, %{open | status: :requested, worker: nil, branches: nil})}
+      else: {:again, put(calls, %{open | status: :requested, worker: nil, forks: nil})}
   end
 
   # Asks it to end, and gives it a while.
   defp close_fork(calls, %{worker: {pid, _monitor}} = open) do
-    fork = Names.via({:branch, Names.line(calls.session_id, open.line)})
+    fork = Names.via({:thread, Names.line(calls.session_id, open.line)})
     :ok = GenServer.cast(fork, {:close, {:cancelled, nil}})
     timer = open.timer || Process.send_after(self(), {:close_timeout, pid}, @close_timeout)
     put(calls, %{open | timer: timer, stop?: true})
@@ -227,7 +227,7 @@ defmodule Shifu.Kernel.Calls do
   @spec end_fork(t(), OpenCall.t()) :: t()
   def end_fork(%__MODULE__{} = calls, %OpenCall{worker: {pid, monitor}} = open) do
     Process.demonitor(monitor, [:flush])
-    :ok = Branches.stop(pid)
+    :ok = Forks.stop(pid)
     put(calls, %{open | worker: nil, timer: nil})
   end
 

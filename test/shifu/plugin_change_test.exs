@@ -311,13 +311,13 @@ defmodule Shifu.PluginChangeTest do
   end
 
   describe "after a change" do
-    test "a new agent and branch use the list on the Tape", context do
+    test "a new agent and thread use the list on the Tape", context do
       session = running(context, [])
       changed(context, Shifu.add_plugin(session, Counter))
       :ok = send_and_wait(session, "m1", "hi")
 
       crash(context)
-      crash_branch(context)
+      crash_thread(context)
       _state = rest(context)
 
       assert %{plugins: %{Counter => :no_processes}, assigns: %{counted: 1}} =

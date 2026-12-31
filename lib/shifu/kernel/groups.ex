@@ -1,12 +1,12 @@
 defmodule Shifu.Kernel.Groups do
   @moduledoc """
-  Has groups of entries computed for the branch, one at a time, see `Shifu.Kernel.Group`.
+  Has groups of entries computed for the thread, one at a time, see `Shifu.Kernel.Group`.
 
   A group asks plugins, so it runs in a `Task`, which has the `Shifu.Kernel.Plugin` of each
-  run its callbacks and waits for the answers. The branch doesn't wait inside a function:
+  run its callbacks and waits for the answers. The thread doesn't wait inside a function:
   `run/5` leaves the group in the runtime, along with what to do `then`, and `news/2` goes
-  on with that once the task is done. Until then the branch puts the other messages off,
-  which keeps them in order, see `Shifu.Kernel.Branch` for what doesn't wait. A stop
+  on with that once the task is done. Until then the thread puts the other messages off,
+  which keeps them in order, see `Shifu.Kernel.Thread` for what doesn't wait. A stop
   doesn't: it is written at once and the group starts over after it, with whatever it was
   about.
 
@@ -173,7 +173,7 @@ defmodule Shifu.Kernel.Groups do
     end
   end
 
-  # In the branch
+  # In the thread
 
   defp wait(runtime, group, delay) do
     timer = Process.send_after(self(), :resume_group, delay)

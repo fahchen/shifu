@@ -212,8 +212,8 @@ defmodule Shifu.CallsTest do
       assert outcome({"main", 5}) == {{"main", 4}, :denied, :not_registered}
       plugin = plugin(context, Shifu.Toolbox)
 
-      assert %Shifu.Kernel.Branch{runtime: %Runtime{calls: %Calls{open: open}}} =
-               :sys.get_state(branch(context))
+      assert %Shifu.Kernel.Thread{runtime: %Runtime{calls: %Calls{open: open}}} =
+               :sys.get_state(thread(context))
 
       assert %Shifu.Kernel.Agent{subscribers: followers} = :sys.get_state(pid(context))
 
@@ -1020,7 +1020,7 @@ defmodule Shifu.CallsTest do
       refute_received {:running, _id, _pid}
     end
 
-    test "a result that only the branch that is gone had heard of is lost", context do
+    test "a result that only the thread that is gone had heard of is lost", context do
       session = run(context, [{"tests", []}], %{"tests" => [run: waits()]})
       worker = running({"main", 3})
       old = suspend(context)
@@ -1030,7 +1030,7 @@ defmodule Shifu.CallsTest do
         match?({:message_queue_len, n} when n > 0, Process.info(old, :message_queue_len))
       end)
 
-      crash_branch(context)
+      crash_thread(context)
       :ok = Shifu.subscribe(session, %{"main" => 3})
 
       assert outcome({"main", 4}) == {{"main", 3}, :unknown, :lost}
@@ -1055,7 +1055,7 @@ defmodule Shifu.CallsTest do
       run(context, [{"a", []}], %{"a" => [run: waits()]})
       worker = running({"main", 3})
 
-      # Written, but the branch doesn't hear so.
+      # Written, but the thread doesn't hear so.
       FaultyTape.break(context.faults, :append, &__MODULE__.write_and_kill/5)
       send(worker, {:return, {:ok, "a"}})
       await(fn -> List.last(types(context)) == :run_finished end)
@@ -1175,7 +1175,7 @@ defmodule Shifu.CallsTest do
     end
 
     for {what, break} <- [
-          {"the line", :crash_branch},
+          {"the line", :crash_thread},
           {"the agent, which ends nothing", :crash},
           {"the Session", :close}
         ] do
@@ -1195,8 +1195,8 @@ defmodule Shifu.CallsTest do
               crash(context)
               first
 
-            :crash_branch ->
-              crash_branch(context)
+            :crash_thread ->
+              crash_thread(context)
               assert seen() == seen
               running({"main", 3})
 
@@ -1252,12 +1252,12 @@ defmodule Shifu.CallsTest do
       end
 
       second.()
-      crash_branch(context)
+      crash_thread(context)
 
       # That one is known to be over when the line breaks.
       send(second.(), {:return, {:ok, "held"}})
       assert_receive :held
-      crash_branch(context)
+      crash_thread(context)
 
       assert_receive {:emit, first, emit}, 2_000
       :ok = emit.("one")
@@ -1437,7 +1437,7 @@ defmodule Shifu.CallsTest do
     assert_receive {:running, _first, a}
     :ok = Shifu.call(session, "b", %{}, id: "2")
     assert_receive {:running, second, _b}
-    branch = branch(context)
+    thread = thread(context)
 
     held = fn _id, _line, _expected, _entries, _opts ->
       send(test, {:held, self()})
@@ -1458,6 +1458,6 @@ defmodule Shifu.CallsTest do
 
     assert Task.await(stopping) == :ok
     await(fn -> match?(%{calls: calls} when calls == %{}, Shifu.status(session)) end)
-    assert branch(context) == branch
+    assert thread(context) == thread
   end
 end

@@ -154,7 +154,7 @@ defmodule Shifu.SessionProcessTest do
       assert send_and_wait(session, "m1", "whisper input") == :ok
       _state = rest(context)
 
-      # A new branch that is there before the agent hears why the old one ended has
+      # A new thread that is there before the agent hears why the old one ended has
       # the caller told only that it was restarted.
       supervisor = Names.whereis({:branch_supervisor, context.id})
 
@@ -171,7 +171,7 @@ defmodule Shifu.SessionProcessTest do
           await(fn -> match?(%{state: :ready}, Shifu.status(session)) end)
         end)
 
-      assert log =~ "Shifu.Kernel.Branch.request/3"
+      assert log =~ "Shifu.Kernel.Thread.request/3"
       assert log =~ "Last message"
       assert log =~ "number: 2"
       refute log =~ "whisper"
@@ -180,7 +180,7 @@ defmodule Shifu.SessionProcessTest do
     test "such as a message that nobody handles, isn't passed over", context do
       session = start(context, plugins: [{First, key: "whisper option"}])
 
-      for name <- [{:branch, context.id}, {:plugin, context.id, First}] do
+      for name <- [{:thread, context.id}, {:plugin, context.id, First}] do
         old = Names.whereis(name)
 
         log =
@@ -233,11 +233,11 @@ defmodule Shifu.SessionProcessTest do
       await(fn ->
         match?(
           {:messages, [_first, _second, _third | _rest]},
-          Process.info(branch(context), :messages)
+          Process.info(thread(context), :messages)
         )
       end)
 
-      :sys.resume(branch(context))
+      :sys.resume(thread(context))
 
       assert Task.await_many(tasks) == [:ok, :ok, :ok]
       await(fn -> length(types(context)) == 4 end)
@@ -598,7 +598,7 @@ defmodule Shifu.SessionProcessTest do
       await(fn -> match?(%{state: :storage_down}, Shifu.status(session)) end)
       assert send_and_wait(session, "m1", "hi") == {:error, :storage_down}
       # Left over from before the storage failed.
-      send(branch(context), :advance)
+      send(thread(context), :advance)
 
       await(fn -> send_and_wait(session, "m1", "hi") == :ok end)
       assert pid(context) == pid
@@ -726,8 +726,8 @@ defmodule Shifu.SessionProcessTest do
       start_supervised!({Task.Supervisor, name: Names.via({:workers, context.id})})
       start_supervised!({Shifu.Kernel.Agent, [hibernate_after: 50] ++ options})
 
-      branch = [hibernate_after: 50, line: "main", given: fn -> given end] ++ options
-      pid = start_supervised!({Shifu.Kernel.Branch, branch})
+      thread = [hibernate_after: 50, line: "main", given: fn -> given end] ++ options
+      pid = start_supervised!({Shifu.Kernel.Thread, thread})
       start_supervised!({Shifu.Kernel.Plugins, context.id})
       session = context.id
 

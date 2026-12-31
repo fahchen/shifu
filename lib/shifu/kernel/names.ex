@@ -18,8 +18,8 @@ defmodule Shifu.Kernel.Names do
           {:session, String.t()}
           | {:agent, String.t()}
           | {:branch_supervisor, line()}
-          | {:branch, line()}
-          | {:branches, line()}
+          | {:thread, line()}
+          | {:forks, line()}
           | {:plugins, line()}
           | {:plugin, line(), Plugin.id()}
           | {:plugin_children, line(), Plugin.id()}

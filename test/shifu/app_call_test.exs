@@ -208,7 +208,7 @@ defmodule Shifu.AppCallTest do
 
   test "it can't start in a Run that is being stopped, but in the next one", context do
     session = open(context, [])
-    pid = branch(context)
+    pid = thread(context)
     assert send_and_wait(session, "m1", "hi") == :ok
 
     # Both are there before the agent gets to end the Run.

@@ -61,8 +61,8 @@ defmodule Shifu.StorageDownTest do
   end
 
   defp note(id), do: Entry.custom_recorded("note", id)
-  defp runtime(context), do: :sys.get_state(branch(context)).runtime
-  defp put_off(context), do: :queue.len(:sys.get_state(branch(context)).put_off)
+  defp runtime(context), do: :sys.get_state(thread(context)).runtime
+  defp put_off(context), do: :queue.len(:sys.get_state(thread(context)).put_off)
 
   defp ready(context),
     do: await(fn -> match?(%{state: :ready}, Shifu.status(Shifu.thread(context.id))) end, 2_000)
@@ -90,7 +90,7 @@ defmodule Shifu.StorageDownTest do
       hang(context)
       append = Task.async(fn -> Shifu.append(session, "a1", note(1)) end)
       line = held()
-      assert line == branch(context)
+      assert line == thread(context)
 
       status = Task.async(fn -> Shifu.status(session) end)
       stop = Task.async(fn -> Shifu.stop(session, "s1", :run) end)
@@ -115,7 +115,7 @@ defmodule Shifu.StorageDownTest do
       %{storage: {FaultyTape, opts}} = context
       context = %{context | storage: {FaultyTape, [timeout: 50] ++ opts}}
       session = start(context)
-      {agent, line} = {pid(context), branch(context)}
+      {agent, line} = {pid(context), thread(context)}
       _state = rest(context)
 
       :ok = :sys.suspend(opts[:server])
@@ -126,7 +126,7 @@ defmodule Shifu.StorageDownTest do
       assert send_and_wait(session, "m1", "hi") == :ok
       # Also if the storage has got to the first one after all.
       assert [%{data: %{input_id: "m1"}}] = entries(context)
-      assert {pid(context), branch(context)} == {agent, line}
+      assert {pid(context), thread(context)} == {agent, line}
     end
 
     test "may write after all, and nothing is written twice", context do
@@ -168,7 +168,7 @@ defmodule Shifu.StorageDownTest do
 
     test "holds up what comes for an agent that started again as long", context do
       session = start(context)
-      line = branch(context)
+      line = thread(context)
       hang(context)
       sender = Task.async(fn -> send_and_wait(session, "m1", "hi") end)
       assert held() == line
@@ -183,7 +183,7 @@ defmodule Shifu.StorageDownTest do
       assert %{state: _state} = Task.await(status)
       ready(context)
       assert send_and_wait(session, "m1", "hi") == :ok
-      assert branch(context) == line
+      assert thread(context) == line
     end
 
     for how <- [:go_on, :time_out, :fail] do
@@ -205,7 +205,7 @@ defmodule Shifu.StorageDownTest do
     test "again and again doesn't end the Session", context do
       session = start(context)
       monitor = Process.monitor(Names.whereis({:session, context.id}))
-      line = branch(context)
+      line = thread(context)
 
       out_of_time = fn callback, fun ->
         FaultyTape.break(context.faults, callback, {:instead, fun})
@@ -220,7 +220,7 @@ defmodule Shifu.StorageDownTest do
 
       assert send_and_wait(session, "m1", "hi") == {:error, :timeout}
       await(fn -> send_and_wait(session, "m1", "hi") == :ok end, 2_000)
-      assert branch(context) == line
+      assert thread(context) == line
       refute_received {:DOWN, ^monitor, :process, _pid, _reason}
     end
   end
@@ -283,7 +283,7 @@ defmodule Shifu.StorageDownTest do
       missing = Task.async(fn -> Shifu.stop(session, "s3", {"main", 100}) end)
       await(fn -> length(runtime(context).stops) == 3 end)
       # A group that waited would start over after that, too.
-      send(branch(context), :resume_group)
+      send(thread(context), :resume_group)
 
       send(reader, :go_on)
       assert Task.await_many([context.stop, run, again, input]) == [:ok, :ok, :ok, :ok]
@@ -503,7 +503,7 @@ defmodule Shifu.StorageDownTest do
     session = start(context)
     :ok = send_and_wait(session, "m1", "whisper")
 
-    for process <- [pid(context), branch(context)] do
+    for process <- [pid(context), thread(context)] do
       status = inspect(:sys.get_status(process), limit: :infinity)
       assert status =~ context.id
       refute status =~ "faults"

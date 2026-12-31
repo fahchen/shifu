@@ -165,7 +165,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
     ]
 
     # A function, so that no log of a supervisor shows the options of the plugins.
-    branch = [
+    thread = [
       id: id,
       tape: tape,
       line: Lines.main(),
@@ -175,7 +175,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
       hibernate_after: @hibernate_after
     ]
 
-    children = [{Agent, agent}, {BranchSupervisor, branch}]
+    children = [{Agent, agent}, {BranchSupervisor, thread}]
 
     Supervisor.init(children, strategy: :one_for_one)
   end

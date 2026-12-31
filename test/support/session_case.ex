@@ -97,8 +97,8 @@ defmodule Shifu.SessionCase do
   def pid(context), do: Names.whereis({:agent, context.id})
 
   @doc "The process that holds the line of the Session of the test."
-  @spec branch(map()) :: pid() | nil
-  def branch(context), do: Names.whereis({:branch, context.id})
+  @spec thread(map()) :: pid() | nil
+  def thread(context), do: Names.whereis({:thread, context.id})
 
   @doc "The process that runs the code of a plugin of the main line."
   @spec plugin(map(), Shifu.Plugin.id()) :: pid() | nil
@@ -125,7 +125,7 @@ defmodule Shifu.SessionCase do
   @doc "Whether a call has its result, and that isn't written yet."
   @spec done?(map(), Shifu.Entry.call_id()) :: boolean()
   def done?(context, call_id) do
-    open = :sys.get_state(branch(context)).runtime.calls.open
+    open = :sys.get_state(thread(context)).runtime.calls.open
     match?(%{^call_id => %{status: :finished}}, open)
   end
 
@@ -147,23 +147,23 @@ defmodule Shifu.SessionCase do
   @spec last_try(map(), Shifu.Plugin.id()) :: :ok
   def last_try(context, id) do
     now = System.monotonic_time(:millisecond)
-    :sys.replace_state(branch(context), &put_in(&1.plugins.crashes[id], {5, now}))
+    :sys.replace_state(thread(context), &put_in(&1.plugins.crashes[id], {5, now}))
     :ok
   end
 
   @doc """
   Waits until the Session has nothing left to do, and returns the state of its
-  branch.
+  thread.
 
   By then it has gone through everything that was sent before.
   """
-  @spec rest(map()) :: Shifu.Kernel.Branch.t()
+  @spec rest(map()) :: Shifu.Kernel.Thread.t()
   def rest(context) do
     await(fn ->
-      # First those that have something to tell the branch.
+      # First those that have something to tell the thread.
       ended? = calls_settled?(context)
       retrying? = retrying?(context)
-      state = :sys.get_state(branch(context))
+      state = :sys.get_state(thread(context))
       %{reading: reading, jobs: jobs} = :sys.get_state(pid(context))
 
       if ended? and reading == nil and :queue.is_empty(jobs) and
@@ -204,11 +204,11 @@ defmodule Shifu.SessionCase do
 
   defp at_rest?(_runtime), do: false
 
-  @doc "Suspends the branch once it rests, so what comes after that stays in its mailbox."
+  @doc "Suspends the thread once it rests, so what comes after that stays in its mailbox."
   @spec suspend(map()) :: pid()
   def suspend(context) do
     _state = rest(context)
-    pid = branch(context)
+    pid = thread(context)
     :ok = :sys.suspend(pid)
     pid
   end
@@ -220,9 +220,9 @@ defmodule Shifu.SessionCase do
     Process.exit(pid, :kill)
     await(fn -> pid(context) not in [nil, pid] end)
     _session = started(context, context.id)
-    # The branch has read the Tape for the new agent, or found that it can't.
+    # The thread has read the Tape for the new agent, or found that it can't.
     await(fn ->
-      %{runtime: runtime} = :sys.get_state(branch(context))
+      %{runtime: runtime} = :sys.get_state(thread(context))
       (runtime.agent == pid(context) and Runtime.current?(runtime)) or runtime.failures > 0
     end)
 
@@ -233,9 +233,9 @@ defmodule Shifu.SessionCase do
   Has what broke tried again now, as if the pause before that was over, and waits until
   that is done.
   """
-  @spec next_try(map()) :: Shifu.Kernel.Branch.t()
+  @spec next_try(map()) :: Shifu.Kernel.Thread.t()
   def next_try(context) do
-    :ok = try_now(branch(context))
+    :ok = try_now(thread(context))
     rest(context)
   end
 
@@ -243,7 +243,7 @@ defmodule Shifu.SessionCase do
   Has what broke, or is about to, go through `count` more tries. There are 5 after the first
   one.
   """
-  @spec more_tries(map(), pos_integer()) :: Shifu.Kernel.Branch.t()
+  @spec more_tries(map(), pos_integer()) :: Shifu.Kernel.Thread.t()
   def more_tries(context, count \\ 5) do
     _state = rest(context)
     for(_try <- 1..count, do: next_try(context)) |> List.last()
@@ -257,7 +257,7 @@ defmodule Shifu.SessionCase do
   def more_tries_on_fork(line) do
     for _try <- 1..5 do
       await(fn -> retrying?(line) end)
-      :ok = try_now(branch(line))
+      :ok = try_now(thread(line))
     end
 
     :ok
@@ -265,8 +265,8 @@ defmodule Shifu.SessionCase do
 
   @doc "Has what broke on a line tried again now, without waiting for what comes of it."
   @spec try_now(pid()) :: :ok
-  def try_now(branch) do
-    :sys.replace_state(branch, fn state ->
+  def try_now(thread) do
+    :sys.replace_state(thread, fn state ->
       :ok = Groups.retry_now(state.runtime)
       state
     end)
@@ -274,15 +274,15 @@ defmodule Shifu.SessionCase do
     :ok
   end
 
-  @doc "Kills the branch and waits until the next one has read the Tape."
-  @spec crash_branch(map()) :: :ok
-  def crash_branch(context) do
-    pid = branch(context)
+  @doc "Kills the thread and waits until the next one has read the Tape."
+  @spec crash_thread(map()) :: :ok
+  def crash_thread(context) do
+    pid = thread(context)
     Process.exit(pid, :kill)
-    await(fn -> branch(context) not in [nil, pid] end)
+    await(fn -> thread(context) not in [nil, pid] end)
 
     await(fn ->
-      %{runtime: runtime} = :sys.get_state(branch(context))
+      %{runtime: runtime} = :sys.get_state(thread(context))
       Runtime.current?(runtime) and not runtime.starting?
     end)
   end
@@ -295,7 +295,7 @@ defmodule Shifu.SessionCase do
   """
   @spec die(:agent | :session) :: nil | :ok
   def die(what) do
-    [{:branch, line}] = Registry.keys(Shifu.Registry, self())
+    [{:thread, line}] = Registry.keys(Shifu.Registry, self())
     id = with {session_id, _fork} <- line, do: session_id
     if what == :session, do: Process.exit(Names.whereis({:session, id}), :kill)
     Process.exit(Names.whereis({:agent, id}), :kill)

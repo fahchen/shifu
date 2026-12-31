@@ -313,7 +313,7 @@ defmodule Shifu.RewindTest do
       assert messages(context) == ["two"]
     end
 
-    test "stays after the agent and the branch are killed", context do
+    test "stays after the agent and the thread are killed", context do
       session = open_session(context, [Counter, DefaultLoop], snapshot_every: 1)
       :ok = say(context, session, "m1", "one")
       position = at(session)
@@ -323,7 +323,7 @@ defmodule Shifu.RewindTest do
 
       assert Shifu.rewind(session, "r1", position) == :ok
       crash(context)
-      crash_branch(context)
+      crash_thread(context)
       assert state(context) == then
       assert Shifu.rewind(session, "r1", position) == :ok
     end
@@ -409,7 +409,7 @@ defmodule Shifu.RewindTest do
       %{pipeline: pipeline, first: first, again: again} = held(context)
       second = again.()
       # The other one waits in line.
-      await(fn -> :queue.len(:sys.get_state(branch(context)).plugins.queue) == 1 end)
+      await(fn -> :queue.len(:sys.get_state(thread(context)).plugins.queue) == 1 end)
       send(pipeline, :go)
 
       assert Task.await(first) == :ok
@@ -417,9 +417,9 @@ defmodule Shifu.RewindTest do
       assert Enum.count(all_entries(context), &(&1.type == :thread_rewound)) == 1
     end
 
-    test "is not gone back to for a branch that is gone", context do
+    test "is not gone back to for a thread that is gone", context do
       %{session: session, pipeline: pipeline, first: first} = held(context)
-      crash_branch(context)
+      crash_thread(context)
       assert {:error, _reason} = Task.await(first)
       send(pipeline, :go)
 
@@ -431,7 +431,7 @@ defmodule Shifu.RewindTest do
 
   describe "a rewind of which a part is killed" do
     for step <- [:init, :handed_back, :handed_to_agent, :written, :storage_down],
-        part <- [:agent, :branch, :plugin] do
+        part <- [:agent, :thread, :plugin] do
       test "goes through or not at all: #{part} at #{step}", context do
         %{session: session, position: position, answer: answer} = with_fragile(context)
         rewind = fn -> Shifu.rewind(session, "r1", position) end
@@ -474,10 +474,10 @@ defmodule Shifu.RewindTest do
 
     defp hold(:handed_back, context, answer, rewind) do
       {task, release} = hold(:init, context, answer, rewind)
-      branch = suspend(context, :branch)
+      thread = suspend(context, :thread)
       release.()
-      queued(branch)
-      {task, fn -> resume(branch) end}
+      queued(thread)
+      {task, fn -> resume(thread) end}
     end
 
     defp hold(:handed_to_agent, context, answer, rewind) do
@@ -573,7 +573,7 @@ defmodule Shifu.RewindTest do
       {"main", last} = at(session)
       all = for number <- 1..last, do: {"main", number}
       assert seen.() == all
-      crash_branch(context)
+      crash_thread(context)
       assert seen.() == all
       assert session(context).private[Counter].count == 2
     end

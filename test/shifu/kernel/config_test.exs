@@ -72,16 +72,16 @@ defmodule Shifu.Kernel.ConfigTest do
     end
   end
 
-  defp brought(id), do: :sys.get_state(Names.whereis({:branch, id})).plugins.setup
+  defp brought(id), do: :sys.get_state(Names.whereis({:thread, id})).plugins.setup
 
   # Where the line and those it may wait for are, so that one failure is enough to tell
   # whether the search is slow or a message was lost.
   defp diagnosis(id) do
-    branch = Names.whereis({:branch, id})
+    thread = Names.whereis({:thread, id})
     workers = Names.via({:workers, id})
 
     parts =
-      [branch: branch] ++
+      [thread: thread] ++
         for(name <- [:code_server, :erl_prim_loader], do: {name, Process.whereis(name)}) ++
         for pid <- Task.Supervisor.children(workers), do: {:task, pid}
 
@@ -91,7 +91,7 @@ defmodule Shifu.Kernel.ConfigTest do
 
     state =
       try do
-        :sys.get_state(branch, 30_000)
+        :sys.get_state(thread, 30_000)
       catch
         :exit, _reason -> :no_answer
       end

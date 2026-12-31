@@ -28,8 +28,8 @@ defmodule Stress.Faults do
   @kinds @of_session ++
            [
              :branch_supervisor,
-             :branches,
-             :branch,
+             :forks,
+             :thread,
              :plugins,
              :plugin,
              :plugin_children,

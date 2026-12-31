@@ -2,7 +2,7 @@ defmodule Shifu.Kernel.Agent do
   @moduledoc """
   The process an application talks to, and where everybody hears of what is written.
 
-  What comes from outside it hands to the `Shifu.Kernel.Branch` that holds the line, and
+  What comes from outside it hands to the `Shifu.Kernel.Thread` that holds the line, and
   that one decides what happens and writes it. Then this process is told, and sends it to the
   subscribers and to the other lines. It holds only the `Shifu.Kernel.Index` of the Tape
   and who follows.
@@ -12,7 +12,7 @@ defmodule Shifu.Kernel.Agent do
 
   ## The lines
 
-  The main line and every fork are each held by a `Shifu.Kernel.Branch` of their own. One
+  The main line and every fork are each held by a `Shifu.Kernel.Thread` of their own. One
   says hello to the agent, which then forwards what it gets for that line. Until one
   has, that waits here. If it goes down, whatever was handed to it and not answered
   fails at once: nobody else knows about it.
@@ -184,7 +184,7 @@ defmodule Shifu.Kernel.Agent do
   # A Session that never worked ends. One that did stays, and asks again.
   defp cast({:not_set_up, reason}, agent) do
     if :atomics.get(agent.worked, 1) == 1,
-      do: GenServer.cast(Names.via({:branch, agent.session_id}), :retry),
+      do: GenServer.cast(Names.via({:thread, agent.session_id}), :retry),
       else: give_up(agent, reason)
 
     {:noreply, %{agent | waiter: nil}}
@@ -202,7 +202,7 @@ defmodule Shifu.Kernel.Agent do
 
   # From the lines.
 
-  defp cast({:branch, line, pid}, agent) do
+  defp cast({:thread, line, pid}, agent) do
     # One that is replaced before its end was heard of.
     agent = if agent.lines[line], do: line_down(agent, line, :restarted), else: agent
     index = agent.index && Index.again(agent.index, line)

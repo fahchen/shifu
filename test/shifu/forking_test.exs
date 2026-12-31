@@ -542,9 +542,9 @@ defmodule Shifu.ForkingTest do
       assert [{:error, :stopped}] = outcomes(context, "rewind")
     end
 
-    test "aren't asked again after the branch is gone, and it doesn't go back", context do
+    test "aren't asked again after the thread is gone, and it doesn't go back", context do
       %{session: session} = held_text(context)
-      crash_branch(context)
+      crash_thread(context)
       over(context, session)
       assert went_back(context) == 0
       assert [{:unknown, :lost}] = outcomes(context, "rewind")
@@ -660,11 +660,11 @@ defmodule Shifu.ForkingTest do
   end
 
   describe "a crash around the group" do
-    test "of the branch after it is written does nothing again", context do
+    test "of the thread after it is written does nothing again", context do
       session = open_session(context)
       script(context, [[{"search", %{}}], [rewind("back")]])
       :ok = say(context, session, "m1", "look")
-      crash_branch(context)
+      crash_thread(context)
       crash(context)
       over(context, session)
       assert went_back(context) == 1

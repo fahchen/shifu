@@ -542,7 +542,7 @@ defmodule Shifu.GroupsInSessionTest do
 
     defp test_pid, do: self()
 
-    defp put_off(context), do: :queue.len(:sys.get_state(branch(context)).put_off)
+    defp put_off(context), do: :queue.len(:sys.get_state(thread(context)).put_off)
 
     # Those that the agent didn't take from its mailbox yet.
     test "a result is not lost, and a stop ends other calls at once", context do

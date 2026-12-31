@@ -29,7 +29,7 @@ defmodule Shifu.Kernel.Plugins do
   @impl DynamicSupervisor
   def init(line) do
     # The line is there first, and waits for this one.
-    :ok = GenServer.cast(Names.via({:branch, line}), :plugins_supervised)
+    :ok = GenServer.cast(Names.via({:thread, line}), :plugins_supervised)
     DynamicSupervisor.init(strategy: :one_for_one)
   end
 

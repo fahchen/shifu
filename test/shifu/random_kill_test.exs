@@ -1,6 +1,6 @@
 defmodule Shifu.RandomKillTest do
   @moduledoc """
-  Inputs, tool calls and rewinds while the agent, the branch, the writer and a plugin are
+  Inputs, tool calls and rewinds while the agent, the thread, the writer and a plugin are
   killed at random. The seed of a failure is in its message.
   """
 
@@ -121,7 +121,7 @@ defmodule Shifu.RandomKillTest do
     with [_first | _rest] = names <- open_forks(context),
          name = Enum.random(names),
          false <- Process.get({:killed, name}, false),
-         pid when pid != nil <- Names.whereis({:branch, {context.id, name}}) do
+         pid when pid != nil <- Names.whereis({:thread, {context.id, name}}) do
       Process.put({:killed, name}, true)
       Process.exit(pid, :kill)
     end
@@ -181,7 +181,7 @@ defmodule Shifu.RandomKillTest do
   # seconds, and that of a line after more than 10. A plugin is
   # started again up to 5 times in a row.
   defp kill_at_random(context, kills) do
-    [:agent, :agent, :agent, :branch, :branch, :branch, :plugin, :plugin]
+    [:agent, :agent, :agent, :thread, :thread, :thread, :plugin, :plugin]
     |> Enum.shuffle()
     |> Enum.take(kills)
     |> Enum.each(fn part ->
@@ -256,7 +256,7 @@ defmodule Shifu.RandomKillTest do
   # enough to find out why.
   defp diagnosis(context, session) do
     parts =
-      for part <- [:agent, :branch, :plugins], into: %{} do
+      for part <- [:agent, :thread, :plugins], into: %{} do
         pid = Names.whereis({part, context.id})
         {part, pid && {Process.info(pid, [:message_queue_len, :current_stacktrace]), look(pid)}}
       end
