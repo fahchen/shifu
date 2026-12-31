@@ -7,6 +7,18 @@ defmodule Shifu.RestartTest do
   alias Shifu.Caller
   alias Shifu.Kernel.Names
 
+  defmodule Scripted do
+    use Shifu.Scripted, only: [:check_entry]
+  end
+
+  defmodule Changing do
+    @moduledoc "Brings a tool that is another one once the test says so."
+    use Shifu.Plugin
+
+    @impl Shifu.Plugin
+    def init(_thread, opts), do: %{tools: [:persistent_term.get({__MODULE__, opts[:id]})]}
+  end
+
   defp blocks(test, opts \\ []) do
     run = fn _args, %{call_id: id} ->
       send(test, {:runs, id, self()})
@@ -117,5 +129,118 @@ defmodule Shifu.RestartTest do
     assert length(entry(context, :run_restarted)) == 2
     assert Shifu.status(session).run == nil
     assert Names.whereis({:thread, context.id})
+  end
+
+  test "with a tool that is gone, or is run again only now", context do
+    tools = %{"a" => blocks(self(), max_retries: 1), "b" => blocks(self())}
+    options = [plugins: [{Caller, calls: [{"a", %{}, []}, {"b", %{}, []}]}], snapshot_every: 1]
+    session = start(context, [toolbox: tools] ++ options)
+    :ok = send_and_wait(session, "m1", "hi")
+    assert_receive {:runs, _id, _pid}
+    assert_receive {:runs, _id, _pid}
+    die_all(context)
+
+    start(context, [toolbox: %{"b" => blocks(self(), resend: true)}] ++ options)
+    assert_receive {:runs, again, pid}
+    send(pid, {:ok, 1})
+    await(fn -> List.last(types(context)) == :run_finished end)
+    assert {_gone, :unknown, :lost} = List.first(outcomes(context))
+    assert [%{call_id: ^again, outcome: :ok}] = entry(context, :call_finished)
+  end
+
+  test "but not with a call whose Session is no longer read, though it could run again now",
+       context do
+    tool = struct!(Shifu.Tool, [name: "c", input_schema: %{}] ++ blocks(self()))
+    key = {Changing, context.id}
+    :persistent_term.put(key, tool)
+    on_exit(fn -> :persistent_term.erase(key) end)
+    plugins = [{Changing, id: context.id}, {Caller, calls: [{"c", %{}, []}]}]
+    options = [plugins: plugins, snapshot_every: 1]
+    session = start(context, options)
+    :ok = send_and_wait(session, "m1", "hi")
+    assert_receive {:runs, id, _pid}
+    :ok = Shifu.append(session, "n1", Shifu.Entry.custom_recorded("note", nil))
+    _state = rest(context)
+    die_all(context)
+
+    :persistent_term.put(key, %{tool | resend: true})
+    start(context, options)
+    await(fn -> List.last(types(context)) == :run_finished end)
+    assert [%{call_id: ^id, outcome: :unknown, value: :lost}] = entry(context, :call_finished)
+    refute_received {:runs, _id, _pid}
+  end
+
+  test "but not with a call that has just moved to the background", context do
+    test = self()
+
+    check = fn
+      _session, %{type: :call_deferred} ->
+        send(test, {:moving, self()})
+        receive(do: (:go_on -> :ok))
+
+      _session, _entry ->
+        :ok
+    end
+
+    plugins = [{Caller, calls: [{"a", %{}, []}]}, {Scripted, check_entry: check}]
+    tools = %{"a" => blocks(self(), max_retries: 1)}
+    session = start(context, plugins: plugins, toolbox: tools)
+    :ok = send_and_wait(session, "m1", "hi")
+    assert_receive {:runs, id, _pid}
+    moved = Task.async(fn -> Shifu.background(session, id) end)
+    assert_receive {:moving, checker}
+
+    # The answer is there before the end of the Run, and that before the thread looks at it.
+    {run, _monitor} = :sys.get_state(thread(context)).runtime.run
+    line = thread(context)
+    :ok = :sys.suspend(line)
+    send(checker, :go_on)
+    await_mail(line, 1)
+    Process.exit(run, :kill)
+    await_mail(line, 3)
+    :ok = :sys.resume(line)
+    assert Task.await(moved) == :ok
+    await(fn -> [{id, :unknown, :lost}] == outcomes(context) end)
+    refute_received {:runs, _id, _pid}
+  end
+
+  test "after something else had the thread end", context do
+    session = open(context, %{"a" => blocks(self())}, [{"a", %{}, []}])
+    :ok = send_and_wait(session, "m1", "hi")
+    assert_receive {:runs, _id, _pid}
+    line = thread(context)
+    Process.exit(line, :odd)
+    await(fn -> thread(context) not in [nil, line] end)
+    await(fn -> :run_finished in types(context) end)
+    assert [%{reason: :thread_restarted}] = entry(context, :run_restarted)
+  end
+
+  test "the state of a call stays what it was after a rewind", context do
+    session = start(context, toolbox: %{"b" => [run: fn _args, _context -> {:ok, 1} end]})
+    :ok = push_and_wait(session, {:call, "b", %{}}, id: "c1")
+    await(fn -> :run_finished in types(context) end)
+    [{id, :ok, 1}] = outcomes(context)
+    await(fn -> Shifu.status(session).run == nil end)
+    assert Shifu.rewind(session, "r1", {"main", 0}) == :ok
+    assert Shifu.call_state(session, id) == {:ok, {:ok, 1}}
+  end
+
+  test "needs a number that makes sense", context do
+    for max <- [-1, :infinity, "1"] do
+      options = [id: context.id, tape: context.storage, plugins: [], max_run_restarts: max]
+
+      assert Shifu.start_session(options) ==
+               {:error, {:invalid_option, {:max_run_restarts, max}}}
+    end
+  end
+
+  # As if the node went down: nobody writes anything.
+  defp die_all(context) do
+    tree = Names.whereis({:session, context.id})
+    monitor = Process.monitor(tree)
+    Process.exit(thread(context), :kill)
+    Process.exit(tree, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^tree, _reason}
+    await(fn -> thread(context) == nil end)
   end
 end

@@ -300,6 +300,30 @@ defmodule Shifu.PluginChangeFaultTest do
     assert length(lists(context)) == 3
   end
 
+  test "a plugin that is only there for a call isn't started again once that is over", context do
+    test = self()
+
+    run = fn _args, _context ->
+      send(test, :running)
+      Process.sleep(:infinity)
+    end
+
+    parts = fn _thread -> %{tools: [%Shifu.Tool{name: "a", input_schema: %{}, run: run}]} end
+    session = running(context, [Step, Held.name({Brings, parts: parts})])
+    :ok = push_and_wait(session, {:call, "a", %{}}, id: "c1")
+    assert_receive :running
+    assert Shifu.remove_plugin(session, Brings) == :ok
+
+    # So the next start would only be after a while.
+    :sys.replace_state(thread(context), fn state ->
+      put_in(state.plugins.crashes[Brings], {4, System.monotonic_time(:millisecond)})
+    end)
+
+    Process.exit(plugin(context, Brings), :kill)
+    await(fn -> match?([{_id, :error, _crash}], outcomes(context)) end)
+    refute is_map_key(rest(context).plugins.processes, Brings)
+  end
+
   test "a plugin that breaks as its removal is written stays away", context do
     session = running(context, [{Step, []}, Counter])
     hold_append(context)

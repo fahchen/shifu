@@ -915,8 +915,7 @@ defmodule Shifu.Kernel.Thread do
   end
 
   # In a fork that has yet to take what it is told, what the application sends.
-  defp waits_for_word?(%{about: {kind, _what}}), do: kind in [:request, :look_back]
-  defp waits_for_word?(_go_back), do: false
+  defp waits_for_word?(%{about: about}), do: elem(about, 0) in [:request, :look_back]
 
   defp take_out(thread, job),
     do: update_in(thread.runtime.asked, &:queue.delete(job, &1))

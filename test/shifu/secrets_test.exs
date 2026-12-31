@@ -495,6 +495,22 @@ defmodule Shifu.SecretsTest do
       assert length(without_runs(on_tape(context))) == 2
     end
 
+    test "a plugin that denies what was read is answered as well", context do
+      check = fn session, entry ->
+        with %{type: :call_finished, data: %{call_id: id, outcome: :ok}} <- entry,
+             "read_secret" <- session.calls[id].tool do
+          {:deny, "not to be seen"}
+        else
+          _other -> :ok
+        end
+      end
+
+      opts = [secrets: %{"a" => {:env, @env}}]
+      session = session(context, opts, [Shifu.secret("a")], [{Guard, check_entry: check}])
+      open_issue(session)
+      assert_receive {:fetched, [error: {:rejected, "not to be seen"}]}, 1_000
+    end
+
     test "a stop while it reads cancels the read and the call that reads", context do
       vault = vault(gives("made-up"))
       session = session(context, [secrets: %{"a" => {Vault, vault}}], [], [Bridge])

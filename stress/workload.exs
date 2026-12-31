@@ -349,6 +349,7 @@ defmodule Stress.Workload do
     id = "c#{n}"
     tool = Enum.random(@tools)
     opts = [id: id, background: Enum.random([nil, true, false])] ++ on(line)
+
     until_answered(spec, {:call, id}, line, fn ->
       Stress.push_and_wait(session, {:call, tool, %{}}, opts)
     end)

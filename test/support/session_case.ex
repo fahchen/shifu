@@ -125,7 +125,17 @@ defmodule Shifu.SessionCase do
   def in_queue(context),
     do: Queue.count(:sys.get_state(Shifu.thread(context.id)).runtime.queue)
 
-  defp run_open?(session, line), do: match?(%{run: %{}}, Shifu.status(session, line: line))
+  # While the plugins start again, the status doesn't say.
+  defp run_open?(session, line, left \\ 100) do
+    case Shifu.status(session, line: line) do
+      %{state: :starting} when left > 0 ->
+        Process.sleep(10)
+        run_open?(session, line, left - 1)
+
+      status ->
+        match?(%{run: %{}}, status)
+    end
+  end
 
   defp take(session, entry, opts) do
     entry = put_in(entry.data.meta, Keyword.get(opts, :meta, %{}))
@@ -139,7 +149,7 @@ defmodule Shifu.SessionCase do
   @doc "How all calls of the main line have ended, also those that nobody wrote that of."
   @spec outcomes(map()) :: [{Entry.call_id(), Entry.outcome(), term()}]
   def outcomes(context) do
-    all_entries(context) |> Enum.filter(&(&1.line == "main")) |> endings()
+    endings(for %{line: "main"} = entry <- all_entries(context), do: entry)
   end
 
   @doc "The same for these entries, which are those of one line or of one path."
@@ -421,13 +431,11 @@ defmodule Shifu.SessionCase do
   end
 
   @doc "Has the line that is writing right now, which calls this, end once its supervisor does."
-  @spec gone_with_the_rest() :: no_return()
+  @spec gone_with_the_rest() :: true
   def gone_with_the_rest do
     receive do
       {:EXIT, _supervisor, _reason} -> Process.exit(self(), :kill)
     end
-
-    Process.sleep(:infinity)
   end
 
   @doc """

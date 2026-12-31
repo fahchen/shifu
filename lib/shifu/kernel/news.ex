@@ -56,8 +56,8 @@ defmodule Shifu.Kernel.News do
     field :tape, Tape.t(), enforce: true
     field :subscribers, Subscribers.t(), enforce: true
     field :last, last()
-    field :jobs, :queue.queue(job()), default: :queue.new()
-    field :reading, reference() | :pause
+    field :jobs, :queue.queue(job()), enforce: true
+    field :reading, Task.ref() | :pause
     field :askers, [GenServer.from()], default: []
     field :down, {integer(), integer()}
   end
@@ -68,7 +68,11 @@ defmodule Shifu.Kernel.News do
   @doc "Nothing is known yet, and nobody follows."
   @spec new(Tape.t()) :: t()
   def new(%Tape{} = tape),
-    do: %__MODULE__{tape: tape, subscribers: Subscribers.new(tape.session_id)}
+    do: %__MODULE__{
+      tape: tape,
+      subscribers: Subscribers.new(tape.session_id),
+      jobs: :queue.new()
+    }
 
   @doc "The line has read the Tape for the first time, up to here."
   @spec start(t(), last()) :: {fresh(), t()}

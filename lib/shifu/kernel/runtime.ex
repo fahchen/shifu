@@ -179,7 +179,7 @@ defmodule Shifu.Kernel.Runtime do
     field :advancing?, boolean(), default: false
     field :told, MapSet.t(), default: MapSet.new()
     field :stops, [{Entry.t(), [from()]}], default: []
-    field :reading, {reference(), about()}
+    field :reading, {Task.ref(), about()}
     field :outdated?, boolean(), default: true
     field :down, :pause | :due
     field :unsure, group()

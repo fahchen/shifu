@@ -629,4 +629,71 @@ defmodule Shifu.ForkTest do
 
     assert %{state: :ready, forks: %{^first => %{state: :starting}}} = Shifu.status(session)
   end
+
+  # Has the fork wait right before it writes what it has concluded with.
+  defp hold_report(context) do
+    test = context.owner
+
+    FaultyTape.break(context.faults, :append, fn _id, _line, _expected, entries, _opts ->
+      if Enum.any?(entries, &(&1.type == :fork_reported)) do
+        send(test, {:reporting, self()})
+        receive(do: (:go_on -> :ok))
+      else
+        hold_report(context)
+      end
+    end)
+  end
+
+  test "what comes while a fork writes its report is refused", context do
+    session = open(context)
+    {tool, _held, line} = running(context, session, "a")
+    hold_report(context)
+    send(tool, {:say, "ok"})
+    assert_receive {:reporting, fork}
+    {:ok, late} = Shifu.push(session, {:user, "one more"}, line: line)
+    stop = Task.async(fn -> Shifu.stop(session, "s1", :run, %{}, line: line) end)
+    await_mail(fork, 2)
+    send(fork, :go_on)
+    assert Shifu.await_reply(late) == {:rejected, :fork_finished}
+    assert Task.await(stop) == {:rejected, :fork_finished}
+    assert ended(context, "a") == {:ok, "ok"}
+  end
+
+  test "a fork whose Run breaks too often is an error", context do
+    session = open(context, max_run_restarts: 0)
+    {_tool, _held, line} = running(context, session, "a")
+    Process.exit(Names.whereis({:thread, Names.line(context.id, line)}), :kill)
+    assert ended(context, "a") == {:error, :crashed}
+  end
+
+  test "a fork takes what it is told before what comes while it starts", context do
+    session = open(context)
+    slow = {Starting, fun: Starting.waits(self())}
+    tools = {Toolbox, tools: context.toolbox}
+    plugins = Shifu.Held.name([slow, tools | Forked.plugins()])
+    :ok = fork_and_wait(session, "hi there", id: "a", plugins: plugins)
+    assert_receive {:starting, child}
+    line = name(context, "a")
+    note = Entry.custom_recorded("note", nil)
+    adding = Task.async(fn -> Shifu.append(session, "n1", note, line: line) end)
+    fork = Names.whereis({:thread, Names.line(context.id, line)})
+    await(fn -> not :queue.is_empty(:sys.get_state(fork).runtime.asked) end)
+    send(child, :go_on)
+    assert Task.await(adding) == :ok
+    ended(context, "a")
+
+    order =
+      for %{type: type} <- line(context, line),
+          type in [:input_received, :custom_recorded],
+          do: type
+
+    assert order == [:input_received, :custom_recorded]
+  end
+
+  test "what a fork says that nobody waits for any more is nothing", context do
+    session = open(context)
+    before = at_rest(context, session)
+    GenServer.cast(Shifu.thread(session), {:fork, self(), {:ok, "late", []}})
+    assert at_rest(context, session) == before
+  end
 end

@@ -103,6 +103,23 @@ defmodule Shifu.Kernel.RulesTest do
     assert Rules.check(none, Entry.input_received("m1", "hi")) == :ok
   end
 
+  test "a call from inside of another one goes with that" do
+    inside = &Entry.call_requested("lint", %{}, source: {:call, {"main", &1}}, background: &2)
+    assert Rules.check(session(), inside.(3, false)) == :ok
+    assert Rules.check(session(), inside.(4, true)) == :ok
+    assert Rules.check(session(), inside.(4, false)) == {:error, :no_run}
+    assert Rules.check(session(), inside.(5, false)) == {:error, :not_open}
+
+    stopping = session([Entry.stop_requested({"main", 3}, "s1")])
+    assert Rules.check(stopping, inside.(3, false)) == {:error, :stopping}
+  end
+
+  test "only the open Run goes on" do
+    restarted = &Entry.run_restarted({"main", &1}, :run_crashed, [])
+    assert Rules.check(session(), restarted.(1)) == :ok
+    assert Rules.check(session(), restarted.(2)) == {:error, :no_run}
+  end
+
   test "an entry needs exactly the data of its type" do
     assert Enum.all?(@running, &Rules.well_formed?/1)
     assert Rules.well_formed?(Entry.stop_requested({"main", 3}))

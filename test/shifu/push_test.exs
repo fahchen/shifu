@@ -5,6 +5,11 @@ defmodule Shifu.PushTest do
   @moduletag :capture_log
 
   alias Shifu.Caller
+  alias Shifu.FaultyTape
+
+  defmodule Guard do
+    use Shifu.Scripted, only: [:check_entry]
+  end
 
   defp blocks(test) do
     [
@@ -47,7 +52,7 @@ defmodule Shifu.PushTest do
     {:ok, two} = Shifu.push(session, {:user, "two"}, id: "m2")
     :ok = Shifu.stop(session, "s1", :run)
     assert Shifu.await_reply(two) == :ok
-    assert [%{status: :cancelled} | _] = entry(context, :run_finished)
+    assert [%{status: :cancelled} | _earlier] = entry(context, :run_finished)
   end
 
   test "is lost with the line, and whoever sent it hears that", context do
@@ -94,5 +99,41 @@ defmodule Shifu.PushTest do
     :ok = Shifu.stop(session, "s1", outer)
     await(fn -> Shifu.status(session).calls == %{} end)
     assert [%{outcome: :cancelled}, %{outcome: :cancelled}] = entry(context, :call_finished)
+  end
+
+  test "a call only moves with all it has asked for from inside", context do
+    outer = fn _args, context -> {:ok, inspect(Shifu.Tool.call(context, "a", %{}))} end
+    tools = %{"outer" => [run: outer], "a" => blocks(self())}
+
+    check = fn session, entry ->
+      with %{type: :call_deferred, data: %{call_id: id}} <- entry,
+           "a" <- session.calls[id].tool do
+        {:deny, "not that one"}
+      else
+        _other -> :ok
+      end
+    end
+
+    session = start(context, plugins: [{Guard, check_entry: check}], toolbox: tools)
+    :ok = push_and_wait(session, {:call, "outer", %{}}, id: "c1")
+    assert_receive {:runs, inner, _pid}
+    [outer] = Map.keys(Shifu.status(session).calls) -- [inner]
+    assert Shifu.background(session, outer) == {:rejected, "not that one"}
+    refute :call_deferred in types(context)
+  end
+
+  test "a call from inside that can't be written is an error for whoever asked", context do
+    test = self()
+
+    outer = fn _args, tool_context ->
+      FaultyTape.break(context.faults, :append, :error)
+      send(test, {:inner, Shifu.Tool.call(tool_context, "a", %{})})
+      :ok
+    end
+
+    session = start(context, toolbox: %{"outer" => [run: outer], "a" => blocks(test)})
+    :ok = push_and_wait(session, {:call, "outer", %{}}, id: "c1")
+    assert_receive {:inner, {:error, _reason}}
+    refute_received {:runs, _id, _pid}
   end
 end

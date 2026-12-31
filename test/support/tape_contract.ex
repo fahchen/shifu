@@ -175,14 +175,13 @@ defmodule Shifu.TapeContract do
   end
 
   @doc "Reads until the main line has that many entries, or part of a group is there."
-  @spec read_until(Tape.t(), pos_integer()) :: :ok | {:part_of_a_group, pos_integer()}
+  @spec read_until(Tape.t(), pos_integer()) :: :ok | {:in_a_group, pos_integer()}
   def read_until(tape, count) do
     {:ok, lines} = Tape.read(tape)
 
     case length(Map.get(lines, "main", [])) do
       ^count -> :ok
-      length when rem(length, 3) == 0 -> read_until(tape, count)
-      length -> {:part_of_a_group, length}
+      length -> if rem(length, 3) == 0, do: read_until(tape, count), else: {:in_a_group, length}
     end
   end
 
