@@ -148,6 +148,8 @@ defmodule Shifu.Tape.JsonlTest do
       %{tape: Tape.new("s_1", {Shifu.Tape.Jsonl, dir: dir, timeout: 100}), path: path}
     end
 
+    # Capturing logs gives the test a child of its own.
+    @tag capture_log: false
     test "is a timeout, and nothing goes on", %{tape: tape} do
       assert Tape.read(tape) == {:error, :timeout}
       assert Tape.load_snapshot(tape, "21") == {:error, :timeout}
@@ -165,6 +167,8 @@ defmodule Shifu.Tape.JsonlTest do
     end
   end
 
+  # Capturing logs gives the test a child of its own.
+  @tag capture_log: false
   test "writing that takes too long is a timeout, too", %{tape: tape, tmp_dir: dir} do
     hurried = Tape.new("s_1", {Shifu.Tape.Jsonl, dir: dir, timeout: 0})
     entries = [entry(1, "a")]
