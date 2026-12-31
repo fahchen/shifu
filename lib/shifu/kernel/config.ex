@@ -113,6 +113,11 @@ defmodule Shifu.Kernel.Config do
 
   defp count?(number), do: is_integer(number) and number >= 0
 
+  @doc "Whether a call of the tool with that name runs again if it was cut off."
+  @spec resend?(t(), String.t()) :: boolean()
+  def resend?(%__MODULE__{tools: tools}, name),
+    do: match?(%{^name => {%Tool{resend: true}, _input, _output}}, tools)
+
   defp unique(plugins) do
     ids = Enum.map(plugins, &PluginConfig.id/1)
 
@@ -132,6 +137,7 @@ defmodule Shifu.Kernel.Config do
       max_retries: count?(tool.max_retries) and (tool.run != :fork or tool.max_retries == 0),
       retry_delay: count?(tool.retry_delay),
       max_retry_delay: count?(tool.max_retry_delay),
+      resend: is_boolean(tool.resend) and not (tool.run == :fork and tool.resend),
       background: is_boolean(tool.background),
       internal: is_boolean(tool.internal)
     ]

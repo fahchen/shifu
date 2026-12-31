@@ -11,7 +11,8 @@ defmodule Shifu.Kernel.OpenCall do
 
   ## Fields
 
-    * `request` - with `:requested`, the Session right after the request
+    * `request` - with `:requested`, the Session right after the request. After a restart
+      it is there once the plugins have caught up.
     * `result` - with `:finished`, the entry to write, and what comes along with it,
       or the rewind the tool asked for
     * `crash` - with `:finished`, how a plugin broke on the result

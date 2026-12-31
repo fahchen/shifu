@@ -8,7 +8,8 @@ defmodule Shifu.Kernel.CallFlow do
       arrived by then keeps it from starting.
     * Its plugin runs it, and says how that ended once there is no other try. If the process
       of the plugin breaks, the call has failed.
-    * If nobody knows what became of it, that is its outcome.
+    * If nobody knows what became of it, that is its outcome, unless its tool has it run
+      again then.
     * A stop ends it. A result that was there first is written as it is.
     * A call that opens a fork is run by the fork. A restart doesn't lose it: the
       fork is on the Tape and goes on.
@@ -16,6 +17,7 @@ defmodule Shifu.Kernel.CallFlow do
 
   alias Shifu.Entry
   alias Shifu.Kernel.Calls
+  alias Shifu.Kernel.Config
   alias Shifu.Kernel.Execution
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.ModelRewind
@@ -33,26 +35,30 @@ defmodule Shifu.Kernel.CallFlow do
   Those that this process knows of go on. Any other was requested by a process of the line
   before this one, with which it has ended, and nobody can tell what it did. The same goes
   for one whose request is on the Tape, though writing it was answered with an error. A
-  fork is opened again.
+  fork is opened again, and what its tool has sent again is.
   """
   @spec resume(Runtime.t(), (Runtime.t() -> Runtime.t())) :: Runtime.t()
   def resume(%Runtime{} = runtime, then) do
     ids = open_ids(runtime)
     runtime = close_outputs(%{runtime | calls: Calls.keep(runtime.calls, ids)})
 
-    {forks, lost} =
+    {again, lost} =
       ids
       |> Enum.reject(&is_map_key(runtime.calls.open, &1))
-      |> Enum.split_with(&match?(%{fork: true, stopping: false}, call(runtime, &1)))
+      |> Enum.split_with(&again?(runtime, call(runtime, &1)))
 
-    again = &Calls.put(&2, %OpenCall{id: &1, status: :requested})
-    runtime = %{runtime | calls: Enum.reduce(forks, runtime.calls, again)}
+    put = &Calls.put(&2, %OpenCall{id: &1, status: :requested})
+    runtime = %{runtime | calls: Enum.reduce(again, runtime.calls, put)}
 
     lose(runtime, lost, fn
       %{kernel: nil} = runtime -> then.(runtime)
       runtime -> end_stopped(runtime, then)
     end)
   end
+
+  defp again?(_runtime, %{stopping: true}), do: false
+  defp again?(_runtime, %{fork: true}), do: true
+  defp again?(%{calls: %{config: config}}, %{tool: tool}), do: Config.resend?(config, tool)
 
   # One with its result streams nothing more, which the agent has to hear again.
   defp close_outputs(runtime) do
@@ -114,6 +120,15 @@ defmodule Shifu.Kernel.CallFlow do
         Runtime.try_again(runtime)
     end
   end
+
+  # The plugins that keep something on the Session of its request have yet to catch up.
+  defp start(%{behind: behind} = runtime, %{request: nil}, _call, later, then)
+       when behind != nil,
+       do: work_on(later, runtime, then)
+
+  # That was requested before its tool said so, and the Tape wasn't read that far back.
+  defp start(runtime, %{id: id, request: nil}, _call, later, then),
+    do: lose(runtime, [id], &work_on(later, &1, then))
 
   # The plugin of the tool may be gone since the call was requested.
   defp start(runtime, open, %{tool: tool} = call, later, then)

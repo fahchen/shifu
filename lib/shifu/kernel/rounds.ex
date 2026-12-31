@@ -91,7 +91,7 @@ defmodule Shifu.Kernel.Rounds do
   defp catch_up({state, entries}) do
     fn _state, at ->
       case state |> Draft.new(at) |> Draft.catch_up(entries) do
-        {:ok, draft} -> {:caught_up, %{draft | entries: [], requests: %{}}}
+        {:ok, draft} -> {:caught_up, %{draft | entries: []}}
         {:crash, crash, draft} -> {{:stuck, crash}, Draft.drop(draft, state)}
       end
     end

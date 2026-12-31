@@ -1065,6 +1065,153 @@ defmodule Shifu.CallsTest do
     end
   end
 
+  describe "a call that is to be sent again if it is cut off" do
+    # Counts the entries, which the calls see.
+    defp counts(opts \\ []) do
+      count = fn session, _entry ->
+        if opts[:break], do: opts[:break].()
+        Shifu.Plugin.assign(session, :count, (session.assigns[:count] || 0) + 1)
+      end
+
+      {Gate, apply_entry: count}
+    end
+
+    # It tells what it is given, too.
+    defp sees(test) do
+      waits = waits(test)
+
+      fn args, context ->
+        send(test, {:sees, args, context})
+        waits.(args, context)
+      end
+    end
+
+    defp seen do
+      assert_receive {:sees, args, context}, 2_000
+      {args, Map.drop(context, [:emit])}
+    end
+
+    defp again(context, opts \\ []) do
+      tools = %{"ask" => [run: sees(self()), resend: true]}
+      calls = [{"ask", %{a: 1}, []}]
+      # A snapshot after the request would have nothing of what the call is to see.
+      options = [plugins: [counts(opts), {Caller, calls: calls}], toolbox: tools]
+      session = start(context, [snapshot_every: 1] ++ options)
+      :ok = Shifu.subscribe(session, %{"main" => opts[:seen] || 0})
+      session
+    end
+
+    for {what, break} <- [
+          {"the line", :crash_branch},
+          {"the agent, which ends nothing", :crash},
+          {"the Session", :close}
+        ] do
+      test "runs again after a restart of #{what}, as the same one", context do
+        session = again(context)
+        :ok = send_and_wait(session, "m1", "go")
+        first = running({"main", 3})
+        seen = seen()
+        assert {%{a: 1}, %{call_id: {"main", 3}, session: %{assigns: %{count: 3}}}} = seen
+        # What comes after the request is none of its business.
+        :ok = Shifu.append(session, "a1", Entry.custom_recorded("note", nil))
+        _state = rest(context)
+
+        worker =
+          case unquote(break) do
+            :crash ->
+              crash(context)
+              first
+
+            :crash_branch ->
+              crash_branch(context)
+              assert seen() == seen
+              running({"main", 3})
+
+            :close ->
+              :ok = Shifu.close_session(context.id)
+              again(context, seen: 4)
+              assert seen() == seen
+              running({"main", 3})
+          end
+
+        send(worker, {:return, {:ok, 1}})
+        await(fn -> List.last(types(context)) == :run_finished end)
+
+        assert [_input, %{type: :call_requested}, _note, finished, _end] = entries(context)
+        assert %{call_id: {"main", 3}, outcome: :ok, value: 1} = finished.data
+        refute_received {:running, _id, _pid}
+
+        await(fn ->
+          match?({:ok, %{number: n}} when n >= 6, Tape.load_snapshot(context.tape, "main"))
+        end)
+      end
+    end
+
+    test "waits for a plugin that breaks as it catches up", context do
+      session = again(context)
+      :ok = send_and_wait(session, "m1", "go")
+      running({"main", 3})
+      seen = seen()
+      :ok = Shifu.close_session(context.id)
+
+      broken = start_supervised!({Agent, fn -> true end})
+      session = again(context, break: fn -> if Agent.get(broken, & &1), do: raise("oops") end)
+      notice(:plugin_crashed)
+      _state = rest(context)
+      refute_received {:running, _id, _pid}
+      Agent.update(broken, &not/1)
+      :ok = Shifu.ask_again(session)
+      assert seen() == seen
+      send(running({"main", 3}), {:return, :ok})
+      await(fn -> List.last(types(context)) == :run_finished end)
+    end
+
+    test "is only cancelled if a stop has come before", context do
+      session = again(context)
+      :ok = send_and_wait(session, "m1", "go")
+      running({"main", 3})
+
+      FaultyTape.break(context.faults, :append, fn id, line, expected, entries, opts ->
+        :ok = FaultyTape.append(id, line, expected, entries, opts)
+        die(:session)
+      end)
+
+      assert {:error, _reason} = Shifu.stop(session, "s1", :run)
+      await(fn -> Names.whereis({:session, context.id}) == nil end)
+      tools = %{"ask" => [run: waits(), resend: true]}
+      start_again(context, plugins: [counts(), {Caller, calls: []}], toolbox: tools)
+      await(fn -> List.last(types(context)) == :run_finished end)
+      assert [_input, _call, _stop, %{data: %{outcome: :cancelled}}, _end] = entries(context)
+      refute_received {:running, _id, _pid}
+    end
+
+    test "is lost if what it is to see can't be found any more", context do
+      test = self()
+      sent_again = start_supervised!({Agent, fn -> false end})
+
+      brings = fn _thread ->
+        resend = Agent.get(sent_again, & &1)
+        run = waits(test)
+        %{tools: [%Shifu.Tool{name: "ask", input_schema: %{}, run: run, resend: resend}]}
+      end
+
+      # The options are the same, so the snapshot counts, and that is from after the request.
+      plugins = Shifu.Held.name([{Gate, init: brings}, {Caller, calls: [{"ask", %{}, []}]}])
+      session = start(context, plugins: plugins, snapshot_every: 1)
+      :ok = send_and_wait(session, "m1", "go")
+      running({"main", 3})
+      await(fn -> match?({:ok, %{number: 3}}, Tape.load_snapshot(context.tape, "main")) end)
+      :ok = Shifu.close_session(context.id)
+
+      Agent.update(sent_again, &not/1)
+      start(context, plugins: plugins, snapshot_every: 1)
+      await(fn -> List.last(types(context)) == :run_finished end)
+      assert [_input, _call, finished, _end] = entries(context)
+      assert %{outcome: :unknown, value: :lost} = finished.data
+      refute_received {:running, _id, _pid}
+    end
+  end
+
   # Runs one Run and has something happen around each group that is written.
   describe "whatever breaks, and whenever" do
     @breaks [

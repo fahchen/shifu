@@ -56,6 +56,7 @@ defmodule Shifu.Kernel.Runtime do
 
   alias Shifu.Entry
   alias Shifu.Kernel.Calls
+  alias Shifu.Kernel.Config
   alias Shifu.Kernel.Draft
   alias Shifu.Kernel.EntryPipeline
   alias Shifu.Kernel.Lines
@@ -858,8 +859,15 @@ defmodule Shifu.Kernel.Runtime do
   Plugins have seen everything then.
   """
   @spec keep(t(), Draft.t()) :: t()
-  def keep(%__MODULE__{} = runtime, %Draft{} = draft),
-    do: noted(%{runtime | kernel: draft.state, behind: nil}, draft)
+  def keep(%__MODULE__{} = runtime, %Draft{} = draft) do
+    runtime = noted(%{runtime | kernel: draft.state, behind: nil}, draft)
+
+    # A call that runs again has waited for that.
+    case Calls.sessions(runtime.calls, draft.requests) do
+      {:ok, calls} -> advance(%{runtime | calls: calls})
+      :none -> runtime
+    end
+  end
 
   @doc "Takes note of a draft in which a plugin broke on what is on the Tape."
   @spec stay_behind(t(), Draft.t()) :: t()
@@ -1038,9 +1046,11 @@ defmodule Shifu.Kernel.Runtime do
   defp delay(0), do: 0
   defp delay(failures), do: min(50 * Integer.pow(2, min(failures, 10)), @max_delay)
 
-  # Only of the main line.
+  # Only of the main line. A call that is to run again after a restart sees the Session of
+  # its request, and that comes from the Tape, so there is no snapshot after it for now.
   defp snapshot(%{line: @main} = runtime) do
-    if number(runtime) - runtime.snapshot_at >= runtime.snapshot_every do
+    if number(runtime) - runtime.snapshot_at >= runtime.snapshot_every and
+         not resends?(runtime) do
       requests = Requests.ask(runtime.requests, {:save_snapshot, runtime.kernel}, :snapshot)
       %{runtime | requests: requests, snapshot_at: number(runtime)}
     else
@@ -1049,6 +1059,12 @@ defmodule Shifu.Kernel.Runtime do
   end
 
   defp snapshot(runtime), do: runtime
+
+  defp resends?(%{kernel: %{config: config, session: %{calls: calls}}}) do
+    Enum.any?(calls, fn {_id, call} ->
+      call.outcome == nil and Config.resend?(config, call.tool)
+    end)
+  end
 
   defp log(runtime, {:plugin_crashed, %PluginCrash{} = crash}) do
     what = if crash.callback, do: ".#{crash.callback}", else: "'s process"

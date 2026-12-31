@@ -41,6 +41,9 @@ defmodule Shifu.Tool do
       default. It doubles with every further failure.
     * `:max_retry_delay` - the longest wait in milliseconds, 60,000 by default. It doesn't
       shorten a `:retry_delay` that is longer.
+    * `:resend` - whether a call that was cut off by a crash or a restart is always run
+      again, as if nothing had happened. `false` by default. It is for a request that
+      changes nothing, such as one to a model.
     * `:background` - whether a call belongs to the background from the start, so
       that no Run waits for it. `false` by default. A single call may say otherwise,
       see below.
@@ -59,9 +62,9 @@ defmodule Shifu.Tool do
   breaks, the calls of its tools end with it, as `{:error, {:plugin_crashed, plugin}}`.
 
   It doesn't outlive its node either, nor a crash of its line. Then nobody knows what the
-  call did, and it is `:unknown` with `:lost`. What takes longer than that goes on elsewhere:
-  `run` starts it and returns how to find it, and the news come in as an input or a custom
-  entry.
+  call did, and it is `:unknown` with `:lost`, unless the tool has `:resend`: then it runs
+  again. What takes longer than that goes on elsewhere: `run` starts it and returns how to
+  find it, and the news come in as an input or a custom entry.
 
   ## Trying again
 
@@ -212,6 +215,7 @@ defmodule Shifu.Tool do
     field :max_retries, non_neg_integer(), default: 0
     field :retry_delay, non_neg_integer(), default: 200
     field :max_retry_delay, non_neg_integer(), default: 60_000
+    field :resend, boolean(), default: false
     field :background, boolean(), default: false
     field :internal, boolean(), default: false
   end

@@ -313,6 +313,7 @@ defmodule Shifu.Kernel.ConfigTest do
             max_retries: -1,
             retry_delay: :soon,
             max_retry_delay: 1.5,
+            resend: 1,
             background: nil,
             internal: :yes
           ] do
@@ -326,8 +327,12 @@ defmodule Shifu.Kernel.ConfigTest do
                {:error, {:invalid_tool, Lint, :lint}}
 
       # Its plugin doesn't run it, so it can't try it again.
-      assert started([{Lint, brings(%{tools: [tool(run: :fork, max_retries: 1)]})}]) ==
-               {:error, {:invalid_tool, Lint, {"lint", :max_retries}}}
+      for {field, value} <- [max_retries: 1, resend: true] do
+        tool = tool([{field, value}, {:run, :fork}])
+
+        assert started([{Lint, brings(%{tools: [tool]})}]) ==
+                 {:error, {:invalid_tool, Lint, {"lint", field}}}
+      end
 
       for schema <- [%{type: "objekt"}, %{type: {:a, 1}}, :object, nil],
           field <- [:input_schema, :output_schema] do

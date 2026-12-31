@@ -74,6 +74,20 @@ defmodule Shifu.Kernel.Calls do
   end
 
   @doc """
+  Takes over the Sessions that calls are to see which run again after a restart, or `:none`
+  if nobody waits for one of them.
+  """
+  @spec sessions(t(), %{optional(Entry.call_id()) => Session.t()}) :: {:ok, t()} | :none
+  def sessions(%__MODULE__{open: open} = calls, sessions) do
+    wait = for {id, %{status: :requested, request: nil} = call} <- open, do: {id, call}
+
+    case for {id, call} <- wait, session = sessions[id], do: %{call | request: session} do
+      [] -> :none
+      found -> {:ok, Enum.reduce(found, calls, &put(&2, &1))}
+    end
+  end
+
+  @doc """
   Forgets all calls but those of `ids`, which are open on the Tape: it may have the outcome
   of another one, though writing that was answered with an error.
   """
