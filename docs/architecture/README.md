@@ -109,7 +109,7 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 - [没有结局的调用怎样算，`resend`，`Shifu.call_state`](calls.md#没有结局的)，[还没有 `forked` 的现在开](kernel.md#恢复)
 - [`run_finished` 只由内核写，`{:fail, reason}`，不在 Run 里等用户](runs.md#里面怎样走)
 - [`source`，`push` 的选项](runs.md#shifupush)，[队列只在内存里](runs.md#排队)，[先回“已排队”再通知](runs.md#先回已排队写进去再通知)
-- [正常关闭断掉的后台调用也不开 Run，fork 里照样开；插件要的调用默认请求模型，应用能用 `wake` 盖过](runs.md#谁要的结果就告诉谁)，[`append` 和 `assign` 不排队](runs.md#不排队的)
+- [正常关闭断掉的后台调用也不开 Run；插件要的调用默认请求模型，应用能用 `wake` 盖过](runs.md#谁要的结果就告诉谁)，[`append` 和 `assign` 不排队](runs.md#不排队的)
 - [空闲的通知](runs.md#空闲)，[改时限的函数](calls.md#改时限)，[应用用 Session 的 ID，按线订阅](application.md)
 - [只记最后一次尝试的结果](calls.md#每个调用只有一个结局)
 
@@ -117,7 +117,7 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 
 - [`call_awaited`、`forked`、`rewound`、`fork_finished`、`closed`](tape.md#entry-有哪些)，[`line` 和 `number`，调用 ID 是位置，发起调用的 `source`](tape.md#结构)
 - [每条线各记各的 ID](tape.md#去重)，[适配器的 `:timeout`](tape.md#存储)，[按线找 Snapshot](tape.md#snapshot)
-- [线的名字](forks.md#fork-和-rewind)，[放下没做完的 Run](forks.md#先放下没做完的)，[`assigns.conclusion`](forks.md#带回结论)，[模型 rewind 时写什么](forks.md#工具-mark-和-rewind)，[插件 `Shifu.Forking`](forks.md#让模型自己用)，[fork 里 `Plugin` 各开各的](forks.md#进程)
+- [线的名字](forks.md#fork-和-rewind)，[放下没做完的 Run](forks.md#先放下没做完的)，[`assigns.conclusion`，结论里带上断掉的后台调用](forks.md#带回结论)，[模型 rewind 时写什么](forks.md#工具-mark-和-rewind)，[插件 `Shifu.Forking`](forks.md#让模型自己用)，[fork 里 `Plugin` 各开各的](forks.md#进程)
 
 **插件和 Loop**
 
