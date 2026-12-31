@@ -610,9 +610,10 @@ defmodule Shifu.Kernel.Runtime do
 
   defp found(runtime, :load, {:ok, state, steps, _last}) do
     state = current(state, runtime.initial)
-    idle? = runtime.idle? and state.session.run == nil
-    runtime = %{runtime | kernel: state, behind: nil, idle: @idle, steps: 0, idle?: idle?}
+    runtime = %{runtime | kernel: state, behind: nil, idle: @idle, steps: 0}
     runtime = lag(%{runtime | snapshot_at: state.session.number}, steps)
+    idle? = runtime.idle? and runtime.kernel.session.run == nil
+    runtime = %{runtime | idle?: idle?}
     runtime |> mark_failed() |> loaded(runtime.kernel.lines.last) |> up()
   end
 

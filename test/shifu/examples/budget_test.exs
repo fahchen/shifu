@@ -129,7 +129,7 @@ defmodule Shifu.Examples.BudgetTest do
     :ok = send_and_wait(session, "m1", "go")
     over_budget(session)
 
-    :ok = send_and_wait(session, "m2", "and?")
+    :ok = send_on(session, "m2", "and?")
     over_budget(session)
     crash(context)
     over_budget(session)

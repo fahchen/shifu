@@ -118,7 +118,7 @@ defmodule Shifu.Examples.BuildsTest do
   end
 
   test "one whose node went down before it was written is found again", context do
-    gone? = fn -> worker(context, {"main", 5}) == nil end
+    gone? = fn -> worker(context, {"main", 6}) == nil end
 
     node = fn ->
       Process.exit(Names.whereis({:session, context.id}), :kill)
@@ -131,7 +131,7 @@ defmodule Shifu.Examples.BuildsTest do
     await(gone?)
     start_again(context, context.opts)
     idle(context, 1)
-    assert outcome(context, "start_build") == [unknown: :lost]
+    assert {{"main", 6}, :unknown, :lost} in outcomes(context)
     :ok = BuildService.finish(context.service, 1, "green")
     idle(context, 2)
     assert results(context) == ["Build 1 is over: green"]

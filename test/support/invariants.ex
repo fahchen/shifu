@@ -18,6 +18,8 @@ defmodule Shifu.Invariants do
   alias Shifu.Examples.Guard
   alias Shifu.Examples.Redactor
   alias Shifu.Examples.SlackBridge
+  alias Shifu.Plugin
+  alias Shifu.Session
 
   @tools ["edit_file", "deploy", "run_tests", "backup", "slack_post"]
   @max_repeats 3
@@ -33,7 +35,8 @@ defmodule Shifu.Invariants do
   @spec check(%{entries: [Entry.t()], status: map(), runs: map()}, [module()]) :: [String.t()]
   def check(%{entries: entries, status: status, runs: runs}, plugins) do
     [runs, status] = numbers([runs, status])
-    tape = entries |> Enum.map(&numbered/1) |> read()
+    lost = for entry <- lost(entries), do: entry |> numbered() |> Map.update!(:position, &(&1 - 0.5))
+    tape = entries |> Enum.map(&numbered/1) |> read(lost)
 
     rules =
       [
@@ -62,6 +65,19 @@ defmodule Shifu.Invariants do
     for rule <- rules, {false, position, problem} <- rule.(tape), do: "#{problem} (#{position})"
   end
 
+  # How calls have ended that nobody wrote the end of. Only the model is asked again.
+  defp lost(entries) do
+    session = %{Session.new("") | number: List.first(entries).number - 1}
+
+    {lost, _session} =
+      Enum.flat_map_reduce(entries, session, fn entry, session ->
+        session = Session.record(session, entry, &(&1.tool == "model"))
+        {Plugin.lost_calls(entry, session), session}
+      end)
+
+    lost
+  end
+
   # All of it is on the main line, so a number is enough to say where something is, and
   # the rules can compare those.
   defp numbered(%Entry{line: "main", number: number} = entry),
@@ -81,11 +97,14 @@ defmodule Shifu.Invariants do
   defp without_alias({plugin, as}) when is_atom(plugin) and is_atom(as), do: plugin
   defp without_alias(source), do: source
 
-  # Every call with the positions of what happened to it.
-  defp read(entries) do
+  # Every call with the positions of what happened to it. What is lost has ended right before
+  # what says that a Run goes on or is over.
+  defp read(entries, lost) do
+    all = Enum.sort_by(entries ++ lost, & &1.position)
+
     calls =
       for %{type: :call_requested, position: id, data: data} <- entries do
-        ends = for %{type: :call_finished, data: %{call_id: ^id}} = entry <- entries, do: entry
+        ends = for %{type: :call_finished, data: %{call_id: ^id}} = entry <- all, do: entry
         moves = for %{type: :call_deferred, data: %{call_id: ^id}} = entry <- entries, do: entry
         stops = for %{type: :stop_requested, data: %{target: ^id}} = entry <- entries, do: entry
         ended = List.first(ends)
@@ -113,7 +132,7 @@ defmodule Shifu.Invariants do
       end
 
     calls = Enum.map(calls, &Map.put(&1, :denied, &1.outcome == :denied))
-    %{entries: entries, calls: calls, runs: runs(entries)}
+    %{entries: entries, all: all, calls: calls, runs: runs(entries)}
   end
 
   # What the application has started is told to the application.
@@ -187,7 +206,10 @@ defmodule Shifu.Invariants do
         {run_at(tape, call.id) != nil, call.id, "a call without a Run"}
       end ++
       for run <- tape.runs, run.end != nil do
-        {foreground(tape, run.end) == [], run.end, "a Run ends before its calls"}
+        left = foreground(tape, run.end)
+        lost = for %{end: at} = call when at == run.end - 0.5 <- tape.calls, do: call
+        cut_off? = run.status in [:cancelled, :crashed]
+        {left == [] and (cut_off? or lost == []), run.end, "a Run ends before its calls"}
       end ++
       for run <- tape.runs, run.end != nil do
         {run.stop != nil == (run.status == :cancelled), run.end,
@@ -338,7 +360,7 @@ defmodule Shifu.Invariants do
 
     seen = answered |> Enum.map(& &1.id) |> Enum.max(fn -> 0 end)
 
-    for %{position: at} = entry when at > seen and at < position <- tape.entries,
+    for %{position: at} = entry when at > seen and at < position <- tape.all,
         news?(tape, entry, calls[entry.data[:call_id]]),
         not dropped?(tape, entry, position),
         do: at
@@ -351,6 +373,8 @@ defmodule Shifu.Invariants do
     do: match?(%{status: :failed}, tape.runs |> Enum.filter(&(&1.end < at)) |> List.last())
 
   defp news?(_tape, _entry, %{hidden: true}), do: false
+  # It is lost with the thread, and that alone opens no Run.
+  defp news?(_tape, %{type: :call_finished}, %{value: :restarted, outcome: :unknown}), do: false
   defp news?(_tape, %{type: :call_deferred}, call), do: call.wake or asked_by_model?(call)
 
   defp news?(_tape, %{type: :call_finished}, call),

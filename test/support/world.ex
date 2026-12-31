@@ -40,7 +40,6 @@ defmodule Shifu.World do
     only: [
       await: 1,
       calls_settled?: 1,
-      push_and_wait: 3,
       send_and_wait: 3,
       without_delay: 1,
       worker: 2
@@ -343,6 +342,10 @@ defmodule Shifu.World do
   defp from_user(%{data: %{name: "compact", by: :app}}), do: :summaries
   defp from_user(_other), do: nil
 
+  # What waits isn't on the Tape yet.
+  defp may_do(what, _number, %{queue: count}) when what in [:inputs, :calls] and count > 0,
+    do: []
+
   defp may_do(:inputs, number, _status), do: [{:input, number}]
   defp may_do(:stops, number, status), do: stops(status, number)
   defp may_do(:moves, _number, status), do: moves(status)
@@ -462,14 +465,14 @@ defmodule Shifu.World do
   end
 
   defp tell(session, {:input, number}),
-    do: send_and_wait(session, "input #{number}", "do #{number}")
+    do: pushed(session, {:user, "do #{number}"}, id: "input #{number}")
 
   defp tell(session, {:stop, number, target}), do: Shifu.stop(session, "stop #{number}", target)
   defp tell(session, {:move, id, meta}), do: Shifu.background(session, id, meta)
 
   defp tell(session, {:call, number, background}) do
     opts = [id: "call #{number}", background: background]
-    push_and_wait(session, {:call, "search", %{for: number}}, opts)
+    pushed(session, {:call, "search", %{for: number}}, opts)
   end
 
   defp tell(session, {:decide, answer, decision}),
@@ -491,6 +494,18 @@ defmodule Shifu.World do
 
   defp tell(session, {:compact, number}),
     do: Shifu.append(session, "compact #{number}", Compaction.compact())
+
+  # It may have to wait for the next Run, which is no reason for the world to wait. If it is
+  # gone with the thread before that, it isn't on the Tape, and is sent again.
+  defp pushed(session, what, opts) do
+    {:ok, ref} = Shifu.push(session, what, opts)
+
+    with {:error, :timeout} <- Shifu.await_reply(ref, 5) do
+      if match?(%{queue: count} when count > 0, Shifu.status(session)),
+        do: :ok,
+        else: {:error, :timeout}
+    end
+  end
 
   # Without an answer it may or may not have arrived, so it is sent again.
   defp send_until(world, fun) do
