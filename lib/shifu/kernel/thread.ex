@@ -101,6 +101,7 @@ defmodule Shifu.Kernel.Thread do
   alias Shifu.Kernel.State
   alias Shifu.Kernel.Status
   alias Shifu.Kernel.Storage
+  alias Shifu.Kernel.Waiter
   alias Shifu.Plugin
   alias Shifu.Session
 
@@ -129,7 +130,7 @@ defmodule Shifu.Kernel.Thread do
     field :reported, outcome()
     field :deadline, reference()
     field :look?, boolean(), default: false
-    field :waiter, reference()
+    field :waiter, pid()
     field :worked, :atomics.atomics_ref()
     field :given_up?, boolean(), default: false
   end
@@ -154,7 +155,7 @@ defmodule Shifu.Kernel.Thread do
 
     * `:given` - a function that returns the plugins the application has given, see
       `Shifu.Kernel.PluginList.given/1`
-    * `:waiter` - an alias that is told how asking the plugins went
+    * `:waiter` - a `Shifu.Kernel.Waiter` that is told how asking the plugins went
     * `:worked` - an `:atomics` with a 0, which outlives this process
 
   and for a fork `:fork`.
@@ -790,7 +791,7 @@ defmodule Shifu.Kernel.Thread do
 
   # Whoever waits for `init` doesn't wait for the Tape.
   defp set_up(%{fork: nil} = thread) do
-    :ok = SessionSupervisor.set_up(thread.waiter)
+    :ok = Waiter.tell(thread.waiter, :ok)
     :ok = :atomics.put(thread.worked, 1, 1)
     %{thread | waiter: nil}
   end

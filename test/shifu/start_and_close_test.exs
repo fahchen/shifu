@@ -231,16 +231,17 @@ defmodule Shifu.StartAndCloseTest do
       options = options(context, [{First, init: gated(self())}])
       starting = Task.async(fn -> Shifu.start_session(options) end)
       _init = asked()
-      # Closed before the caller watches it, the reason would be lost.
+      # Closed before anybody watches it for the caller, the reason would be lost.
+      {:monitors, [process: waiter]} = await(fn -> watches(starting.pid) end)
       session = Names.whereis({:session, context.id})
-
-      await(fn ->
-        {:process, session} in elem(Process.info(starting.pid, :monitors), 1)
-      end)
+      await(fn -> {:process, session} in elem(Process.info(waiter, :monitors), 1) end)
 
       assert Shifu.close_session(context.id) == :ok
       assert Task.await(starting) == {:error, :shutdown}
     end
+
+    defp watches(pid),
+      do: with({:monitors, []} <- Process.info(pid, :monitors), do: nil)
 
     defp crash_while_starting(context) do
       pid = thread(context)

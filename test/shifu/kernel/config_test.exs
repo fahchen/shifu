@@ -8,6 +8,7 @@ defmodule Shifu.Kernel.ConfigTest do
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.SessionSupervisor
+  alias Shifu.Kernel.Waiter
   alias Shifu.PluginCrash
   alias Shifu.Tool
 
@@ -40,7 +41,7 @@ defmodule Shifu.Kernel.ConfigTest do
   defp started(plugins, tools \\ %{}) do
     with {:ok, _config} <- Config.new(plugins) do
       id = "config #{System.unique_integer([:positive])}"
-      waiter = Process.alias()
+      {:ok, waiter} = Waiter.start()
       server = start_supervised!(Shifu.Tape.Memory, id: {:tapes, id})
       tape = Shifu.Tape.new(id, {Shifu.Tape.Memory, server: server})
 
@@ -60,18 +61,17 @@ defmodule Shifu.Kernel.ConfigTest do
         worked: :atomics.new(1, [])
       ]
 
-      start_supervised!({SessionSupervisor, {:fork, line}}, id: {:line, id})
+      session = start_supervised!({SessionSupervisor, {:fork, line}}, id: {:line, id})
 
       # A child that names no module is looked for on the whole code path, which takes
       # seconds while the other tests keep the code server busy.
-      receive do
-        {^waiter, :ok} ->
-          with(setup <- brought(id), do: {:ok, setup.state, setup.children})
-
-        {^waiter, {:error, reason}} ->
-          {:error, reason}
-      after
-        10_000 -> flunk("nothing from the line\n#{diagnosis(id)}")
+      try do
+        Waiter.await(waiter, session, 10_000)
+      catch
+        :exit, {:timeout, _call} -> flunk("nothing from the line\n#{diagnosis(id)}")
+      else
+        {:ok, _session} -> with(setup <- brought(id), do: {:ok, setup.state, setup.children})
+        error -> error
       end
     end
   end

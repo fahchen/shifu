@@ -39,6 +39,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
   alias Shifu.Kernel.PluginList
   alias Shifu.Kernel.Plugins
   alias Shifu.Kernel.Thread
+  alias Shifu.Kernel.Waiter
   alias Shifu.Tape
 
   @defaults [
@@ -101,16 +102,19 @@ defmodule Shifu.Kernel.SessionSupervisor do
   # init.
   defp start({:prepared, given, opts} = prepared, start_tree) do
     :ok = left_gone(opts[:id], opts[:leftover_timeout])
-    waiter = Process.alias()
+    {:ok, waiter} = Waiter.start()
 
     case start_tree.({:prepared, given, Keyword.put(opts, :waiter, waiter)}) do
-      {:error, {:already_started, pid}} = error ->
-        if running?(pid),
-          do: await(error, waiter),
-          else: start(prepared, start_tree)
+      {:ok, pid} ->
+        Waiter.await(waiter, pid)
 
-      result ->
-        await(result, waiter)
+      {:error, reason} = error ->
+        :ok = Waiter.stop(waiter)
+
+        with {:already_started, pid} <- reason,
+             false <- running?(pid),
+             do: start(prepared, start_tree),
+             else: (_final -> error)
     end
   end
 
@@ -129,26 +133,15 @@ defmodule Shifu.Kernel.SessionSupervisor do
     :exit, _closed -> false
   end
 
-  @doc "Tells who waits for the start of a Session, if anybody does, that its plugins are there."
-  @spec set_up(reference() | nil) :: :ok
-  def set_up(waiter), do: answer(waiter, :ok)
-
   @doc """
   Has a whole Session end that can't go on, without waiting for that, and tells who waits for
   its start.
   """
-  @spec give_up(String.t(), reference() | nil, term()) :: :ok
+  @spec give_up(String.t(), pid() | nil, term()) :: :ok
   def give_up(id, waiter, reason) do
-    :ok = answer(waiter, {:error, reason})
+    :ok = Waiter.tell(waiter, {:error, reason})
     # A supervisor can't stop while its child is what stops it.
     {:ok, _pid} = Task.start(Supervisor, :stop, [Names.whereis({:session, id}), :shutdown])
-    :ok
-  end
-
-  defp answer(nil, _answer), do: :ok
-
-  defp answer(waiter, answer) do
-    send(waiter, {waiter, answer})
     :ok
   end
 
@@ -191,35 +184,6 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
   defp start_tree(arg, line),
     do: Supervisor.start_link(__MODULE__, arg, name: Names.via({:session, line}))
-
-  # The thread answers through the alias, also one that started again. A Session that
-  # can't start ends itself.
-  defp await({:ok, pid}, waiter) do
-    monitor = Process.monitor(pid)
-
-    receive do
-      {^waiter, :ok} ->
-        Process.demonitor(monitor, [:flush])
-        Process.unalias(waiter)
-        {:ok, pid}
-
-      {^waiter, {:error, reason}} ->
-        Process.unalias(waiter)
-
-        receive do
-          {:DOWN, ^monitor, :process, ^pid, _ended} -> {:error, reason}
-        end
-
-      {:DOWN, ^monitor, :process, ^pid, reason} ->
-        Process.unalias(waiter)
-        {:error, reason}
-    end
-  end
-
-  defp await(error, waiter) do
-    Process.unalias(waiter)
-    error
-  end
 
   @impl Supervisor
   def init({:prepared, given, opts}) do
