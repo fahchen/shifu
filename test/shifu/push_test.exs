@@ -144,6 +144,80 @@ defmodule Shifu.PushTest do
     assert length(entry(context, :call_deferred)) == 2
   end
 
+  test "what a call has asked for from inside is stopped once that is over", context do
+    outer = fn _args, context -> Shifu.Tool.call(context, "a", %{}) end
+    tools = %{"outer" => [run: outer, timeout: 200], "a" => blocks(self())}
+    session = start(context, toolbox: tools)
+    :ok = push_and_wait(session, {:call, "outer", %{}}, id: "c1")
+    assert_receive {:runs, inner, pid}
+    monitor = Process.monitor(pid)
+    assert_receive {:DOWN, ^monitor, :process, ^pid, :killed}
+    await(fn -> Shifu.status(session).run == nil end)
+    assert [{_outer, :error, :timeout}, {^inner, :cancelled, nil}] = outcomes(context)
+  end
+
+  test "what a try has asked for from inside is stopped before the next one", context do
+    outer = fn _args, context -> Shifu.Tool.call(context, "a", %{}) end
+    limits = [timeout: 200, max_retries: 1, retry_delay: 60_000]
+    tools = %{"outer" => [run: outer] ++ limits, "a" => blocks(self())}
+    session = start(context, toolbox: tools)
+    :ok = push_and_wait(session, {:call, "outer", %{}}, id: "c1")
+    assert_receive {:runs, inner, _pid}
+    await(fn -> outcomes(context) == [{inner, :cancelled, nil}] end)
+    assert map_size(Shifu.status(session).calls) == 1
+  end
+
+  test "what a try has asked for from inside isn't written once that is over", context do
+    test = self()
+    outer = fn _args, context -> Shifu.Tool.call(context, "a", %{}) end
+    limits = [timeout: 200, max_retries: 1, retry_delay: 60_000]
+    tools = %{"outer" => [run: outer] ++ limits, "a" => blocks(test)}
+
+    # It is asked about the inner one until the test says so, which it never does.
+    check = fn
+      _session, %{type: :call_requested, data: %{tool: "a"}} ->
+        send(test, :asked)
+        Process.sleep(:infinity)
+
+      _session, _entry ->
+        :ok
+    end
+
+    plugins = [{Guard, check_entry: check, timeout: :infinity}]
+    session = start(context, plugins: plugins, toolbox: tools)
+    :ok = Shifu.subscribe(session)
+    :ok = push_and_wait(session, {:call, "outer", %{}}, id: "c1")
+    assert_receive :asked
+    assert_receive {:shifu, _id, {:notice, {:retrying, outer, :timeout}}}
+    _state = rest(context)
+    assert Map.keys(Shifu.status(session).calls) == [outer]
+  end
+
+  test "what a call has asked for from inside doesn't outlive a crash of the Run", context do
+    test = self()
+
+    outer = fn _args, context ->
+      send(test, {:outer, self()})
+      Shifu.Tool.call(context, "a", %{})
+    end
+
+    tools = %{"outer" => [run: outer, max_retries: 1], "a" => blocks(test)}
+    session = start(context, toolbox: tools)
+    :ok = push_and_wait(session, {:call, "outer", %{}}, id: "c1")
+    assert_receive {:outer, _pid}
+    assert_receive {:runs, inner, _pid}
+    {run, _monitor} = :sys.get_state(thread(context)).runtime.run
+    Process.exit(run, :kill)
+    assert_receive {:outer, _pid}
+    assert_receive {:runs, another, pid}
+    assert another != inner
+    send(pid, {:ok, 1})
+    await(fn -> Shifu.status(session).run == nil end)
+
+    assert [{^inner, :unknown, :lost}, {^another, :ok, _inner}, {_outer, :ok, _result}] =
+             outcomes(context)
+  end
+
   test "a call only moves with all it has asked for from inside", context do
     outer = fn _args, context -> {:ok, inspect(Shifu.Tool.call(context, "a", %{}))} end
     tools = %{"outer" => [run: outer], "a" => blocks(self())}

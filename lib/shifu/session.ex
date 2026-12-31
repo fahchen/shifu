@@ -293,18 +293,17 @@ defmodule Shifu.Session do
     end)
   end
 
-  defp update(session, _at, :call_finished, data),
-    do: update_call(session, data.call_id, &%{&1 | outcome: data.outcome})
+  # Nobody waits any more for what it has asked for from inside.
+  defp update(session, _at, :call_finished, data) do
+    session
+    |> update_call(data.call_id, &%{&1 | outcome: data.outcome})
+    |> stop_calls(inside(session, data.call_id))
+  end
 
   defp update(session, _at, :stop_requested, %{target: :run}), do: stop_run(session)
 
-  defp update(session, _at, :stop_requested, %{target: call_id}) do
-    Enum.reduce(
-      [call_id | inside(session, call_id)],
-      session,
-      &update_call(&2, &1, fn call -> %{call | stopping: true} end)
-    )
-  end
+  defp update(session, _at, :stop_requested, %{target: call_id}),
+    do: stop_calls(session, [call_id | inside(session, call_id)])
 
   defp update(session, _at, type, _data)
        when type in [
@@ -322,6 +321,9 @@ defmodule Shifu.Session do
 
   defp update(session, _at, :assigns_changed, data),
     do: %{session | assigns: Map.merge(session.assigns, data.assigns)}
+
+  defp stop_calls(session, ids),
+    do: Enum.reduce(ids, session, &update_call(&2, &1, fn call -> %{call | stopping: true} end))
 
   defp update_call(session, call_id, fun),
     do: %{session | calls: Map.update!(session.calls, call_id, fun)}

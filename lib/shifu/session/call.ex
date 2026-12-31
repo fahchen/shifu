@@ -8,7 +8,7 @@ defmodule Shifu.Session.Call do
     * `meta` - from the request, merged with the one from moving it to the
       background. The kernel doesn't interpret it.
     * `stopping` - a stop covers this call, whether it was meant for the call
-      alone or for the Run
+      alone or for the Run, or the call that has asked for it from inside is over
     * `outcome` - `nil` until the call is finished
     * `interrupted` - how often it was cut off by a crash
     * `lost_at` - the position of the entry that it ended with if that isn't its

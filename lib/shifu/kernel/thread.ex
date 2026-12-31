@@ -335,7 +335,8 @@ defmodule Shifu.Kernel.Thread do
         thread
       ) do
     thread = update(thread, &%{&1 | calls: Calls.retrying(&1.calls, id, try)})
-    {:noreply, update(thread, &Runtime.announce(&1, line, {:retrying, id, reason}))}
+    thread = update(thread, &Runtime.announce(&1, line, {:retrying, id, reason}))
+    {:noreply, end_inner(thread, id)}
   end
 
   # What concerns the plugins. None of it waits for a group, which may be waiting for the next
@@ -691,6 +692,21 @@ defmodule Shifu.Kernel.Thread do
 
   defp stop_all(thread, targets),
     do: Enum.reduce(targets, thread, &stop_now(&2, Entry.stop_requested(&1), nil))
+
+  # What a try that failed has asked for from inside. The next one asks again.
+  defp end_inner(thread, id) do
+    asked? = &match?({:request, {:call_now, %{data: %{source: {:call, ^id}}}}}, &1.about)
+    group = thread.runtime.group
+
+    thread =
+      if match?(%{job: %Job{}}, group) and asked?.(group.job),
+        do: update(thread, &Groups.drop/1),
+        else: thread
+
+    thread = update_in(thread.runtime.asked, &:queue.filter(fn job -> not asked?.(job) end, &1))
+    session = Runtime.session(thread.runtime)
+    stop_all(thread, Session.inside(session, id))
+  end
 
   # A stop doesn't wait for a job.
   defp stop_now(thread, entry, ref),

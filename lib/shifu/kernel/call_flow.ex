@@ -129,10 +129,15 @@ defmodule Shifu.Kernel.CallFlow do
   defp go_on(runtime, run, open) do
     {interrupted, kept} = Enum.split_with(open, &(&1.status == :interrupted))
     {again, over} = Enum.split_with(interrupted, &tries_again?(runtime, &1))
-    ended = for %{id: id} <- over, do: lost(runtime, id)
+    # One that runs again asks again for what it needs.
+    {orphans, kept} = Enum.split_with(kept, &(holder(runtime, &1) in ids(again)))
+    ended = for %{id: id} <- over ++ orphans, do: lost(runtime, id)
     restarted = Entry.run_restarted(run.id, :run_crashed, ids(kept), ids(again))
     force(runtime, Enum.concat(ended, [restarted]))
   end
+
+  defp holder(runtime, %{id: id}),
+    do: with({:call, holder} <- call(runtime, id).source, do: holder)
 
   defp ids(open), do: for(%{id: id} <- open, do: id)
 

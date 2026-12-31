@@ -138,7 +138,8 @@ defmodule Shifu.Tool do
 
   It is a call like any other: plugins are asked, it is on the Tape, and a stop ends it. It
   doesn't wait for the next Run, and belongs to whatever this call belongs to: it moves to the
-  background along with it, and is stopped with it. The model doesn't see it.
+  background along with it, and is stopped with it. If this call ends or is tried again before
+  the other one has ended, that is stopped, too. The model doesn't see it.
 
   ## Setting values
 
