@@ -305,15 +305,15 @@ defmodule Shifu.SecretsTest do
       assert log =~ ~s(can't reach the source of the secret "down")
     end
 
-    test "a source that hangs has 5 seconds, then and when it is used", context do
+    test "a source that hangs times out at startup and when it is used", context do
       vault = vault(fn -> Process.sleep(:infinity) end)
-      opts = [secrets: %{"slow" => {Vault, vault}}]
+      opts = [source_timeout: 50, secrets: %{"slow" => {Vault, vault}}]
       {session, log} = with_log(fn -> session(context, opts, [Shifu.secret("slow")]) end)
       assert log =~ ~s(can't reach the source of the secret "slow")
 
       open_issue(session)
 
-      assert_receive {:fetched, [error: {:secret_unavailable, "slow"}]}, 30_000
+      assert_receive {:fetched, [error: {:secret_unavailable, "slow"}]}
       assert %{outcome: :error, value: :unavailable} = finished({"main", 4})
     end
 
@@ -329,6 +329,8 @@ defmodule Shifu.SecretsTest do
             {[secrets: %{"a" => {:env, "A", optional: made_up}}], "no boolean"},
             {[secrets: %{a: made_up}], "has to be a string"},
             {[secret: made_up], "invalid options"},
+            {[source_timeout: 0], ":source_timeout has to be a positive integer"},
+            {[source_timeout: made_up], ":source_timeout has to be a positive integer"},
             {[secrets: made_up, secrets: made_up], "invalid options"}
           ] do
         assert {:error, %Shifu.PluginCrash{reason: %ArgumentError{message: message}}} =

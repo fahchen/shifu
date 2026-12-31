@@ -32,6 +32,8 @@ defmodule Shifu.Secrets do
       and is then stored as it is.
 
     * `:redact` - `false` to only read, and take nothing out. `true` by default.
+    * `:source_timeout` - positive milliseconds for each source read, including the
+      check at startup. Defaults to `5_000`.
 
   A source is `{:env, "NAME"}`, `{module, key}` for a module with the
   `Shifu.Secrets.Source` behaviour, or a named function such as
@@ -133,16 +135,23 @@ defmodule Shifu.Secrets do
   @impl Shifu.Plugin
   def init(thread, opts) do
     {redact?, opts} = Keyword.pop(opts, :redact, true)
+    {timeout, opts} = Keyword.pop(opts, :source_timeout, 5_000)
 
     if not is_boolean(redact?),
       do: raise(ArgumentError, ":redact has to be true or false")
 
+    if not (is_integer(timeout) and timeout > 0),
+      do: raise(ArgumentError, ":source_timeout has to be a positive integer")
+
     named = parse!(opts)
-    check!(named, redact?)
+    check!(named, redact?, timeout)
     env = for {_name, {{:env, variable}, _optional?}} <- named.secret, do: variable
 
     %{
-      tools: [tool(:secret, named.secret, redact?), tool(:variable, named.variable, redact?)],
+      tools: [
+        tool(:secret, named.secret, redact?, timeout),
+        tool(:variable, named.variable, redact?, timeout)
+      ],
       private: %{redact: redact?, reads: %{}},
       # The variables are apart, so a change of the list that only names others leaves
       # the keeper, and what it has, as it is.
@@ -304,21 +313,21 @@ defmodule Shifu.Secrets do
 
   # The read
 
-  defp tool(kind, named, redact?) do
+  defp tool(kind, named, redact?, timeout) do
     %Tool{
       name: "read_#{kind}",
       description: "Reads a #{kind}.",
       run: fn %{name: name}, context ->
-        read(kind, named, name, context, redact? and kind == :secret)
+        read(kind, named, name, context, redact? and kind == :secret, timeout)
       end,
       internal: true
     }
   end
 
-  defp read(kind, named, name, context, redact?) do
+  defp read(kind, named, name, context, redact?, timeout) do
     answer =
       case named do
-        %{^name => {source, optional?}} -> absent(source(kind, name, source), optional?)
+        %{^name => {source, optional?}} -> absent(source(kind, name, source, timeout), optional?)
         _not_named -> {:error, :unknown}
       end
 
@@ -354,8 +363,8 @@ defmodule Shifu.Secrets do
     end
   end
 
-  defp source(kind, name, source) do
-    case Source.read(kind, source) do
+  defp source(kind, name, source, timeout) do
+    case Source.read(kind, source, timeout) do
       {:error, {_broken, what}} ->
         warn_broken(kind, name, what)
         {:error, :unavailable}
@@ -400,12 +409,12 @@ defmodule Shifu.Secrets do
   defp named!(kind, {_name, _source}),
     do: raise(ArgumentError, "the name of a #{kind} has to be a string")
 
-  defp check!(named, redact?) do
+  defp check!(named, redact?, timeout) do
     all = for {kind, entries} <- named, {name, entry} <- entries, do: {kind, name, entry}
 
     missing =
       all
-      |> Task.async_stream(&check(&1, redact?),
+      |> Task.async_stream(&check(&1, redact?, timeout),
         max_concurrency: max(length(all), 1),
         timeout: :infinity
       )
@@ -416,8 +425,8 @@ defmodule Shifu.Secrets do
   end
 
   # Only the name comes back, never what the source has.
-  defp check({kind, name, {source, optional?}}, redact?) do
-    case Source.read(kind, source) do
+  defp check({kind, name, {source, optional?}}, redact?, timeout) do
+    case Source.read(kind, source, timeout) do
       {:ok, value} when kind == :secret and redact? ->
         warn_short(name, value)
         []

@@ -18,7 +18,7 @@ defmodule Shifu.Secrets.Source do
   A named function of no arguments, such as `&MyApp.Tokens.slack/0`, is a source as
   well, and answers the same way.
 
-  A source has 5 seconds. One that takes longer, raises or answers something else
+  A source has 5 seconds by default, configurable with `:source_timeout` in `Shifu.Secrets`. One that takes longer, raises or answers something else
   counts as `:unavailable`, and only the name of the secret and the kind of error are
   logged, such as `RuntimeError`: a message of an exception may hold the value. When
   the plugin starts, a function that doesn't exist is an error, since waiting won't
@@ -43,8 +43,6 @@ defmodule Shifu.Secrets.Source do
           {:ok, term()}
           | {:error, :not_found | :unavailable | {:broken | :undefined, String.t()}}
 
-  # In milliseconds, as for the check at the start.
-  @limit 5_000
   # How often it is looked at whether whoever asked is still there.
   @tick 50
 
@@ -100,21 +98,21 @@ defmodule Shifu.Secrets.Source do
   # links to would take its caller down with a reason that may hold the value, so a
   # process in between traps that. It ends soon after its caller does, so it holds up
   # neither a stop nor the close of a Session.
-  @spec read(:secret | :variable, t()) :: answer()
-  def read(kind, source) do
+  @spec read(:secret | :variable, t(), pos_integer()) :: answer()
+  def read(kind, source, timeout) do
     caller = self()
-    Task.await(Task.async(fn -> guard(kind, source, caller) end), :infinity)
+    Task.await(Task.async(fn -> guard(kind, source, caller, timeout) end), :infinity)
   end
 
-  defp guard(kind, source, caller) do
+  defp guard(kind, source, caller, timeout) do
     Process.flag(:trap_exit, true)
-    deadline = System.monotonic_time(:millisecond) + @limit
+    deadline = System.monotonic_time(:millisecond) + timeout
     wait(Task.async(fn -> ask(kind, source) end), caller, deadline)
   end
 
   # By the clock: waits that are counted add up to more than the limit on a busy node.
   defp wait(task, caller, deadline) do
-    case Task.yield(task, @tick) do
+    case Task.yield(task, min(@tick, max(0, deadline - System.monotonic_time(:millisecond)))) do
       {:ok, answer} ->
         answer
 
