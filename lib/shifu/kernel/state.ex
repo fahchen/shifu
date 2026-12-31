@@ -12,7 +12,7 @@ defmodule Shifu.Kernel.State do
       rewind has left
     * `last_run` - how the last Run of the line ended
     * `restarts` - how often in a row Runs of the line were cut off by a crash
-    * `closed?` - the Session was closed after whatever came last
+    * `closed?` - the Session was closed, and no Run has started or gone on since
     * `reported` - what a fork has concluded with, once that is on its line
   """
 
@@ -84,6 +84,9 @@ defmodule Shifu.Kernel.State do
         %Entry{type: :fork_started, line: line} = entry
       ),
       do: %{state | forked_at: entry.written_at}
+
+  def note(%__MODULE__{session: %{line: line}} = state, %Entry{type: :run_started, line: line}),
+    do: %{state | closed?: false}
 
   def note(
         %__MODULE__{session: %{line: line}} = state,

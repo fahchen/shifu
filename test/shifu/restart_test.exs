@@ -172,6 +172,23 @@ defmodule Shifu.RestartTest do
     await(fn -> :run_finished in types(context) end)
   end
 
+  test "after the thread broke, also if the Session was closed before that Run", context do
+    options = [plugins: [], toolbox: %{"a" => blocks(self())}, run: :stays_open]
+    session = start(context, options)
+    :ok = push_and_wait(session, {:call, "a", %{}}, id: "c1", background: true)
+    assert_receive {:runs, _id, _pid}
+    :ok = Shifu.stop(session, "s1", :run)
+    await(fn -> :run_finished in types(context) end)
+    :ok = Shifu.close_session(context.id)
+    assert :session_closed in types(context)
+
+    session = start(context, options)
+    :ok = send_and_wait(session, "m1", "hi")
+    Process.exit(thread(context), :kill)
+    await(fn -> :run_restarted in types(context) end)
+    assert [%{reason: :thread_restarted}] = entry(context, :run_restarted)
+  end
+
   test "no more than so often in a row", context do
     session =
       open(context, %{"a" => blocks(self(), max_retries: 9)}, [{"a", %{}, []}],
