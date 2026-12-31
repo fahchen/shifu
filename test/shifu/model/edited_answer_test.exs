@@ -100,10 +100,10 @@ defmodule Shifu.Model.EditedAnswerTest do
   test "an answer that is changed too late is denied, not written", context do
     context = Map.put(context, :provider, Anthropic)
     events = [@events, {:send, events(Anthropic, @anthropic)}]
-    agent = start_with(context, [Late, Anthropic], [events], max_retries: 0)
+    session = start_with(context, [Late, Anthropic], [events], max_retries: 0)
 
-    :ok = send_and_wait(agent, "m1", "go")
-    await(fn -> Shifu.status(agent).wait == :model_failed end)
+    :ok = send_and_wait(session, "m1", "go")
+    await(fn -> Shifu.status(session).wait == :model_failed end)
 
     assert %{outcome: :result_denied, value: %{was: :ok, reason: {:changed_after, Shifu.Model}}} =
              List.last(entries(context)).data
@@ -123,9 +123,9 @@ defmodule Shifu.Model.EditedAnswerTest do
     mine = %{native: %{made_with: "steel"}}
     toolbox = %{"model" => [run: model], "lookup" => [run: fn _args, _context -> {:ok, mine} end]}
     plugins = [{Shifu.Model, provider: {Anthropic, base_url: @url}}, DefaultLoop]
-    agent = start(context, plugins: plugins, toolbox: toolbox, tools: %{"model" => Toolbox})
+    session = start(context, plugins: plugins, toolbox: toolbox, tools: %{"model" => Toolbox})
 
-    :ok = send_and_wait(agent, "m1", "go")
+    :ok = send_and_wait(session, "m1", "go")
     await(fn -> List.last(types(context)) == :run_finished end)
     assert Enum.any?(entries(context), &match?(%{data: %{value: ^mine}}, &1))
   end
@@ -146,8 +146,8 @@ defmodule Shifu.Model.EditedAnswerTest do
 
     answers = [[@events, {:send, events(context.provider, items)}], [@events, {:send, last}]]
 
-    agent = start_with(context, plugins, answers)
-    :ok = send_and_wait(agent, "m1", "go")
+    session = start_with(context, plugins, answers)
+    :ok = send_and_wait(session, "m1", "go")
     await(fn -> List.last(types(context)) == :run_finished end)
     assert_receive {:request, 2, %{body: body}}
     assert_receive {:request, 1, _request}
@@ -174,7 +174,7 @@ defmodule Shifu.Model.EditedAnswerTest do
   end
 
   defp written(context) do
-    {:ok, snapshot} = Shifu.Tape.load_snapshot(Shifu.Tape.new(context.id, context.storage))
+    {:ok, snapshot} = Shifu.Tape.load_snapshot(context.tape, "main")
     :erlang.term_to_binary({entries(context), snapshot})
   end
 

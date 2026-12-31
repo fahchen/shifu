@@ -4,6 +4,7 @@ defmodule Shifu.SecretsModelTest do
   use Shifu.SessionCase, async: true
 
   alias Shifu.DefaultLoop
+  alias Shifu.Entry
   alias Shifu.FakeService
   alias Shifu.Model
   alias Shifu.Model.Anthropic
@@ -29,7 +30,7 @@ defmodule Shifu.SecretsModelTest do
     @behaviour Shifu.Secrets.Source
 
     @impl Shifu.Secrets.Source
-    def fetch(agent), do: Elixir.Agent.get(agent, & &1)
+    def fetch(session), do: Elixir.Agent.get(session, & &1)
   end
 
   defmodule Guard do
@@ -64,8 +65,8 @@ defmodule Shifu.SecretsModelTest do
   end
 
   defp vault(answer) do
-    {:ok, agent} = Elixir.Agent.start_link(fn -> answer end)
-    agent
+    {:ok, pid} = Elixir.Agent.start_link(fn -> answer end)
+    pid
   end
 
   defp change(vault, answer), do: Elixir.Agent.update(vault, fn _old -> answer end)
@@ -81,22 +82,22 @@ defmodule Shifu.SecretsModelTest do
   end
 
   defp session(context, plugins) do
-    agent = start(context, plugins: plugins)
-    :ok = Shifu.subscribe(agent)
-    agent
+    session = start(context, plugins: plugins)
+    :ok = Shifu.subscribe(session)
+    session
   end
 
   # One call of the model, without a loop.
-  defp ask(agent, params \\ %{model: "m"}, id \\ "c1") do
-    :ok = Shifu.call(agent, "model", params, id: id)
+  defp ask(session, params \\ %{model: "m"}, id \\ "c1") do
+    :ok = Shifu.call(session, "model", params, id: id)
 
     assert_receive {:shifu, _id, {:entry, %{type: :call_requested, data: %{tool: "model"}} = e}},
                    10_000
 
-    position = e.position
+    call = Entry.position(e)
 
     assert_receive {:shifu, _id,
-                    {:entry, %{type: :call_finished, data: %{call_id: ^position} = data}}},
+                    {:entry, %{type: :call_finished, data: %{call_id: ^call} = data}}},
                    10_000
 
     data
@@ -104,13 +105,13 @@ defmodule Shifu.SecretsModelTest do
 
   # Without the lists of plugins, see `entries/1`.
   defp on_tape(context) do
-    {:ok, entries} = Tape.read(context.tape)
-    Enum.reject(entries, &(&1.type == :configured))
+    {:ok, %{"main" => entries}} = Tape.read(context.tape)
+    Enum.reject(entries, &(&1.type == :plugins_changed))
   end
 
   defp refute_on_tape(context, value) do
-    [file] = File.ls!(context.tmp_dir)
-    refute File.read!(Path.join(context.tmp_dir, file)) =~ value
+    [file] = Path.wildcard(Path.join(context.tmp_dir, "*/*.jsonl"))
+    refute File.read!(file) =~ value
     refute inspect(on_tape(context), limit: :infinity, printable_limit: :infinity) =~ value
   end
 
@@ -124,13 +125,13 @@ defmodule Shifu.SecretsModelTest do
       service = FakeService.start([[{:response, 401, []}, {:send, "no"}]])
       secrets = {Secrets, secrets: %{"key" => {Vault, vault({:ok, @key})}}}
       opts = [api_key: Shifu.secret("key")]
-      agent = session(context, [secrets, model(service, opts, unquote(provider))])
+      session = session(context, [secrets, model(service, opts, unquote(provider))])
 
-      assert %{outcome: :error} = ask(agent)
+      assert %{outcome: :error} = ask(session)
       assert_receive {:request, 1, %{headers: headers}}
       assert headers[unquote(header)] == [unquote(sent)]
 
-      assert %{data: %{args: %{for: 2, name: "key"}}} =
+      assert %{data: %{args: %{for: {"main", 2}, name: "key"}}} =
                Enum.find(on_tape(context), &match?(%{data: %{tool: "read_secret"}}, &1))
 
       refute_on_tape(context, @key)
@@ -151,9 +152,9 @@ defmodule Shifu.SecretsModelTest do
       {"x-plain", "yes"}
     ]
 
-    agent = session(context, [secrets, model(service, headers: headers)])
+    session = session(context, [secrets, model(service, headers: headers)])
 
-    assert %{outcome: :ok} = ask(agent)
+    assert %{outcome: :ok} = ask(session)
     assert_receive {:request, 1, %{headers: sent}}
     assert %{"authorization" => [^token], "x-org" => ["acme"], "x-plain" => ["yes"]} = sent
     refute_on_tape(context, @key)
@@ -164,7 +165,7 @@ defmodule Shifu.SecretsModelTest do
     service = FakeService.start([says("one"), says("two")])
     name = vault({:ok, "small"})
     secrets = {Secrets, variables: %{"model" => {Vault, name}, "stop" => "END"}}
-    agent = session(context, [secrets, model(service, [])])
+    session = session(context, [secrets, model(service, [])])
 
     params = %{
       model: Shifu.variable("model"),
@@ -173,7 +174,7 @@ defmodule Shifu.SecretsModelTest do
       at: ~D[2026-01-01]
     }
 
-    assert %{outcome: :ok} = ask(agent, params)
+    assert %{outcome: :ok} = ask(session, params)
     assert_receive {:request, 1, %{body: body}}
 
     assert %{
@@ -184,7 +185,7 @@ defmodule Shifu.SecretsModelTest do
            } = JSON.decode!(body)
 
     change(name, {:ok, "large"})
-    assert %{outcome: :ok} = ask(agent, params, "c2")
+    assert %{outcome: :ok} = ask(session, params, "c2")
     assert_receive {:request, 2, %{body: body}}
     assert %{"model" => "large"} = JSON.decode!(body)
 
@@ -202,10 +203,10 @@ defmodule Shifu.SecretsModelTest do
        variables: %{"seed" => {Vault, gone, optional: true}}}
 
     opts = [api_key: Shifu.secret("key"), headers: [{"x-key", Shifu.secret("key")}]]
-    agent = session(context, [secrets, model(service, opts)])
+    session = session(context, [secrets, model(service, opts)])
 
     seed = Shifu.variable("seed")
-    assert %{outcome: :ok} = ask(agent, %{model: "m", seed: seed, stop: [seed, "x"]})
+    assert %{outcome: :ok} = ask(session, %{model: "m", seed: seed, stop: [seed, "x"]})
     assert_receive {:request, 1, %{headers: headers, body: body}}
     refute Map.has_key?(headers, "authorization")
     refute Map.has_key?(headers, "x-key")
@@ -219,15 +220,17 @@ defmodule Shifu.SecretsModelTest do
   # The Run of a loop, up to what it says when it gives up or has an answer.
   defp run(context, plugins) do
     loop = {DefaultLoop, model_params: %{model: "m"}}
-    agent = session(context, Enum.concat(plugins, [loop]))
-    :ok = send_and_wait(agent, "m1", "hi")
+    session = session(context, Enum.concat(plugins, [loop]))
+    :ok = send_and_wait(session, "m1", "hi")
     assert_receive {:shifu, _id, {:entry, %{type: :run_finished}}}, 10_000
-    for %{data: %{tool: "model"}, position: at} <- on_tape(context), do: outcome(context, at)
+
+    for %{data: %{tool: "model"}} = entry <- on_tape(context),
+        do: outcome(context, Entry.position(entry))
   end
 
-  defp outcome(context, position) do
+  defp outcome(context, call) do
     Enum.find_value(on_tape(context), fn
-      %{type: :call_finished, data: %{call_id: ^position} = data} -> data
+      %{type: :call_finished, data: %{call_id: ^call} = data} -> data
       _other -> nil
     end)
   end
@@ -237,10 +240,10 @@ defmodule Shifu.SecretsModelTest do
     secrets = {Secrets, secrets: %{"key" => {Vault, key}}}
     service = FakeService.start([])
     model = model(service, api_key: Shifu.secret("key"))
-    agent = session(context, [secrets, model, DefaultLoop])
+    session = session(context, [secrets, model, DefaultLoop])
     change(key, {:error, :not_found})
 
-    :ok = send_and_wait(agent, "m1", "hi")
+    :ok = send_and_wait(session, "m1", "hi")
 
     assert_receive {:shifu, _id,
                     {:entry, %{type: :call_finished, data: %{value: {:no_retry, _reason}}}}},
@@ -251,8 +254,8 @@ defmodule Shifu.SecretsModelTest do
 
     assert [%{outcome: :error, value: {:no_retry, {:secret_not_found, "key"}}}] =
              for(
-               %{data: %{tool: "model"}, position: at} <- on_tape(context),
-               do: outcome(context, at)
+               %{data: %{tool: "model"}} = entry <- on_tape(context),
+               do: outcome(context, Entry.position(entry))
              )
   end
 
@@ -297,25 +300,25 @@ defmodule Shifu.SecretsModelTest do
         model(FakeService.start([]), api_key: Shifu.secret("key"))
       ]
 
-      agent = session(context, plugins)
-      assert %{outcome: :error, value: {:no_retry, {^what, _why}}} = ask(agent)
+      session = session(context, plugins)
+      assert %{outcome: :error, value: {:no_retry, {^what, _why}}} = ask(session)
     end
   end
 
   test "says that a name nobody gave is no use", context do
-    agent =
+    session =
       session(context, [
         {Secrets, []},
         model(FakeService.start([]), api_key: Shifu.secret("kye"))
       ])
 
-    assert %{value: {:no_retry, {:unknown_secret, "kye"}}} = ask(agent)
+    assert %{value: {:no_retry, {:unknown_secret, "kye"}}} = ask(session)
   end
 
   test "says that parameters need Shifu.Secrets", context do
-    agent = session(context, [model(FakeService.start([]), [])])
+    session = session(context, [model(FakeService.start([]), [])])
     params = %{model: Shifu.variable("model")}
-    assert %{outcome: :error, value: {:no_retry, :not_configured}} = ask(agent, params)
+    assert %{outcome: :error, value: {:no_retry, :not_configured}} = ask(session, params)
   end
 
   test "doesn't start without Shifu.Secrets if its options have references", context do
@@ -352,20 +355,20 @@ defmodule Shifu.SecretsModelTest do
   test "gives a provider of its own the key as a function", context do
     secrets = {Secrets, secrets: %{"key" => {Vault, vault({:ok, @key})}}}
     own = {Model, provider: {Own, test: self(), api_key: Shifu.secret("key")}}
-    agent = session(context, [secrets, own])
+    session = session(context, [secrets, own])
 
     # At the start there is no value yet.
     assert_receive {:init, opts}
     assert opts[:api_key].() == nil
-    assert %{outcome: :ok} = ask(agent)
+    assert %{outcome: :ok} = ask(session)
     assert_receive {:key, @key}
   end
 
   test "needs nothing for a provider without references", context do
-    agent = Shifu.agent(context.id)
-    parts = Model.init(agent, provider: {Own, test: self()})
+    thread = Shifu.thread(context.id)
+    parts = Model.init(thread, provider: {Own, test: self()})
     refute Map.has_key?(parts, :required_tools)
-    assert %{tools: [_model]} = Model.init(agent, provider: Bare)
+    assert %{tools: [_model]} = Model.init(thread, provider: Bare)
   end
 
   test "has the key taken out of an answer, which Shifu.Model doesn't take for a change",
@@ -385,9 +388,11 @@ defmodule Shifu.SecretsModelTest do
 
     service = FakeService.start([[@events, {:send, stream}]])
     secrets = {Secrets, secrets: %{"key" => {Vault, vault({:ok, @key})}}}
-    agent = session(context, [secrets, model(service, [api_key: Shifu.secret("key")], Anthropic)])
 
-    assert %{outcome: :ok, value: %{text: "it is [secret:key]"} = answer} = ask(agent)
+    session =
+      session(context, [secrets, model(service, [api_key: Shifu.secret("key")], Anthropic)])
+
+    assert %{outcome: :ok, value: %{text: "it is [secret:key]"} = answer} = ask(session)
     refute Map.has_key?(answer, :native)
     refute_on_tape(context, @key)
   end

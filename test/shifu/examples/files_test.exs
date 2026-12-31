@@ -2,6 +2,7 @@ defmodule Shifu.Examples.FilesTest do
   use Shifu.SessionCase, async: true
 
   alias Shifu.DefaultLoop
+  alias Shifu.Entry
   alias Shifu.Examples.Files
   alias Shifu.FaultyTape
   alias Shifu.Kernel.Names
@@ -16,8 +17,8 @@ defmodule Shifu.Examples.FilesTest do
     end
 
     plugins = [{Files, root: context.tmp_dir}, DefaultLoop]
-    agent = start(context, plugins: plugins, toolbox: %{"model" => [run: answer]})
-    :ok = send_and_wait(agent, "m1", "go")
+    session = start(context, plugins: plugins, toolbox: %{"model" => [run: answer]})
+    :ok = send_and_wait(session, "m1", "go")
     await(fn -> List.last(types(context)) == :run_finished end)
 
     names = for {name, _args} <- tools, do: name
@@ -29,7 +30,7 @@ defmodule Shifu.Examples.FilesTest do
         do: {outcome, value}
   end
 
-  defp call(entry), do: {entry.position, entry.data.tool}
+  defp call(entry), do: {Entry.position(entry), entry.data.tool}
 
   test "creates and changes files", %{tmp_dir: dir} = context do
     assert [{:ok, "created"}] =
@@ -94,11 +95,11 @@ defmodule Shifu.Examples.FilesTest do
         toolbox: %{"model" => [run: &careful/2]}
       ]
 
-      agent = start(context, opts)
+      session = start(context, opts)
 
       await(fn ->
         if Names.whereis({:session, context.id}) == nil, do: start_again(context, opts)
-        send_and_wait(agent, "m1", "go") == :ok and List.last(types(context)) == :run_finished
+        send_and_wait(session, "m1", "go") == :ok and List.last(types(context)) == :run_finished
       end)
 
       assert File.read!(Path.join(context.tmp_dir, "a")) == "two"

@@ -11,7 +11,7 @@ defmodule Shifu.Examples.BackgroundTests do
   use Shifu.Plugin
 
   @impl Shifu.Plugin
-  def init(_agent, opts) do
+  def init(_thread, opts) do
     test = Keyword.get(opts, :test, fn -> {:ok, :passed} end)
 
     tests = %Shifu.Tool{
@@ -28,7 +28,7 @@ defmodule Shifu.Examples.BackgroundTests do
 
   @impl Shifu.Plugin
   def apply_entry(%{plugin: me} = session, %{type: :call_requested, data: %{source: me}} = entry),
-    do: session |> put_private(:id, entry.number) |> put_private(:needed, false)
+    do: session |> put_private(:id, Shifu.Entry.position(entry)) |> put_private(:needed, false)
 
   def apply_entry(session, %{type: :call_finished, data: %{call_id: id}}) do
     call = session.calls[id]

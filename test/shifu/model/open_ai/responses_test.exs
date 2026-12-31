@@ -77,7 +77,7 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
                  tools: [
                    %{name: "search", description: "Search", input_schema: %{"type" => "object"}}
                  ],
-                 turns: [{:user, "hi"}]
+                 messages: [{:user, "hi"}]
                },
                service,
                base_url: @url <> "/",
@@ -107,11 +107,11 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
            }
   end
 
-  test "replays canonical turns and uses the minimal schema for empty tools" do
+  test "replays canonical messages and uses the minimal schema for empty tools" do
     body =
       body(%{
         tools: [%{name: "search", description: nil, input_schema: %{}}],
-        turns: [
+        messages: [
           {:note, "result from another tool"},
           {:assistant, %{text: nil, tools: [%{id: "call_1", name: "search", args: %{}}]}, ["ok"]},
           {:assistant, %{text: nil, tools: []}, []}
@@ -179,7 +179,7 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
 
     assert_receive {:request, 1, _request}
 
-    body = body(%{turns: [{:assistant, answer, ["found"]}]})
+    body = body(%{messages: [{:assistant, answer, ["found"]}]})
 
     assert body["input"] ==
              Enum.concat([
@@ -191,7 +191,7 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
     edited_tool = %{hd(answer.tools) | name: "edit_file", args: %{"path" => "a.txt"}}
     edited = %{answer | text: "Updated text", tools: [edited_tool]}
 
-    assert body(%{turns: [{:assistant, edited, ["edited result"]}]})["input"] == [
+    assert body(%{messages: [{:assistant, edited, ["edited result"]}]})["input"] == [
              %{
                "type" => "message",
                "role" => "assistant",
@@ -249,7 +249,7 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
     assert %{text: "Hi", reasoning: "They greet."} = answer
 
     assert_receive {:request, 1, _request}
-    assert [reasoning, message] = body(%{turns: [{:assistant, answer, []}]})["input"]
+    assert [reasoning, message] = body(%{messages: [{:assistant, answer, []}]})["input"]
     assert reasoning["content"] == [%{"type" => "reasoning_text", "text" => "They greet."}]
     assert %{"type" => "message", "id" => "msg_1"} = message
   end
@@ -309,7 +309,7 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
       assert %{text: "half a story", tools: [], finish_reason: ^reason} = answer
       refute Map.has_key?(answer, :native)
 
-      assert body(%{turns: [{:assistant, answer, []}]})["input"] == [message]
+      assert body(%{messages: [{:assistant, answer, []}]})["input"] == [message]
 
       assert answer_to([text, incomplete(reason, [message, call])]) ==
                {:error, {:unfinished_answer, reason}}
@@ -322,7 +322,7 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
     end
 
     assert {:ok, %{text: nil} = nothing} = answer_to([incomplete("max_output_tokens", [])])
-    assert body(%{turns: [{:assistant, nothing, []}]})["input"] == []
+    assert body(%{messages: [{:assistant, nothing, []}]})["input"] == []
   end
 
   test "the text of a refusal is the text of the answer" do
@@ -332,7 +332,7 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
 
     for events <- [[delta, done], [done]] do
       assert {:ok, %{text: "I can't help", tools: []} = answer} = answer_to(events)
-      assert body(%{turns: [{:assistant, answer, []}]})["input"] == [refusal]
+      assert body(%{messages: [{:assistant, answer, []}]})["input"] == [refusal]
     end
 
     assert_received {:emitted, {:text, "I can't help"}}
@@ -438,7 +438,7 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
   end
 
   defp request(request, service, opts \\ []) do
-    request = Map.merge(%{params: %{}, system: nil, tools: [], turns: []}, request)
+    request = Map.merge(%{params: %{}, system: nil, tools: [], messages: []}, request)
     opts = Responses.init(Keyword.merge([base_url: @url, req_options: service], opts))
     test = self()
 

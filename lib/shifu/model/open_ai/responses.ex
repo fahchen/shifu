@@ -64,14 +64,14 @@ defmodule Shifu.Model.OpenAI.Responses do
   defp from({:ok, answer}, url), do: {:ok, Native.from(answer, url)}
   defp from(error, _url), do: error
 
-  defp body(%{params: params, system: system, turns: turns, tools: tools}) do
+  defp body(%{params: params, system: system, messages: messages, tools: tools}) do
     params
     |> Map.new(fn {key, value} -> {to_string(key), value} end)
     |> maybe_put("instructions", system)
     |> maybe_put("tools", if(tools == [], do: nil, else: Enum.map(tools, &tool/1)))
     |> Map.put("stream", true)
     |> Map.put("store", false)
-    |> Map.put("input", input(turns))
+    |> Map.put("input", input(messages))
     |> Map.reject(fn {_key, value} -> value == nil end)
   end
 
@@ -93,12 +93,12 @@ defmodule Shifu.Model.OpenAI.Responses do
     maybe_put(function, "description", tool.description)
   end
 
-  defp input(turns), do: Enum.flat_map(turns, &turn/1)
+  defp input(messages), do: Enum.flat_map(messages, &message/1)
 
-  defp turn({:user, content}), do: [%{"role" => "user", "content" => content}]
-  defp turn({:note, text}), do: [%{"role" => "user", "content" => text}]
+  defp message({:user, content}), do: [%{"role" => "user", "content" => content}]
+  defp message({:note, text}), do: [%{"role" => "user", "content" => text}]
 
-  defp turn({:assistant, answer, results}) do
+  defp message({:assistant, answer, results}) do
     output = Native.items(answer, :responses) || output(answer)
 
     results =

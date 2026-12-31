@@ -1,12 +1,12 @@
 defmodule Shifu.Tape.Jsonl.Format do
   @moduledoc """
-  The lines of a Tape file: a header, then one line for each entry, and now and
-  then a snapshot.
+  What is in the file of one line of a Tape: a header, then one row for each entry, and
+  now and then a snapshot. A row of the file is called a line here, too.
 
-      {"format":"shifu.tape","version":1}
-      {"position":1,"type":"input_received", ... ,"term":"g1AA...","commit":{"from":1,"offset":36,"crc":"5f0a66e1"}}
-      {"position":2,"type":"call_requested", ... ,"term":"g1AA..."}
-      {"position":3,"type":"custom", ... ,"term":"g1AA...","commit":{"from":2,"offset":614,"crc":"0c81d3f7"}}
+      {"format":"shifu.tape","version":2}
+      {"line":"main","number":1,"type":"input_received", ... ,"term":"g1AA...","commit":{"from":1,"offset":36,"crc":"5f0a66e1"}}
+      {"line":"main","number":2,"type":"call_requested", ... ,"term":"g1AA..."}
+      {"line":"main","number":3,"type":"custom_recorded", ... ,"term":"g1AA...","commit":{"from":2,"offset":614,"crc":"0c81d3f7"}}
       {"type":"snapshot","term":"g1AA...","commit":{"after":3,"group":614,"offset":1410,"crc":"b2f04c19"}}
 
   ## An entry
@@ -25,7 +25,7 @@ defmodule Shifu.Tape.Jsonl.Format do
   The last line of a group ends with `commit`. Without it none of the group's
   lines count. It says:
 
-    * `from` - the position of the first entry of the group
+    * `from` - the number of the first entry of the group
     * `offset` - the byte where the group was meant to start
     * `crc` - the CRC-32 of everything from there up to the checksum itself
 
@@ -36,10 +36,10 @@ defmodule Shifu.Tape.Jsonl.Format do
   ## A snapshot
 
   A snapshot has a line of its own, with `offset` and `crc` as a group has them.
-  It is no entry and takes no position, and reading entries passes over it. The
+  It is no entry and takes no number, and reading entries passes over it. The
   file doesn't know what is in it, only what was there when it was written:
 
-    * `after` - the position of the last entry, 0 if there was none
+    * `after` - the number of the last entry, 0 if there was none
     * `group` - the byte where the group of that entry starts
 
   So whoever finds a snapshot can check that this entry is still there, and can
@@ -59,15 +59,16 @@ defmodule Shifu.Tape.Jsonl.Format do
   ## Damage
 
   A group or a snapshot is only ever written after an entry that counts. So if one
-  says that it comes after a position that isn't there, that position was
+  says that it comes after an entry that isn't there, that entry was
   damaged, and so was everything after it. That is also what happens if somebody
   edits the file and a line gets longer or shorter: nothing after it is in its
   place any more.
   """
 
   alias Shifu.Entry
+  alias Shifu.Tape.Jsonl.Limit
 
-  @header ~s({"format":"shifu.tape","version":1}\n)
+  @header ~s({"format":"shifu.tape","version":2}\n)
 
   # What follows the checksum.
   @closing ~s("}}\n)
@@ -79,12 +80,12 @@ defmodule Shifu.Tape.Jsonl.Format do
   @commit_size 120
 
   # In the order of a line.
-  @fields [:position, :branch, :type, :written_at, :version, :data]
+  @fields [:line, :number, :type, :written_at, :version, :data]
 
   @typedoc """
   What the end of a group or of a snapshot says about it.
 
-  `after` is the position before a group, or the last one before a snapshot.
+  `after` is the number before a group, or the last one before a snapshot.
   Only a snapshot has a `group`.
   """
   @type commit :: %{
@@ -95,8 +96,8 @@ defmodule Shifu.Tape.Jsonl.Format do
         }
 
   @type group :: %{
-          first: Entry.position(),
-          last: Entry.position(),
+          first: Entry.line_number(),
+          last: Entry.line_number(),
           offset: non_neg_integer(),
           lines: [binary()]
         }
@@ -112,7 +113,7 @@ defmodule Shifu.Tape.Jsonl.Format do
 
   @doc "The lines of a group that is meant to start at `offset`."
   @spec encode([Entry.t(), ...], non_neg_integer()) :: binary()
-  def encode([%Entry{position: from} | _rest] = entries, offset) do
+  def encode([%Entry{number: from} | _rest] = entries, offset) do
     entries
     |> Enum.map(&line/1)
     |> Enum.intersperse("\n")
@@ -122,7 +123,7 @@ defmodule Shifu.Tape.Jsonl.Format do
   @doc """
   The line of a snapshot that is meant to start at `offset`.
 
-  The last entry has the position `last`, and its group starts at `group`.
+  The last entry has the number `last`, and its group starts at `group`.
   """
   @spec encode_snapshot(term(), non_neg_integer(), non_neg_integer(), non_neg_integer()) ::
           binary()
@@ -139,7 +140,7 @@ defmodule Shifu.Tape.Jsonl.Format do
 
   @doc "The entries of a group."
   @spec entries(group()) :: [Entry.t()]
-  def entries(group), do: Enum.map(group.lines, &entry/1)
+  def entries(group), do: Enum.map(group.lines, &read_term/1)
 
   @doc "The content of a snapshot, given its line."
   @spec snapshot(binary()) :: term()
@@ -211,11 +212,11 @@ defmodule Shifu.Tape.Jsonl.Format do
 
   Skips what was never finished and what landed in the wrong place. A group that
   was damaged later is skipped as well. If there are groups after it, that leaves
-  a gap in the positions. If only something is left that was written after it,
-  that is an error with the first position that is missing.
+  a gap in the numbers. If only something is left that was written after it,
+  that is an error with the first number that is missing.
   """
   @spec groups(binary(), non_neg_integer()) ::
-          {:ok, [group()]} | {:error, {:corrupt, Entry.position()}}
+          {:ok, [group()]} | {:error, {:corrupt, Entry.line_number()}}
   def groups(lines, start) do
     commits = commits(lines)
     {groups, _free} = Enum.flat_map_reduce(commits, 0, &group(lines, start, &1, &2))
@@ -232,6 +233,8 @@ defmodule Shifu.Tape.Jsonl.Format do
       lines
       |> :binary.matches("\n")
       |> Enum.flat_map_reduce(0, fn {position, 1}, line ->
+        # A long Tape takes long to look through.
+        Limit.further()
         stop = position + 1
 
         case lines |> binary_part(line, stop - line) |> last_commit() do
@@ -243,7 +246,7 @@ defmodule Shifu.Tape.Jsonl.Format do
     commits
   end
 
-  # The position that has to be there. A snapshot is only a cache, so damage to one
+  # The number that has to be there. A snapshot is only a cache, so damage to one
   # must not count as damage to the entries.
   defp claimed(_lines, {_line, _stop, %{group: nil} = commit}), do: commit.after
 
@@ -254,6 +257,7 @@ defmodule Shifu.Tape.Jsonl.Format do
   # line, if the line feed before it was damaged.
   defp group(lines, start, {_line, stop, %{group: nil} = commit}, free)
        when (commit.offset - start) in free..(stop - 1)//1 do
+    Limit.further()
     from = commit.offset - start
     bytes = binary_part(lines, from, stop - from)
 
@@ -283,21 +287,11 @@ defmodule Shifu.Tape.Jsonl.Format do
     checked <> checksum(checked) <> @closing
   end
 
-  # What the entry has nothing to say with is left out, so that a Tape without
-  # branches is written as before there were any.
   defp line(entry) do
-    entry =
-      Map.reject(entry, fn {field, value} -> field in [:number, :branch] and value == nil end)
-
     fields =
       for {field, value} <- fields(entry), do: [JSON.encode_to_iodata!(field), ":", value, ","]
 
     ["{", fields, term(entry), "}"]
-  end
-
-  defp entry(line) do
-    # A field that `Entry` got since then has its default.
-    struct(Entry, line |> read_term() |> Map.from_struct())
   end
 
   defp term(term),
@@ -312,9 +306,8 @@ defmodule Shifu.Tape.Jsonl.Format do
   end
 
   defp fields(entry) do
-    for field <- @fields, is_map_key(entry, field) do
-      {field, entry |> Map.fetch!(field) |> readable() |> JSON.encode_to_iodata!()}
-    end
+    for field <- @fields,
+        do: {field, entry |> Map.fetch!(field) |> readable() |> JSON.encode_to_iodata!()}
   end
 
   # Never raises, whatever an entry holds. So it doesn't use `JSON.Encoder` for

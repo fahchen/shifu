@@ -7,8 +7,9 @@ defmodule Shifu.Kernel.State do
     * `lines` - how the lines of the Tape are to each other, as of that entry
     * `skipped` - the last crash of each plugin with `on_crash: :skip` that broke with
       every try. They are not called any more until the line is started again.
-    * `forked_at` - when the line was opened, if it is a branch
-    * `ended` - how the last Run of the line ended, and where
+    * `forked_at` - when the line was opened, if it is a fork
+    * `ended` - how the last Run of the line ended
+    * `reported` - what a fork has concluded with, once that is on its line
   """
 
   use TypedStructor
@@ -29,7 +30,8 @@ defmodule Shifu.Kernel.State do
     field :lines, Lines.t(), default: %Lines{}
     field :skipped, %{optional(Plugin.id()) => PluginCrash.t()}, default: %{}
     field :forked_at, DateTime.t()
-    field :ended, {Entry.position(), term(), map()}
+    field :ended, {reason :: term(), meta :: map()}
+    field :reported, {Entry.outcome(), term()}
   end
 
   @typedoc "An entry to go on with, `{:off, entry}` if it is not on the path of the line."
@@ -50,30 +52,34 @@ defmodule Shifu.Kernel.State do
   @doc "Takes the next entry as far as that is up to the kernel. No plugin sees it."
   @spec record(t(), step()) :: t()
   def record(%__MODULE__{} = state, {:off, entry}) do
-    {entry, lines} = Lines.add(state.lines, entry)
-    state = note(state, entry)
-    %{state | lines: lines, session: Session.skip(state.session, entry)}
+    session = Session.skip(state.session, entry)
+    %{note(state, entry) | lines: Lines.add(state.lines, entry), session: session}
   end
 
   def record(%__MODULE__{} = state, entry) do
-    {entry, lines} = Lines.add(state.lines, entry)
     session = state.session |> Session.record(entry) |> Session.prune(entry)
-    %{note(state, entry) | lines: lines, session: session}
+    %{note(state, entry) | lines: Lines.add(state.lines, entry), session: session}
   end
 
   @doc "Takes note of what an entry says of the line itself, which the Session doesn't keep."
   @spec note(t(), Entry.t()) :: t()
   def note(
-        %__MODULE__{forked_at: nil, session: %{branch: branch}} = state,
-        %Entry{type: :branched, branch: branch} = entry
+        %__MODULE__{session: %{line: line}} = state,
+        %Entry{type: :fork_started, line: line} = entry
       ),
       do: %{state | forked_at: entry.written_at}
 
   def note(
-        %__MODULE__{session: %{branch: branch}} = state,
-        %Entry{type: :run_finished, branch: branch, data: data} = entry
+        %__MODULE__{session: %{line: line}} = state,
+        %Entry{type: :run_finished, line: line, data: data}
       ),
-      do: %{state | ended: {entry.position, data.reason, data.meta}}
+      do: %{state | ended: {data.reason, data.meta}}
+
+  def note(
+        %__MODULE__{session: %{line: line}} = state,
+        %Entry{type: :fork_reported, line: line, data: %{fork: line} = data}
+      ),
+      do: %{state | reported: {data.outcome, data.value}}
 
   def note(%__MODULE__{} = state, %Entry{}), do: state
 

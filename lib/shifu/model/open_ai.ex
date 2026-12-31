@@ -139,7 +139,7 @@ defmodule Shifu.Model.OpenAI do
     }
   end
 
-  defp messages(%{system: nil, turns: turns}), do: Enum.flat_map(turns, &message/1)
+  defp messages(%{system: nil, messages: messages}), do: Enum.flat_map(messages, &message/1)
 
   defp messages(%{system: system} = request),
     do: [%{"role" => "system", "content" => system} | messages(%{request | system: nil})]

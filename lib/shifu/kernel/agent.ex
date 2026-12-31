@@ -6,7 +6,7 @@ defmodule Shifu.Kernel.Agent do
   It coordinates the Session: what comes from outside it hands to the
   `Shifu.Kernel.Branch`, which holds the Session and decides what happens. The agent
   orders what is written, gives it to the `Shifu.Kernel.TapeWriter` one group at a
-  time, and sends it to the subscribers before the branch hears of it. It holds only
+  time, and sends it to the subscribers before the line hears of it. It holds only
   the `Shifu.Kernel.Index` of the Tape and who follows.
 
   It never waits for another process inside a function, and none of the code of
@@ -14,21 +14,19 @@ defmodule Shifu.Kernel.Agent do
 
   ## The lines
 
-  The main line and every branch are each held by a branch process of their own. One
+  The main line and every fork are each held by a `Shifu.Kernel.Branch` of their own. One
   says hello to the agent, which then forwards what it gets for that line. Until one
   has, that waits here. If it goes down, whatever was handed to it and not answered
   fails at once: nobody else knows about it.
 
-  What a request is for is in it: `{:on, name, request}` is for a branch.
+  What a request is for is in it: `{:on, name, request}` is for a fork.
 
   ## The Tape
 
   A group is only written if it was computed from the last entry of its line. The
-  agent gives it its positions, at the end of the Tape, and sends it to every other
-  line before it answers the one that wrote. So each line hears of all entries, in
-  the order of the Tape. After any error the index is forgotten, and read again when
-  a line asks for the position. `Shifu.Kernel.Limits` ends a writer that takes too
-  long, for whoever asked it.
+  agent sends it to every other line before it answers the one that wrote. So each line
+  hears of all entries. After any error the index is forgotten, and read again when
+  a line asks for its number.
 
   The lines try again by themselves. If that goes on for a minute, this process tells
   the subscribers `{:session_failed, reason}` and has the whole Session end. It does the
@@ -44,29 +42,29 @@ defmodule Shifu.Kernel.Agent do
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.Crash
   alias Shifu.Kernel.Index
-  alias Shifu.Kernel.Limits
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.Requests
   alias Shifu.Kernel.State
   alias Shifu.Kernel.Subscribers
-  alias Shifu.Kernel.TapeWriter
-  alias Shifu.Session
 
   @typep job ::
-           {:write, Entry.branch(), reference(), non_neg_integer(), [Entry.t()]}
-           | {:subscribe, pid(), Entry.position(), GenServer.from()}
+           {:write, Entry.line(), reference(), non_neg_integer(), [Entry.t()]}
+           | {:subscribe, pid(), Subscribers.seen(), :start | :now, GenServer.from()}
            | {:route, String.t(), term(), GenServer.from()}
 
   @typep busy ::
-           {:write, Entry.branch(), reference(), [Entry.t()]}
+           {:write, Entry.line(), reference(), [Entry.t()]}
            | {:read, GenServer.from() | nil}
            | :index
 
-  # In milliseconds. The storage has worked again if nothing failed for so long.
+  # In milliseconds. The storage has worked again if nothing failed for so long, not
+  # counting how long one request may take.
   @quiet 15_000
   # Then a Session whose storage doesn't work is given up.
   @given_up_after 60_000
+
+  @main Lines.main()
 
   typed_structor do
     @typedoc """
@@ -78,39 +76,40 @@ defmodule Shifu.Kernel.Agent do
       * `handed` - who waits for the answer to each request, and of which line
       * `held` - requests that wait for the process of their line
       * `index` - of the Tape, `nil` if nobody knows
-      * `positions` - the references with which lines ask for the position
+      * `numbers` - the references with which lines ask for their last number
       * `busy` - what the writer does for this process
       * `jobs` - what waits for that
       * `down` - since when the storage doesn't work, and when it failed last, in
         monotonic milliseconds
       * `given_up?` - this process has the Session end
+      * `request_timeout` - how long the storage may take for one request
     """
 
     field :initial, State.t(), enforce: true
     field :waiter, reference()
     field :answered?, boolean(), default: false
     field :set_up?, boolean(), default: false
-    field :lines, %{optional(Entry.branch()) => {pid(), reference()}}, default: %{}
+    field :lines, %{optional(Entry.line()) => {pid(), reference()}}, default: %{}
 
-    field :handed, %{optional(reference()) => {GenServer.from(), Entry.branch()}}, default: %{}
+    field :handed, %{optional(reference()) => {GenServer.from(), Entry.line()}}, default: %{}
 
-    field :held, :queue.queue({Entry.branch(), reference(), term()}), default: :queue.new()
+    field :held, :queue.queue({Entry.line(), reference(), term()}), default: :queue.new()
     field :subscribers, Subscribers.t(), enforce: true
     field :index, Index.t()
-    field :positions, [{Entry.branch(), reference()}], default: []
+    field :numbers, [{Entry.line(), reference()}], default: []
     field :busy, busy()
     field :jobs, :queue.queue(job()), default: :queue.new()
     field :requests, Requests.t(), enforce: true
     field :down, {integer(), integer()}
     field :given_up?, boolean(), default: false
-    field :limits, Limits.t(), enforce: true
+    field :request_timeout, timeout(), enforce: true
   end
 
   @doc """
   Starts the process.
 
     * `:id` - of the Session
-    * `:storage_timeout` - milliseconds the storage has for one request
+    * `:request_timeout` - how many milliseconds the storage may take for one request
     * `:waiter` - an alias that is told how asking the plugins went
     * `:hibernate_after` - milliseconds without a message
   """
@@ -132,7 +131,7 @@ defmodule Shifu.Kernel.Agent do
       waiter: opts[:waiter],
       subscribers: Subscribers.new(session_id),
       requests: Requests.new(session_id),
-      limits: Limits.new(session_id, Keyword.fetch!(opts, :storage_timeout))
+      request_timeout: Keyword.fetch!(opts, :request_timeout)
     }
 
     # A manager that is there already doesn't say hello again.
@@ -155,41 +154,40 @@ defmodule Shifu.Kernel.Agent do
   @impl GenServer
   def handle_info(message, agent), do: Crash.private(fn -> info(message, agent) end)
 
-  defp call(:branches, _from, %{index: index} = agent) do
-    open = if index, do: for({name, :open} <- index.lines.branches, do: name), else: []
+  defp call(:forks, _from, %{index: index} = agent) do
+    open = if index, do: for({name, :open} <- index.lines.forks, do: name), else: []
     {:reply, Enum.sort(open), agent}
   end
 
-  defp call({:subscribe, pid, position}, from, agent),
-    do: {:noreply, job(agent, {:subscribe, pid, position, from})}
+  # With `:now` it wants of the lines that aren't in `seen` only what comes from now on.
+  defp call({:subscribe, pid, seen, others}, from, agent),
+    do: {:noreply, job(agent, {:subscribe, pid, seen, others, from})}
 
   # A call and not a cast, so that a tool goes no faster than this process.
-  defp call({:output, key, chunk}, _from, agent) do
-    if agent.index != nil and Index.open?(agent.index, key) do
-      {branch, call_id} = with id when is_integer(id) <- key, do: {nil, id}
-      notify(agent, branch, {:output, call_id, chunk})
-    end
+  defp call({:output, {line, _number} = call_id, chunk}, _from, agent) do
+    if agent.index != nil and Index.open?(agent.index, call_id),
+      do: notify(agent, line, {:output, call_id, chunk})
 
     {:reply, :ok, agent}
   end
 
   # A stop never waits: not for the Tape, which may be out of reach, nor for what is
   # being written.
-  defp call({:on, branch, {:stop, _entry} = request}, from, agent)
-       when is_map_key(agent.lines, branch),
-       do: {:noreply, hand_over(agent, branch, request, from)}
+  defp call({:on, line, {:stop, _entry} = request}, from, agent)
+       when is_map_key(agent.lines, line),
+       do: {:noreply, hand_over(agent, line, request, from)}
 
-  # Whether there is such a branch is on the Tape.
-  defp call({:on, branch, request}, from, agent),
-    do: {:noreply, job(agent, {:route, branch, request, from})}
+  # Whether there is such a fork is on the Tape.
+  defp call({:on, line, request}, from, agent),
+    do: {:noreply, job(agent, {:route, line, request, from})}
 
-  defp call(request, from, agent), do: {:noreply, hand_over(agent, nil, request, from)}
+  defp call(request, from, agent), do: {:noreply, hand_over(agent, @main, request, from)}
 
   # From the manager of plugins.
 
   defp cast({:plugin_manager, _pid}, agent), do: {:noreply, %{agent | answered?: false}}
 
-  # The index is computed with what a snapshot of the branch was made with.
+  # The index is computed with what a snapshot was made with.
   defp cast({:list, initial}, agent), do: {:noreply, %{agent | initial: initial}}
 
   # An agent that started again may be told twice.
@@ -217,18 +215,18 @@ defmodule Shifu.Kernel.Agent do
   # From a line, or a manager of plugins, that couldn't read or write.
   defp cast({:storage_failed, reason}, agent), do: {:noreply, down(agent, reason)}
 
-  # From the branch.
+  # From the lines.
 
-  defp cast({:branch, branch, pid}, agent) do
+  defp cast({:branch, line, pid}, agent) do
     # One that is replaced before its end was heard of.
-    agent = if agent.lines[branch], do: line_down(agent, branch, :restarted), else: agent
-    agent = put_in(agent.lines[branch], {pid, Process.monitor(pid)})
+    agent = if agent.lines[line], do: line_down(agent, line, :restarted), else: agent
+    agent = put_in(agent.lines[line], {pid, Process.monitor(pid)})
 
-    mine? = &match?({^branch, _ref, _request}, &1)
+    mine? = &match?({^line, _ref, _request}, &1)
     mine = :queue.filter(mine?, agent.held)
     held = :queue.filter(&(not mine?.(&1)), agent.held)
 
-    Enum.each(:queue.to_list(mine), fn {_branch, ref, request} ->
+    Enum.each(:queue.to_list(mine), fn {_line, ref, request} ->
       forward(pid, ref, request)
     end)
 
@@ -237,48 +235,36 @@ defmodule Shifu.Kernel.Agent do
 
   defp cast({:reply, ref, reply}, agent) do
     {handed_by, handed} = Map.pop(agent.handed, ref)
-    with {from, _branch} <- handed_by, do: GenServer.reply(from, reply)
+    with {from, _line} <- handed_by, do: GenServer.reply(from, reply)
     {:noreply, %{agent | handed: handed}}
   end
 
-  defp cast({:write, branch, ref, tip, entries}, agent),
-    do: {:noreply, job(agent, {:write, branch, ref, tip, entries})}
+  defp cast({:write, line, ref, last, entries}, agent),
+    do: {:noreply, job(agent, {:write, line, ref, last, entries})}
 
-  defp cast({:position, branch, ref}, agent),
-    do: {:noreply, next(%{agent | positions: [{branch, ref} | agent.positions]})}
+  defp cast({:number, line, ref}, agent),
+    do: {:noreply, next(%{agent | numbers: [{line, ref} | agent.numbers]})}
 
   # What a line read ends elsewhere, so the index is out of date.
-  defp cast({:not_the_end, position}, agent) do
-    if agent.index != nil and agent.index.position != position,
+  defp cast({:not_the_end, line, number}, agent) do
+    if agent.index != nil and Lines.last(agent.index.lines, line) != number,
       do: {:noreply, %{agent | index: nil}},
       else: {:noreply, agent}
   end
 
-  defp cast({:notice, branch, notice}, agent) do
-    notify(agent, branch, notice)
+  defp cast({:notice, line, notice}, agent) do
+    notify(agent, line, notice)
     {:noreply, agent}
   end
 
-  defp cast({:close_output, key}, agent) do
-    index = agent.index && Index.close(agent.index, key)
+  defp cast({:close_output, call_id}, agent) do
+    index = agent.index && Index.close(agent.index, call_id)
     {:noreply, %{agent | index: index}}
   end
 
-  defp info({TapeWriter, :at_work, writer}, agent),
-    do: {:noreply, %{agent | limits: Limits.at_work(agent.limits, writer)}}
-
-  defp info({TapeWriter, :idle, _writer}, agent),
-    do: {:noreply, %{agent | limits: Limits.idle(agent.limits)}}
-
-  defp info({:timeout, timer, Limits}, agent),
-    do: {:noreply, %{agent | limits: Limits.expired(agent.limits, timer)}}
-
-  # The pause of the storage may be over.
-  defp info(:next, agent), do: {:noreply, next(agent)}
-
   defp info({:DOWN, monitor, :process, _pid, reason} = message, agent) do
-    case Enum.find(agent.lines, &match?({_branch, {_pid, ^monitor}}, &1)) do
-      {branch, _line} -> {:noreply, line_down(agent, branch, Crash.without_args(reason))}
+    case Enum.find(agent.lines, &match?({_line, {_pid, ^monitor}}, &1)) do
+      {line, _line} -> {:noreply, line_down(agent, line, Crash.without_args(reason))}
       nil -> answered(message, agent)
     end
   end
@@ -290,7 +276,7 @@ defmodule Shifu.Kernel.Agent do
       {:ok, :job, answer, requests} ->
         busy = agent.busy
         agent = %{agent | requests: requests, busy: nil}
-        {:noreply, next(done(agent, busy, timed_out(agent.limits, answer)))}
+        {:noreply, next(done(agent, busy, answer))}
 
       :none ->
         {:noreply, gone(agent, message)}
@@ -316,18 +302,15 @@ defmodule Shifu.Kernel.Agent do
   end
 
   defp outline(%{index: nil} = agent),
-    do: %{session_id: agent.initial.session.id, position: :rebuilding}
+    do: %{session_id: agent.initial.session.id, last: :rebuilding}
 
   defp outline(%{index: index} = agent) do
     %{
       session_id: agent.initial.session.id,
-      position: index.position,
+      last: index.lines.last,
       open_calls: MapSet.to_list(index.open)
     }
   end
-
-  defp timed_out(%{expired?: true}, {:error, _killed}), do: {:error, :storage_timeout}
-  defp timed_out(_limits, answer), do: answer
 
   # Who is still there hears of it before that ends. Once is enough, also if more goes
   # wrong while it does.
@@ -336,20 +319,20 @@ defmodule Shifu.Kernel.Agent do
   defp session_failed(agent, reason) do
     Logger.error("the shifu Session #{agent.initial.session.id} is given up: #{inspect(reason)}")
 
-    notify(agent, nil, {:session_failed, reason})
+    notify(agent, @main, {:session_failed, reason})
     give_up(agent, reason)
     %{agent | given_up?: true}
   end
 
   # The lines try again and again. This process knows of all of them, so it is the one
   # that says when it is enough. A group that was written shows that it works again, and
-  # so does a while without an error, not counting how long one request may take.
+  # so does a while without an error.
   defp down(agent, reason) do
     now = System.monotonic_time(:millisecond)
 
     since =
       case agent.down do
-        {since, last} -> if now - last < quiet(agent.limits.timeout), do: since, else: now
+        {since, last} -> if now - last < quiet(agent.request_timeout), do: since, else: now
         nil -> now
       end
 
@@ -369,83 +352,82 @@ defmodule Shifu.Kernel.Agent do
 
   # The lines
 
-  defp notify(agent, nil, notice),
+  defp notify(agent, @main, notice),
     do: :ok = Subscribers.send_notice(agent.subscribers, notice)
 
-  defp notify(agent, branch, notice),
-    do: :ok = Subscribers.send_branch_notice(agent.subscribers, branch, notice)
+  defp notify(agent, line, notice),
+    do: :ok = Subscribers.send_fork_notice(agent.subscribers, line, notice)
 
-  defp hand_over(agent, branch, request, from) do
+  defp hand_over(agent, line, request, from) do
     ref = make_ref()
-    agent = put_in(agent.handed[ref], {from, branch})
+    agent = put_in(agent.handed[ref], {from, line})
 
     case agent.lines do
-      %{^branch => {pid, _monitor}} ->
+      %{^line => {pid, _monitor}} ->
         forward(pid, ref, request)
         agent
 
       _not_yet ->
-        %{agent | held: :queue.in({branch, ref, request}, agent.held)}
+        %{agent | held: :queue.in({line, ref, request}, agent.held)}
     end
   end
 
   defp forward(pid, ref, request), do: :ok = GenServer.cast(pid, {:request, ref, request})
 
-  # A request for a branch, once it is clear what that is.
-  defp route(agent, branch, request, from) do
-    case agent.index.lines.branches do
-      %{^branch => :open} ->
-        hand_over(agent, branch, request, from)
+  # A request for a fork, once it is clear what that is.
+  defp route(agent, line, request, from) do
+    case agent.index.lines.forks do
+      %{^line => :open} ->
+        hand_over(agent, line, request, from)
 
-      %{^branch => :finished} ->
-        GenServer.reply(from, finished(agent.index, request))
+      %{^line => :finished} ->
+        GenServer.reply(from, finished(agent.index, line, request))
         agent
 
       _no_such_one ->
-        GenServer.reply(from, {:error, {:no_such_branch, branch}})
+        GenServer.reply(from, {:error, {:no_such_line, line}})
         agent
     end
   end
 
   # What was written before it finished needn't be refused when it is sent again.
-  defp finished(index, {op, entry}) when op in [:take, :start] do
-    if is_map_key(index.ids, Session.id_key(entry)),
-      do: :ok,
-      else: {:rejected, :branch_finished}
-  end
+  defp finished(index, line, {op, entry}) when op in [:take, :start],
+    do: if(Lines.sent?(index.lines, line, entry), do: :ok, else: {:rejected, :fork_finished})
 
-  defp finished(_index, _request), do: {:rejected, :branch_finished}
+  defp finished(_index, _line, _request), do: {:rejected, :fork_finished}
 
   # What it handed over and wasn't written yet is dropped. What is being written goes on.
-  defp line_down(agent, branch, reason) do
-    {{_pid, monitor}, lines} = Map.pop!(agent.lines, branch)
+  defp line_down(agent, line, reason) do
+    {{_pid, monitor}, lines} = Map.pop!(agent.lines, line)
     Process.demonitor(monitor, [:flush])
 
     {mine, handed} =
-      Enum.split_with(agent.handed, fn {_ref, {_from, line}} -> line == branch end)
+      Enum.split_with(agent.handed, &match?({_ref, {_from, ^line}}, &1))
 
     Enum.each(mine, fn {_ref, {from, _line}} -> GenServer.reply(from, {:error, reason}) end)
-    jobs = :queue.filter(&(not match?({:write, ^branch, _ref, _tip, _entries}, &1)), agent.jobs)
+    jobs = :queue.filter(&(not match?({:write, ^line, _ref, _last, _entries}, &1)), agent.jobs)
 
     %{
       agent
       | lines: lines,
         handed: Map.new(handed),
-        held: :queue.filter(&(not match?({^branch, _ref, _request}, &1)), agent.held),
+        held: :queue.filter(&(not match?({^line, _ref, _request}, &1)), agent.held),
         jobs: jobs,
-        positions: Enum.reject(agent.positions, &match?({^branch, _ref}, &1))
+        numbers: Enum.reject(agent.numbers, &match?({^line, _ref}, &1))
     }
   end
 
-  # What waits for a branch that is finished now gets its answer.
+  # What waits for a fork that is finished now gets its answer.
+  defp refuse_finished(%{index: nil} = agent), do: agent
+
   defp refuse_finished(agent) do
-    finished? = fn {branch, _ref, _request} -> agent.index.lines.branches[branch] == :finished end
+    finished? = fn {line, _ref, _request} -> agent.index.lines.forks[line] == :finished end
     {gone, held} = agent.held |> :queue.to_list() |> Enum.split_with(finished?)
 
     handed =
-      Enum.reduce(gone, agent.handed, fn {_branch, ref, request}, handed ->
+      Enum.reduce(gone, agent.handed, fn {line, ref, request}, handed ->
         {{from, _line}, handed} = Map.pop!(handed, ref)
-        GenServer.reply(from, finished(agent.index, request))
+        GenServer.reply(from, finished(agent.index, line, request))
         handed
       end)
 
@@ -453,15 +435,15 @@ defmodule Shifu.Kernel.Agent do
   end
 
   # One that is gone by now doesn't care, and another one doesn't know the reference.
-  defp answer_line(agent, branch, ref, answer) do
-    with %{^branch => {pid, _monitor}} <- agent.lines, do: send(pid, {__MODULE__, ref, answer})
+  defp answer_line(agent, line, ref, answer) do
+    with %{^line => {pid, _monitor}} <- agent.lines, do: send(pid, {__MODULE__, ref, answer})
     :ok
   end
 
   # Every line but `writer` hears of what is written.
   defp pass_on(agent, writer, entries) do
-    for {branch, {pid, _monitor}} <- agent.lines,
-        branch != writer,
+    for {line, {pid, _monitor}} <- agent.lines,
+        line != writer,
         do: send(pid, {__MODULE__, :entries, entries})
 
     :ok
@@ -471,12 +453,12 @@ defmodule Shifu.Kernel.Agent do
 
   defp job(agent, job), do: next(%{agent | jobs: :queue.in(job, agent.jobs)})
 
-  # Subscribers that are behind come first, then the lines that ask for the
-  # position, then what waits in line.
+  # Subscribers that are behind come first, then the lines that ask for their number,
+  # then what waits in line.
   defp next(%{busy: nil} = agent) do
     cond do
       behind = behind(agent) -> read(agent, behind, nil)
-      agent.positions != [] and Limits.pause(agent.limits) == 0 -> position(agent)
+      agent.numbers != [] -> tell_numbers(agent)
       true -> take(agent)
     end
   end
@@ -486,29 +468,30 @@ defmodule Shifu.Kernel.Agent do
   defp take(agent) do
     case :queue.out(agent.jobs) do
       {{:value, job}, jobs} -> %{agent | jobs: jobs} |> start(job) |> next()
-      {:empty, _jobs} -> look_after_pause(agent)
+      {:empty, _jobs} -> agent
     end
   end
 
-  defp look_after_pause(%{positions: []} = agent), do: agent
+  defp tell_numbers(%{index: nil} = agent), do: ask(agent, {:index, agent.initial}, :index)
 
-  defp look_after_pause(agent) do
-    Process.send_after(self(), :next, Limits.pause(agent.limits))
-    agent
-  end
-
-  defp position(%{index: nil} = agent), do: ask(agent, {:index, agent.initial}, :index)
-
-  defp position(agent) do
-    Enum.each(agent.positions, fn {branch, ref} ->
-      answer_line(agent, branch, ref, {:position, agent.index.position})
+  defp tell_numbers(agent) do
+    Enum.each(agent.numbers, fn {line, ref} ->
+      answer_line(agent, line, ref, {:number, Lines.last(agent.index.lines, line)})
     end)
 
-    next(%{agent | positions: []})
+    next(%{agent | numbers: []})
   end
 
-  defp start(agent, {:subscribe, pid, position, from}) do
-    agent = %{agent | subscribers: Subscribers.add(agent.subscribers, pid, position)}
+  # The index is needed first, then it is this one's turn.
+  defp start(%{index: nil} = agent, {:route, _line, _request, _from} = job),
+    do: with_index(agent, job)
+
+  defp start(%{index: nil} = agent, {:subscribe, _pid, _seen, :now, _from} = job),
+    do: with_index(agent, job)
+
+  defp start(agent, {:subscribe, pid, seen, others, from}) do
+    seen = if others == :now, do: Map.merge(agent.index.lines.last, seen), else: seen
+    agent = %{agent | subscribers: Subscribers.add(agent.subscribers, pid, seen)}
 
     case behind(agent) do
       nil ->
@@ -520,81 +503,57 @@ defmodule Shifu.Kernel.Agent do
     end
   end
 
-  # The index is needed first, then it is this one's turn.
-  defp start(%{index: nil} = agent, {:route, _branch, _request, _from} = job) do
-    agent = %{agent | jobs: :queue.in_r(job, agent.jobs)}
-    ask(agent, {:index, agent.initial}, :index)
-  end
+  defp start(agent, {:route, line, request, from}), do: route(agent, line, request, from)
 
-  defp start(agent, {:route, branch, request, from}), do: route(agent, branch, request, from)
-
-  defp start(%{index: nil} = agent, {:write, branch, ref, _tip, _entries}) do
-    answer_line(agent, branch, ref, {:error, :rebuilding})
+  defp start(%{index: nil} = agent, {:write, line, ref, _last, _entries}) do
+    answer_line(agent, line, ref, {:error, :rebuilding})
     agent
   end
 
-  # Another line may have written meanwhile, which is fine unless it has used an ID
-  # that the group has too.
-  defp start(%{index: index} = agent, {:write, branch, ref, tip, entries}) do
-    # One of a branch that is finished is about to end, and may not leave a call open.
-    if index.lines.branches[branch] != :finished and Lines.tip(index.lines, branch) == tip and
-         not Enum.any?(entries, &used?(index, &1)) do
-      entries =
-        entries
-        |> Enum.with_index(index.position + 1)
-        |> Enum.map(fn {entry, position} -> %{entry | position: position} end)
-
-      ask(agent, {:append, index.position, entries}, {:write, branch, ref, entries})
+  # One of a fork that is finished is about to end, and may not leave a call open.
+  defp start(%{index: %{lines: lines}} = agent, {:write, line, ref, last, entries}) do
+    if lines.forks[line] != :finished and Lines.last(lines, line) == last do
+      ask(agent, {:append, line, last, entries}, {:write, line, ref, entries})
     else
-      answer_line(agent, branch, ref, {:stale, index.position})
+      answer_line(agent, line, ref, :stale)
       agent
     end
   end
 
-  defp used?(index, entry) do
-    key = Session.id_key(entry)
-    key != nil and is_map_key(index.ids, key)
-  end
+  defp with_index(agent, job),
+    do: ask(%{agent | jobs: :queue.in_r(job, agent.jobs)}, {:index, agent.initial}, :index)
 
   defp behind(%{index: nil}), do: nil
-  defp behind(agent), do: Subscribers.behind(agent.subscribers, agent.index.position)
+  defp behind(agent), do: Subscribers.behind(agent.subscribers, agent.index.lines.last)
 
-  defp read(agent, from, subscriber), do: ask(agent, {:read, from}, {:read, subscriber})
+  defp read(agent, seen, subscriber), do: ask(agent, {:read, seen}, {:read, subscriber})
 
   defp ask(agent, request, busy),
     do: %{agent | requests: Requests.ask(agent.requests, request, :job), busy: busy}
 
   # The subscribers get the entries before the lines hear that they are written.
-  defp done(agent, {:write, branch, ref, entries}, :ok) do
-    # The numbers as the Tape has them now.
-    {entries, _lines} = Lines.fill(agent.index.lines, entries)
+  defp done(agent, {:write, line, ref, entries}, :ok) do
     subscribers = Subscribers.send_entries(agent.subscribers, entries)
-    agent = %{agent | subscribers: subscribers, index: Index.add(agent.index, entries)}
-    pass_on(agent, branch, entries)
-    answer_line(agent, branch, ref, {:ok, hd(entries).position})
+    # A line may have found meanwhile that the index is out of date.
+    index = agent.index && Index.add(agent.index, entries)
+    agent = %{agent | subscribers: subscribers, index: index}
+    pass_on(agent, line, entries)
+    answer_line(agent, line, ref, :ok)
     refuse_finished(%{agent | down: nil})
   end
 
   # They may be on the Tape in spite of the error.
-  defp done(agent, {:write, branch, ref, _entries}, {:error, reason}) do
-    answer_line(agent, branch, ref, {:error, reason})
+  defp done(agent, {:write, line, ref, _entries}, {:error, reason}) do
+    answer_line(agent, line, ref, {:error, reason})
 
-    for {line, {pid, _monitor}} <- agent.lines,
-        line != branch,
+    for {other, {pid, _monitor}} <- agent.lines,
+        other != line,
         do: GenServer.cast(pid, {:storage_failed, reason})
 
     down(%{agent | index: nil}, reason)
   end
 
-  # The index was forgotten meanwhile, so nobody can number them. The subscriber is
-  # still behind, and gets them once it is there again.
-  defp done(%{index: nil} = agent, {:read, from}, {:ok, _entries}) do
-    if from, do: GenServer.reply(from, :ok)
-    agent
-  end
-
   defp done(agent, {:read, from}, {:ok, entries}) do
-    {entries, _lines} = Lines.fill(agent.index.lines, entries)
     subscribers = Subscribers.send_entries(agent.subscribers, entries)
     if from, do: GenServer.reply(from, :ok)
     %{agent | subscribers: subscribers}
@@ -609,27 +568,26 @@ defmodule Shifu.Kernel.Agent do
   defp done(agent, :index, {:ok, index}), do: refuse_finished(%{agent | index: index})
   defp done(agent, :index, {:error, reason}), do: failed(agent, reason)
 
-  # A line that waits for the position hears it there, any other one has to learn
-  # that the storage doesn't work. So does who asked for a branch.
+  # A line that waits for its number hears it there, any other one has to learn
+  # that the storage doesn't work. So does whoever waits for the index.
   defp failed(agent, reason) do
-    waiting = Map.new(agent.positions)
+    waiting = Map.new(agent.numbers)
 
-    for {branch, {pid, _monitor}} <- agent.lines do
+    for {line, {pid, _monitor}} <- agent.lines do
       case waiting do
-        %{^branch => ref} -> answer_line(agent, branch, ref, {:error, reason})
+        %{^line => ref} -> answer_line(agent, line, ref, {:error, reason})
         _not_waiting -> GenServer.cast(pid, {:storage_failed, reason})
       end
     end
 
-    {routed, jobs} =
-      agent.jobs
-      |> :queue.to_list()
-      |> Enum.split_with(&match?({:route, _branch, _request, _from}, &1))
+    {need_index, jobs} =
+      agent.jobs |> :queue.to_list() |> Enum.split_with(&needs_index?/1)
 
-    Enum.each(routed, fn {:route, _branch, _request, from} ->
-      GenServer.reply(from, {:error, reason})
-    end)
-
-    down(%{agent | positions: [], jobs: :queue.from_list(jobs)}, reason)
+    Enum.each(need_index, &GenServer.reply(elem(&1, tuple_size(&1) - 1), {:error, reason}))
+    down(%{agent | numbers: [], jobs: :queue.from_list(jobs)}, reason)
   end
+
+  defp needs_index?({:route, _line, _request, _from}), do: true
+  defp needs_index?({:subscribe, _pid, _seen, others, _from}), do: others == :now
+  defp needs_index?({:write, _line, _ref, _last, _entries}), do: false
 end

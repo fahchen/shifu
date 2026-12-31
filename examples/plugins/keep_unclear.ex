@@ -10,7 +10,7 @@ defmodule Shifu.Examples.KeepUnclear do
   use Shifu.Plugin
 
   @impl Shifu.Plugin
-  def init(_agent, opts), do: %{private: %{tools: opts[:tools], unclear: []}}
+  def init(_thread, opts), do: %{private: %{tools: opts[:tools], unclear: []}}
 
   @impl Shifu.Plugin
   def apply_entry(session, %{type: :call_finished, data: %{outcome: :unknown, call_id: id}}) do

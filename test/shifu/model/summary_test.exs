@@ -14,13 +14,13 @@ defmodule Shifu.Model.SummaryTest do
   # As documented under "Prefix checks on thinking blocks": the signature stands for all
   # that came before, and the service refuses a request in which that has changed.
   test "Anthropic takes the conversation after a summary, and what was thought since", context do
-    agent = start_with(context)
-    for text <- ["one", "two", "three"], do: say(context, agent, text)
+    session = start_with(context)
+    for text <- ["one", "two", "three"], do: say(context, session, text)
 
     # Up to the first answer, so the second and the third stay.
     [_one, two, _three] = for %{type: :input_received} = entry <- entries(context), do: entry
-    :ok = Shifu.append(agent, "s1", DefaultLoop.compacted(two.position - 1, "so far"))
-    for text <- ["four", "five"], do: say(context, agent, text)
+    :ok = Shifu.append(session, "s1", DefaultLoop.compacted({"main", two.number - 1}, "so far"))
+    for text <- ["four", "five"], do: say(context, session, text)
 
     assert [_four, {200, sent}] = asked()
 
@@ -60,11 +60,11 @@ defmodule Shifu.Model.SummaryTest do
     start(context, plugins: [model, {DefaultLoop, max_retries: 0}])
   end
 
-  defp say(context, agent, text) do
+  defp say(context, session, text) do
     ended = Enum.count(types(context), &(&1 == :call_finished))
-    :ok = send_and_wait(agent, text, text)
+    :ok = send_and_wait(session, text, text)
     await(fn -> Enum.count(types(context), &(&1 == :call_finished)) > ended end)
-    await(fn -> match?(%{run: nil}, Shifu.status(agent)) end)
+    await(fn -> match?(%{run: nil}, Shifu.status(session)) end)
   end
 
   defp answer(%{body: body}, test) do
@@ -132,8 +132,8 @@ defmodule Shifu.Model.SummaryTest do
       end)
 
     config = provider.init(base_url: @url, req_options: service)
-    turns = [{:assistant, answer, []}]
-    request = %{params: %{}, system: nil, tools: [], turns: turns}
+    messages = [{:assistant, answer, []}]
+    request = %{params: %{}, system: nil, tools: [], messages: messages}
     assert {:error, _refused} = provider.request(request, fn _output -> :ok end, config)
     assert_receive {:body, body}
     body["input"] || body |> Map.fetch!("messages") |> hd() |> Map.fetch!("content")

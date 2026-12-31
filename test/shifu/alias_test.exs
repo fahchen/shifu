@@ -9,7 +9,7 @@ defmodule Shifu.AliasTest do
   defmodule Notes do
     use Shifu.Plugin
 
-    def init(_agent, opts), do: %{private: %{text: opts[:text], notes: 0, calls: 0}}
+    def init(_thread, opts), do: %{private: %{text: opts[:text], notes: 0, calls: 0}}
 
     def prepare_entry(session, %{type: :input_received} = entry),
       do: {entry, [custom("note", session.private.text)]}
@@ -22,7 +22,7 @@ defmodule Shifu.AliasTest do
         else: :pass
     end
 
-    def apply_entry(%{plugin: me} = session, %{type: :custom, data: %{by: me}}),
+    def apply_entry(%{plugin: me} = session, %{type: :custom_recorded, data: %{by: me}}),
       do: put_private(session, :notes, session.private.notes + 1)
 
     def apply_entry(%{plugin: me} = session, %{type: :call_requested, data: %{source: me}}),
@@ -34,7 +34,8 @@ defmodule Shifu.AliasTest do
   def lint(_args, _context), do: {:ok, :fine}
 
   defp who(context) do
-    for %{type: type, data: data} <- entries(context), type in [:custom, :call_requested] do
+    for %{type: type, data: data} <- entries(context),
+        type in [:custom_recorded, :call_requested] do
       case data do
         %{by: by, data: text} -> {:note, by, text}
         %{source: source, args: %{for: text}} -> {:call, source, text}
@@ -46,8 +47,8 @@ defmodule Shifu.AliasTest do
        context do
     plugins = [{Notes, text: "code"}, {Notes, as: :docs, text: "docs"}]
     options = [plugins: plugins, toolbox: @toolbox, snapshot_every: 2]
-    agent = start(context, options)
-    assert send_and_wait(agent, "m1", "hi") == :ok
+    session = start(context, options)
+    assert send_and_wait(session, "m1", "hi") == :ok
 
     # Each made one call for its one note. Otherwise there would be more, or none.
     expected = [
@@ -61,34 +62,39 @@ defmodule Shifu.AliasTest do
 
     # Also after everything was computed again.
     crash(context)
-    assert send_and_wait(agent, "m2", "hi") == :ok
+    assert send_and_wait(session, "m2", "hi") == :ok
     await(fn -> length(entries(context)) == 14 end)
     assert who(context) == expected ++ expected
   end
 
-  test "a Tape from before there were aliases is one of plugins without", context do
-    old = [
+  test "what a plugin wrote without an alias isn't of one that has an alias", context do
+    written = [
       Entry.input_received("m1", "hi"),
-      put_in(Entry.custom("note", "code").data.by, Notes),
+      put_in(Entry.custom_recorded("note", "code").data.by, Notes),
       Entry.call_requested("lint", %{for: "code"}, source: Notes),
-      Entry.call_finished(3, :ok, :fine),
+      Entry.call_finished({"main", 3}, :ok, :fine),
       Entry.run_finished(:done)
     ]
 
-    old = for {entry, at} <- Enum.with_index(old, 1), do: put_position(entry, at)
-    :ok = Tape.append(context.tape, 0, old)
+    at = ~U[2026-12-23 12:30:00Z]
+
+    written =
+      for {entry, number} <- Enum.with_index(written, 1),
+          do: Entry.put_position(entry, {"main", number}, at)
+
+    :ok = Tape.append(context.tape, "main", 0, written)
 
     # The one with an alias has written none of it, so it has nothing to do.
-    agent =
+    session =
       start(context,
         plugins: [{Notes, as: :docs, text: "docs"}, {Notes, text: "code"}],
         toolbox: @toolbox
       )
 
-    assert Shifu.assign(agent, :mode, :plan) == :ok
-    await(fn -> match?(%{behind: 0, position: 7}, Shifu.status(agent)) end)
+    assert Shifu.assign(session, :mode, :plan) == :ok
+    await(fn -> match?(%{behind: 0, position: {"main", 7}}, Shifu.status(session)) end)
     assert who(context) == [{:note, Notes, "code"}, {:call, Notes, "code"}]
-    assert send_and_wait(agent, "m2", "hi") == :ok
+    assert send_and_wait(session, "m2", "hi") == :ok
     await(fn -> length(entries(context)) == 13 end)
 
     assert Enum.drop(who(context), 2) == [
@@ -102,15 +108,12 @@ defmodule Shifu.AliasTest do
   test "the default loop works with an alias", context do
     model = fn _args, _context -> {:ok, %{text: "hello", tools: []}} end
 
-    agent =
+    session =
       start(context, plugins: [{DefaultLoop, as: :main}], toolbox: %{"model" => [run: model]})
 
-    assert send_and_wait(agent, "m1", "hi") == :ok
+    assert send_and_wait(session, "m1", "hi") == :ok
     await(fn -> List.last(types(context)) == :run_finished end)
     assert [_input, %{data: %{source: {DefaultLoop, :main}}} | _rest] = entries(context)
-    assert %{messages: [_question, %{content: %{text: "hello"}}]} = Shifu.status(agent).assigns
+    assert %{messages: [_question, %{content: %{text: "hello"}}]} = Shifu.status(session).assigns
   end
-
-  defp put_position(entry, position),
-    do: Entry.put_position(entry, position, ~U[2026-12-23 12:30:00Z])
 end

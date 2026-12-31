@@ -22,9 +22,9 @@ defmodule Shifu.SetupHelper do
   defp parts([], parts), do: {:ok, Enum.reverse(parts)}
 
   defp parts([plugin | later], parts) do
-    agent = Shifu.agent("setup")
+    thread = Shifu.thread("setup")
 
-    {:ok, part} = Setup.part(plugin, PluginConfig.call(plugin, :init, [agent, plugin.opts]))
+    {:ok, part} = Setup.part(plugin, PluginConfig.call(plugin, :init, [thread, plugin.opts]))
     parts(later, [part | parts])
   end
 end

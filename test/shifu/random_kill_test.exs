@@ -9,6 +9,7 @@ defmodule Shifu.RandomKillTest do
   # Excluded to see what the other tests cover by themselves.
   @moduletag :random
 
+  alias Shifu.Entry
   alias Shifu.Kernel.Names
 
   # One call for each input that has none yet, and the end of a Run.
@@ -63,19 +64,19 @@ defmodule Shifu.RandomKillTest do
         {:ok, args["for"]}
       end
 
-      agent = start(context, plugins: [Recorder], toolbox: %{"work" => [run: run]})
+      session = start(context, plugins: [Recorder], toolbox: %{"work" => [run: run]})
       killer = spawn_link(fn -> kill_at_random(context, 6) end)
       monitor = Process.monitor(killer)
 
       # Spread over the time the kills take, and longer.
       for id <- 1..@inputs do
         Process.sleep(:rand.uniform(8) - 1)
-        send_until(context, agent, id, seed)
-        if :rand.uniform(3) == 1, do: rewind_until(agent, id, seed)
+        send_until(context, session, id, seed)
+        if :rand.uniform(3) == 1, do: rewind_until(session, id, seed)
       end
 
       assert_receive {:DOWN, ^monitor, :process, ^killer, _reason}, 30_000
-      status = settle(context, agent, seed)
+      status = settle(context, session, seed)
 
       check(context, status, Agent.get(runs, & &1), seed)
     end
@@ -84,14 +85,14 @@ defmodule Shifu.RandomKillTest do
   @forks 4
 
   for round <- 1..@seeds do
-    test "branches lose nothing and do nothing twice, round #{round}", context do
-      seed = :erlang.phash2({ExUnit.configuration()[:seed], :branches, unquote(round)})
+    test "forks lose nothing and do nothing twice, round #{round}", context do
+      seed = :erlang.phash2({ExUnit.configuration()[:seed], :forks, unquote(round)})
       :rand.seed(:exsss, seed)
       # A failure has to be reproducible also if it ends the test run.
       # credo:disable-for-next-line Credo.Check.Refactor.IoPuts
-      IO.puts("random kills with branches, round #{unquote(round)}: seed #{seed}")
+      IO.puts("random kills with forks, round #{unquote(round)}: seed #{seed}")
 
-      agent =
+      session =
         start(context,
           # Each kill may lose a request, and nobody is there to have it sent again.
           plugins: [{Shifu.DefaultLoop, max_retries: 100, retry_delay: 0}],
@@ -103,21 +104,21 @@ defmodule Shifu.RandomKillTest do
 
       for id <- 1..@forks do
         Process.sleep(:rand.uniform(8) - 1)
-        retry(seed, "fork #{id}", fn -> Shifu.fork(agent, "task #{id}", id: id) end)
-        if :rand.uniform(2) == 1, do: kill_a_branch(context)
-        send_until(context, agent, id, seed)
+        retry(seed, "fork #{id}", fn -> Shifu.fork(session, "task #{id}", id: id) end)
+        if :rand.uniform(2) == 1, do: kill_a_fork(context)
+        send_until(context, session, id, seed)
       end
 
       assert_receive {:DOWN, ^monitor, :process, ^killer, _reason}, 30_000
       await(fn -> Enum.all?(1..@forks, &Shifu.Forked.outcome(context, &1)) end, 2_000)
-      _status = settle(context, agent, seed)
-      check_branches(context, seed)
+      _status = settle(context, session, seed)
+      check_forks(context, seed)
     end
   end
 
   # One line at most once, so that its supervisor doesn't give up on it.
-  defp kill_a_branch(context) do
-    with [_first | _rest] = names <- open_branches(context),
+  defp kill_a_fork(context) do
+    with [_first | _rest] = names <- open_forks(context),
          name = Enum.random(names),
          false <- Process.get({:killed, name}, false),
          pid when pid != nil <- Names.whereis({:branch, {context.id, name}}) do
@@ -126,8 +127,8 @@ defmodule Shifu.RandomKillTest do
     end
   end
 
-  defp open_branches(context) do
-    GenServer.call(Shifu.agent(context.id), :branches)
+  defp open_forks(context) do
+    GenServer.call(Shifu.thread(context.id), :forks)
   catch
     :exit, _restarting -> []
   end
@@ -145,11 +146,13 @@ defmodule Shifu.RandomKillTest do
     end
   end
 
-  defp check_branches(context, seed) do
+  defp check_forks(context, seed) do
     entries = Shifu.Forked.tape(context)
-    message = "seed #{seed}: #{inspect(Enum.map(entries, &{&1.position, &1.branch, &1.type}))}"
+    lines = Enum.group_by(entries, & &1.line)
+    message = "seed #{seed}: #{inspect(Enum.map(entries, &{Entry.position(&1), &1.type}))}"
 
-    assert Enum.map(entries, & &1.position) == Enum.to_list(1..length(entries)), message
+    for {_name, line} <- lines,
+        do: assert(Enum.map(line, & &1.number) == Enum.to_list(1..length(line)), message)
 
     for id <- 1..@forks do
       name = Shifu.Forked.name(context, id)
@@ -162,15 +165,15 @@ defmodule Shifu.RandomKillTest do
     end
 
     # Each call of each line ends once.
-    for {_branch, line} <- Enum.group_by(entries, & &1.branch) do
-      requested = for %{type: :call_requested} = entry <- line, do: entry.number
+    for {_name, line} <- lines do
+      requested = for %{type: :call_requested} = entry <- line, do: Entry.position(entry)
       finished = for %{type: :call_finished, data: data} <- line, do: data.call_id
       assert finished == Enum.uniq(finished), message
       assert requested -- finished == [], message
     end
 
     inputs =
-      for %{type: :input_received, branch: nil, data: data} <- entries, do: data.input_id
+      for %{type: :input_received, line: "main", data: data} <- entries, do: data.input_id
 
     assert Enum.sort(inputs) == Enum.to_list(1..@forks), message
   end
@@ -189,28 +192,28 @@ defmodule Shifu.RandomKillTest do
     end)
   end
 
-  defp send_until(context, agent, id, seed, left \\ 400) do
+  defp send_until(context, session, id, seed, left \\ 400) do
     assert left > 0, "seed #{seed}: input #{id} is never written"
 
-    case send_and_wait(agent, id, "go") do
+    case send_and_wait(session, id, "go") do
       :ok ->
         :ok
 
       {:error, _reason} ->
         Process.sleep(5)
-        send_until(context, agent, id, seed, left - 1)
+        send_until(context, session, id, seed, left - 1)
     end
   end
 
-  # Back to anywhere on the Tape so far. Every position has been on the one line.
-  defp rewind_until(agent, id, seed) do
-    position = await_position(agent)
-    rewind_until(agent, id, :rand.uniform(position + 1) - 1, seed, 400)
+  # Back to anywhere on the line so far, or to an empty start.
+  defp rewind_until(session, id, seed) do
+    {"main", number} = await_position(session)
+    rewind_until(session, id, {"main", :rand.uniform(number + 1) - 1}, seed, 400)
   end
 
-  defp await_position(agent) do
+  defp await_position(session) do
     await(fn ->
-      case Shifu.status(agent) do
+      case Shifu.status(session) do
         %{position: position} -> position
         _restarting -> nil
       end
@@ -219,26 +222,26 @@ defmodule Shifu.RandomKillTest do
 
   # Busy as long as the Run of the input goes on, and whatever is killed, it is
   # sent again under the same ID.
-  defp rewind_until(agent, id, position, seed, left) do
+  defp rewind_until(session, id, position, seed, left) do
     assert left > 0, "seed #{seed}: rewind #{id} is never written"
 
-    case Shifu.rewind(agent, id, position) do
+    case Shifu.rewind(session, id, position) do
       :ok ->
         :ok
 
       {:error, _reason} ->
         Process.sleep(5)
-        rewind_until(agent, id, position, seed, left - 1)
+        rewind_until(session, id, position, seed, left - 1)
     end
   end
 
   # Between two Runs there is none for a moment, so it has to be none at rest, too.
-  defp settle(context, agent, seed) do
+  defp settle(context, session, seed) do
     settled =
       Enum.find_value(1..2_000, fn _try ->
-        with %{state: :ready, run: nil} <- Shifu.status(agent),
+        with %{state: :ready, run: nil} <- Shifu.status(session),
              _state = rest(context),
-             %{state: :ready, run: nil} = status <- Shifu.status(agent) do
+             %{state: :ready, run: nil} = status <- Shifu.status(session) do
           status
         else
           _busy -> Process.sleep(5) != :ok
@@ -246,14 +249,12 @@ defmodule Shifu.RandomKillTest do
       end)
 
     settled ||
-      flunk("seed #{seed}: never ready without a Run\n#{diagnosis(context, agent)}")
+      flunk("seed #{seed}: never ready without a Run\n#{diagnosis(context, session)}")
   end
 
   # What a Session that is stuck has to say for itself, so that one failure is
   # enough to find out why.
-  defp diagnosis(context, agent) do
-    {:ok, entries} = Shifu.Tape.Memory.read(context.id, 1, elem(context.storage, 1))
-
+  defp diagnosis(context, session) do
     parts =
       for part <- [:agent, :branch, :plugin_manager, :tape_writer], into: %{} do
         pid = Names.whereis({part, context.id})
@@ -262,8 +263,8 @@ defmodule Shifu.RandomKillTest do
 
     inspect(
       %{
-        status: Shifu.status(agent),
-        tape: Enum.map(entries, &{&1.position, &1.branch, &1.type, &1.data}),
+        status: Shifu.status(session),
+        tape: Enum.map(all_entries(context), &{Entry.position(&1), &1.type, &1.data}),
         parts: parts
       },
       limit: :infinity,
@@ -278,11 +279,12 @@ defmodule Shifu.RandomKillTest do
   end
 
   defp check(context, status, runs, seed) do
-    # All of the Tape, with the list of plugins.
-    {:ok, entries} = Shifu.Tape.Memory.read(context.id, 1, elem(context.storage, 1))
-    message = "seed #{seed}: #{inspect(Enum.map(entries, &{&1.position, &1.type}))}"
+    # Without forks this is the main line, with the list of plugins.
+    entries = all_entries(context)
+    message = "seed #{seed}: #{inspect(Enum.map(entries, &{Entry.position(&1), &1.type}))}"
 
-    assert Enum.map(entries, & &1.position) == Enum.to_list(1..length(entries)), message
+    assert Enum.map(entries, &Entry.position/1) == for(n <- 1..length(entries), do: {"main", n}),
+           message
 
     # Once per call, or a rewind would have run one again.
     assert runs == Enum.uniq(runs), message
@@ -290,26 +292,26 @@ defmodule Shifu.RandomKillTest do
     inputs = for %{type: :input_received, data: data} <- entries, do: data.input_id
     assert Enum.sort(inputs) == Enum.to_list(1..@inputs), message
 
-    rewinds = for %{type: :branched, data: data} <- entries, do: data.branch_id
+    rewinds = for %{type: :thread_rewound, data: data} <- entries, do: data.rewind_id
     assert rewinds == Enum.uniq(rewinds), message
 
     # A rewind is there as a whole or not at all: each path ends with all calls of
     # it finished once.
     path = path(entries)
-    requested = for %{type: :call_requested, position: id} <- path, do: id
+    requested = for %{type: :call_requested} = entry <- path, do: Entry.position(entry)
     finished = for %{type: :call_finished, data: data} <- path, do: data.call_id
     assert Enum.sort(finished) == requested, message
 
-    on_path = MapSet.new(path, & &1.position)
+    on_path = MapSet.new(path, & &1.number)
 
     replayed =
       Enum.reduce(entries, Shifu.Session.new(context.id), fn entry, session ->
-        if entry.position in on_path,
+        if entry.number in on_path,
           do: session |> Shifu.Session.record(entry) |> Shifu.Session.prune(entry),
           else: Shifu.Session.skip(session, entry)
       end)
 
-    assert status.position == replayed.position, message
+    assert status.position == {"main", replayed.number}, message
     assert status.run == replayed.run, message
     assert status.assigns == replayed.assigns, message
 
@@ -317,18 +319,21 @@ defmodule Shifu.RandomKillTest do
            message
   end
 
-  # The entries of the one line, found by going back from the last.
+  # The entries of the one line that count, found by going back from the last.
   defp path(entries) do
-    by_position = Map.new(entries, &{&1.position, &1})
-    back(by_position, length(entries), [])
+    by_number = Map.new(entries, &{&1.number, &1})
+    back(by_number, length(entries), [])
   end
 
   defp back(_entries, 0, path), do: path
 
-  defp back(entries, position, path) do
-    case entries[position] do
-      %{type: :branched, data: %{from: from}} = entry -> back(entries, from, [entry | path])
-      entry -> back(entries, position - 1, [entry | path])
+  defp back(entries, number, path) do
+    case entries[number] do
+      %{type: :thread_rewound, data: %{from: {"main", from}}} = entry ->
+        back(entries, from, [entry | path])
+
+      entry ->
+        back(entries, number - 1, [entry | path])
     end
   end
 end

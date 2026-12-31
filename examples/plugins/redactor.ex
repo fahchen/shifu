@@ -23,7 +23,7 @@ defmodule Shifu.Examples.Redactor do
   use Shifu.Plugin, on_crash: :fail_run
 
   @impl Shifu.Plugin
-  def init(_agent, opts), do: %{private: %{secrets: opts[:secrets]}}
+  def init(_thread, opts), do: %{private: %{secrets: opts[:secrets]}}
 
   @impl Shifu.Plugin
   def prepare_entry(session, entry) do
@@ -47,8 +47,8 @@ defmodule Shifu.Examples.Redactor do
 
   defp keys(%{type: :input_received}), do: [:content, :meta]
   defp keys(%{type: :call_finished}), do: [:value, :meta]
-  defp keys(%{type: :custom}), do: [:data, :meta]
-  defp keys(%{type: :assigned}), do: [:assigns, :meta]
+  defp keys(%{type: :custom_recorded}), do: [:data, :meta]
+  defp keys(%{type: :assigns_changed}), do: [:assigns, :meta]
   defp keys(_entry), do: [:meta]
 
   defp replace(text, secrets, count) when is_binary(text) do

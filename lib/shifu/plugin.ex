@@ -26,7 +26,7 @@ defmodule Shifu.Plugin do
         use Shifu.Plugin
 
         @impl true
-        def init(_agent, opts) do
+        def init(_thread, opts) do
           root = Keyword.fetch!(opts, :root)
 
           edit = %Shifu.Tool{
@@ -184,6 +184,8 @@ defmodule Shifu.Plugin do
   such as `:prefix` above. Keys in `assigns` are shared as well.
   """
 
+  import Shifu.Entry, only: [is_position: 1]
+
   alias Shifu.Entry
   alias Shifu.Kernel.LineName
   alias Shifu.Session
@@ -204,7 +206,7 @@ defmodule Shifu.Plugin do
     * `:tools` - what its calls and those of others can run
     * `:private` - its own state for an empty Tape
     * `:children` - processes, such as one that listens to a chat channel. They run
-      under a supervisor of their own and outlive a restart of the agent. Use
+      under a supervisor of their own and outlive a restart of the line. Use
       `name/2` to find them. They start after `Shifu.start_session/1` has returned,
       plugin by plugin, and no plugin is asked before all of them have. So one of them
       must not wait for the Session while it starts, but in its `handle_continue`. If one
@@ -216,11 +218,13 @@ defmodule Shifu.Plugin do
       brings. If one is missing, the Session doesn't start.
     * `:whole_tape` - `true` for a plugin whose state is about what has happened,
       such as what was spent or which files were changed, so a rewind must not take
-      it back. Its `c:apply_entry/2` is shown every entry of the Tape in its order:
-      also those of other lines and those that a rewind has left. The Session it
-      gets is that of its own line, so of a call elsewhere it has to keep what it
-      needs itself, by `{entry.branch, entry.number}`. What it assigns counts for
-      its line.
+      it back. Its `c:apply_entry/2` is shown every entry of the Tape: also those of
+      other lines and those that a rewind has left. Those of one line come in order,
+      and there is no order between two lines. The Session it gets is that of its own
+      line, so of a call elsewhere it has to keep what it needs itself, by
+      `Shifu.Entry.position/1`. What it assigns counts for its line. A line that goes on
+      from where a call is open has an outcome of its own for that call, `:cancelled` with
+      `:forked` or `:rewound`, which says nothing about the call itself.
   """
   @type parts :: %{
           optional(:tools) => [Tool.t()],
@@ -252,7 +256,7 @@ defmodule Shifu.Plugin do
   counts: the line goes on without the plugin, or is given up. For the main line that is
   the whole Session.
   """
-  @callback init(Shifu.agent(), opts :: keyword()) :: parts()
+  @callback init(Shifu.thread(), opts :: keyword()) :: parts()
 
   @doc """
   Says what to do next, without changing anything.
@@ -295,14 +299,14 @@ defmodule Shifu.Plugin do
       def prepare_entry(%{plugin: me}, %{data: %{by: me}} = entry), do: entry
       def prepare_entry(_session, entry), do: {entry, [custom("seen", entry.type)]}
 
-  An added entry says in `beside` where the one stands that it was added to. More
+  An added entry says in `beside` at which position the one is that it was added to. More
   than 100 for one entry count as a crash of the plugin that added the last.
 
   For the same call it has to give the same: a call that is held is prepared
   again each time it is proposed. If the arguments change each time, nobody can
   approve them.
 
-  `entry.position` is `nil` here.
+  The entry has no position here, its `number` is `nil`.
   """
   @callback prepare_entry(Session.t(), Entry.t()) :: Entry.t() | {Entry.t(), added :: [Entry.t()]}
 
@@ -313,7 +317,7 @@ defmodule Shifu.Plugin do
   So the first plugin has the last word: one that takes secrets out can stand first,
   and also sees what those behind it put in.
 
-      def revise_entry(_session, %{type: :custom} = entry),
+      def revise_entry(_session, %{type: :custom_recorded} = entry),
         do: update_in(entry.data.data, &without_secrets/1)
 
   The rules are those of `c:prepare_entry/2`, but it returns nothing except the
@@ -342,7 +346,7 @@ defmodule Shifu.Plugin do
       what the tool says. There is nothing to deny if a call was cancelled.
       Anything else is not written.
 
-  `entry.position` is `nil` here.
+  The entry has no position here, its `number` is `nil`.
 
   This is about the Tape. What a tool streams with `emit`, and the message of an
   exception in the log, don't come through here.
@@ -355,7 +359,7 @@ defmodule Shifu.Plugin do
   Session has no effect, and the application gets a notice of the first one.
 
   The kernel has already updated the rest of the Session, so a call can be
-  looked up by its ID even if this entry finishes it. The values of an `:assigned`
+  looked up by its ID even if this entry finishes it. The values of an `:assigns_changed`
   entry are in `assigns` already, and a plugin that sets the same key here has the
   last word.
   """
@@ -427,26 +431,26 @@ defmodule Shifu.Plugin do
   @doc """
   The name for a process a plugin brings along.
 
-      def init(agent, _opts),
-        do: %{children: [{MyApp.Browser, name: name(agent, MyApp.Browser)}]}
+      def init(thread, _opts),
+        do: %{children: [{MyApp.Browser, name: name(thread, MyApp.Browser)}]}
 
-  Tools reach it with `name(context.agent, MyApp.Browser)`. `key` has to be unique in
+  Tools reach it with `name(context.thread, MyApp.Browser)`. `key` has to be unique in
   the Session.
 
-  A branch with a plugin that the line it is from has too, with the same options,
+  A fork with a plugin that the line it is from has too, with the same options,
   uses that one's process. With other options it gets a process of its own, under the
   same key: `name/2` finds that of the line first, and else the shared one.
   """
-  @spec name(Shifu.agent(), term()) :: GenServer.name()
+  @spec name(Shifu.thread(), term()) :: GenServer.name()
   def name({:via, Registry, {registry, {:agent, session_id}}}, key),
     do: {:via, Registry, {registry, {:child, session_id, key}}}
 
-  # What `init` of a plugin with processes of its own gets on a branch.
+  # What `init` of a plugin with processes of its own gets on a fork.
   def name({:via, LineName, {:own, line}}, key),
     do: {:via, Registry, {Shifu.Registry, {:child, line, key}}}
 
-  # On a branch: its own process, and without one that of the line it is from.
-  def name({:via, LineName, {:agent, line}}, key), do: {:via, LineName, {:child, line, key}}
+  # On a line: its own process, and without one that of the line it is from.
+  def name({:via, LineName, {:thread, line}}, key), do: {:via, LineName, {:child, line, key}}
 
   @doc """
   Changes `assigns` in `c:apply_entry/2`.
@@ -468,10 +472,11 @@ defmodule Shifu.Plugin do
 
   It replaces the value. The whole new one is written each time, so a long list that
   grows is better kept with a custom entry for each item and `c:apply_entry/2`. For
-  several keys in one entry there is `Shifu.Entry.assigned/1`.
+  several keys in one entry there is `Shifu.Entry.assigns_changed/1`.
   """
   @spec assign(term(), term()) :: Entry.t()
-  def assign(key, value) when not is_struct(key, Session), do: Entry.assigned(%{key => value})
+  def assign(key, value) when not is_struct(key, Session),
+    do: Entry.assigns_changed(%{key => value})
 
   @doc "Stores a value only this plugin can read."
   @spec put_private(Session.t(), term(), term()) :: Session.t()
@@ -485,6 +490,19 @@ defmodule Shifu.Plugin do
   def running?(%Session{calls: calls}, tool) do
     Enum.any?(calls, fn {_id, call} -> call.tool == tool and call.outcome == nil end)
   end
+
+  @doc """
+  Whether a position comes after another one, going by the path of the Session: numbers
+  only tell that within one line.
+
+      def apply_entry(session, %{type: :call_finished, data: %{call_id: id}}),
+        do: if(later?(session, id, session.private.last), do: ..., else: session)
+
+  A position that isn't on the path, such as one that a rewind has left, comes before all
+  that is. So does `{"main", 0}`, to start with.
+  """
+  @spec later?(Session.t(), Entry.from(), Entry.from()) :: boolean()
+  def later?(%Session{} = session, one, other), do: Session.later?(session, one, other)
 
   @doc """
   Whether the open Run is being stopped. Without an open Run there is nothing to
@@ -513,7 +531,7 @@ defmodule Shifu.Plugin do
 
   @doc "Proposes to stop one call. Other plugins can deny it."
   @spec stop_call(Entry.call_id(), map()) :: Entry.t()
-  def stop_call(call_id, meta \\ %{}) when is_integer(call_id),
+  def stop_call(call_id, meta \\ %{}) when is_position(call_id),
     do: Entry.stop_requested(call_id, nil, meta)
 
   @doc "Proposes to move a call to the background."
@@ -532,7 +550,7 @@ defmodule Shifu.Plugin do
   """
   @spec custom(String.t(), term(), [{:version, pos_integer()} | {:meta, map()}]) :: Entry.t()
   def custom(name, data, opts \\ []),
-    do: Entry.custom(name, data, Keyword.take(opts, [:version, :meta]))
+    do: Entry.custom_recorded(name, data, Keyword.take(opts, [:version, :meta]))
 
   @doc "Proposes to finish the Run."
   @spec run_finished(term(), map()) :: Entry.t()

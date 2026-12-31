@@ -129,7 +129,7 @@ defmodule Shifu.Secrets do
   @type error :: {atom(), String.t()} | {:rejected, term()} | term()
 
   @impl Shifu.Plugin
-  def init(agent, opts) do
+  def init(thread, opts) do
     {redact?, opts} = Keyword.pop(opts, :redact, true)
 
     if not is_boolean(redact?),
@@ -144,7 +144,7 @@ defmodule Shifu.Secrets do
       private: %{redact: redact?, reads: %{}},
       # The variables are apart, so a change of the list that only names others leaves
       # the keeper, and what it has of the open Run, as it is.
-      children: [{Keeper, name: keeper(agent), agent: agent}, env_spec(agent, env)]
+      children: [{Keeper, name: keeper(thread), thread: thread}, env_spec(thread, env)]
     }
   end
 
@@ -164,7 +164,7 @@ defmodule Shifu.Secrets do
          session,
          %{type: :call_requested, data: %{tool: "read_secret"}} = entry
        ),
-       do: Map.put(reads, entry.number, Scope.read(session.calls, entry.data.args[:for]))
+       do: Map.put(reads, Entry.position(entry), Scope.read(session.calls, entry.data.args[:for]))
 
   defp reads_after(reads, _session, entry), do: Scope.written(reads, entry)
 
@@ -174,9 +174,9 @@ defmodule Shifu.Secrets do
 
   # A Run without a read of a secret asks nobody.
   defp clean(%{private: %{reads: reads}} = session, entry) when map_size(reads) > 0 do
-    keeper = session.id |> Shifu.agent(session.branch) |> keeper()
+    keeper = session.id |> Shifu.thread(session.line) |> keeper()
 
-    case kept(keeper, session.branch, Map.keys(reads)) do
+    case kept(keeper, Map.keys(reads)) do
       [] -> entry
       secrets -> %{entry | data: clean_data(entry, secrets)}
     end
@@ -195,14 +195,14 @@ defmodule Shifu.Secrets do
   defp contents(%{type: :call_requested}), do: [:args, :meta]
   defp contents(%{type: :input_received}), do: [:content, :meta]
   defp contents(%{type: :call_finished}), do: [:value, :meta]
-  defp contents(%{type: :custom}), do: [:data, :meta]
-  defp contents(%{type: :assigned}), do: [:assigns, :meta]
+  defp contents(%{type: :custom_recorded}), do: [:data, :meta]
+  defp contents(%{type: :assigns_changed}), do: [:assigns, :meta]
   defp contents(_entry), do: [:meta]
 
   # Without the process nobody knows what to take out, so this exits, and nothing is
-  # written. Each line has its own: the numbers of two of them may be the same.
-  defp kept(keeper, branch, ids),
-    do: for({name, value} <- Keeper.values(keeper, ids, branch), do: {name, value.()})
+  # written.
+  defp kept(keeper, which),
+    do: for({name, value} <- Keeper.values(keeper, which), do: {name, value.()})
 
   @doc """
   `term` without the secrets that are kept right now, for what doesn't go through the
@@ -214,8 +214,8 @@ defmodule Shifu.Secrets do
   plugin is gone, rather than returning what may hold a secret.
   """
   @spec redact(Context.t(), term()) :: term()
-  def redact(%Context{agent: agent, branch: branch}, term),
-    do: Redaction.redact(term, kept(keeper(agent), branch, :all))
+  def redact(%Context{thread: thread, line: line}, term),
+    do: Redaction.redact(term, kept(keeper(thread), {:all, line}))
 
   @doc """
   What to add to the environment of a command, so that it doesn't get the variables
@@ -227,47 +227,47 @@ defmodule Shifu.Secrets do
   have them.
   """
   @spec hidden_env(Context.t()) :: [{String.t(), nil}]
-  def hidden_env(%Context{agent: agent}),
-    do: for(variable <- Agent.get(env_name(agent), & &1), do: {variable, nil})
+  def hidden_env(%Context{thread: thread}),
+    do: for(variable <- Agent.get(env_name(thread), & &1), do: {variable, nil})
 
   @doc """
   The value a reference stands for, right now.
 
-  A tool passes its `t:Shifu.Tool.Context.t/0`, a process that a plugin brings along
-  the name of the Session. It reads by a call of its own and returns when that is
+  A tool passes its `t:Shifu.Tool.Context.t/0`, and a process that a plugin brings along
+  the `t:Shifu.thread/0` that `init` got. It reads by a call of its own and returns when that is
   done. The read of a call in the background is in the background as well.
 
   It can't be used in a callback of a plugin, `init` included: those must not call
   their Session.
   """
-  @spec fetch(Context.t() | Shifu.agent(), Ref.t()) :: {:ok, term()} | {:error, error()}
-  def fetch(context_or_agent, %Ref{kind: kind, name: name} = ref) do
-    with :absent <- fetch_or_absent(context_or_agent, ref),
+  @spec fetch(Context.t() | Shifu.thread(), Ref.t()) :: {:ok, term()} | {:error, error()}
+  def fetch(context_or_thread, %Ref{kind: kind, name: name} = ref) do
+    with :absent <- fetch_or_absent(context_or_thread, ref),
          do: {:error, {error(kind, :not_found), name}}
   end
 
   @doc false
   # For `Shifu.Model`, which goes without what is declared `optional` and not there.
-  @spec fetch_or_absent(Context.t() | Shifu.agent(), Ref.t()) ::
+  @spec fetch_or_absent(Context.t() | Shifu.thread(), Ref.t()) ::
           {:ok, term()} | :absent | {:error, error()}
-  def fetch_or_absent(%Context{agent: agent, branch: branch, call_id: call_id}, %Ref{} = ref),
-    do: fetch(agent, branch, call_id, ref)
+  def fetch_or_absent(%Context{thread: thread, line: line, call_id: call_id}, %Ref{} = ref),
+    do: fetch(thread, line, call_id, ref)
 
-  def fetch_or_absent(agent, %Ref{} = ref), do: fetch(agent, nil, nil, ref)
+  def fetch_or_absent(thread, %Ref{} = ref), do: fetch(thread, "main", nil, ref)
 
   # The read is a call of the line that asks for it.
-  defp fetch(agent, branch, holder, %Ref{kind: kind, name: name}) do
-    keeper = keeper(agent)
+  defp fetch(thread, line, holder, %Ref{kind: kind, name: name}) do
+    keeper = keeper(thread)
     key = {:app, "shifu:read:" <> Base.encode16(:crypto.strong_rand_bytes(12))}
     _no_keeper = with_keeper(fn -> Keeper.expect(keeper, key) end)
 
     args = if holder, do: %{name: name, for: holder}, else: %{name: name}
-    background? = background?(agent, branch, holder)
-    opts = [id: elem(key, 1), meta: %{message: false}, background: background?, branch: branch]
+    background? = background?(thread, line, holder)
+    opts = [id: elem(key, 1), meta: %{message: false}, background: background?, line: line]
 
-    case Shifu.call(agent, "read_#{kind}", args, opts) do
+    case Shifu.call(thread, "read_#{kind}", args, opts) do
       :ok ->
-        read = %{agent: agent, branch: branch, keeper: keeper, key: key, holder: holder}
+        read = %{thread: thread, line: line, keeper: keeper, key: key, holder: holder}
         await(Map.merge(read, %{kind: kind, name: name}))
 
       refused ->
@@ -284,7 +284,7 @@ defmodule Shifu.Secrets do
   # the read may be over without one.
   defp await(read) do
     case with_keeper(fn -> Keeper.await(read.keeper, read.key) end) do
-      :pending -> look(read, Shifu.status(read.agent, branch: read.branch))
+      :pending -> look(read, Shifu.status(read.thread, line: read.line))
       answer -> answered(answer, read)
     end
   end
@@ -305,9 +305,9 @@ defmodule Shifu.Secrets do
 
   # The call that reads may have moved to the background while the read was on its
   # way. Then the read moves along, so that no Run waits for it.
-  defp follow(%{holder: holder, agent: agent, branch: branch}, calls, id, call) do
+  defp follow(%{holder: holder, thread: thread, line: line}, calls, id, call) do
     if call.mode == :foreground and match?(%{^holder => %{mode: :background}}, calls),
-      do: Shifu.background(agent, id, %{}, branch: branch)
+      do: Shifu.background(thread, id, %{}, line: line)
   end
 
   defp answered({:ok, value}, _read), do: {:ok, value.()}
@@ -324,19 +324,19 @@ defmodule Shifu.Secrets do
   defp error(:variable, :unknown), do: :unknown_variable
 
   # The session of a context is as of the request, so this asks for the mode now.
-  defp background?(_agent, _branch, nil), do: false
+  defp background?(_thread, _line, nil), do: false
 
-  defp background?(agent, branch, holder) do
-    status = Shifu.status(agent, branch: branch)
+  defp background?(thread, line, holder) do
+    status = Shifu.status(thread, line: line)
     match?(%{calls: %{^holder => %{mode: :background}}}, status)
   end
 
-  defp keeper(agent), do: Shifu.Plugin.name(agent, __MODULE__)
-  defp env_name(agent), do: Shifu.Plugin.name(agent, {__MODULE__, :env})
+  defp keeper(thread), do: Shifu.Plugin.name(thread, __MODULE__)
+  defp env_name(thread), do: Shifu.Plugin.name(thread, {__MODULE__, :env})
 
   # Names of environment variables, so nothing to hide.
-  defp env_spec(agent, env) do
-    %{id: :env, start: {Agent, :start_link, [Enum, :uniq, [env], [name: env_name(agent)]]}}
+  defp env_spec(thread, env) do
+    %{id: :env, start: {Agent, :start_link, [Enum, :uniq, [env], [name: env_name(thread)]]}}
   end
 
   # The reason of an exit holds the arguments of the call, so it goes no further.
@@ -371,7 +371,7 @@ defmodule Shifu.Secrets do
     answer = hidden(answer)
     kept = if redact?, do: to_keep(answer, name, context, holder)
 
-    case with_keeper(fn -> Keeper.deliver(keeper(context.agent), key, answer, kept) end) do
+    case with_keeper(fn -> Keeper.deliver(keeper(context.thread), key, answer, kept) end) do
       :ok -> result(kind, name, answer)
       :gone -> {:error, :unavailable}
     end
@@ -380,7 +380,7 @@ defmodule Shifu.Secrets do
   # Before the value goes to whoever asked, so it is taken out from the start.
   defp to_keep({:ok, value}, name, context, holder) do
     warn_short(name, value.())
-    kept = %{id: context.call_id, branch: context.branch, name: name, value: value}
+    kept = %{id: context.call_id, name: name, value: value}
     Map.merge(kept, Scope.read(context.session.calls, holder))
   end
 

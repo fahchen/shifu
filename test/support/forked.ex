@@ -1,6 +1,6 @@
 defmodule Shifu.Forked do
   @moduledoc """
-  A model and what else is needed to test branches.
+  A model and what else is needed to test forks.
 
   The model answers by what it was told last. `"wait " <> name` reports to the test
   and waits until that says what to answer. `"run " <> tool` asks for that tool.
@@ -34,24 +34,24 @@ defmodule Shifu.Forked do
   @spec plugins() :: [Shifu.Plugin.spec()]
   def plugins, do: [DefaultLoop]
 
-  @doc "All of the Tape, numbered."
+  @doc "All of the Tape, in one order."
   @spec tape(map()) :: [Entry.t()]
   def tape(context) do
-    {:ok, entries} = Tape.Memory.read(context.id, 1, elem(context.storage, 1))
-    {entries, _lines} = Lines.fill(%Lines{}, entries)
+    {:ok, lines} = Tape.Memory.read(context.id, %{}, elem(context.storage, 1))
+    {:ok, entries} = Lines.merge(%Lines{}, lines)
     entries
   end
 
   @doc "The entries of one line, without what it has from others."
-  @spec line(map(), Entry.branch()) :: [Entry.t()]
-  def line(context, branch), do: Enum.filter(tape(context), &(&1.branch == branch))
+  @spec line(map(), Entry.line()) :: [Entry.t()]
+  def line(context, line), do: Enum.filter(tape(context), &(&1.line == line))
 
-  @doc "The name of the branch that the call with that ID opened, `nil` before."
+  @doc "The name of the fork that the call with that ID opened, `nil` before."
   @spec name(map(), term()) :: String.t() | nil
   def name(context, id) do
     Enum.find_value(tape(context), fn
       %{type: :call_requested, data: %{source: {:app, ^id}}} = entry ->
-        Lines.child(entry.branch, entry.number)
+        entry |> Entry.position() |> Lines.child()
 
       _other ->
         nil
@@ -68,8 +68,9 @@ defmodule Shifu.Forked do
     end
   end
 
-  defp ended(%{type: :call_finished, data: data} = entry, name) do
-    if Lines.child(entry.branch, data.call_id) == name, do: {data.outcome, data.value}
+  # The fork itself cancels the call, too, if it goes on from where that is open.
+  defp ended(%{type: :call_finished, line: line, data: %{call_id: {line, _number}} = data}, name) do
+    if Lines.child(data.call_id) == name, do: {data.outcome, data.value}
   end
 
   defp ended(_other, _name), do: nil

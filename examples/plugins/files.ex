@@ -14,7 +14,7 @@ defmodule Shifu.Examples.Files do
   @tools ["new_file", "edit_file"]
 
   @impl Shifu.Plugin
-  def init(_agent, opts) do
+  def init(_thread, opts) do
     root = Keyword.fetch!(opts, :root)
 
     new = %Tool{

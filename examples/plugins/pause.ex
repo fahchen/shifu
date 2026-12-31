@@ -9,13 +9,13 @@ defmodule Shifu.Examples.Pause do
   use Shifu.Plugin, on_crash: :fail_run
 
   @impl Shifu.Plugin
-  def init(_agent, _opts), do: %{private: %{paused: false}}
+  def init(_thread, _opts), do: %{private: %{paused: false}}
 
   @impl Shifu.Plugin
-  def apply_entry(session, %{type: :custom, data: %{by: :app, name: "paused"}}),
+  def apply_entry(session, %{type: :custom_recorded, data: %{by: :app, name: "paused"}}),
     do: put_private(session, :paused, true)
 
-  def apply_entry(session, %{type: :custom, data: %{by: :app, name: "resumed"}}),
+  def apply_entry(session, %{type: :custom_recorded, data: %{by: :app, name: "resumed"}}),
     do: put_private(session, :paused, false)
 
   @impl Shifu.Plugin

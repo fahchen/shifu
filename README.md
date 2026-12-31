@@ -1,6 +1,6 @@
 # Shifu
 
-Shifu is an event-sourced agent runtime for Elixir. Every fact about a Session is an entry on a durable Tape. After a crash the agent rebuilds the Session from it and goes on with an unfinished Run. Model and tool calls run outside the agent, and what they return becomes an entry.
+Shifu is an event-sourced agent runtime for Elixir. Every fact about a Session is an entry on a durable Tape. After a crash the Session is rebuilt from it and goes on with an unfinished Run. Model and tool calls run in processes of their own, and what they return becomes an entry.
 
 - **The kernel** writes the Tape, runs calls from beginning to end, and stops them.
 - **Plugins** decide what to do next, change or refuse what gets written, and bring tools. The default loop, which asks the model, is one of them.
@@ -36,7 +36,7 @@ defmodule MyApp.Dice do
   use Shifu.Plugin
 
   @impl true
-  def init(_agent, _opts) do
+  def init(_thread, _opts) do
     roll = %Shifu.Tool{
       name: "roll_dice",
       description: "Rolls dice and returns what each of them shows.",
@@ -61,7 +61,7 @@ and plugins:
 ```elixir
 File.mkdir_p!("tapes")
 
-{:ok, agent} =
+{:ok, session} =
   Shifu.start_session(
     id: "s_1",
     tape: {Shifu.Tape.Jsonl, dir: "tapes"},
@@ -76,17 +76,17 @@ File.mkdir_p!("tapes")
 Send it an input, and wait until the Run is over:
 
 ```elixir
-:ok = Shifu.subscribe(agent)
-{:ok, ref} = Shifu.send_input(agent, "m_1", "Roll two dice, and tell me what they show.")
+:ok = Shifu.subscribe(session)
+{:ok, ref} = Shifu.send_input(session, "m_1", "Roll two dice, and tell me what they show.")
 :ok = Shifu.await_reply(ref)
 
 receive do
   {:shifu, "s_1", {:entry, %{type: :run_finished}}} -> :ok
 after
-  120_000 -> Shifu.status(agent).wait
+  120_000 -> Shifu.status(session).wait
 end
 
-List.last(Shifu.status(agent).assigns.messages).content.text
+List.last(Shifu.status(session).assigns.messages).content.text
 ```
 
 The last line is the answer. If `receive` returns something else than `:ok`, there is
@@ -97,7 +97,7 @@ Shifu gave up on the model, `flush()` shows why.
 plugin brings along. Until they have started, `Shifu.status/1` says `:starting`, and
 what you send waits.
 
-Everything that happened is in `tapes/s_1.jsonl`. So the Session can be closed, or its
+Everything that happened is in `tapes/s_1/main.jsonl`. So the Session can be closed, or its
 node can go down, and the same `Shifu.start_session/1` goes on where it was.
 
 The plugins, their options and their order are on the Tape as well, so
@@ -105,13 +105,13 @@ The plugins, their options and their order are on the Tape as well, so
 `Shifu.add_plugin/3`, `Shifu.update_plugin/3` and `Shifu.remove_plugin/2` change them.
 Because of that, options may not hold anonymous functions or pids.
 
-`Shifu.rewind(agent, id, position)` takes the Session back to an earlier entry:
-`Shifu.status(agent).position` before an input is where to go to send it differently.
+`Shifu.rewind(session, id, position)` takes the Session back to an earlier entry:
+`Shifu.status(session).position` before an input is where to go to send it differently.
 What has happened outside, such as a changed file, stays.
 
-With the plugin `Shifu.Branching` the model can do that itself: it marks a point, and
+With the plugin `Shifu.Forking` the model can do that itself: it marks a point, and
 goes back to it, or to the last input, with a summary of what it found out. It can also
-open [branches](#branches).
+open [forks](#forks).
 
 For a service with a key, give it a name with `Shifu.Secrets`, and the provider the
 reference. The value is read for each request, is taken out of what is written to the
@@ -142,22 +142,22 @@ These are in Chinese:
 - [Decisions and their reasons](https://github.com/fahchen/shifu/blob/main/docs/tdr/README.md) (TDRs)
 - [Pi research on state, hooks, and lifecycle](https://github.com/fahchen/shifu/blob/main/docs/research/pi-state-hooks-lifecycle.md)
 
-## Branches
+## Forks
 
 `Shifu.fork/3` sends a task off on a line of its own, which goes on from the
 conversation so far while yours stays free:
 
 ```elixir
-:ok = Shifu.fork(agent, "Find out why the tests are slow", id: "f_1")
+:ok = Shifu.fork(session, "Find out why the tests are slow", id: "f_1")
 ```
 
-It is a call like any other: plugins are asked, a stop ends it, and what the branch
-concludes with comes back as its result. A branch can have plugins of its own, such as a
-cheaper model: `plugins: [...]`, or `config:` with a name from the `:branches` of the
+It is a call like any other: plugins are asked, a stop ends it, and what the fork
+concludes with comes back as its result. A fork can have plugins of its own, such as a
+cheaper model: `plugins: [...]`, or `config:` with a name from the `:forks` of the
 Session. See [`examples/fork.exs`](examples/fork.exs).
 
-With `Shifu.Branching` the model has a tool `fork` for that. Several calls in one
-answer work at once, and what each branch concludes is the result of its call, see
+With `Shifu.Forking` the model has a tool `fork` for that. Several calls in one
+answer work at once, and what each fork concludes is the result of its call, see
 [`examples/research.exs`](examples/research.exs). Without the plugin the model can't.
 
 ## Examples

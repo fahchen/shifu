@@ -6,13 +6,17 @@ defmodule Shifu.Secrets.Follower do
 
   use GenServer
 
-  @doc "Follows the Session from that position on, for the calling process."
-  @spec start_link(Shifu.agent(), Shifu.Entry.position()) :: GenServer.on_start()
-  def start_link(agent, from), do: GenServer.start_link(__MODULE__, {self(), agent, from})
+  @doc """
+  Follows the Session for the calling process: the lines in `seen` after those numbers,
+  and the others from now on.
+  """
+  @spec start_link(Shifu.thread(), %{optional(Shifu.Entry.line()) => non_neg_integer()}) ::
+          GenServer.on_start()
+  def start_link(thread, seen), do: GenServer.start_link(__MODULE__, {self(), thread, seen})
 
   @impl GenServer
-  def init({keeper, agent, from}),
-    do: {:ok, %{keeper: keeper, agent: agent, from: from}, {:continue, :subscribe}}
+  def init({keeper, thread, seen}),
+    do: {:ok, %{keeper: keeper, thread: thread, seen: seen}, {:continue, :subscribe}}
 
   @impl GenServer
   def handle_continue(:subscribe, state), do: {:noreply, subscribe(state)}
@@ -20,7 +24,7 @@ defmodule Shifu.Secrets.Follower do
   @impl GenServer
   def handle_info({:shifu, _id, {:entry, entry}}, state) do
     send(state.keeper, {:written, self(), entry})
-    {:noreply, %{state | from: entry.position + 1}}
+    {:noreply, put_in(state.seen[entry.line], entry.number)}
   end
 
   def handle_info(:subscribe, state), do: {:noreply, subscribe(state)}
@@ -34,13 +38,13 @@ defmodule Shifu.Secrets.Follower do
 
   # Without waiting for the answer: the agent may be busy with the storage.
   defp subscribe(state) do
-    case GenServer.whereis(state.agent) do
+    case GenServer.whereis(state.thread) do
       nil ->
         Process.send_after(self(), :subscribe, 10)
 
-      agent ->
-        Process.monitor(agent)
-        :gen_server.send_request(agent, {:subscribe, self(), state.from})
+      thread ->
+        Process.monitor(thread)
+        :gen_server.send_request(thread, {:subscribe, self(), state.seen, :now})
     end
 
     state

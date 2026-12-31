@@ -1,30 +1,34 @@
 defmodule Shifu.EntryTest do
   use ExUnit.Case, async: true
 
+  import Shifu.Entry, only: [is_from: 1, is_position: 1]
+
   alias Shifu.Entry
 
   doctest Shifu.Entry
 
-  @list %{plugins: [], tools: %{}, branches: %{}, given: nil}
+  @call {"main", 2}
+  @list %{plugins: [], tools: %{}, forks: %{}, given: nil}
 
   test "every type has a constructor, and none of them fills in a position" do
     entries = [
       Entry.input_received("m1", "hi"),
       Entry.call_requested("model", %{}),
-      Entry.call_deferred(2),
-      Entry.call_finished(2, :ok, "done"),
+      Entry.call_deferred(@call),
+      Entry.call_finished(@call, :ok, "done"),
       Entry.stop_requested(:run, "s1"),
       Entry.run_finished(:done),
-      Entry.assigned(%{mode: :plan}),
-      Entry.custom("paused", nil),
-      Entry.configured(@list),
-      Entry.branched(0, "r1")
+      Entry.assigns_changed(%{mode: :plan}),
+      Entry.custom_recorded("paused", nil),
+      Entry.plugins_changed(@list),
+      Entry.fork_started({"main", 2}),
+      Entry.thread_rewound({"main", 0}, "r1"),
+      Entry.fork_reported("2", :ok, "done")
     ]
 
     assert Enum.map(entries, & &1.type) == Entry.types()
-    assert Enum.all?(entries, &match?(%Entry{position: nil, written_at: nil}, &1))
-    # An older Shifu has to refuse the Tape for the list of plugins.
-    assert Enum.map(entries, & &1.version) == [1, 1, 1, 1, 1, 1, 1, 1, 2, 2]
+    assert Enum.all?(entries, &match?(%Entry{line: nil, number: nil, written_at: nil}, &1))
+    assert Enum.all?(entries, &(&1.version == 1 and Entry.known_version?(&1)))
   end
 
   test "every type has metadata" do
@@ -33,21 +37,23 @@ defmodule Shifu.EntryTest do
     entries = [
       Entry.input_received("m1", "hi", meta),
       Entry.call_requested("model", %{}, user: "U7"),
-      Entry.call_deferred(2, meta),
-      Entry.call_finished(2, :ok, "done", meta),
+      Entry.call_deferred(@call, meta),
+      Entry.call_finished(@call, :ok, "done", meta),
       Entry.stop_requested(:run, "s1", meta),
       Entry.run_finished(:done, meta),
-      Entry.assigned(%{mode: :plan}, meta: meta),
-      Entry.custom("paused", nil, meta: meta),
-      Entry.configured(@list),
-      Entry.branched(0, "r1")
+      Entry.assigns_changed(%{mode: :plan}, meta: meta),
+      Entry.custom_recorded("paused", nil, meta: meta),
+      Entry.plugins_changed(@list),
+      Entry.fork_started({"main", 2}),
+      Entry.thread_rewound({"main", 0}, "r1"),
+      Entry.fork_reported("2", :ok, "done")
     ]
 
     assert Enum.map(entries, & &1.type) == Entry.types()
-    # Only the kernel writes the last two, and here with no metadata.
-    {others, own} = Enum.split(entries, -2)
+    # Only the kernel writes the last four, and here with no metadata.
+    {others, own} = Enum.split(entries, -4)
     assert Enum.all?(others, &(&1.data.meta == meta))
-    assert Enum.map(own, & &1.data.meta) == [%{}, %{}]
+    assert Enum.map(own, & &1.data.meta) == [%{}, %{}, %{}, %{}]
   end
 
   test "a call without a source or metadata" do
@@ -63,17 +69,22 @@ defmodule Shifu.EntryTest do
 
   test "a call can only end in a known outcome" do
     assert_raise FunctionClauseError, fn ->
-      Enum.map([:interrupted], &Entry.call_finished(2, &1, nil))
+      Enum.map([:interrupted], &Entry.call_finished(@call, &1, nil))
     end
   end
 
   test "a stop without an ID, for a single call" do
-    assert Entry.stop_requested(4).data == %{stop_id: nil, target: 4, meta: %{}}
-    assert_raise FunctionClauseError, fn -> Enum.map([:session], &Entry.stop_requested/1) end
+    assert Entry.stop_requested({"main", 4}).data ==
+             %{stop_id: nil, target: {"main", 4}, meta: %{}}
+
+    for target <- [:session, 4, {"main", 0}, {"main", nil}, {:main, 4}] do
+      assert_raise FunctionClauseError, fn -> Entry.stop_requested(target) end
+    end
   end
 
   test "a custom entry carries its own ID and format version, but not who wrote it" do
-    entry = Entry.custom("approved", %{source: {3, 1}}, entry_id: "a1", version: 2)
+    entry =
+      Entry.custom_recorded("approved", %{source: {{"main", 3}, 1}}, entry_id: "a1", version: 2)
 
     assert entry.version == 2
 
@@ -81,7 +92,7 @@ defmodule Shifu.EntryTest do
              entry_id: "a1",
              by: nil,
              name: "approved",
-             data: %{source: {3, 1}},
+             data: %{source: {{"main", 3}, 1}},
              beside: nil,
              meta: %{}
            }
@@ -89,8 +100,36 @@ defmodule Shifu.EntryTest do
 
   test "writing replaces a forged position" do
     at = ~U[2026-12-23 12:30:00Z]
-    forged = %{Entry.run_finished(:done) | position: 99, written_at: :mine}
+    forged = %{Entry.run_finished(:done) | line: "2", number: 99, written_at: :mine}
 
-    assert %Entry{position: 4, written_at: ^at} = Entry.put_position(forged, 4, at)
+    assert %Entry{line: "main", number: 4, written_at: ^at} =
+             written = Entry.put_position(forged, {"main", 4}, at)
+
+    assert Entry.position(written) == {"main", 4}
+  end
+
+  test "a position is a line and a number from 1, and a line may also go on from the start" do
+    what = fn
+      term when is_position(term) -> :position
+      term when is_from(term) -> :start
+      _other -> :neither
+    end
+
+    for position <- [{"main", 1}, {"2/1", 30}], do: assert(what.(position) == :position)
+    assert what.({"main", 0}) == :start
+
+    for term <- [3, nil, {"2", 0}, {"main", -1}, {"main", nil}, {:main, 1}, {"main", 1, 1}],
+        do: assert(what.(term) == :neither)
+  end
+
+  test "what isn't written has no position, and none can be made up" do
+    entry = Entry.run_finished(:done)
+    assert_raise FunctionClauseError, fn -> Enum.map([entry], &Entry.position/1) end
+
+    for position <- [4, {"main", 0}, {nil, 1}, {"main", 1, 1}] do
+      assert_raise FunctionClauseError, fn ->
+        Entry.put_position(entry, position, ~U[2026-12-23 12:30:00Z])
+      end
+    end
   end
 end

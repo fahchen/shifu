@@ -7,6 +7,7 @@ defmodule Shifu.Examples.SlackBridge.ListenerTest do
   alias Shifu.DefaultLoop
   alias Shifu.Examples.SlackBridge
   alias Shifu.FaultyTape
+  alias Shifu.Tool.Context
   alias Shifu.Toolbox
 
   setup context do
@@ -21,18 +22,18 @@ defmodule Shifu.Examples.SlackBridge.ListenerTest do
     # The post comes back as a message of the chat.
     post = fn %{"text" => text}, context ->
       send(test, {:posted, text})
-      Chat.say(channel, "post #{context.call_id}", text, from_me: true)
+      Chat.say(channel, "post #{Context.idempotency_key(context)}", text, from_me: true)
       {:ok, nil}
     end
 
-    agent =
+    session =
       start(context,
         plugins: [{SlackBridge, channel: channel, slack: Chat}, DefaultLoop],
         toolbox: %{"model" => [run: model], "slack_post" => [run: post]},
         tools: %{"slack_post" => Toolbox}
       )
 
-    %{agent: agent, channel: channel}
+    %{session: session, channel: channel}
   end
 
   defp inputs(context),
@@ -67,7 +68,9 @@ defmodule Shifu.Examples.SlackBridge.ListenerTest do
   end
 
   test "leaves a message to the chat after a few tries", %{channel: channel} = context do
-    listener = {SlackBridge.Listener, agent: Shifu.agent("nobody"), slack: Chat, channel: channel}
+    listener =
+      {SlackBridge.Listener, thread: Shifu.thread("nobody"), slack: Chat, channel: channel}
+
     pid = start_supervised!(listener)
 
     log =

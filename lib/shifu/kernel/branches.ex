@@ -1,23 +1,23 @@
 defmodule Shifu.Kernel.Branches do
   @moduledoc """
-  The branches that a line has opened, each under a `Shifu.Kernel.BranchSupervisor`
+  The forks that a line has opened, each under a `Shifu.Kernel.BranchSupervisor`
   of its own.
 
-  To the line that opened it, a branch is what runs a call: the branch reports what
+  To the line that opened it, a fork is what runs a call: the fork reports what
   came of it, and it is ended once that is written. So nothing here waits for a
-  branch.
+  fork.
   """
 
   alias Shifu.Kernel.BranchSupervisor
   alias Shifu.Kernel.Names
 
   @doc """
-  The supervisor of a branch, which is started unless it is there. `opts` are those of
+  The supervisor of a fork, which is started unless it is there. `opts` are those of
   `Shifu.Kernel.BranchSupervisor.start_link/1`, `parent` the line it is under.
 
-  It is `:unavailable` while the supervisor of the branches is away, and `{:killed,
-  reason}` if somebody killed the branch as it started, which may go well the next time.
-  Another error would be the same again: the supervisor of the branch has waited for
+  It is `:unavailable` while the supervisor of the forks is away, and `{:killed,
+  reason}` if somebody killed the fork as it started, which may go well the next time.
+  Another error would be the same again: the supervisor of the fork has waited for
   whatever was still ending.
   """
   @spec start(Names.line(), keyword()) ::
@@ -38,8 +38,8 @@ defmodule Shifu.Kernel.Branches do
   defp killed?(reason), do: reason == :killed
 
   @doc """
-  Ends a branch with everything below it, without waiting for that. Its `Branches`
-  would answer nobody else while it ended the branch itself.
+  Ends a fork with everything below it, without waiting for that. Its `Branches`
+  would answer nobody else while it ended the fork itself.
   """
   @spec stop(pid()) :: :ok
   def stop(supervisor) do
@@ -56,7 +56,7 @@ defmodule Shifu.Kernel.Branches do
     :ok
   end
 
-  @doc "Ends the branches of a line that are not among those of `open`."
+  @doc "Ends the forks of a line that are not among those of `open`."
   @spec sweep(Names.line(), String.t(), [String.t()]) :: :ok
   def sweep(parent, session_id, open) do
     # First, as it waits for one that is being started, which has its name after that.

@@ -16,9 +16,9 @@ defmodule Shifu.Examples.TogetherTest do
     File.write!(Path.join(dir, "a.ex"), "one")
     channel = start_supervised!(Chat)
 
-    model = fn _args, %{session: session} ->
+    model = fn _args, %{session: state} ->
       edit = %{name: "edit_file", args: %{"path" => "a.ex", "old" => "one", "new" => "two"}}
-      tools = if length(session.assigns.messages) == 1, do: [edit], else: []
+      tools = if length(state.assigns.messages) == 1, do: [edit], else: []
       {:ok, %{text: "done", tools: tools}}
     end
 
@@ -38,9 +38,9 @@ defmodule Shifu.Examples.TogetherTest do
       DefaultLoop
     ]
 
-    agent = start(context, plugins: plugins, toolbox: %{"model" => [run: model]})
+    session = start(context, plugins: plugins, toolbox: %{"model" => [run: model]})
     :ok = Chat.say(channel, "m1", "please")
-    done = fn -> Shifu.status(agent).run == nil and Shifu.status(agent).calls == %{} end
+    done = fn -> Shifu.status(session).run == nil and Shifu.status(session).calls == %{} end
     await(fn -> length(Chat.posts(channel)) == 2 and done.() end)
 
     assert File.read!(Path.join(dir, "a.ex")) == "two"

@@ -64,7 +64,7 @@ defmodule Shifu.Kernel.RoundTest do
 
   # The type and the data worth looking at, for each entry of a draft.
   defp written(draft) do
-    for entry <- Draft.entries(draft), do: {entry.position, entry.type, entry.data}
+    for entry <- Draft.entries(draft), do: {Entry.position(entry), entry.type, entry.data}
   end
 
   defp crashes(draft), do: for({:plugin_crashed, crash} <- draft.notices, do: crash)
@@ -87,16 +87,16 @@ defmodule Shifu.Kernel.RoundTest do
 
   # Once: as long as the Tape is empty.
   defp propose_first(entries),
-    do: step(fn session -> if session.position == 0, do: {:ok, entries}, else: :pass end)
+    do: step(fn session -> if session.number == 0, do: {:ok, entries}, else: :pass end)
 
   describe "an entry from outside" do
     test "is written at the next position, and applied" do
       assert {:ok, draft} = Round.take(state([First]), @input, @at)
 
-      assert [%Entry{position: 1, written_at: @at, type: :input_received}] =
+      assert [%Entry{line: "main", number: 1, written_at: @at, type: :input_received}] =
                Draft.entries(draft)
 
-      assert draft.state.session.run.started_at == 1
+      assert draft.state.session.run.started_at == {"main", 1}
       assert draft.notices == []
     end
 
@@ -104,21 +104,26 @@ defmodule Shifu.Kernel.RoundTest do
       plugins = [{First, prepare(fn _session, _entry -> raise "not asked" end)}]
       state = state(plugins, [@input])
 
-      assert {{:error, {:duplicate, 1}}, draft} = Round.take(state, @input, @at)
+      assert {{:error, {:duplicate, {"main", 1}}}, draft} = Round.take(state, @input, @at)
       assert draft.entries == []
       assert draft.notices == []
 
-      late = Entry.call_finished(7, :ok, nil)
+      late = Entry.call_finished({"main", 7}, :ok, nil)
       assert {{:error, :not_open}, _draft} = Round.take(state, late, @at)
     end
 
     test "says that it comes from the application, whatever it claimed" do
       claimed = custom("approved", nil)
-      claimed = %{claimed | data: %{claimed.data | by: First, beside: 3, entry_id: "a1"}}
+
+      claimed = %{
+        claimed
+        | data: %{claimed.data | by: First, beside: {"main", 3}, entry_id: "a1"}
+      }
 
       assert {:ok, draft} = Round.take(state([]), claimed, @at)
 
-      assert [{1, :custom, %{by: :app, beside: nil, entry_id: "a1"}}] = written(draft)
+      assert [{{"main", 1}, :custom_recorded, %{by: :app, beside: nil, entry_id: "a1"}}] =
+               written(draft)
     end
   end
 
@@ -131,21 +136,21 @@ defmodule Shifu.Kernel.RoundTest do
       assert {:ok, draft} =
                Round.take(state([{First, add.("1")}, {Second, add.("2")}]), @input, @at)
 
-      assert [{1, :input_received, %{content: "hi12"}}] = written(draft)
+      assert [{{"main", 1}, :input_received, %{content: "hi12"}}] = written(draft)
     end
 
     test "shows the entry without a position, and ignores one that is made up" do
       test = self()
 
       forge = fn _session, entry ->
-        send(test, {:asked, entry.position, entry.written_at})
-        %{entry | position: 9, written_at: :mine}
+        send(test, {:asked, entry.line, entry.number, entry.written_at})
+        %{entry | line: "2", number: 9, written_at: :mine}
       end
 
-      forged = %{@input | position: 9, written_at: @at}
+      forged = %{@input | line: "2", number: 9, written_at: @at}
       assert {:ok, draft} = Round.take(state([{First, prepare(forge)}]), forged, @at)
-      assert_received {:asked, nil, nil}
-      assert [%Entry{position: 1, written_at: @at}] = Draft.entries(draft)
+      assert_received {:asked, nil, nil, nil}
+      assert [%Entry{line: "main", number: 1, written_at: @at}] = Draft.entries(draft)
     end
 
     test "can add custom entries after it, which say who added them to what" do
@@ -157,26 +162,32 @@ defmodule Shifu.Kernel.RoundTest do
       assert {:ok, draft} = Round.take(state(plugins, [@input]), custom("x", nil), @at)
 
       assert [
-               {2, :custom, %{name: "x", by: :app, beside: nil, data: "new"}},
-               {3, :custom, %{name: "a", by: First, beside: 2}},
-               {4, :custom, %{name: "b", by: First, beside: 2}},
-               {5, :custom, %{name: "x", by: Second, beside: 2, data: 3}}
+               {{"main", 2}, :custom_recorded, %{name: "x", by: :app, beside: nil, data: "new"}},
+               {{"main", 3}, :custom_recorded, %{name: "a", by: First, beside: {"main", 2}}},
+               {{"main", 4}, :custom_recorded, %{name: "b", by: First, beside: {"main", 2}}},
+               {{"main", 5}, :custom_recorded,
+                %{name: "x", by: Second, beside: {"main", 2}, data: 3}}
              ] = written(draft)
     end
 
     # Or the application couldn't use the ID any more.
     test "can't give what it adds an ID of the application" do
-      forged = Entry.custom("a", nil, entry_id: "a1")
+      forged = Entry.custom_recorded("a", nil, entry_id: "a1")
       state = state([{First, add([put_in(forged.data.by, :app)])}])
 
       assert {:ok, draft} = Round.take(state, @input, @at)
-      assert [_input, {2, :custom, %{by: First, entry_id: nil, beside: 1}}] = written(draft)
+
+      assert [
+               _input,
+               {{"main", 2}, :custom_recorded, %{by: First, entry_id: nil, beside: {"main", 1}}}
+             ] =
+               written(draft)
     end
 
     test "may add nothing" do
       none = fn _session, entry -> {entry, []} end
       assert {:ok, draft} = Round.take(state([{First, prepare(none)}]), @input, @at)
-      assert [{1, :input_received, _data}] = written(draft)
+      assert [{{"main", 1}, :input_received, _data}] = written(draft)
     end
 
     test "wrongly counts as a crash" do
@@ -184,7 +195,7 @@ defmodule Shifu.Kernel.RoundTest do
         fn _entry -> :ok end,
         fn entry -> {:ok, entry} end,
         fn _entry -> custom("a", nil) end,
-        fn entry -> %{entry | type: :custom} end,
+        fn entry -> %{entry | type: :custom_recorded} end,
         fn entry -> %{entry | version: 2} end,
         fn entry -> put_in(entry.data.input_id, "m2") end,
         fn entry -> %{entry | data: %{input_id: "m1"}} end,
@@ -194,7 +205,7 @@ defmodule Shifu.Kernel.RoundTest do
         fn entry -> {custom("a", nil), [entry]} end,
         fn entry -> {entry, [entry]} end,
         fn entry -> {entry, [call("lint")]} end,
-        fn entry -> {entry, [%Entry{type: :custom}]} end
+        fn entry -> {entry, [%Entry{type: :custom_recorded}]} end
       ]
 
       for answer <- mistakes do
@@ -233,7 +244,7 @@ defmodule Shifu.Kernel.RoundTest do
 
     defp redact do
       prepare(fn
-        _session, %{type: :custom} = entry -> put_in(entry.data.data, "***")
+        _session, %{type: :custom_recorded} = entry -> put_in(entry.data.data, "***")
         _session, entry -> entry
       end)
     end
@@ -244,21 +255,23 @@ defmodule Shifu.Kernel.RoundTest do
       for {first, second, by} <- [{adds, redact(), First}, {redact(), adds, Second}] do
         plugins = [{First, first}, {Second, second}]
         assert {:ok, draft} = Round.take(state(plugins), @input, @at)
-        assert [_input, {2, :custom, %{name: "a", data: "***", by: ^by}}] = written(draft)
+
+        assert [_input, {{"main", 2}, :custom_recorded, %{name: "a", data: "***", by: ^by}}] =
+                 written(draft)
       end
     end
 
     test "starts with the first plugin, and includes the one that added it" do
       sign = fn name ->
         fn
-          _session, %{type: :custom} = entry -> update_in(entry.data.data, &(&1 <> name))
+          _session, %{type: :custom_recorded} = entry -> update_in(entry.data.data, &(&1 <> name))
           _session, entry -> if name == "2", do: {entry, [custom("a", "")]}, else: entry
         end
       end
 
       plugins = [{First, prepare(sign.("1"))}, {Second, prepare(sign.("2"))}]
       assert {:ok, draft} = Round.take(state(plugins), @input, @at)
-      assert [_input, {2, :custom, %{data: "12"}}] = written(draft)
+      assert [_input, {{"main", 2}, :custom_recorded, %{data: "12"}}] = written(draft)
     end
 
     test "may add more, right after what it is added to" do
@@ -269,36 +282,44 @@ defmodule Shifu.Kernel.RoundTest do
       ]
 
       assert {:ok, draft} = Round.take(state(plugins), @input, @at)
-      assert [{1, :input_received, _input} | added] = written(draft)
+      assert [{{"main", 1}, :input_received, _input} | added] = written(draft)
       assert names(added) == names(1, 2)
 
       # A call that starts in the background has an entry of its own there.
       assert {:write, draft} = Round.next(state(plugins), @at)
-      assert [{1, _request, _call}, {2, :call_deferred, _data} | rest] = written(draft)
-      {added, [{9, :call_requested, _lint} | more]} = Enum.split(rest, 6)
+
+      assert [{{"main", 1}, _request, _call}, {{"main", 2}, :call_deferred, _data} | rest] =
+               written(draft)
+
+      {added, [{{"main", 9}, :call_requested, _lint} | more]} = Enum.split(rest, 6)
       assert names(added) == names(1, 3)
       assert names(more) == names(9, 10)
     end
 
     defp names(entries) when is_list(entries) do
-      for {position, :custom, data} <- entries, do: {position, data.name, data.by, data.beside}
+      for {position, :custom_recorded, data} <- entries,
+          do: {position, data.name, data.by, data.beside}
     end
 
+    # Six on the main line from the number `from` on.
     defp names(beside, from) do
-      [
-        {from, "a", First, beside},
-        {from + 1, "c", Second, from},
-        {from + 2, "d", First, from + 1},
-        {from + 3, "f", Second, from + 2},
-        {from + 4, "b", First, beside},
-        {from + 5, "e", Second, beside}
+      added = [
+        {"a", First, beside},
+        {"c", Second, from},
+        {"d", First, from + 1},
+        {"f", Second, from + 2},
+        {"b", First, beside},
+        {"e", Second, beside}
       ]
+
+      for {{name, by, beside}, number} <- Enum.with_index(added, from),
+          do: {{"main", number}, name, by, {"main", beside}}
     end
 
     test "can't change where it comes from" do
-      for change <- [&put_in(&1.data.by, :app), &put_in(&1.data.beside, 7)] do
+      for change <- [&put_in(&1.data.by, :app), &put_in(&1.data.beside, {"main", 7})] do
         forge = fn
-          _session, %{type: :custom} = entry -> change.(entry)
+          _session, %{type: :custom_recorded} = entry -> change.(entry)
           _session, entry -> entry
         end
 
@@ -350,7 +371,7 @@ defmodule Shifu.Kernel.RoundTest do
 
     test "comes to nothing if a plugin breaks on it" do
       break = fn
-        _session, %{type: :custom} -> raise "oops"
+        _session, %{type: :custom_recorded} -> raise "oops"
         _session, entry -> {put_in(entry.data.content, "changed"), [custom("b", nil)]}
       end
 
@@ -383,7 +404,7 @@ defmodule Shifu.Kernel.RoundTest do
       # Watcher has none.
       plugins = [{First, plugin.(1) ++ look}, {Watcher, []}, {Second, plugin.(2)}]
       assert {:ok, draft} = Round.take(state(plugins), @input, @at)
-      assert [{1, :input_received, %{content: "hi p1 p2 r2 r1"}}] = written(draft)
+      assert [{{"main", 1}, :input_received, %{content: "hi p1 p2 r2 r1"}}] = written(draft)
       assert_received {:checked, "hi p1 p2 r2 r1"}
     end
 
@@ -392,8 +413,11 @@ defmodule Shifu.Kernel.RoundTest do
 
       look = fn who ->
         revise(fn _session, entry ->
-          send(test, {who, entry.type, entry.position, entry.data[:beside]})
-          if entry.type == :custom, do: update_in(entry.data.data, &(&1 <> who)), else: entry
+          send(test, {who, entry.type, entry.number, entry.data[:beside]})
+
+          if entry.type == :custom_recorded,
+            do: update_in(entry.data.data, &(&1 <> who)),
+            else: entry
         end)
       end
 
@@ -405,34 +429,43 @@ defmodule Shifu.Kernel.RoundTest do
       assert {:ok, draft} = Round.take(state(plugins), @input, @at)
 
       assert [
-               {1, :input_received, _input},
-               {2, :custom, %{name: "a", data: "secret21", beside: 1, by: Second}},
-               {3, :custom, %{name: "c", data: "secret21", beside: 2, by: Second}},
-               {4, :custom, %{name: "b", data: "secret21", beside: 1, by: Second}}
+               {{"main", 1}, :input_received, _input},
+               {{"main", 2}, :custom_recorded,
+                %{name: "a", data: "secret21", beside: {"main", 1}, by: Second}},
+               {{"main", 3}, :custom_recorded,
+                %{name: "c", data: "secret21", beside: {"main", 2}, by: Second}},
+               {{"main", 4}, :custom_recorded,
+                %{name: "b", data: "secret21", beside: {"main", 1}, by: Second}}
              ] = written(draft)
 
       for who <- ["2", "1"] do
         assert_received {^who, :input_received, nil, nil}
-        for beside <- [1, 2, 1], do: assert_received({^who, :custom, nil, ^beside})
+
+        for number <- [1, 2, 1],
+            do: assert_received({^who, :custom_recorded, nil, {"main", ^number}})
+
         refute_received {^who, _type, _position, _beside}
       end
     end
 
     test "sees what a plugin behind it put into the entry or added to it" do
       leak = fn
-        _session, %{type: :custom} = entry -> entry
+        _session, %{type: :custom_recorded} = entry -> entry
         _session, entry -> {sign(entry, " secret"), [custom("copy", "secret")]}
       end
 
       clean = fn
-        _session, %{type: :custom} = entry -> put_in(entry.data.data, "***")
+        _session, %{type: :custom_recorded} = entry -> put_in(entry.data.data, "***")
         _session, entry -> update_in(entry.data.content, &String.replace(&1, "secret", "***"))
       end
 
       plugins = [{First, revise(clean)}, {Second, prepare(leak)}]
       assert {:ok, draft} = Round.take(state(plugins), @input, @at)
 
-      assert [{1, _input, %{content: "hi ***"}}, {2, :custom, %{name: "copy", data: "***"}}] =
+      assert [
+               {{"main", 1}, _input, %{content: "hi ***"}},
+               {{"main", 2}, :custom_recorded, %{name: "copy", data: "***"}}
+             ] =
                written(draft)
     end
 
@@ -455,9 +488,9 @@ defmodule Shifu.Kernel.RoundTest do
         assert draft.entries == []
       end
 
-      for change <- [&put_in(&1.data.by, :app), &put_in(&1.data.beside, 7)] do
+      for change <- [&put_in(&1.data.by, :app), &put_in(&1.data.beside, {"main", 7})] do
         forge = fn _session, entry ->
-          if entry.type == :custom, do: change.(entry), else: entry
+          if entry.type == :custom_recorded, do: change.(entry), else: entry
         end
 
         plugins = [{First, revise(forge)}, {Second, add([custom("a", nil)])}]
@@ -483,7 +516,7 @@ defmodule Shifu.Kernel.RoundTest do
 
       look = fn who ->
         check(fn _session, entry ->
-          send(test, {who, entry.type, entry.position, entry.data})
+          send(test, {who, entry.type, entry.number, entry.data})
           :ok
         end)
       end
@@ -494,7 +527,9 @@ defmodule Shifu.Kernel.RoundTest do
 
       for who <- [1, 2] do
         assert_received {^who, :input_received, nil, %{content: "new"}}
-        assert_received {^who, :custom, nil, %{name: "a", by: Second, beside: 1}}
+
+        assert_received {^who, :custom_recorded, nil,
+                         %{name: "a", by: Second, beside: {"main", 1}}}
       end
     end
 
@@ -503,7 +538,7 @@ defmodule Shifu.Kernel.RoundTest do
         plugins = [{First, answer({:deny, :closed})}]
         assert {{:rejected, :closed}, draft} = Round.take(state(plugins), entry, @at)
         assert draft.entries == []
-        assert draft.state.session.position == 0
+        assert draft.state.session.number == 0
       end
     end
 
@@ -521,7 +556,7 @@ defmodule Shifu.Kernel.RoundTest do
 
         assert {:write, draft} = Round.next(state(plugins), @at)
 
-        assert [_request, {2, :call_finished, %{outcome: :denied, value: ^value}}] =
+        assert [_request, {{"main", 2}, :call_finished, %{outcome: :denied, value: ^value}}] =
                  written(draft)
       end
 
@@ -563,7 +598,7 @@ defmodule Shifu.Kernel.RoundTest do
       note = add([custom("a", nil)])
 
       no_notes = fn _session, entry ->
-        if entry.type == :custom, do: {:deny, :no_notes}, else: :ok
+        if entry.type == :custom_recorded, do: {:deny, :no_notes}, else: :ok
       end
 
       plugins = [{First, note}, {Second, check(no_notes)}]
@@ -573,7 +608,10 @@ defmodule Shifu.Kernel.RoundTest do
       plugins = [{First, note}, {Second, check(no_notes) ++ propose([call("lint")])}]
       assert {:write, draft} = Round.next(state(plugins), @at)
 
-      assert [{1, :call_requested, _data}, {2, :call_finished, %{value: :no_notes}}] =
+      assert [
+               {{"main", 1}, :call_requested, _data},
+               {{"main", 2}, :call_finished, %{value: :no_notes}}
+             ] =
                written(draft)
     end
   end
@@ -593,17 +631,22 @@ defmodule Shifu.Kernel.RoundTest do
         end)
 
       assert {:write, draft} = edit(%{"path" => "a"}, ask)
-      assert [{1, :call_requested, _data}] = written(draft)
+      assert [{{"main", 1}, :call_requested, _data}] = written(draft)
       assert_received {:asked, _entry}
 
       assert {:write, draft} = edit(%{"path" => 1}, ask)
 
-      assert [_request, {2, :call_finished, %{outcome: :denied, value: value}}] = written(draft)
+      assert [_request, {{"main", 2}, :call_finished, %{outcome: :denied, value: value}}] =
+               written(draft)
+
       assert value == {:invalid_args, ["#/path: value is not of type string"]}
       refute_received {:asked, _entry}
 
       assert {:write, draft} = edit(%{"path" => ~D[2026-12-26]}, ask)
-      assert [_request, {2, :call_finished, %{outcome: :denied, value: value}}] = written(draft)
+
+      assert [_request, {{"main", 2}, :call_finished, %{outcome: :denied, value: value}}] =
+               written(draft)
+
       assert value == {:invalid_args, ["it is not JSON"]}
       refute_received {:asked, _entry}
     end
@@ -616,7 +659,7 @@ defmodule Shifu.Kernel.RoundTest do
             {"strict", %{:path => "a", "path" => "b"}}
           ] do
         assert {:write, draft} = Round.next(state([{First, propose([call(tool, args)])}]), @at)
-        assert [_request, {2, :call_finished, %{outcome: :denied}}] = written(draft)
+        assert [_request, {{"main", 2}, :call_finished, %{outcome: :denied}}] = written(draft)
       end
     end
 
@@ -630,7 +673,7 @@ defmodule Shifu.Kernel.RoundTest do
         assert {:write, draft} =
                  Round.next(state([{First, propose([call("loose", args)])}]), @at)
 
-        assert [_request, {2, :call_finished, %{outcome: :denied, value: value}}] =
+        assert [_request, {{"main", 2}, :call_finished, %{outcome: :denied, value: value}}] =
                  written(draft)
 
         assert value == {:invalid_args, ["it is not JSON"]}
@@ -662,7 +705,7 @@ defmodule Shifu.Kernel.RoundTest do
 
       assert {:write, draft} = Round.next(state(plugins), @at)
       args = %{"path" => "a", "from" => %{"line" => 1}, "to" => %{"line" => 1}}
-      assert [{1, :call_requested, %{args: ^args}}] = written(draft)
+      assert [{{"main", 1}, :call_requested, %{args: ^args}}] = written(draft)
 
       # Twice while it is prepared, twice while it is revised, once when it is checked.
       for keys <- [["path"], ["path"], ["from", "path"], Map.keys(args), Map.keys(args)] do
@@ -677,27 +720,31 @@ defmodule Shifu.Kernel.RoundTest do
       assert {:write, draft} =
                Round.next(state([{First, propose([call("model", {:path, "a"})])}]), @at)
 
-      assert [{1, :call_requested, %{args: {:path, "a"}}}] = written(draft)
+      assert [{{"main", 1}, :call_requested, %{args: {:path, "a"}}}] = written(draft)
     end
 
     test "are checked as they are after every plugin prepared them" do
       fix = prepare(fn _session, entry -> put_in(entry.data.args, %{"path" => "a"}) end)
       break = prepare(fn _session, entry -> put_in(entry.data.args, %{}) end)
       assert {:write, draft} = edit(%{}, fix)
-      assert [{1, :call_requested, %{args: %{"path" => "a"}}}] = written(draft)
+      assert [{{"main", 1}, :call_requested, %{args: %{"path" => "a"}}}] = written(draft)
 
       assert {:write, draft} = edit(%{"path" => "a"}, break)
-      assert [_request, {2, :call_finished, %{value: {:invalid_args, _errors}}}] = written(draft)
+
+      assert [_request, {{"main", 2}, :call_finished, %{value: {:invalid_args, _errors}}}] =
+               written(draft)
     end
 
     test "are checked after every plugin revised them as well" do
       fix = revise(fn _session, entry -> put_in(entry.data.args, %{"path" => "a"}) end)
       break = revise(fn _session, entry -> put_in(entry.data.args, %{}) end)
       assert {:write, draft} = edit(%{}, fix)
-      assert [{1, :call_requested, %{args: %{"path" => "a"}}}] = written(draft)
+      assert [{{"main", 1}, :call_requested, %{args: %{"path" => "a"}}}] = written(draft)
 
       assert {:write, draft} = edit(%{"path" => "a"}, break)
-      assert [_request, {2, :call_finished, %{value: {:invalid_args, _errors}}}] = written(draft)
+
+      assert [_request, {{"main", 2}, :call_finished, %{value: {:invalid_args, _errors}}}] =
+               written(draft)
     end
   end
 
@@ -706,30 +753,30 @@ defmodule Shifu.Kernel.RoundTest do
 
     test "that is denied isn't written, only how the call ended" do
       deny = answer({:deny, :too_long})
-      result = Entry.call_finished(2, :ok, "x", %{from: "x"})
+      result = Entry.call_finished({"main", 2}, :ok, "x", %{from: "x"})
 
       assert {:ok, draft} = Round.take(state([{First, deny}], @open), result, @at)
 
       # What a plugin noted about it isn't either.
       value = %{was: :ok, reason: :too_long}
-      denied = %{call_id: 2, outcome: :result_denied, value: value, meta: %{}}
-      assert written(draft) == [{3, :call_finished, denied}]
+      denied = %{call_id: {"main", 2}, outcome: :result_denied, value: value, meta: %{}}
+      assert written(draft) == [{{"main", 3}, :call_finished, denied}]
     end
 
     test "that can't tell what was done stays unknown, without what it says" do
-      result = Entry.call_finished(2, :unknown, "no answer for sk-1")
+      result = Entry.call_finished({"main", 2}, :unknown, "no answer for sk-1")
       deny = answer({:deny, :secret})
       assert {:ok, draft} = Round.take(state([{First, deny}], @open), result, @at)
 
-      unknown = %{call_id: 2, outcome: :unknown, value: {:denied, :secret}, meta: %{}}
-      assert written(draft) == [{3, :call_finished, unknown}]
+      unknown = %{call_id: {"main", 2}, outcome: :unknown, value: {:denied, :secret}, meta: %{}}
+      assert written(draft) == [{{"main", 3}, :call_finished, unknown}]
     end
 
     test "that is none can't be denied" do
-      result = Entry.call_finished(2, :cancelled, nil)
+      result = Entry.call_finished({"main", 2}, :cancelled, nil)
       deny = answer({:deny, :no})
       assert {:ok, draft} = Round.take(state([{First, deny}], @open), result, @at)
-      assert [{3, :call_finished, %{outcome: :cancelled, value: nil}}] = written(draft)
+      assert [{{"main", 3}, :call_finished, %{outcome: :cancelled, value: nil}}] = written(draft)
     end
 
     test "is not written as long as a plugin breaks on it" do
@@ -741,7 +788,9 @@ defmodule Shifu.Kernel.RoundTest do
 
       state = state([{First, break}], @open)
 
-      assert {{:crash, crash}, draft} = Round.take(state, Entry.call_finished(2, :ok, 1), @at)
+      assert {{:crash, crash}, draft} =
+               Round.take(state, Entry.call_finished({"main", 2}, :ok, 1), @at)
+
       assert %PluginCrash{plugin: First, callback: :apply_entry} = crash
       assert draft.state == state
       assert crashes(draft) == [crash]
@@ -752,9 +801,9 @@ defmodule Shifu.Kernel.RoundTest do
     deny = answer({:deny, :model})
 
     assert {{:rejected, :model}, draft} =
-             Round.take(state([{First, deny}], @open), Entry.call_deferred(2), @at)
+             Round.take(state([{First, deny}], @open), Entry.call_deferred({"main", 2}), @at)
 
-    assert draft.state.session.calls[2].mode == :foreground
+    assert draft.state.session.calls[{"main", 2}].mode == :foreground
   end
 
   describe "what to do next" do
@@ -793,7 +842,7 @@ defmodule Shifu.Kernel.RoundTest do
       assert {:write, draft} = Round.next(state(plugins), @at)
 
       assert written(draft) == [
-               {1, :call_requested,
+               {{"main", 1}, :call_requested,
                 %{
                   tool: "lint",
                   args: %{},
@@ -803,15 +852,15 @@ defmodule Shifu.Kernel.RoundTest do
                 }}
              ]
 
-      assert Map.keys(draft.requests) == [1]
-      assert draft.requests[1].position == 1
+      assert Map.keys(draft.requests) == [{"main", 1}]
+      assert draft.requests[{"main", 1}].number == 1
     end
 
     test "keeps the source a loop gives to a call" do
-      plugins = [{First, propose([call("lint", %{}, source: {3, 1})])}]
+      plugins = [{First, propose([call("lint", %{}, source: {{"main", 3}, 1})])}]
 
       assert {:write, draft} = Round.next(state(plugins), @at)
-      assert [{1, :call_requested, %{source: {3, 1}}}] = written(draft)
+      assert [{{"main", 1}, :call_requested, %{source: {{"main", 3}, 1}}}] = written(draft)
     end
 
     test "is the next plugin's turn if a proposal is denied as a whole" do
@@ -820,12 +869,12 @@ defmodule Shifu.Kernel.RoundTest do
       end
 
       plugins = [
-        {First, propose([custom("note", nil), Entry.stop_requested(2)])},
+        {First, propose([custom("note", nil), Entry.stop_requested({"main", 2})])},
         {Second, check(protect) ++ propose([call("lint")])}
       ]
 
       assert {:write, draft} = Round.next(state(plugins, @open), @at)
-      assert [{3, :call_requested, %{source: Second}}] = written(draft)
+      assert [{{"main", 3}, :call_requested, %{source: Second}}] = written(draft)
     end
 
     test "can't be a call of the application" do
@@ -837,22 +886,22 @@ defmodule Shifu.Kernel.RoundTest do
 
     test "can be a stop, a move, an input or a note, without IDs of their own" do
       forged = %{custom("note", nil) | version: 3}
-      forged = %{forged | data: %{forged.data | by: :app, entry_id: "a1", beside: 1}}
+      forged = %{forged | data: %{forged.data | by: :app, entry_id: "a1", beside: {"main", 1}}}
 
       entries = [
         Entry.input_received("m9", "queued"),
         forged,
-        defer(2),
-        Entry.stop_requested(2, "s9")
+        defer({"main", 2}),
+        Entry.stop_requested({"main", 2}, "s9")
       ]
 
       assert {:write, draft} = Round.next(state([{First, propose(entries)}], @open), @at)
 
       assert [
-               {3, :input_received, %{input_id: nil}},
-               {4, :custom, %{by: First, entry_id: nil, beside: nil}},
-               {5, :call_deferred, %{call_id: 2}},
-               {6, :stop_requested, %{stop_id: nil, target: 2}}
+               {{"main", 3}, :input_received, %{input_id: nil}},
+               {{"main", 4}, :custom_recorded, %{by: First, entry_id: nil, beside: nil}},
+               {{"main", 5}, :call_deferred, %{call_id: {"main", 2}}},
+               {{"main", 6}, :stop_requested, %{stop_id: nil, target: {"main", 2}}}
              ] = written(draft)
     end
 
@@ -861,7 +910,8 @@ defmodule Shifu.Kernel.RoundTest do
 
       assert [
                _request,
-               {2, :call_finished, %{call_id: 1, outcome: :denied, value: :not_registered}}
+               {{"main", 2}, :call_finished,
+                %{call_id: {"main", 1}, outcome: :denied, value: :not_registered}}
              ] = written(draft)
 
       assert draft.requests == %{}
@@ -879,7 +929,7 @@ defmodule Shifu.Kernel.RoundTest do
         Entry.run_finished(:done),
         :lint,
         Entry.stop_requested(:run),
-        Entry.call_finished(2, :ok, 1)
+        Entry.call_finished({"main", 2}, :ok, 1)
       ]
 
       for {reason, entry} <- Enum.zip(mistakes, proposals) do
@@ -890,14 +940,14 @@ defmodule Shifu.Kernel.RoundTest do
 
         assert {:write, draft} = Round.next(state(plugins, @open), @at)
         assert draft.notices == [{:invalid_proposal, First, reason, entry}]
-        assert [{3, :call_requested, %{tool: "lint", source: Second}}] = written(draft)
+        assert [{{"main", 3}, :call_requested, %{tool: "lint", source: Second}}] = written(draft)
       end
     end
 
     test "is up to the next plugin if one proposes no entries" do
       plugins = [{First, propose([])}, {Second, propose([call("lint")])}]
       assert {:write, draft} = Round.next(state(plugins), @at)
-      assert [{1, :call_requested, %{source: Second}}] = written(draft)
+      assert [{{"main", 1}, :call_requested, %{source: Second}}] = written(draft)
       assert draft.notices == []
     end
 
@@ -933,28 +983,33 @@ defmodule Shifu.Kernel.RoundTest do
       assert {:write, draft} = Round.next(state([{First, note ++ propose([call("tests")])}]), @at)
 
       assert [
-               {1, :call_requested, _data},
-               {2, :call_deferred, %{call_id: 1, meta: %{}}},
-               {3, :custom, _note}
+               {{"main", 1}, :call_requested, _data},
+               {{"main", 2}, :call_deferred, %{call_id: {"main", 1}, meta: %{}}},
+               {{"main", 3}, :custom_recorded, _note}
              ] = written(draft)
 
-      assert draft.state.session.calls[1].mode == :background
+      assert draft.state.session.calls[{"main", 1}].mode == :background
       # The tool sees the Session as of the request.
-      assert %{1 => %{position: 1}} = draft.requests
+      assert %{{"main", 1} => %{number: 1}} = draft.requests
     end
 
     test "is not moved if it is denied" do
       plugins = [{First, answer({:deny, :no}) ++ propose([call("tests")])}]
       assert {:write, draft} = Round.next(state(plugins), @at)
-      assert [{1, :call_requested, _data}, {2, :call_finished, _denied}] = written(draft)
+
+      assert [{{"main", 1}, :call_requested, _data}, {{"main", 2}, :call_finished, _denied}] =
+               written(draft)
     end
   end
 
   describe "a call that says itself whether it is in the background" do
     defp in_background(plugins) do
       assert {:write, draft} = Round.next(state(plugins), @at)
-      [{1, :call_requested, %{background: background}} | rest] = written(draft)
-      moved? = match?([{2, :call_deferred, %{call_id: 1, meta: %{}}} | _rest], rest)
+      [{{"main", 1}, :call_requested, %{background: background}} | rest] = written(draft)
+
+      moved? =
+        match?([{{"main", 2}, :call_deferred, %{call_id: {"main", 1}, meta: %{}}} | _rest], rest)
+
       assert {background, moved?} in [{true, true}, {false, false}]
       background
     end
@@ -1011,9 +1066,9 @@ defmodule Shifu.Kernel.RoundTest do
       assert {:write, draft} = Round.next(state(plugins), @at)
 
       assert [
-               {1, :call_requested, _data},
-               {2, :call_deferred, _moved},
-               {3, :custom, %{beside: 1}}
+               {{"main", 1}, :call_requested, _data},
+               {{"main", 2}, :call_deferred, _moved},
+               {{"main", 3}, :custom_recorded, %{beside: {"main", 1}}}
              ] = written(draft)
     end
 
@@ -1026,9 +1081,9 @@ defmodule Shifu.Kernel.RoundTest do
       assert {:write, draft} = Round.next(state([{First, script}]), @at)
 
       assert [
-               {1, :call_requested, %{background: true}},
-               {2, :call_finished, %{outcome: :denied, value: :not_in_the_background}},
-               {3, :call_requested, %{background: false}}
+               {{"main", 1}, :call_requested, %{background: true}},
+               {{"main", 2}, :call_finished, %{outcome: :denied, value: :not_in_the_background}},
+               {{"main", 3}, :call_requested, %{background: false}}
              ] = written(draft)
     end
 
@@ -1036,8 +1091,8 @@ defmodule Shifu.Kernel.RoundTest do
       assert {:write, draft} = Round.next(state([{First, propose([call("none")])}]), @at)
 
       assert [
-               {1, :call_requested, %{background: false}},
-               {2, :call_finished, %{outcome: :denied}}
+               {{"main", 1}, :call_requested, %{background: false}},
+               {{"main", 2}, :call_finished, %{outcome: :denied}}
              ] =
                written(draft)
     end
@@ -1046,7 +1101,7 @@ defmodule Shifu.Kernel.RoundTest do
       wrong = propose_first([call("lint", %{}, background: :yes)])
       assert {:write, draft} = Round.next(state([{First, wrong}, {Second, lint()}]), @at)
       assert [{:invalid_proposal, First, :malformed, _entry}] = draft.notices
-      assert [{1, :call_requested, %{source: Second}}] = written(draft)
+      assert [{{"main", 1}, :call_requested, %{source: Second}}] = written(draft)
 
       change = [prepare_entry: fn _session, entry -> put_in(entry.data.background, :yes) end]
       assert {:idle, _idle, draft} = Round.next(state([{First, change ++ lint()}]), @at)
@@ -1072,7 +1127,7 @@ defmodule Shifu.Kernel.RoundTest do
       for {entry, about} <- [
             {@input, :input_received},
             {call("deploy"), {:call_requested, "deploy"}},
-            {Entry.call_finished(1, :ok, nil), {:call_finished, "lint"}}
+            {Entry.call_finished({"main", 1}, :ok, nil), {:call_finished, "lint"}}
           ] do
         assert {{:crash, %PluginCrash{about: ^about}}, _draft} = Round.take(state, entry, @at)
       end
@@ -1085,7 +1140,7 @@ defmodule Shifu.Kernel.RoundTest do
       crash = %PluginCrash{plugin: Watcher, callback: :check_entry, reason: :oops}
 
       assert {:write, draft} = Round.next(State.skip(state, crash), @at)
-      assert [{1, :call_requested, %{source: Second}}] = written(draft)
+      assert [{{"main", 1}, :call_requested, %{source: Second}}] = written(draft)
       assert draft.notices == []
     end
   end

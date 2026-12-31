@@ -1,7 +1,7 @@
 defmodule Shifu.Kernel.Requests do
   @moduledoc """
   What the agent or the branch has asked the `Shifu.Kernel.TapeWriter` and not
-  heard back. How long that may take is up to the agent, see `Shifu.Kernel.Limits`.
+  heard back.
   """
 
   use TypedStructor

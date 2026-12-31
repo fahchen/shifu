@@ -1,6 +1,6 @@
 defmodule Shifu.Examples.ResearchDemo do
   @moduledoc """
-  A scripted model that has three branches look up three things at once, and
+  A scripted model that has three forks look up three things at once, and
   answers from what they found.
   """
 
@@ -18,7 +18,7 @@ defmodule Shifu.Examples.ResearchDemo do
   }
 
   @impl Shifu.Plugin
-  def init(_agent, _opts) do
+  def init(_thread, _opts) do
     model = %Tool{
       name: "model",
       internal: true,
@@ -37,25 +37,25 @@ defmodule Shifu.Examples.ResearchDemo do
 
   defp answer(_args, %{session: %{assigns: %{messages: messages}}}) do
     case List.last(messages) do
-      # The main line: one branch for each topic.
+      # The main line: one fork for each topic.
       %{role: :user, content: "Research" <> _question} ->
         ask(for topic <- @topics, do: %{name: "fork", args: %{"task" => topic}})
 
-      # A branch, which has the conversation so far and then its task.
+      # A fork, which has the conversation so far and then its task.
       %{role: :user, content: topic} ->
         ask([%{name: "lookup", args: %{"topic" => topic}}])
 
       %{role: :tool, name: "lookup", content: {:ok, fact}, source: _source} ->
         say(fact)
 
-      # The main line again, with a conclusion from each branch.
+      # The main line again, with a conclusion from each fork.
       %{role: :tool, name: "fork"} ->
         facts = messages |> found() |> Enum.sort()
         say(Enum.map_join(facts, "\n", &"- #{&1}"))
     end
   end
 
-  # What the branches of the main line concluded with. A branch has them as cancelled.
+  # What the forks of the main line concluded with. A fork has them as cancelled.
   defp found(messages),
     do: for(%{role: :tool, name: "fork", content: {:ok, fact}} <- messages, do: fact)
 
@@ -70,37 +70,35 @@ defmodule Shifu.Examples.ResearchPrinter do
   def run(id) do
     receive do
       {:shifu, ^id, {:entry, entry}} ->
-        line = entry.branch || "main"
-
         # Show the persisted entries to the person running the example.
         # credo:disable-for-next-line Credo.Check.Warning.IoInspect
-        IO.inspect(entry.data, label: "#{entry.position} #{line} #{entry.type}")
+        IO.inspect(entry.data, label: "#{entry.line} #{entry.number} #{entry.type}")
 
-        if entry.type == :run_finished and entry.branch == nil, do: :ok, else: run(id)
+        if entry.type == :run_finished and entry.line == "main", do: :ok, else: run(id)
     after
       5_000 -> raise "Session did not finish"
     end
   end
 end
 
-alias Shifu.Branching
 alias Shifu.DefaultLoop
 alias Shifu.Examples.ResearchDemo
 alias Shifu.Examples.ResearchPrinter
+alias Shifu.Forking
 alias Shifu.Tape
 
 {:ok, server} = Tape.Memory.start_link([])
 id = "research-demo"
 
-{:ok, agent} =
+{:ok, session} =
   Shifu.start_session(
     id: id,
     tape: {Tape.Memory, server: server},
-    plugins: [Branching, ResearchDemo, DefaultLoop]
+    plugins: [Forking, ResearchDemo, DefaultLoop]
   )
 
-:ok = Shifu.subscribe(agent)
-{:ok, ref} = Shifu.send_input(agent, "research", "Research Elixir, Erlang and OTP")
+:ok = Shifu.subscribe(session)
+{:ok, ref} = Shifu.send_input(session, "research", "Research Elixir, Erlang and OTP")
 :ok = Shifu.await_reply(ref)
 
 :ok = ResearchPrinter.run(id)

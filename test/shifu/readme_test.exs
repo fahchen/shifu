@@ -63,7 +63,7 @@ defmodule Shifu.ReadmeTest do
     assert %{"messages" => [_input, _answer, result]} = JSON.decode!(second.body)
     assert [_first, _second] = JSON.decode!(result["content"])
 
-    assert File.exists?(Path.join(binding[:dir], "s_1.jsonl"))
+    assert File.exists?(Path.join(binding[:dir], "s_1/main.jsonl"))
 
     # The options for a service with a key are fine, too.
     {[{Shifu.Secrets, _secrets}, {Shifu.Model, opts}], _binding} = Code.eval_string(key)
@@ -71,6 +71,6 @@ defmodule Shifu.ReadmeTest do
     assert {Shifu.Model.OpenAI, [base_url: "https://api.openai.com/v1"] ++ _rest} =
              opts[:provider]
 
-    assert %{required_tools: ["read_secret"]} = Shifu.Model.init(Shifu.agent("readme"), opts)
+    assert %{required_tools: ["read_secret"]} = Shifu.Model.init(Shifu.thread("readme"), opts)
   end
 end

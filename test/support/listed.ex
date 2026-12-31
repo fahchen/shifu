@@ -15,7 +15,7 @@ defmodule Shifu.Listed do
     alias Shifu.Plugin
 
     @impl Shifu.Plugin
-    def init(_agent, opts), do: %{private: %{step: Keyword.get(opts, :step, 1), count: 0}}
+    def init(_thread, opts), do: %{private: %{step: Keyword.get(opts, :step, 1), count: 0}}
 
     @impl Shifu.Plugin
     def apply_entry(%{private: private} = session, %{type: :input_received}) do
@@ -28,33 +28,33 @@ defmodule Shifu.Listed do
   end
 
   @doc "Starts the Session of a test with just these options, and waits until it is up."
-  @spec open(map(), keyword()) :: {:ok, Shifu.agent()} | {:error, term()}
+  @spec open(map(), keyword()) :: {:ok, Shifu.session()} | {:error, term()}
   def open(context, opts \\ []) do
     opts = Shifu.Held.name(opts)
 
-    with {:ok, agent} <- Shifu.start_session([id: context.id, tape: context.storage] ++ opts) do
-      Shifu.SessionCase.await(fn -> caught_up?(agent) end)
-      {:ok, agent}
+    with {:ok, session} <- Shifu.start_session([id: context.id, tape: context.storage] ++ opts) do
+      Shifu.SessionCase.await(fn -> caught_up?(session) end)
+      {:ok, session}
     end
   end
 
   @doc "Whether the Session has applied all that is on the Tape."
-  @spec caught_up?(Shifu.agent()) :: boolean()
-  def caught_up?(agent),
-    do: match?(%{behind: 0, state: state} when state != :starting, Shifu.status(agent))
+  @spec caught_up?(Shifu.session()) :: boolean()
+  def caught_up?(session),
+    do: match?(%{behind: 0, state: state} when state != :starting, Shifu.status(session))
 
   @doc "The lists of plugins on the Tape, without options."
   @spec lists(map()) :: [[module() | {module(), atom()}]]
   def lists(context) do
-    Enum.map(configured(context), fn data -> Enum.map(data.plugins, &id/1) end)
+    Enum.map(changes(context), fn data -> Enum.map(data.plugins, &id/1) end)
   end
 
   defp id({module, opts}), do: if(opts[:as], do: {module, opts[:as]}, else: module)
 
-  @doc "The data of each `:configured` entry."
-  @spec configured(map()) :: [map()]
-  def configured(context) do
-    {:ok, entries} = Tape.read(context.tape)
-    for %{type: :configured, data: data} <- entries, do: data
+  @doc "The data of each `:plugins_changed` entry of the main line."
+  @spec changes(map()) :: [map()]
+  def changes(context) do
+    {:ok, lines} = Tape.read(context.tape)
+    for %{type: :plugins_changed, data: data} <- Map.get(lines, "main", []), do: data
   end
 end

@@ -34,10 +34,12 @@ defmodule Shifu.Kernel.Rules do
     call_finished: [:call_id, :meta, :outcome, :value],
     stop_requested: [:meta, :stop_id, :target],
     run_finished: [:meta, :reason],
-    assigned: [:assigns, :beside, :by, :entry_id, :meta],
-    configured: [:branches, :given, :meta, :plugins, :tools],
-    branched: [:branch_id, :from, :meta],
-    custom: [:beside, :by, :data, :entry_id, :meta, :name]
+    assigns_changed: [:assigns, :beside, :by, :entry_id, :meta],
+    custom_recorded: [:beside, :by, :data, :entry_id, :meta, :name],
+    plugins_changed: [:forks, :given, :meta, :plugins, :tools],
+    fork_started: [:from, :meta],
+    thread_rewound: [:from, :meta, :rewind_id],
+    fork_reported: [:fork, :meta, :outcome, :value]
   }
 
   # What a plugin may rewrite. Everything else says what the entry is.
@@ -61,7 +63,7 @@ defmodule Shifu.Kernel.Rules do
   def well_formed?(%Entry{type: type, data: data, version: version} = entry)
       when is_map(data) and is_integer(version) do
     keys = Map.keys(data)
-    # Only a call that opens a branch has `:fork`.
+    # Only a call that opens a fork has `:fork`.
     keys = if type == :call_requested, do: keys -- [:fork], else: keys
 
     Enum.sort(keys) == @keys[type] and is_map(data.meta) and

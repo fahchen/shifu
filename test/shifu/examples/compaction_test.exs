@@ -62,22 +62,25 @@ defmodule Shifu.Examples.CompactionTest do
   test "it knows its own summaries and the loop if both have an alias", context do
     summarize = fn _messages -> {:ok, "short"} end
     model = fn _args, _context -> {:ok, %{text: String.duplicate("long ", 200), tools: []}} end
-    compaction = {Compaction, as: :mine, summarize: summarize, max_tokens: 150, keep: 1}
+    compaction = {Compaction, as: :mine, summarize: summarize, max_tokens: 200, keep: 1}
 
-    agent =
+    session =
       start(context,
         plugins: [compaction, {DefaultLoop, as: :main}],
         toolbox: %{"model" => [run: model]}
       )
 
     for id <- 1..3 do
-      assert send_and_wait(agent, id, "hi") == :ok
-      await(fn -> match?(%{run: nil, wait: nil}, Shifu.status(agent)) end)
+      assert send_and_wait(session, id, "hi") == :ok
+      await(fn -> match?(%{run: nil, wait: nil}, Shifu.status(session)) end)
     end
 
-    made = for %{type: :custom, data: %{name: "compacted", by: by}} <- entries(context), do: by
+    made =
+      for %{type: :custom_recorded, data: %{name: "compacted", by: by}} <- entries(context),
+          do: by
+
     assert made == [{Compaction, :mine}]
-    assert [%{summary: true, content: "short"} | _rest] = Shifu.status(agent).assigns.messages
+    assert [%{summary: true, content: "short"} | _rest] = Shifu.status(session).assigns.messages
   end
 
   # A model that searches three times, then answers. Both models say what they got.
@@ -126,11 +129,11 @@ defmodule Shifu.Examples.CompactionTest do
     await(fn -> Enum.count(types(context), &(&1 == :run_finished)) > ended end)
   end
 
-  defp say(context, agent, text),
-    do: finish(context, fn -> send_and_wait(agent, text, text) end)
+  defp say(context, session, text),
+    do: finish(context, fn -> send_and_wait(session, text, text) end)
 
-  defp compact(context, agent, id),
-    do: finish(context, fn -> Shifu.append(agent, id, Compaction.compact()) end)
+  defp compact(context, session, id),
+    do: finish(context, fn -> Shifu.append(session, id, Compaction.compact()) end)
 
   defp summaries(context) do
     names = for %{type: :call_requested} = call <- entries(context), into: %{}, do: named(call)
@@ -140,7 +143,7 @@ defmodule Shifu.Examples.CompactionTest do
         do: data.outcome
   end
 
-  defp named(call), do: {call.position, call.data.tool}
+  defp named(call), do: {Entry.position(call), call.data.tool}
 
   defp asked(who, seen \\ []) do
     receive do
@@ -150,12 +153,12 @@ defmodule Shifu.Examples.CompactionTest do
     end
   end
 
-  defp conversation(agent),
-    do: agent |> Shifu.status() |> get_in([:assigns, :messages]) |> texts()
+  defp conversation(session),
+    do: session |> Shifu.status() |> get_in([:assigns, :messages]) |> texts()
 
   test "a long conversation gets shorter before the model is asked", context do
-    {agent, options} = start_with(context)
-    say(context, agent, "one")
+    {session, options} = start_with(context)
+    say(context, session, "one")
 
     assert asked(:model) == [
              ["one"],
@@ -171,21 +174,21 @@ defmodule Shifu.Examples.CompactionTest do
            ]
 
     # Nobody asks for it again after a restart, with a snapshot or without.
-    before = Shifu.status(agent).assigns
+    before = Shifu.status(session).assigns
     :ok = Shifu.close_session(context.id)
-    agent = start(context, options)
-    await(fn -> Shifu.status(agent).state == :ready end)
-    assert Shifu.status(agent).assigns == before
+    session = start(context, options)
+    await(fn -> Shifu.status(session).state == :ready end)
+    assert Shifu.status(session).assigns == before
     :ok = Shifu.close_session(context.id)
-    agent = start(context, Keyword.put(options, :snapshot_every, 1_000))
-    await(fn -> Shifu.status(agent).state == :ready end)
-    assert Shifu.status(agent).assigns == before
+    session = start(context, Keyword.put(options, :snapshot_every, 1_000))
+    await(fn -> Shifu.status(session).state == :ready end)
+    assert Shifu.status(session).assigns == before
     assert asked(:summarize) == []
   end
 
   test "the last messages stay word for word, as many as one likes", context do
-    {agent, _options} = start_with(context, keep: 4)
-    say(context, agent, "one")
+    {session, _options} = start_with(context, keep: 4)
+    say(context, session, "one")
 
     assert List.last(asked(:model)) ==
              ["all until found 1", "answer 2", "found 2", "answer 3", "found 3"]
@@ -193,79 +196,122 @@ defmodule Shifu.Examples.CompactionTest do
     # Not even the answer that asked for the last result.
     context = %{context | id: context.id <> " 0"}
     on_exit(fn -> Shifu.close_session(context.id) end)
-    {agent, _options} = start_with(context, keep: 0)
-    say(context, agent, "one")
+    {session, _options} = start_with(context, keep: 0)
+    say(context, session, "one")
     assert List.last(asked(:model)) == ["all until found 2", "answer 3", "found 3"]
+  end
+
+  test "as many stay if several are of one entry, such as the end of a stop" do
+    opts = [summarize: &World.summarize/1, max_tokens: 10, keep: 5]
+    plugins = [{Compaction, opts}, DefaultLoop]
+    request = Entry.call_requested("model", %{}, source: DefaultLoop)
+    tools = for number <- 1..5, do: %{name: "t#{number}", args: %{}}
+
+    session =
+      Fold.apply_entries(Fold.new(plugins), plugins, [
+        Entry.input_received(nil, String.duplicate("old ", 100)),
+        request,
+        Entry.call_finished({"main", 2}, :ok, %{text: "one", tools: []}),
+        Entry.run_finished(:done),
+        Entry.input_received(nil, "use five tools"),
+        request,
+        Entry.call_finished({"main", 6}, :ok, %{text: "five", tools: tools}),
+        # None of them has started, so this is what the model hears of all five.
+        Entry.stop_requested(:run, "s1"),
+        Entry.run_finished(:stopped),
+        Entry.input_received(nil, "go on"),
+        request,
+        Entry.call_finished({"main", 11}, :ok, %{text: "fine", tools: []}),
+        Entry.run_finished(:done),
+        Entry.input_received(nil, "next")
+      ])
+
+    assert {:ok, [%{data: %{tool: "compact", args: %{upto: upto}}}]} =
+             session |> Session.view(Compaction) |> Compaction.propose()
+
+    {_old, stay} = DefaultLoop.split_messages(session, upto)
+    results = for _tool <- tools, do: {:tool, {"main", 8}}
+
+    # The five last ones have two of the results, which don't go without the others, nor
+    # those without the answer that asked for them.
+    assert Enum.map(stay, &{&1.role, &1.position}) ==
+             [{:assistant, {"main", 7}}] ++
+               results ++
+               [{:user, {"main", 10}}, {:assistant, {"main", 12}}, {:user, {"main", 14}}]
   end
 
   test "what the model counted is better than an estimate", context do
     short = %{usage: %{"total_tokens" => 10}}
-    {agent, _options} = start_with(context, [max_tokens: 200], [], short)
-    say(context, agent, "one")
+    {session, _options} = start_with(context, [max_tokens: 200], [], short)
+    say(context, session, "one")
     assert summaries(context) == []
 
     context = %{context | id: context.id <> " long"}
     on_exit(fn -> Shifu.close_session(context.id) end)
     long = %{usage: %{"total_tokens" => 20_000}}
-    {agent, _options} = start_with(context, [max_tokens: 10_000], [], long)
-    say(context, agent, "one")
+    {session, _options} = start_with(context, [max_tokens: 10_000], [], long)
+    say(context, session, "one")
     # Its messages are short, so a summary would save next to nothing.
     assert summaries(context) == []
-    compact(context, agent, "c1")
+    compact(context, session, "c1")
     assert summaries(context) == [:ok]
   end
 
   test "the application can ask for a summary", context do
-    {agent, _options} = start_with(context, max_tokens: 100_000)
-    say(context, agent, "one")
+    {session, _options} = start_with(context, max_tokens: 100_000)
+    say(context, session, "one")
     assert asked(:summarize) == []
     requests = asked(:model)
 
-    compact(context, agent, "c1")
-    assert conversation(agent) == ["all until found 2", "answer 3", "found 3", "answer 4"]
+    compact(context, session, "c1")
+    assert conversation(session) == ["all until found 2", "answer 3", "found 3", "answer 4"]
     assert length(requests) == 4
     assert asked(:model) == []
 
     # There is nothing more to sum up until the conversation goes on.
-    :ok = Shifu.append(agent, "c2", Compaction.compact())
+    :ok = Shifu.append(session, "c2", Compaction.compact())
     _state = rest(context)
-    assert Shifu.status(agent).run == nil
+    assert Shifu.status(session).run == nil
     assert summaries(context) == [:ok]
   end
 
   test "the application can write a summary of its own", context do
-    {agent, _options} = start_with(context, max_tokens: 100_000, keep: 5)
-    say(context, agent, "one")
+    {session, _options} = start_with(context, max_tokens: 100_000, keep: 5)
+    say(context, session, "one")
 
     # Positions: the input, a request, its answer, a search and its result.
-    :ok = Shifu.append(agent, "s1", DefaultLoop.compacted(6, "mine"))
+    :ok = Shifu.append(session, "s1", DefaultLoop.compacted({"main", 6}, "mine"))
     after_it = ["mine", "answer 2", "found 2", "answer 3", "found 3", "answer 4"]
-    assert conversation(agent) == after_it
+    assert conversation(session) == after_it
 
     # A summary of it alone would be none.
-    :ok = Shifu.append(agent, "c1", Compaction.compact())
+    :ok = Shifu.append(session, "c1", Compaction.compact())
     _state = rest(context)
     assert summaries(context) == []
 
-    # One that goes further than there is doesn't keep the next one away.
-    :ok = Shifu.append(agent, "s2", DefaultLoop.compacted(1_000, "all mine"))
-    assert conversation(agent) == ["all mine", "answer 4"]
-    say(context, agent, "two")
-    compact(context, agent, "c2")
+    # One up to where the Tape never was changes nothing, and one that goes further than
+    # the model has seen takes all of that. Neither keeps the next one away.
+    :ok = Shifu.append(session, "s2", DefaultLoop.compacted({"main", 1_000}, "too much"))
+    assert conversation(session) == after_it
+    %{position: last} = Shifu.status(session)
+    :ok = Shifu.append(session, "s3", DefaultLoop.compacted(last, "all mine"))
+    assert conversation(session) == ["all mine", "answer 4"]
+    say(context, session, "two")
+    compact(context, session, "c2")
     assert summaries(context) == [:ok]
   end
 
   test "one that fails is tried three times, then the Run goes on without", context do
     fail = fn _messages -> {:error, :overloaded} end
-    {agent, _options} = start_with(context, summarize: fail)
-    say(context, agent, "one")
+    {session, _options} = start_with(context, summarize: fail)
+    say(context, session, "one")
     assert summaries(context) == [:error, :error, :error]
 
     assert List.last(asked(:model)) == [
              "one" | for(n <- 1..3, w <- ["answer", "found"], do: "#{w} #{n}")
            ]
 
-    say(context, agent, "two")
+    say(context, session, "two")
     assert length(summaries(context)) == 6
   end
 
@@ -277,15 +323,15 @@ defmodule Shifu.Examples.CompactionTest do
       Process.sleep(:infinity)
     end
 
-    {agent, _options} = start_with(context, summarize: wait)
-    :ok = send_and_wait(agent, "one", "one")
+    {session, _options} = start_with(context, summarize: wait)
+    :ok = send_and_wait(session, "one", "one")
     assert_receive :summarizing, 2_000
-    before = Shifu.status(agent).assigns
-    [{id, %{tool: "compact"}}] = Enum.to_list(Shifu.status(agent).calls)
-    :ok = Shifu.stop(agent, "s1", id)
+    before = Shifu.status(session).assigns
+    [{id, %{tool: "compact"}}] = Enum.to_list(Shifu.status(session).calls)
+    :ok = Shifu.stop(session, "s1", id)
     await(fn -> List.last(types(context)) == :run_finished end)
     assert summaries(context) == [:cancelled]
-    assert List.starts_with?(conversation(agent), texts(before.messages))
+    assert List.starts_with?(conversation(session), texts(before.messages))
     # The Run goes on, but doesn't ask for another one.
     assert length(asked(:model)) == 4
   end
@@ -295,15 +341,19 @@ defmodule Shifu.Examples.CompactionTest do
     # Everything is too long, and nothing has to stay.
     setup do
       plugins = [{Compaction, summarize: &World.summarize/1, max_tokens: 1, keep: 0}, DefaultLoop]
-      %{plugins: plugins, session: plugins |> Fold.new() |> Fold.apply_entries(plugins, turn(0))}
+
+      %{
+        plugins: plugins,
+        session: plugins |> Fold.new() |> Fold.apply_entries(plugins, exchange(0))
+      }
     end
 
-    # An input at the position after this, and the answer to it.
-    defp turn(position, answer \\ %{text: "a", tools: []}) do
+    # An input after that many entries, and the answer to it.
+    defp exchange(before, answer \\ %{text: "a", tools: []}) do
       [
         Entry.input_received(nil, "one"),
         request(),
-        Entry.call_finished(position + 2, :ok, answer),
+        Entry.call_finished({"main", before + 2}, :ok, answer),
         Entry.run_finished(:done)
       ]
     end
@@ -316,7 +366,7 @@ defmodule Shifu.Examples.CompactionTest do
         Entry.input_received(nil, "two"),
         request(),
         Entry.stop_requested(:run),
-        Entry.call_finished(6, :cancelled, nil),
+        Entry.call_finished({"main", 6}, :cancelled, nil),
         Entry.run_finished(:stopped)
       ]
 
@@ -325,7 +375,7 @@ defmodule Shifu.Examples.CompactionTest do
       assert List.last(session.assigns.messages).content == "two"
       assert next(session) == :pass
       session = Fold.apply_entries(session, plugins, [Entry.input_received(nil, "three")])
-      assert {:ok, [%{data: %{tool: "compact", args: %{upto: 2}}}]} = next(session)
+      assert {:ok, [%{data: %{tool: "compact", args: %{upto: {"main", 2}}}}]} = next(session)
     end
 
     test "until the tools of an answer are done", %{plugins: plugins, session: session} do
@@ -334,17 +384,17 @@ defmodule Shifu.Examples.CompactionTest do
       # 5 an input, 6 a request, 7 its answer, 8 and 9 the tools
       running =
         4
-        |> turn(%{text: nil, tools: tools})
+        |> exchange(%{text: nil, tools: tools})
         |> Enum.take(3)
         |> Enum.concat([
-          Entry.call_requested("a", %{}, source: {7, 1}),
-          Entry.call_requested("b", %{}, source: {7, 2}),
-          Entry.call_finished(8, :ok, 1)
+          Entry.call_requested("a", %{}, source: {{"main", 7}, 1}),
+          Entry.call_requested("b", %{}, source: {{"main", 7}, 2}),
+          Entry.call_finished({"main", 8}, :ok, 1)
         ])
 
       session = Fold.apply_entries(session, plugins, running)
       assert next(session) == :pass
-      session = Fold.apply_entries(session, plugins, [Entry.call_finished(9, :ok, 2)])
+      session = Fold.apply_entries(session, plugins, [Entry.call_finished({"main", 9}, :ok, 2)])
       assert {:ok, [%{data: %{tool: "compact"}}]} = next(session)
     end
 
@@ -354,7 +404,7 @@ defmodule Shifu.Examples.CompactionTest do
       plugins = [{Compaction, opts}, DefaultLoop]
 
       next = fn usage ->
-        [_input | rest] = turn(0, %{text: "a", tools: [], usage: usage})
+        [_input | rest] = exchange(0, %{text: "a", tools: [], usage: usage})
         long = Entry.input_received(nil, String.duplicate("long ", 400))
         entries = Enum.concat([[long], rest, [Entry.input_received(nil, "two")]])
         plugins |> Fold.new() |> Fold.apply_entries(plugins, entries) |> next()
@@ -393,13 +443,19 @@ defmodule Shifu.Examples.CompactionTest do
       long = Entry.input_received(nil, String.duplicate("long ", 400))
 
       entries =
-        Enum.concat([turn(0, counted), [long | tl(turn(4))], [Entry.input_received(nil, "two")]])
+        Enum.concat([
+          exchange(0, counted),
+          [long | tl(exchange(4))],
+          [Entry.input_received(nil, "two")]
+        ])
 
       session = plugins |> Fold.new() |> Fold.apply_entries(plugins, entries)
       assert {:ok, [%{data: %{tool: "compact"}}]} = next(session)
 
       # The answer with the count is still there, because this summary leaves it.
-      session = Fold.apply_entries(session, plugins, [DefaultLoop.compacted(1, "short")])
+      session =
+        Fold.apply_entries(session, plugins, [DefaultLoop.compacted({"main", 1}, "short")])
+
       assert [%{summary: true}, %{content: ^counted} | _later] = session.assigns.messages
       assert next(session) == :pass
     end
@@ -411,7 +467,7 @@ defmodule Shifu.Examples.CompactionTest do
 
       session = %{
         session
-        | assigns: %{messages: Enum.concat(session.assigns.messages, [user(5)])}
+        | assigns: %{messages: Enum.concat(session.assigns.messages, [user({"main", 5})])}
       }
 
       assert {:ok, [%{data: %{args: %{upto: upto}}}]} = next(session)
@@ -427,17 +483,17 @@ defmodule Shifu.Examples.CompactionTest do
     secrets = fn _messages -> {:ok, "the token is sk-1"} end
     redactor = {Redactor, secrets: {__MODULE__, :secrets, []}}
     budget = {Budget, max: 4, tools: ["model", "compact"]}
-    {agent, _options} = start_with(context, [summarize: secrets], [redactor, budget])
-    :ok = send_and_wait(agent, "one", "one")
-    await(fn -> Shifu.status(agent).held != [] end)
+    {session, _options} = start_with(context, [summarize: secrets], [redactor, budget])
+    :ok = send_and_wait(session, "one", "one")
+    await(fn -> Shifu.status(session).held != [] end)
 
     assert [%{reason: :over_budget, entry: %{data: %{tool: "compact"}}}] =
-             Shifu.status(agent).held
+             Shifu.status(session).held
 
-    assert ["the token is ***" | _later] = conversation(agent)
+    assert ["the token is ***" | _later] = conversation(session)
     refute inspect(entries(context)) =~ "sk-1"
 
-    :ok = Shifu.append(agent, "more", Entry.custom("budget_reset", nil))
+    :ok = Shifu.append(session, "more", Entry.custom_recorded("budget_reset", nil))
     await(fn -> List.last(types(context)) == :run_finished end)
   end
 

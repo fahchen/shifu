@@ -9,7 +9,7 @@ defmodule Shifu.Examples.CompactionDemo do
   alias Shifu.Tool
 
   @impl Shifu.Plugin
-  def init(_agent, _opts) do
+  def init(_thread, _opts) do
     model = %Tool{
       name: "model",
       internal: true,
@@ -42,22 +42,22 @@ id = "compaction-demo"
 # Tiny limits, so that a few messages are too many. The last two stay as they are.
 compaction = {Compaction, summarize: &CompactionDemo.summarize/1, max_tokens: 150, keep: 2}
 
-{:ok, agent} =
+{:ok, session} =
   Shifu.start_session(
     id: id,
     tape: {Tape.Memory, server: server},
     plugins: [compaction, CompactionDemo, DefaultLoop]
   )
 
-:ok = Shifu.subscribe(agent)
+:ok = Shifu.subscribe(session)
 
 for text <- ["one", "two", "three", "four"] do
-  {:ok, ref} = Shifu.send_input(agent, text, text)
+  {:ok, ref} = Shifu.send_input(session, text, text)
   :ok = Shifu.await_reply(ref)
   :ok = PrintTape.run(id)
 end
 
 # Everything is still on the Tape. This is what the model gets from now on.
 # credo:disable-for-next-line Credo.Check.Warning.IoInspect
-IO.inspect(Shifu.status(agent).assigns.messages, label: "Messages")
+IO.inspect(Shifu.status(session).assigns.messages, label: "Messages")
 :ok = Shifu.close_session(id)

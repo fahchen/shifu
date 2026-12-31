@@ -18,7 +18,8 @@ defmodule Shifu.InvariantsTest do
 
   defp check(entries, plugins \\ [], opts \\ []) do
     entries =
-      for {entry, position} <- Enum.with_index(entries, 1), do: %{entry | position: position}
+      for {entry, number} <- Enum.with_index(entries, 1),
+          do: %{entry | line: "main", number: number}
 
     status = Map.merge(@rest, Map.new(opts[:status] || []))
 
@@ -27,23 +28,28 @@ defmodule Shifu.InvariantsTest do
 
   defp input(id \\ "m1"), do: input_received(id, "go")
   defp ask, do: call_requested("model", %{}, source: DefaultLoop)
-  defp ok(id), do: call_finished(id, :ok, :done)
-  defp failed(id), do: call_finished(id, :error, :broken)
-  defp not_posted(id), do: call_finished(id, :error, {:not_posted, :offline})
-  defp cancelled(id), do: call_finished(id, :cancelled, nil)
-  defp tool(name, answer, index \\ 1), do: call_requested(name, %{}, source: {answer, index})
+
+  # All is on the main line, so these take the number of a call or an answer there.
+  defp ok(id), do: call_finished({"main", id}, :ok, :done)
+  defp failed(id), do: call_finished({"main", id}, :error, :broken)
+  defp not_posted(id), do: call_finished({"main", id}, :error, {:not_posted, :offline})
+  defp cancelled(id), do: call_finished({"main", id}, :cancelled, nil)
+
+  defp tool(name, answer, index \\ 1),
+    do: call_requested(name, %{}, source: {{"main", answer}, index})
+
   defp done, do: run_finished(:done)
   defp stop(target, id \\ "s1"), do: stop_requested(target, id)
 
   defp answer(id, tools \\ []),
     do:
-      call_finished(id, :ok, %{
+      call_finished({"main", id}, :ok, %{
         text: "answer #{id}",
         tools: Enum.map(tools, &%{name: &1, args: %{}})
       })
 
   defp decision(name, source),
-    do: put_in(custom(name, %{source: source, args: %{}}).data.by, :app)
+    do: put_in(custom_recorded(name, %{source: source, args: %{}}).data.by, :app)
 
   defp post(text),
     do: call_requested("slack_post", %{"text" => text}, source: SlackBridge, wake: false)
@@ -79,15 +85,15 @@ defmodule Shifu.InvariantsTest do
   test "of the kernel" do
     assert "a call has two outcomes (1)" in check([tool("a", 9), ok(1), ok(1)])
 
-    moves = [call_deferred(1), call_deferred(1)]
+    moves = [call_deferred({"main", 1}), call_deferred({"main", 1})]
     assert "a call is moved twice (1)" in check([tool("a", 9)] ++ moves)
     assert "a Run ends before its calls (2)" in check([tool("a", 9), done()])
 
-    background = call_requested("a", %{}, source: {9, 1}, background: true)
+    background = call_requested("a", %{}, source: {{"main", 9}, 1}, background: true)
     problem = "a call for the background is in the foreground (1)"
     assert problem in check([background, ok(1)])
-    refute problem in check([background, call_deferred(1), ok(1)])
-    refute problem in check([background, call_finished(1, :denied, :no)])
+    refute problem in check([background, call_deferred({"main", 1}), ok(1)])
+    refute problem in check([background, call_finished({"main", 1}, :denied, :no)])
 
     assert "a call starts in a Run that is being stopped (3)" in check([
              input(),
@@ -95,7 +101,7 @@ defmodule Shifu.InvariantsTest do
              ask()
            ])
 
-    entries = [%{input() | position: 2}]
+    entries = [%{input() | line: "main", number: 2}]
     played = %{entries: entries, status: @rest, runs: %{}}
     result = Invariants.check(played, [])
     assert "a position is missing (0)" in result
@@ -108,10 +114,15 @@ defmodule Shifu.InvariantsTest do
       tool("run_tests", 9, 2),
       ok(3),
       tool("a", 9, 3),
-      call_finished(5, :denied, 1)
+      call_finished({"main", 5}, :denied, 1)
     ]
 
-    runs = %{{"s", 1} => 2, {"s", 5} => 1, {:unanswered, [{3, 1}]} => 1}
+    runs = %{
+      {"s", {"main", 1}} => 2,
+      {"s", {"main", 5}} => 1,
+      {:unanswered, [{{"main", 3}, 1}]} => 1
+    }
+
     result = check(entries, [], runs: runs)
     assert "deploy runs again (1)" in result
     assert "a runs again (5)" in result
@@ -122,26 +133,26 @@ defmodule Shifu.InvariantsTest do
   test "of what a tool did" do
     entries = [tool("deploy", 9), ok(1), tool("deploy", 9, 2), not_posted(3)]
     entries = entries ++ [tool("deploy", 9, 3), failed(5)]
-    lies = check(entries, [], runs: %{{:done, 3} => 1, {:done, 5} => 1})
+    lies = check(entries, [], runs: %{{:done, {"main", 3}} => 1, {:done, {"main", 5}} => 1})
     assert "the Tape says what isn't true (1)" in lies
     assert "the Tape says what isn't true (3)" in lies
     refute "the Tape says what isn't true (5)" in lies
   end
 
   test "of tools that keep failing" do
-    fails = for turn <- 1..3, entry <- [tool("a", 9, turn), failed(2 * turn - 1)], do: entry
-    denied = [tool("a", 9, 4), call_finished(7, :denied, {:keeps_failing, 3})]
+    fails = for round <- 1..3, entry <- [tool("a", 9, round), failed(2 * round - 1)], do: entry
+    denied = [tool("a", 9, 4), call_finished({"main", 7}, :denied, {:keeps_failing, 3})]
     assert "a tool keeps failing (7)" in check(Enum.concat(fails, [tool("a", 9, 4)]))
     refute "a tool keeps failing (8)" in check(fails ++ [input(), tool("a", 9, 4)])
     refute "a tool is denied too early (7)" in check(fails ++ denied)
-    early = [tool("a", 9), call_finished(1, :denied, {:keeps_failing, 3})]
+    early = [tool("a", 9), call_finished({"main", 1}, :denied, {:keeps_failing, 3})]
     assert "a tool is denied too early (1)" in check(early)
   end
 
   test "of the loop" do
     assert "two model requests at once (3)" in check([input(), ask(), ask()])
     assert "the model is asked with nothing new (1)" in check([ask()])
-    assert "a request in the background (1)" in check([ask(), call_deferred(1)])
+    assert "a request in the background (1)" in check([ask(), call_deferred({"main", 1})])
     assert "a Run ends with news for the model (2)" in check([input(), done()])
 
     fails = [input() | Enum.flat_map(1..4, &[ask(), failed(2 * &1)])]
@@ -160,7 +171,7 @@ defmodule Shifu.InvariantsTest do
 
   test "of a budget of two" do
     failing = fn ids -> Enum.flat_map(ids, &[ask(), failed(&1)]) end
-    reset = put_in(custom("budget_reset", nil).data.by, :app)
+    reset = put_in(custom_recorded("budget_reset", nil).data.by, :app)
     used = [input() | failing.([2, 4])]
 
     assert "a request too many (6)" in check(Enum.concat(used, [ask()]), [Budget])
@@ -170,12 +181,15 @@ defmodule Shifu.InvariantsTest do
 
     pretended = put_in(reset.data.by, SomePlugin)
     assert "a request too many (7)" in check(used ++ [pretended, ask()], [Budget])
-    denied = [input() | failing.([2])] ++ [ask(), call_finished(4, :denied, "no"), ask()]
+
+    denied =
+      [input() | failing.([2])] ++ [ask(), call_finished({"main", 4}, :denied, "no"), ask()]
+
     refute "a request too many (6)" in check(denied, [Budget])
   end
 
   test "of a Session at rest" do
-    status = [held: [1], calls: %{1 => 1}, broken: [1], run: %{}]
+    status = [held: [1], calls: %{{"main", 1} => 1}, broken: [1], run: %{}]
     result = check([input()], [], status: status)
     assert "a call is held for ever (2)" in result
     assert "a call never ends (2)" in result
@@ -198,10 +212,21 @@ defmodule Shifu.InvariantsTest do
     assert "a lint starts while something else runs (7)" in check(edit ++ [ask(), lint], plugins)
     assert "a change is never linted (6)" in check(Enum.concat(edit, [done()]), plugins)
 
-    fine = [decision("approved", {3, 2}), lint, call_finished(7, :ok, []), deploy]
+    fine = [
+      decision("approved", {{"main", 3}, 2}),
+      lint,
+      call_finished({"main", 7}, :ok, []),
+      deploy
+    ]
+
     assert check(edit ++ fine, plugins) -- check(edit ++ fine) == []
 
-    denied = [decision("approved", {3, 2}), decision("denied", {3, 2}), deploy]
+    denied = [
+      decision("approved", {{"main", 3}, 2}),
+      decision("denied", {{"main", 3}, 2}),
+      deploy
+    ]
+
     assert "nobody approved a deploy (8)" in check(edit ++ denied, plugins)
   end
 
@@ -210,7 +235,7 @@ defmodule Shifu.InvariantsTest do
     tests = call_requested("run_tests", %{}, source: BackgroundTests)
     plugins = [BackgroundTests]
 
-    result = check(edit ++ [tests, tests, stop(4, nil)], plugins)
+    result = check(edit ++ [tests, tests, stop({"main", 4}, nil)], plugins)
     assert "tests start during a change (5)" in result
     assert "tests run twice at the same time (6)" in result
     assert "a plugin stops a call of others (7)" in result
@@ -238,34 +263,58 @@ defmodule Shifu.InvariantsTest do
   end
 
   test "of secrets" do
-    entries = [tool("read", 9), call_finished(1, :unknown, "a secret")]
+    entries = [tool("read", 9), call_finished({"main", 1}, :unknown, "a secret")]
     assert "a secret is on the Tape (1)" in check(entries, [Guard])
     assert "a secret is on the Tape (1)" not in check([tool("read", 9), ok(1)], [Guard])
-    assert "a secret is on the Tape (2)" in check([input(), custom("a", "secret")], [Redactor])
+
+    assert "a secret is on the Tape (2)" in check([input(), custom_recorded("a", "secret")], [
+             Redactor
+           ])
   end
 
   test "of what plugins add" do
-    beside = &put_in(custom("a", nil).data.beside, &1)
+    beside = &put_in(custom_recorded("a", nil).data.beside, &1)
     problem = "what a plugin added is in the wrong place"
-    call = call_requested("run_tests", %{}, source: 1)
+    call = call_requested("run_tests", %{}, source: {{"main", 9}, 1})
 
-    fine = [input(), beside.(1), beside.(2), beside.(1), call, call_deferred(5), beside.(5)]
+    fine = [
+      input(),
+      beside.({"main", 1}),
+      beside.({"main", 2}),
+      beside.({"main", 1}),
+      call,
+      call_deferred({"main", 5}),
+      beside.({"main", 5})
+    ]
+
     refute Enum.any?(check(fine), &(&1 =~ problem))
 
-    assert "#{problem} (1)" in check([beside.(1)])
-    assert "#{problem} (3)" in check([input(), input("m2"), beside.(1)])
-    assert "#{problem} (4)" in check([input(), input("m2"), beside.(2), beside.(1)])
-    assert "#{problem} (4)" in check([call, input(), call_deferred(1), beside.(1)])
+    assert "#{problem} (1)" in check([beside.({"main", 1})])
+    assert "#{problem} (3)" in check([input(), input("m2"), beside.({"main", 1})])
+
+    assert "#{problem} (4)" in check([
+             input(),
+             input("m2"),
+             beside.({"main", 2}),
+             beside.({"main", 1})
+           ])
+
+    assert "#{problem} (4)" in check([
+             call,
+             input(),
+             call_deferred({"main", 1}),
+             beside.({"main", 1})
+           ])
   end
 
   test "of values that are assigned" do
-    by = &put_in(assigned(%{n: &1}).data.by, "search")
+    by = &put_in(assigns_changed(%{n: &1}).data.by, "search")
     after_result = &put_in(by.(1), [Access.key(:data), :beside], &1)
-    ran = [input(), call_requested("search", %{}, source: 1)]
-    given = [status: [assigns: %{n: 1}], runs: %{{:assigns, 2} => 1}]
+    ran = [input(), call_requested("search", %{}, source: {{"main", 9}, 1})]
+    given = [status: [assigns: %{n: 1}], runs: %{{:assigns, {"main", 2}} => 1}]
     problems = fn entries -> Enum.filter(check(entries, [], given), &(&1 =~ ~r/a value|sets/)) end
 
-    assert problems.(ran ++ [ok(2), after_result.(3)]) == []
+    assert problems.(ran ++ [ok(2), after_result.({"main", 3})]) == []
     assert problems.(Enum.concat(ran, [cancelled(2)])) == []
     assert problems.(Enum.concat(ran, [ok(2)])) == ["what a tool sets is missing (2)"]
 
@@ -274,7 +323,7 @@ defmodule Shifu.InvariantsTest do
            ]
 
     problem = "a value is set by a tool without a result (4)"
-    assert problems.(ran ++ [cancelled(2), after_result.(3)]) == [problem]
+    assert problems.(ran ++ [cancelled(2), after_result.({"main", 3})]) == [problem]
   end
 
   describe "of the answers that are posted:" do

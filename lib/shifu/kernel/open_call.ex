@@ -16,10 +16,10 @@ defmodule Shifu.Kernel.OpenCall do
       or the rewind the tool asked for
     * `crash` - with `:finished`, how a plugin broke on the result
     * `worker` - runs the call, or keeps its result until that is written
-    * `timer` - until the worker has taken too long, or, for a branch that was asked
+    * `timer` - until the worker has taken too long, or, for a fork that was asked
       to end, until it is ended without its answer
-    * `kills` - how often its branch was killed as it started
-    * `branch` - the name of the branch that the call opened. The worker is the
+    * `kills` - how often its fork was killed as it started
+    * `line` - the name of the fork that the call opened. The worker is the
       supervisor of its processes.
   """
 
@@ -38,7 +38,7 @@ defmodule Shifu.Kernel.OpenCall do
     field :worker, {pid(), reference()}
     field :timer, reference()
     field :kills, non_neg_integer(), default: 0
-    field :branch, String.t()
+    field :line, String.t()
   end
 
   @type result :: {Entry.t(), added :: [Entry.t()] | Shifu.Kernel.ModelRewind.wanted()}

@@ -9,8 +9,8 @@ defmodule Shifu.Kernel.CallFlow do
     * It runs once. If it fails, or nobody knows what became of it, that is its
       outcome. Whether there is another try is up to the plugins.
     * A stop ends its process. A result that was there first is written as it is.
-    * A call that opens a branch is run by the branch. A restart doesn't lose it: the
-      branch is on the Tape and goes on.
+    * A call that opens a fork is run by the fork. A restart doesn't lose it: the
+      fork is on the Tape and goes on.
   """
 
   alias Shifu.Entry
@@ -22,7 +22,7 @@ defmodule Shifu.Kernel.CallFlow do
   alias Shifu.Kernel.ToolRunner
   alias Shifu.Session
 
-  # How often a branch that was killed as it started is started again.
+  # How often a fork that was killed as it started is started again.
   @kills 5
 
   @doc """
@@ -172,7 +172,7 @@ defmodule Shifu.Kernel.CallFlow do
   defp halt(runtime, %{status: :requested}), do: {:ended, runtime}
 
   # It reports once it has written what it had open.
-  defp halt(runtime, %{branch: name} = open) when name != nil,
+  defp halt(runtime, %{line: name} = open) when name != nil,
     do: {:gone, %{runtime | calls: Calls.close_branch(runtime.calls, open)}}
 
   defp halt(runtime, open) do
@@ -201,8 +201,8 @@ defmodule Shifu.Kernel.CallFlow do
       %{status: :finished} = open ->
         %{runtime | calls: Calls.put(runtime.calls, %{open | worker: nil})}
 
-      # A branch that was gone already when it was taken back is started again.
-      %{branch: name} = open when name != nil and reason == :noproc ->
+      # A fork that was gone already when it was taken back is started again.
+      %{line: name} = open when name != nil and reason == :noproc ->
         open = %{open | status: :requested, worker: nil}
         Runtime.advance(%{runtime | calls: Calls.put(runtime.calls, open)})
 
@@ -240,7 +240,7 @@ defmodule Shifu.Kernel.CallFlow do
     end
   end
 
-  @doc "Handles that a branch that was asked to end has not answered in time."
+  @doc "Handles that a fork that was asked to end has not answered in time."
   @spec close_timeout(Runtime.t(), pid()) :: Runtime.t()
   def close_timeout(%Runtime{} = runtime, pid) do
     case Calls.find(runtime.calls, pid) do
@@ -273,13 +273,13 @@ defmodule Shifu.Kernel.CallFlow do
   end
 
   # A plugin that breaks on a result holds it up: it is a fact that the call was
-  # made. A stop doesn't wait for that. Nobody is asked about a branch that was
+  # made. A stop doesn't wait for that. Nobody is asked about a fork that was
   # stopped, as about any other call that was.
   defp write_result(runtime, %{result: {_entry, {:rewind, _to, _text}}} = open, then),
     do: ModelRewind.due(runtime, open, then)
 
   defp write_result(runtime, %{result: {entry, added}} = open, then) do
-    if open.branch != nil and entry.data.outcome == :cancelled and
+    if open.line != nil and entry.data.outcome == :cancelled and
          call(runtime, open.id).stopping,
        do: force(runtime, [entry], then),
        else: ask_about(runtime, open, entry, added, then)
@@ -350,7 +350,7 @@ defmodule Shifu.Kernel.CallFlow do
     end
   end
 
-  # A branch is written with a list of plugins, never with the name of one. What was
+  # A fork is written with a list of plugins, never with the name of one. What was
   # sent before is taken as it is: the name may be gone by now.
   defp with_plugins(%{list: {list, _base}} = runtime, %{data: %{fork: true}} = entry, then) do
     with nil <- Session.find_duplicate(runtime.kernel.session, entry),
@@ -364,13 +364,12 @@ defmodule Shifu.Kernel.CallFlow do
 
   defp with_plugins(runtime, entry, then), do: take_request(runtime, entry, then)
 
-  # The position that a new branch is to go on from, if the line has never been there.
+  # The position that a new fork is to go on from, if it isn't on the path of the line.
   defp from_elsewhere(%{kernel: kernel} = runtime, %{data: data} = entry) do
-    with %{fork: true, args: %{from: from}} when is_integer(from) and from > 0 <- data,
+    with %{fork: true, args: %{from: from}} when from != nil <- data,
          %{lines: lines, session: session} <- kernel,
          nil <- Session.find_duplicate(session, entry),
-         tip = Lines.tip(lines, runtime.branch),
-         true <- Lines.last_on_path(lines, tip, from) != from do
+         false <- Lines.on_path?(lines, Lines.tip(lines, runtime.line), from) do
       from
     else
       _fine -> nil

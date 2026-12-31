@@ -6,25 +6,35 @@ defmodule Shifu.Kernel.LineNameTest do
 
   defp via({:via, LineName, name}), do: name
 
-  defp manages(id, branch, keys),
-    do: {:ok, _owner} = Registry.register(Shifu.Registry, {:plugin_manager, {id, branch}}, keys)
+  defp manages(id, line, keys),
+    do: {:ok, _owner} = Registry.register(Shifu.Registry, {:plugin_manager, {id, line}}, keys)
+
+  test "each line of a Session has the same agent" do
+    id = "#{__MODULE__} #{System.unique_integer()}"
+    names = for line <- ["main", "1", "1/2"], name <- [:thread, :own], do: {name, [id, line]}
+    whereis = fn {name, args} -> LineName |> apply(name, args) |> GenServer.whereis() end
+
+    for name <- names, do: assert(whereis.(name) == nil)
+    {:ok, _owner} = Registry.register(Shifu.Registry, {:agent, id}, nil)
+    for name <- names, do: assert(whereis.(name) == self())
+  end
 
   test "a name of a line finds its own process, and else that of a line further up" do
     id = "#{__MODULE__} #{System.unique_integer()}"
-    name = &Plugin.name(LineName.agent(id, &1), :key)
+    name = &Plugin.name(LineName.thread(id, &1), :key)
     own = &Plugin.name(LineName.own(id, &1), :key)
-    # What the managers of the branches say: none of their processes has the key.
-    for branch <- ["1", "1/2", "2", "3", "4"], do: manages(id, branch, MapSet.new())
+    # What the managers of the forks say: none of their processes has the key.
+    for line <- ["1", "1/2", "2", "3", "4"], do: manages(id, line, MapSet.new())
     assert GenServer.whereis(name.("1/2")) == nil
     assert {:badarg, _what} = catch_exit("1" |> name.() |> via() |> LineName.send(:hello))
 
-    {:ok, main} = Agent.start_link(fn -> :main end, name: name.(nil))
+    {:ok, main} = Agent.start_link(fn -> :main end, name: name.("main"))
     assert GenServer.whereis(name.("1/2")) == main
     assert GenServer.whereis(own.("1/2")) == nil
 
     {:ok, first} = Agent.start_link(fn -> :first end, name: own.("1"))
     assert Agent.get(name.("1/2"), & &1) == :first
-    assert Agent.get(name.(nil), & &1) == :main
+    assert Agent.get(name.("main"), & &1) == :main
 
     assert "1" |> name.() |> via() |> LineName.send(:hello) == first
     :ok = Agent.stop(first)
@@ -44,8 +54,8 @@ defmodule Shifu.Kernel.LineNameTest do
 
   test "a line doesn't go up for a key of its own, nor while it doesn't know its keys" do
     id = "#{__MODULE__} #{System.unique_integer()}"
-    name = &Plugin.name(LineName.agent(id, &1), :key)
-    {:ok, main} = Agent.start_link(fn -> :main end, name: name.(nil))
+    name = &Plugin.name(LineName.thread(id, &1), :key)
+    {:ok, main} = Agent.start_link(fn -> :main end, name: name.("main"))
 
     # No manager of the line.
     assert GenServer.whereis(name.("1")) == nil

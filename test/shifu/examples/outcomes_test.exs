@@ -53,14 +53,14 @@ defmodule Shifu.Examples.OutcomesTest do
   test "an edit that never started changes nothing about the last lint" do
     plugins = [AutoLint]
     edit = Entry.call_requested("edit_file", %{})
-    denied = fn id -> [edit, Entry.call_finished(id, :denied, :no)] end
+    denied = fn number -> [edit, Entry.call_finished({"main", number}, :denied, :no)] end
     session = Fold.apply_entries(Fold.new(plugins), plugins, [Entry.input_received("m1", "go")])
 
     linted = [
       edit,
-      Entry.call_finished(2, :ok, 1),
+      Entry.call_finished({"main", 2}, :ok, 1),
       Entry.call_requested("lint", %{}),
-      Entry.call_finished(4, :ok, [])
+      Entry.call_finished({"main", 4}, :ok, [])
     ]
 
     session = Fold.apply_entries(session, plugins, linted)

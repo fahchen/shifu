@@ -2,9 +2,12 @@ defmodule Shifu.Kernel.Storage do
   @moduledoc """
   What the kernel does with a Tape.
 
-  An adapter that crashes or runs into a timeout is the same as one that answers
-  with an error: whether something was written is unknown. The log has the stacktrace,
+  An adapter that crashes is the same as one that answers with an error, such as that it
+  took too long: whether something was written is unknown. The log has the stacktrace,
   because the error alone doesn't say where the adapter broke.
+
+  An adapter gives back the entries line by line. The kernel goes through all of them in
+  one order, see `Shifu.Kernel.Lines`.
   """
 
   require Logger
@@ -18,218 +21,237 @@ defmodule Shifu.Kernel.Storage do
   alias Shifu.Kernel.State
   alias Shifu.Tape
 
+  @main Lines.main()
+
   @doc """
-  Reads what the state of a line is computed from: where to start, and the steps after
-  that. The line is that of `initial`, and it ends at `to`, or at its last entry.
+  Reads what the state of a line is computed from: where to start, the steps after
+  that, and the last number of the line. The line is that of `initial`, and the steps go
+  to `to`, or to its last entry.
 
   A snapshot only saves time. It is used if it was made with this configuration, the
-  Tape has all of it, and it is on the path. The first one asked for is the latest
-  that covers no more than `to`. If that isn't on the path, the next one is at or
-  before the last position that its path and the wanted one have in common, see
-  `from_snapshot/6`. Without any the Tape is read from the start.
-
-  `further` is called before each call of the adapter but the first, see `read/3`.
+  Tape has the last entry it covers, and it is on the path, see `from_snapshot/5`.
+  Without any the Tape is read from the start.
   """
-  @spec load(Tape.t(), State.t(), (-> term()), Entry.position() | 0 | nil) ::
-          {:ok, State.t(), [State.step()]} | {:error, term()}
-  def load(%Tape{} = tape, %State{} = initial, further \\ &nothing/0, to \\ nil) do
+  @spec load(Tape.t(), State.t(), Entry.from() | nil) ::
+          {:ok, State.t(), [State.step()], non_neg_integer()} | {:error, term()}
+  def load(%Tape{} = tape, %State{session: %{line: line}} = initial, to \\ nil) do
     open = fn snapshot ->
-      with {:ok, state} <- Snapshot.unpack(initial, snapshot),
-           do: {:ok, state, state.session, state.lines}
+      with {:ok, state} <- Snapshot.unpack(initial, snapshot), do: {:ok, state, state.lines}
     end
 
-    branch = initial.session.branch
+    case from_snapshot(tape, open, line, to, at_most(line, to)) do
+      {:ok, state, steps, lines} ->
+        {:ok, state, steps, Lines.last(lines, line)}
 
-    case from_snapshot(tape, open, further, branch, to, to) do
-      {:ok, state, _session, entries, lines} ->
-        state = put_in(state.session.branch, branch)
-        {:ok, state, steps(lines, to || Lines.tip(lines, branch), entries)}
-
-      other ->
-        warn_unusable(tape, other)
-        from_start(tape, initial, further, to)
-    end
-  end
-
-  defp from_start(tape, initial, further, to) do
-    with {:ok, entries} <- read(tape, 1, further) do
-      {entries, lines} = Lines.fill(%Lines{}, entries)
-      tip = to || Lines.tip(lines, initial.session.branch)
-      {:ok, initial, steps(lines, tip, entries)}
-    end
-  end
-
-  defp warn_unusable(tape, {_kind, reason}) when reason != nil,
-    do: Logger.warning("shifu can't use the snapshot of #{tape.session_id}: #{inspect(reason)}")
-
-  defp warn_unusable(_tape, _none), do: :ok
-
-  # Marks the entries that are not on the path which ends at `tip`.
-  defp steps(lines, tip, entries), do: mark(entries, Lines.path(lines, tip))
-
-  defp mark([], _path), do: []
-
-  defp mark([%{position: at} | _rest] = entries, [{_first, last} | later]) when at > last,
-    do: mark(entries, later)
-
-  defp mark([%{position: at} = entry | rest], [{first, _last} | _later] = path) when at >= first,
-    do: [entry | mark(rest, path)]
-
-  defp mark([entry | rest], path), do: [{:off, entry} | mark(rest, path)]
-
-  # A snapshot that is on the path, with what `open` makes of it, its Session, the
-  # entries after it and the lines as of the last of them. `{:none, reason}` without
-  # one, `{:error, reason}` if the entries can't be read. It is looked for at or before
-  # the position `before`, `nil` for anywhere. At 0 there is none to ask for.
-  #
-  # Reading from the last entry a snapshot covers also shows that it is there.
-  #
-  # One that isn't on the path is followed by one at or before where its path and the
-  # wanted one part: everything between is off the path too. So there are no more tries
-  # than rewinds in between, however many snapshots there are. A later one whose line
-  # hadn't moved since then would count as well, and is passed over: that only means
-  # an earlier start.
-  defp from_snapshot(_tape, _open, _further, _branch, _to, 0), do: {:none, nil}
-
-  defp from_snapshot(tape, open, further, branch, to, before) do
-    with {:ok, snapshot} when snapshot != nil <- latest(tape, before),
-         {:ok, opened, session, earlier} <- open.(snapshot),
-         _told = further.(),
-         {:ok, [_last | entries]} <- read(tape, session.position, further) do
-      {entries, lines} = Lines.fill(earlier, entries)
-      tip = to || Lines.tip(lines, branch)
-      own = Lines.tip(earlier, session.branch)
-
-      if Lines.last_on_path(lines, tip, session.position) == own do
-        {:ok, opened, session, entries, lines}
-      else
-        common = Lines.common(Lines.path(lines, own), Lines.path(lines, tip))
-        from_snapshot(tape, open, further, branch, to, common)
-      end
-    else
-      {:ok, nil} -> {:none, nil}
-      {:ok, []} -> {:none, nil}
-      :error -> {:none, nil}
-      {:none, reason} -> {:none, reason}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  # Without the snapshot the Tape can still be read from the start.
-  defp latest(tape, before) do
-    with {:error, reason} <- guard(tape, fn -> Tape.load_snapshot(tape, before) end),
-         do: {:none, reason}
-  end
-
-  @doc """
-  What a rewind that the call `call_id` of a line asks for needs to know of its
-  inputs, without the texts that rewinds have left: the position of the last one,
-  `nil` if there is none, and whether one has come that whoever asked for the call
-  hasn't seen.
-
-  That is one after the request of the call, or, if the call comes from the answer
-  of another one, such as of a model, after the request of that one.
-  """
-  @spec inputs(Tape.t(), Entry.branch(), Entry.call_id(), (-> term())) ::
-          {:ok, Entry.position() | nil, boolean()} | {:error, term()}
-  def inputs(%Tape{} = tape, branch, call_id, further) do
-    with {:ok, entries} <- read(tape, 1, further) do
-      {entries, lines} = Lines.fill(%Lines{}, entries)
-      path = for %Entry{} = entry <- steps(lines, Lines.tip(lines, branch), entries), do: entry
-
-      inputs =
-        for %{type: :input_received, data: data} = entry <- path,
-            not ModelRewind.input?(data.input_id),
-            do: entry
-
-      last = List.last(inputs)
-      new? = last != nil and last.number > asked_at(path, call_id)
-      {:ok, last && last.position, new?}
-    end
-  end
-
-  # A source of `{number, index}` names the outcome that asked for the call.
-  defp asked_at(path, call_id) do
-    with %{data: %{source: {answer, _index}}} <- Enum.find(path, &(&1.number == call_id)),
-         %{type: :call_finished, data: data} <- Enum.find(path, &(&1.number == answer)) do
-      data.call_id
-    else
-      _not_from_an_answer -> call_id
-    end
-  end
-
-  @doc """
-  The list of plugins on the path of a line, `nil` if there is none there, or the line
-  isn't opened. And the last position of the Tape.
-  """
-  @spec configured(Tape.t(), (-> term()), Entry.branch()) ::
-          {:ok, PluginList.t() | nil, Entry.position() | 0} | {:error, term()}
-  def configured(%Tape{} = tape, further, branch \\ nil) do
-    open = fn snapshot ->
-      with {:ok, session, lines} <- Snapshot.peek(snapshot, tape.session_id),
-           do: {:ok, session.configured, session, lines}
-    end
-
-    case from_snapshot(tape, open, further, branch, nil, nil) do
-      {:ok, list, session, entries, lines} ->
-        {:ok, list_of(lines, branch, entries, list), session.position + length(entries)}
-
-      {:error, reason} ->
-        {:error, reason}
-
-      # `load/4` says so when it comes to it.
-      {:none, _reason} ->
-        with {:ok, entries} <- read(tape, 1, further) do
-          {entries, lines} = Lines.fill(%Lines{}, entries)
-          {:ok, list_of(lines, branch, entries, nil), length(entries)}
-        end
-    end
-  end
-
-  defp list_of(%Lines{tips: tips}, branch, _entries, _list)
-       when branch != nil and not is_map_key(tips, branch),
-       do: nil
-
-  defp list_of(lines, branch, entries, list),
-    do: lines |> steps(Lines.tip(lines, branch), entries) |> last_list(list)
-
-  defp last_list(steps, list) do
-    Enum.reduce(steps, list, fn
-      %Entry{type: :configured, data: data}, _earlier -> Map.delete(data, :meta)
-      _other, list -> list
-    end)
-  end
-
-  @doc "Writes the group of a draft."
-  @spec append(Tape.t(), Entry.position() | 0, [Entry.t(), ...]) :: :ok | {:error, term()}
-  def append(%Tape{} = tape, expected, entries),
-    do: guard(tape, fn -> Tape.append(tape, expected, entries) end)
-
-  @doc "Reads the Tape, in parts if the adapter can. `further` is called before each but the first."
-  @spec read(Tape.t(), Entry.position(), (-> term())) :: {:ok, [Entry.t()]} | {:error, term()}
-  def read(%Tape{} = tape, from, further \\ &nothing/0), do: parts(tape, from, further, [])
-
-  defp parts(tape, from, further, read) do
-    case guard(tape, fn -> Tape.read_part(tape, from) end) do
-      {:ok, entries, :more} ->
-        further.()
-        parts(tape, from + length(entries), further, [entries | read])
-
-      {:ok, entries, :done} ->
-        {:ok, [entries | read] |> Enum.reverse() |> Enum.concat()}
+      {:none, reason} ->
+        if reason, do: warn_unusable(tape, reason)
+        from_start(tape, initial, to)
 
       error ->
         error
     end
   end
 
-  defp nothing, do: :ok
+  defp from_start(tape, %{session: %{line: line}} = initial, to) do
+    with {:ok, entries, lines} <- read_on(tape, %Lines{}, %{}) do
+      steps = steps(lines, to || Lines.tip(lines, line), entries)
+      {:ok, initial, steps, Lines.last(lines, line)}
+    end
+  end
+
+  defp warn_unusable(tape, reason),
+    do: Logger.warning("shifu can't use the snapshot of #{tape.session_id}: #{inspect(reason)}")
+
+  # Up to which number of the main line the first snapshot to look at may go. A fork has
+  # nothing of the main line after the call that it is from.
+  defp at_most(@main, nil), do: nil
+  defp at_most(_line, {@main, number}), do: number
+  defp at_most(@main, {fork, _number}), do: Lines.opened_at(fork)
+  defp at_most(fork, _to), do: Lines.opened_at(fork)
+
+  # Marks the entries that are not on the path which ends at `tip`.
+  defp steps(lines, tip, entries) do
+    path = lines |> Lines.path(tip) |> Enum.group_by(&elem(&1, 0))
+
+    Enum.map(entries, fn entry ->
+      if path |> Map.get(entry.line, []) |> Lines.in_path?(Entry.position(entry)),
+        do: entry,
+        else: {:off, entry}
+    end)
+  end
+
+  # The steps after a snapshot that is on the path, with what `open` makes of it, and the
+  # lines as of the last of them. `{:none, reason}` without one, `{:error, reason}` if the
+  # entries can't be read. It is looked for at or before the number `at_most` of the main
+  # line, `nil` for anywhere. At 0 there is none to ask for.
+  defp from_snapshot(_tape, _open, _line, _to, 0), do: {:none, nil}
+
+  defp from_snapshot(tape, open, line, to, at_most) do
+    with {:ok, snapshot} when snapshot != nil <- latest(tape, at_most),
+         {:ok, opened, earlier} <- open.(snapshot),
+         {:ok, entries, lines} <- read_from(tape, earlier) do
+      tip = to || Lines.tip(lines, line)
+
+      case fits(Lines.path(lines, tip), earlier, line) do
+        :ok -> {:ok, opened, steps(lines, tip, entries), lines}
+        {:not_after, number} -> from_snapshot(tape, open, line, to, number)
+      end
+    else
+      {:ok, nil} -> {:none, nil}
+      :error -> {:none, nil}
+      :gone -> {:none, nil}
+      other -> other
+    end
+  end
+
+  # Reading from the last entry a snapshot covers also shows that it is there.
+  defp read_from(tape, %{last: last} = earlier) do
+    with {:ok, lines} <- lines(tape, Map.update!(last, @main, &(&1 - 1))) do
+      case lines do
+        %{@main => [_last | later]} -> merge(earlier, %{lines | @main => later})
+        _not_there -> :gone
+      end
+    end
+  end
+
+  # What the main line had applied up to a snapshot has to be on the path, and nothing
+  # that is on the path after that may have been passed over. If it isn't, the next one
+  # to look at has to be from before that: everything between doesn't fit either. So there
+  # are no more tries than rewinds in between, however many snapshots there are.
+  defp fits(path, earlier, line) do
+    {@main, number} = tip = Lines.tip(earlier, @main)
+    own = Lines.path(earlier, tip)
+
+    case Enum.drop_while(path, &(not Lines.in_path?([&1], tip))) do
+      [] ->
+        {:not_after, Lines.common(own, path, @main)}
+
+      [_with_the_tip | later] ->
+        # Of a fork itself all counts, also what it has left, and a snapshot has none of it.
+        later = if line == @main, do: later, else: [{line, 1, 1} | later]
+
+        known =
+          for {of, first, _last} <- later,
+              first <= Lines.last(earlier, of),
+              do: min(Lines.opened_at(of), number - 1)
+
+        if known == [], do: :ok, else: {:not_after, Enum.min(known)}
+    end
+  end
+
+  # Without the snapshot the Tape can still be read from the start.
+  defp latest(tape, at_most) do
+    with {:error, reason} <- guard(tape, fn -> Tape.load_snapshot(tape, @main, at_most) end),
+         do: {:none, reason}
+  end
+
+  @doc """
+  What a rewind that a call of a line asks for needs to know of its inputs, without the
+  texts that rewinds have left: the position of the last one, `nil` if there is none, and
+  whether one has come that whoever asked for the call hasn't seen.
+
+  That is one after the request of the call, or, if the call comes from the answer
+  of another one, such as of a model, after the request of that one.
+  """
+  @spec inputs(Tape.t(), Entry.call_id()) ::
+          {:ok, Entry.position() | nil, boolean()} | {:error, term()}
+  def inputs(%Tape{} = tape, {line, _number} = call_id) do
+    with {:ok, entries, lines} <- read_on(tape, %Lines{}, %{}) do
+      path =
+        for %Entry{} = entry <- steps(lines, Lines.tip(lines, line), entries), do: entry
+
+      asked_at = asked_at(path, call_id)
+      {before, later} = Enum.split_while(path, &(Entry.position(&1) != asked_at))
+      new = last_input(later)
+      {:ok, new || last_input(before), new != nil}
+    end
+  end
+
+  defp last_input(entries) do
+    with %Entry{} = last <- entries |> Enum.filter(&ModelRewind.from_outside?/1) |> List.last(),
+         do: Entry.position(last)
+  end
+
+  # A source of `{position, index}` names the outcome that asked for the call.
+  defp asked_at(path, call_id) do
+    with %{data: %{source: {answer, _index}}} <- find(path, call_id),
+         %{type: :call_finished, data: data} <- find(path, answer) do
+      data.call_id
+    else
+      _not_from_an_answer -> call_id
+    end
+  end
+
+  defp find(path, position), do: Enum.find(path, &(Entry.position(&1) == position))
+
+  @doc """
+  The list of plugins on the path of a line, `nil` if there is none there, or the line
+  isn't opened. And whether the Tape is empty.
+  """
+  @spec plugin_list(Tape.t(), Entry.line()) ::
+          {:ok, PluginList.t() | nil, empty? :: boolean()} | {:error, term()}
+  def plugin_list(%Tape{} = tape, line) do
+    open = fn snapshot ->
+      with {:ok, session, lines} <- Snapshot.peek(snapshot, tape.session_id),
+           do: {:ok, session.configured, lines}
+    end
+
+    case from_snapshot(tape, open, line, nil, at_most(line, nil)) do
+      {:ok, list, steps, lines} ->
+        {:ok, list_of(lines, line, steps, list), false}
+
+      # `load/3` says so when it comes to it.
+      {:none, _reason} ->
+        with {:ok, entries, lines} <- read_on(tape, %Lines{}, %{}) do
+          steps = steps(lines, Lines.tip(lines, line), entries)
+          {:ok, list_of(lines, line, steps, nil), entries == []}
+        end
+
+      error ->
+        error
+    end
+  end
+
+  defp list_of(%Lines{last: last}, line, _steps, _list)
+       when line != @main and not is_map_key(last, line),
+       do: nil
+
+  defp list_of(_lines, _line, steps, list) do
+    Enum.reduce(steps, list, fn
+      %Entry{type: :plugins_changed, data: data}, _earlier -> Map.delete(data, :meta)
+      _other, list -> list
+    end)
+  end
+
+  @doc "Writes the group of a draft."
+  @spec append(Tape.t(), Entry.line(), non_neg_integer(), [Entry.t(), ...]) ::
+          :ok | {:error, term()}
+  def append(%Tape{} = tape, line, expected, entries),
+    do: guard(tape, fn -> Tape.append(tape, line, expected, entries) end)
+
+  @doc "Reads the entries that aren't in `seen`, see `Shifu.Kernel.Lines.merge/2` for their order."
+  @spec read(Tape.t(), Tape.seen()) :: {:ok, [Entry.t()]} | {:error, term()}
+  def read(%Tape{} = tape, seen) do
+    with {:ok, lines} <- lines(tape, seen), do: Lines.merge(%Lines{last: seen}, lines)
+  end
+
+  # The entries after those in `seen`, which `earlier` has.
+  defp read_on(tape, earlier, seen) do
+    with {:ok, lines} <- lines(tape, seen), do: merge(earlier, lines)
+  end
+
+  defp merge(earlier, lines) do
+    with {:ok, entries} <- Lines.merge(earlier, lines),
+         do: {:ok, entries, Lines.add_all(earlier, entries)}
+  end
+
+  defp lines(tape, seen), do: guard(tape, fn -> Tape.read(tape, seen) end)
 
   @doc "Stores a snapshot, unless the state isn't fit for one."
   @spec save_snapshot(Tape.t(), State.t()) :: :ok | {:error, term()}
   def save_snapshot(%Tape{} = tape, %State{} = state) do
     case Snapshot.pack(state) do
-      {:ok, snapshot} -> guard(tape, fn -> Tape.save_snapshot(tape, snapshot) end)
+      {:ok, snapshot} -> guard(tape, fn -> Tape.save_snapshot(tape, @main, snapshot) end)
       :error -> :ok
     end
   end

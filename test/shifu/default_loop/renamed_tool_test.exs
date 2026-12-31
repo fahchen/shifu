@@ -25,8 +25,8 @@ defmodule Shifu.DefaultLoop.RenamedToolTest do
   test "a plugin corrects the name of a tool in the answer of the model", context do
     edit = [input_schema: %{type: "object"}, run: fn args, _context -> {:ok, args} end]
     toolbox = %{"model" => [run: &answer/2], "edit_file" => edit}
-    agent = start(context, plugins: [Names, DefaultLoop], toolbox: toolbox)
-    :ok = send_and_wait(agent, "m1", "go")
+    session = start(context, plugins: [Names, DefaultLoop], toolbox: toolbox)
+    :ok = send_and_wait(session, "m1", "go")
     await(fn -> List.last(types(context)) == :run_finished end)
 
     calls = for %{type: :call_requested, data: data} <- entries(context), do: data.tool
@@ -37,6 +37,6 @@ defmodule Shifu.DefaultLoop.RenamedToolTest do
              %{role: :assistant, content: %{tools: [%{name: "edit_file"}]}},
              %{role: :tool, name: "edit_file", content: {:ok, %{"path" => "a"}}},
              %{role: :assistant, content: %{text: "done"}}
-           ] = Shifu.status(agent).assigns.messages
+           ] = Shifu.status(session).assigns.messages
   end
 end

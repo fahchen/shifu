@@ -13,8 +13,8 @@ defmodule Shifu.Secrets.Scope do
   alias Shifu.Session.Call
 
   @typedoc """
-  By the number of the read's request: the call that asked for it, if a call did,
-  and whether that one is in the background.
+  By the call ID of the read: the call that asked for it, if a call did, and whether that
+  one is in the background.
   """
   @type t :: %{optional(Entry.call_id()) => read()}
   @type read :: %{holder: Entry.call_id() | nil, background?: boolean()}
@@ -26,23 +26,20 @@ defmodule Shifu.Secrets.Scope do
     %{holder: holder, background?: background?}
   end
 
-  @doc """
-  What is left once that entry is written. An entry says nothing about a read that
-  was asked for after it.
-  """
+  @doc "What is left of reads that were asked for before that entry, once it is written."
   @spec written(t(), Entry.t()) :: t()
-  def written(reads, %Entry{type: :call_deferred, number: at, data: %{call_id: id}}) do
+  def written(reads, %Entry{type: :call_deferred, data: %{call_id: id}}) do
     Map.new(reads, fn
-      {key, %{holder: ^id} = read} when key < at -> {key, %{read | background?: true}}
+      {key, %{holder: ^id} = read} -> {key, %{read | background?: true}}
       other -> other
     end)
   end
 
-  def written(reads, %Entry{type: :call_finished, number: at, data: %{call_id: id}}),
-    do: Map.reject(reads, &match?({key, %{holder: ^id, background?: true}} when key < at, &1))
+  def written(reads, %Entry{type: :call_finished, data: %{call_id: id}}),
+    do: Map.reject(reads, &match?({_key, %{holder: ^id, background?: true}}, &1))
 
-  def written(reads, %Entry{type: :run_finished, number: at}),
-    do: Map.filter(reads, fn {key, read} -> read.background? or key > at end)
+  def written(reads, %Entry{type: :run_finished}),
+    do: Map.filter(reads, fn {_key, read} -> read.background? end)
 
   def written(reads, %Entry{}), do: reads
 end

@@ -8,6 +8,7 @@ defmodule Shifu.SessionCase do
   alias Shifu.DefaultLoop
   alias Shifu.FaultyTape
   alias Shifu.Held
+  alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
   alias Shifu.Tape
   alias Shifu.Toolbox
@@ -34,28 +35,28 @@ defmodule Shifu.SessionCase do
 
   Besides the usual options it takes `:toolbox`, the tools for a `Shifu.Toolbox`.
   """
-  @spec start(map(), keyword()) :: Shifu.agent()
+  @spec start(map(), keyword()) :: Shifu.session()
   def start(context, opts \\ []) do
-    {:ok, agent} = Shifu.start_session(options(context, opts))
-    started(context, agent)
+    {:ok, session} = Shifu.start_session(options(context, opts))
+    started(context, session)
   end
 
   # Until the processes of plugins are there, the Session does nothing yet.
-  defp started(context, agent) do
-    await(fn -> not match?(%{state: :starting}, Shifu.status(agent)) end)
+  defp started(context, session) do
+    await(fn -> not match?(%{state: :starting}, Shifu.status(session)) end)
 
     # Nor has it written its list of plugins, which a fault set up after this mustn't
     # hit.
-    await(fn -> listed?(context) or match?(%{state: :rebuilding}, Shifu.status(agent)) end)
-    agent
+    await(fn -> listed?(context) or match?(%{state: :rebuilding}, Shifu.status(session)) end)
+    session
   end
 
   # Read past the faults, and whatever else the test has done to the storage.
   defp listed?(context) do
     {module, opts} = context.storage
     under = if opts[:server], do: Tape.Memory, else: Keyword.get(opts, :adapter, module)
-    {:ok, entries} = under.read(context.id, 1, opts)
-    Enum.any?(entries, &(&1.type == :configured))
+    {:ok, lines} = under.read(context.id, %{}, opts)
+    lines |> Map.get("main", []) |> Enum.any?(&(&1.type == :plugins_changed))
   end
 
   defp options(context, opts) do
@@ -66,9 +67,9 @@ defmodule Shifu.SessionCase do
   end
 
   @doc "Sends an input and waits for its answer."
-  @spec send_and_wait(Shifu.agent(), term(), term(), map()) :: Shifu.reply()
-  def send_and_wait(agent, input_id, content, meta \\ %{}) do
-    {:ok, ref} = Shifu.send_input(agent, input_id, content, meta)
+  @spec send_and_wait(Shifu.session(), term(), term(), map()) :: Shifu.reply()
+  def send_and_wait(session, input_id, content, meta \\ %{}) do
+    {:ok, ref} = Shifu.send_input(session, input_id, content, meta)
     Shifu.await_reply(ref)
   end
 
@@ -83,11 +84,11 @@ defmodule Shifu.SessionCase do
   end
 
   @doc "Starts the Session again after it broke. Its names may still be taken for a moment."
-  @spec start_again(map(), keyword()) :: Shifu.agent()
+  @spec start_again(map(), keyword()) :: Shifu.session()
   def start_again(context, opts) do
     options = options(context, opts)
     await(fn -> match?({:ok, _pid}, Shifu.start_session(options)) end)
-    started(context, Shifu.agent(context.id))
+    started(context, context.id)
   end
 
   @doc "The process that owns the Session of the test."
@@ -138,7 +139,7 @@ defmodule Shifu.SessionCase do
     pid = pid(context)
     Process.exit(pid, :kill)
     await(fn -> pid(context) not in [nil, pid] end)
-    _agent = started(context, Shifu.agent(context.id))
+    _session = started(context, context.id)
     # The branch has read the Tape for the new agent, or found that it can't.
     await(fn ->
       %{runtime: runtime} = :sys.get_state(branch(context))
@@ -197,10 +198,10 @@ defmodule Shifu.SessionCase do
   @spec die(:agent | :session) :: nil | :ok
   def die(what) do
     # The supervisor of the Session.
-    [session | _others] = Process.get(:"$ancestors")
+    [tree | _others] = Process.get(:"$ancestors")
     [{:tape_writer, id}] = Registry.keys(Shifu.Registry, self())
     agent = Names.whereis({:agent, id})
-    if what == :session, do: Process.exit(session, :kill)
+    if what == :session, do: Process.exit(tree, :kill)
     Process.exit(agent, :kill)
     # The writer must not go on: the group would be answered for.
     if what == :session, do: Process.sleep(:infinity)
@@ -223,16 +224,21 @@ defmodule Shifu.SessionCase do
   end
 
   @doc """
-  What is on the Tape, without the lists of plugins. `Shifu.PluginListTest` is about
-  those.
+  What is on the Tape, all lines in one order, without the lists of plugins.
+  `Shifu.PluginListTest` is about those.
 
-  The positions of the entries are those on the Tape. A list takes one of its own, so
-  the first of these is at 2 on a new Tape.
+  The numbers of the entries are those on the Tape. A list takes one of its own, so
+  the first of these is `{"main", 2}` on a new Tape.
   """
   @spec entries(map()) :: [Shifu.Entry.t()]
-  def entries(context) do
-    {:ok, entries} = Tape.Memory.read(context.id, 1, elem(context.storage, 1))
-    Enum.reject(entries, &(&1.type == :configured))
+  def entries(context), do: Enum.reject(all_entries(context), &(&1.type == :plugins_changed))
+
+  @doc "The same with the lists of plugins."
+  @spec all_entries(map()) :: [Shifu.Entry.t()]
+  def all_entries(context) do
+    {:ok, lines} = Tape.Memory.read(context.id, %{}, elem(context.storage, 1))
+    {:ok, entries} = Lines.merge(%Lines{}, lines)
+    entries
   end
 
   @doc "The types of those entries."

@@ -19,7 +19,7 @@ defmodule Shifu.Examples.SlackBridge do
   @max_tries 3
 
   @impl Shifu.Plugin
-  def init(agent, opts) do
+  def init(thread, opts) do
     %{slack: slack, channel: channel} = Map.new(opts)
 
     post = %Shifu.Tool{
@@ -31,7 +31,7 @@ defmodule Shifu.Examples.SlackBridge do
 
     %{
       tools: [post],
-      children: [{__MODULE__.Listener, agent: agent, slack: slack, channel: channel}],
+      children: [{__MODULE__.Listener, thread: thread, slack: slack, channel: channel}],
       # Each answer comes with how often it was tried.
       private: %{queue: [], sending: nil}
     }
@@ -43,12 +43,16 @@ defmodule Shifu.Examples.SlackBridge do
 
     session
     |> put_private(:queue, rest)
-    |> put_private(:sending, {entry.number, text, tries + 1})
+    |> put_private(:sending, {Shifu.Entry.position(entry), text, tries + 1})
   end
 
   # What isn't posted by now is not posted any more.
   def apply_entry(session, %{type: :stop_requested, data: %{target: :run}}),
     do: put_private(session, :queue, [])
+
+  # What is still to be posted is posted by the line this one goes on from.
+  def apply_entry(session, %{type: :fork_started}),
+    do: session |> put_private(:queue, []) |> put_private(:sending, nil)
 
   def apply_entry(session, %{type: :call_finished, data: %{call_id: id} = data}) do
     call = session.calls[id]
@@ -57,16 +61,16 @@ defmodule Shifu.Examples.SlackBridge do
       {^id, text, tries} ->
         sent(session, call, failed?(data), {text, tries})
 
-      # The answer of a branch is for the line that opened it.
       _other ->
-        if session.branch == nil and answer?(call, data),
+        if answer?(call, data),
           do: enqueue(session, data.value.text),
           else: session
     end
   end
 
+  # The answer of a fork is for the line that opened it.
   @impl Shifu.Plugin
-  def propose(%{private: %{sending: nil, queue: [{text, _tries} | _rest]}}),
+  def propose(%{line: "main", private: %{sending: nil, queue: [{text, _tries} | _rest]}}),
     do: {:ok, [call("slack_post", %{"text" => text}, wake: false)]}
 
   def propose(_session), do: :pass

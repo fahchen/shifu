@@ -1,232 +1,262 @@
 defmodule Shifu.Kernel.Lines do
   @moduledoc """
-  What the lines of a Tape are to each other, computed from all of its entries in
-  order.
+  What the lines of a Tape are to each other, computed from its entries.
 
-  A line goes on from its last entry, or from the position that a `:branched` entry
-  of it names. So the path of a line is found by going back from its last entry, and
-  where it doesn't go back one position at a time, that is kept in `jumps`.
-
-  Each line counts its own numbers, which are never used twice. A `:branched` entry
-  goes on from the highest number that its line has used, and if it goes on from
-  another line, from the highest of both. A `run` is a stretch of the Tape in which
-  one line writes and its numbers go up by one, so that the number of any position
-  can be told later. A Tape of one line has one run and no jumps.
+  Each line counts its own entries, from 1 and without a gap. It goes on from its last
+  entry, or from the position that a `:fork_started` or `:thread_rewound` entry of it
+  names. So the path of a line is found by going back from its last entry, and where it
+  doesn't go back one number at a time, that is kept in `jumps`.
 
   It also keeps what concerns all lines together: which calls have no outcome, and
-  which branches there are. A branch is named after the call that opened it, and it
-  is finished once that call is, with all the branches below it. None of their calls
-  counts as open then: one that was given up may have some without an outcome, which
-  nobody is left to write.
+  which forks there are. A fork is named after the call that opened it, and it is
+  finished once that call is, with all the forks below it. None of their calls counts as
+  open then: one that was given up may have some without an outcome, which nobody is
+  left to write.
+
+  ## The order of two lines
+
+  There is none, except that a line comes after what it goes on from. `merge/2` puts the
+  entries of several lines into one order that keeps to that, by the time they were
+  written.
   """
 
   use TypedStructor
 
   alias Shifu.Entry
+  alias Shifu.Session
+
+  @main "main"
 
   typed_structor do
     @typedoc """
-      * `position` - the last one
-      * `tips` - the last position of each line
-      * `highest` - the last number each line has used
-      * `runs` - `{first position, line, its number}`, newest first
-      * `jumps` - `{position, the one before it on its path}`, newest first
-      * `open` - the calls of all lines without an outcome, see `call/2`
-      * `branches` - whether each one that was opened is finished
+      * `last` - the last number of each line
+      * `jumps` - for each line its entries that go on from elsewhere, with where that is,
+        newest first
+      * `open` - the calls of all lines without an outcome
+      * `forks` - whether each one that was opened is finished
+      * `sent` - which IDs the application has sent to forks, see `sent?/3`
     """
 
-    field :position, non_neg_integer(), default: 0
-    field :tips, %{optional(Entry.branch()) => Entry.position()}, default: %{}
-    field :highest, %{optional(Entry.branch()) => Entry.line_number()}, default: %{}
-    field :runs, [{Entry.position(), Entry.branch(), Entry.line_number()}], default: []
-    field :jumps, [{Entry.position(), non_neg_integer()}], default: []
-    field :open, MapSet.t(call()), default: MapSet.new()
-    field :branches, %{optional(String.t()) => :open | :finished}, default: %{}
+    field :last, %{optional(Entry.line()) => Entry.line_number()}, default: %{}
+    field :jumps, %{optional(Entry.line()) => [{Entry.line_number(), Entry.from()}]}, default: %{}
+    field :open, MapSet.t(Entry.call_id()), default: MapSet.new()
+    field :forks, %{optional(Entry.line()) => :open | :finished}, default: %{}
+    field :sent, MapSet.t({Entry.line(), term()}), default: MapSet.new()
   end
 
-  @typedoc "A call among those of all lines: its ID on the main line, else with the line."
-  @type call :: Entry.call_id() | {String.t(), Entry.call_id()}
+  @typedoc "A stretch of a path: the numbers of a line from the first to the last."
+  @type stretch :: {Entry.line(), Entry.line_number(), Entry.line_number()}
 
-  @doc "What tells a call of a line apart from those of the others."
-  @spec call(Entry.branch(), Entry.call_id()) :: call()
-  def call(nil, call_id), do: call_id
-  def call(branch, call_id), do: {branch, call_id}
+  @doc "The name of the main line."
+  @spec main() :: Entry.line()
+  def main, do: @main
 
-  @doc "The name of the branch that the call of a line opens."
-  @spec child(Entry.branch(), Entry.call_id()) :: String.t()
-  def child(nil, call_id), do: Integer.to_string(call_id)
-  def child(branch, call_id), do: "#{branch}/#{call_id}"
+  @doc "The name of the fork that a call opens."
+  @spec child(Entry.call_id()) :: Entry.line()
+  def child({@main, number}), do: Integer.to_string(number)
+  def child({line, number}), do: "#{line}/#{number}"
 
-  @doc "Takes the entry at the next position, which comes back with its number."
-  @spec add(t(), Entry.t()) :: {Entry.t(), t()}
-  def add(%__MODULE__{} = lines, %Entry{position: position, branch: branch} = entry) do
-    number = number_after(lines, entry)
+  @doc """
+  The number of the call on the main line that a fork is from, however many forks are in
+  between.
+  """
+  @spec opened_at(Entry.line()) :: Entry.line_number()
+  def opened_at(fork), do: fork |> String.split("/") |> hd() |> String.to_integer()
 
-    lines = %{
-      lines
-      | position: position,
-        jumps: jumps(lines, entry),
-        runs: runs(lines.runs, position, branch, number),
-        tips: Map.put(lines.tips, branch, position),
-        highest: Map.put(lines.highest, branch, number)
-    }
-
-    entry = %{entry | number: number}
-    {entry, calls(lines, entry)}
+  @doc "The line that a fork was opened from."
+  @spec parent(Entry.line()) :: Entry.line()
+  def parent(fork) do
+    case fork |> String.split("/") |> Enum.drop(-1) do
+      [] -> @main
+      names -> Enum.join(names, "/")
+    end
   end
 
-  defp calls(lines, %Entry{type: :call_requested, branch: branch, number: number, data: data}) do
-    lines = %{lines | open: MapSet.put(lines.open, call(branch, number))}
+  @doc "Takes the next entry of a line."
+  @spec add(t(), Entry.t()) :: t()
+  def add(%__MODULE__{} = lines, %Entry{line: line, number: number} = entry) do
+    next = last(lines, line) + 1
 
-    if data[:fork],
-      do: put_in(lines.branches[child(branch, number)], :open),
-      else: lines
+    if number != next do
+      raise ArgumentError,
+            "expected the entry #{next} of the line #{inspect(line)}, " <>
+              "got: #{inspect(number)}"
+    end
+
+    note(%{lines | last: Map.put(lines.last, line, number), sent: sent(lines.sent, entry)}, entry)
   end
 
-  defp calls(lines, %Entry{type: :call_finished, branch: branch, data: %{call_id: id}}) do
-    name = child(branch, id)
-    lines = %{lines | open: MapSet.delete(lines.open, call(branch, id))}
+  # The Session of the main line has its own, as long as there is anything to ask.
+  defp sent(sent, %Entry{line: @main}), do: sent
 
-    if is_map_key(lines.branches, name), do: finish(lines, name), else: lines
+  defp sent(sent, %Entry{line: line} = entry) do
+    case Session.id_key(entry) do
+      nil -> sent
+      key -> MapSet.put(sent, {line, key})
+    end
   end
 
-  defp calls(lines, %Entry{}), do: lines
+  @doc "Whether the application has sent this entry to a fork before, whatever is in it."
+  @spec sent?(t(), Entry.line(), Entry.t()) :: boolean()
+  def sent?(%__MODULE__{sent: sent}, fork, %Entry{} = entry),
+    do: MapSet.member?(sent, {fork, Session.id_key(entry)})
+
+  @doc "Takes entries that are in an order of the Tape."
+  @spec add_all(t(), [Entry.t()]) :: t()
+  def add_all(%__MODULE__{} = lines, entries), do: Enum.reduce(entries, lines, &add(&2, &1))
+
+  defp note(lines, %Entry{type: type, line: line, number: number, data: %{from: from}})
+       when type in [:fork_started, :thread_rewound],
+       do: %{
+         lines
+         | jumps: Map.update(lines.jumps, line, [{number, from}], &[{number, from} | &1])
+       }
+
+  defp note(lines, %Entry{type: :call_requested, line: line, data: data} = entry) do
+    call = Entry.position(entry)
+    lines = %{lines | open: MapSet.put(lines.open, call)}
+    lines = if data[:fork], do: put_in(lines.forks[child(call)], :open), else: lines
+
+    # Two lines have no order, so this may come after the end of the fork it is of.
+    if finished?(lines, call), do: finish(lines, line), else: lines
+  end
+
+  # Only on its own line. A fork cancels for itself what is open where it goes on from.
+  defp note(lines, %Entry{
+         type: :call_finished,
+         line: line,
+         data: %{call_id: {line, _number} = call}
+       }) do
+    name = child(call)
+    lines = %{lines | open: MapSet.delete(lines.open, call)}
+    if is_map_key(lines.forks, name), do: finish(lines, name), else: lines
+  end
+
+  defp note(lines, %Entry{}), do: lines
 
   defp finish(lines, name) do
     below? = &(&1 == name or String.starts_with?(&1, name <> "/"))
 
-    branches =
-      Map.new(lines.branches, fn {branch, how} ->
-        {branch, if(below?.(branch), do: :finished, else: how)}
+    forks =
+      Map.new(lines.forks, fn {fork, how} ->
+        {fork, if(below?.(fork), do: :finished, else: how)}
       end)
 
-    lines = %{lines | branches: branches}
+    lines = %{lines | forks: forks}
     %{lines | open: MapSet.reject(lines.open, &finished?(lines, &1))}
   end
 
-  @doc "Whether a call is of a branch that is finished."
-  @spec finished?(t(), call()) :: boolean()
-  def finished?(%__MODULE__{branches: branches}, {branch, _call_id}),
-    do: branches[branch] == :finished
+  @doc "Whether a call is of a fork that is finished."
+  @spec finished?(t(), Entry.call_id()) :: boolean()
+  def finished?(%__MODULE__{forks: forks}, {line, _number}), do: forks[line] == :finished
 
-  def finished?(%__MODULE__{}, _of_the_main_line), do: false
+  @doc "The last number of a line, 0 if it has none."
+  @spec last(t(), Entry.line()) :: non_neg_integer()
+  def last(%__MODULE__{last: last}, line), do: Map.get(last, line, 0)
+
+  @doc "Where a line is: the position of its last entry."
+  @spec tip(t(), Entry.line()) :: Entry.from()
+  def tip(%__MODULE__{} = lines, line), do: {line, last(lines, line)}
 
   @doc """
-  Fills in the numbers of entries in the order of the Tape, and takes those that
-  are new.
+  Whether a line has ever been at a position: it is one of the line, or one that the
+  line has gone on from. `{"main", 0}`, a blank start, counts.
   """
-  @spec fill(t(), [Entry.t()]) :: {[Entry.t()], t()}
-  def fill(%__MODULE__{} = lines, entries) do
-    Enum.map_reduce(entries, lines, fn
-      %Entry{position: position} = entry, %{position: last} = lines when position > last ->
-        add(lines, entry)
+  @spec been_at?(t(), Entry.line(), Entry.from()) :: boolean()
+  def been_at?(%__MODULE__{}, _line, {@main, 0}), do: true
 
-      entry, lines ->
-        {%{entry | number: number(lines, entry.position)}, lines}
-    end)
+  def been_at?(%__MODULE__{} = lines, line, {line, number}),
+    do: number > 0 and number <= last(lines, line)
+
+  def been_at?(%__MODULE__{jumps: jumps} = lines, line, position) do
+    jumps
+    |> Map.get(line, [])
+    |> Enum.any?(fn {_number, from} -> on_path?(lines, from, position) end)
   end
 
-  @doc "The number the next entry of a line gets, unless it is a `:branched` one."
-  @spec next_number(t(), Entry.branch()) :: Entry.line_number()
-  def next_number(%__MODULE__{highest: highest}, branch), do: Map.get(highest, branch, 0) + 1
-
-  @doc "The last position of a line, 0 if it has none."
-  @spec tip(t(), Entry.branch()) :: non_neg_integer()
-  def tip(%__MODULE__{tips: tips}, branch), do: Map.get(tips, branch, 0)
-
-  @doc """
-  Whether a line has ever been at a position: it is one of the line, or one that
-  the line has gone on from. 0, a blank start, counts.
-  """
-  @spec been_at?(t(), Entry.branch(), integer()) :: boolean()
-  def been_at?(%__MODULE__{position: last}, _branch, position)
-      when position < 0 or position > last,
-      do: false
-
-  def been_at?(%__MODULE__{}, _branch, 0), do: true
-
-  def been_at?(%__MODULE__{jumps: jumps} = lines, branch, position) do
-    line(lines, position) == branch or
-      Enum.any?(jumps, fn {at, before} ->
-        line(lines, at) == branch and last_on_path(lines, before, position) == position
-      end)
-  end
-
-  @doc """
-  The path that ends at `tip`, as stretches `{first, last}` of positions in the
-  order of the Tape.
-  """
-  @spec path(t(), non_neg_integer()) :: [{Entry.position(), Entry.position()}]
+  @doc "The path that ends at a position, as stretches, the oldest first."
+  @spec path(t(), Entry.from()) :: [stretch()]
   def path(%__MODULE__{jumps: jumps}, tip), do: path(jumps, tip, [])
 
-  defp path(_jumps, 0, path), do: path
+  defp path(_jumps, {_line, 0}, path), do: path
 
-  defp path(jumps, last, path) do
-    case Enum.drop_while(jumps, fn {position, _before} -> position > last end) do
-      [{first, before} | earlier] -> path(earlier, before, [{first, last} | path])
-      [] -> [{1, last} | path]
+  defp path(jumps, {line, last}, path) do
+    case jumps |> Map.get(line, []) |> Enum.find(fn {number, _from} -> number <= last end) do
+      {first, from} -> path(jumps, from, [{line, first, last} | path])
+      nil -> [{line, 1, last} | path]
     end
   end
 
-  @doc "The last position that is on both paths, as `path/2` returns them, 0 if none is."
-  @spec common([{Entry.position(), Entry.position()}], [{Entry.position(), Entry.position()}]) ::
-          non_neg_integer()
-  def common(one, other), do: latest_shared(Enum.reverse(one), Enum.reverse(other))
+  @doc "Whether a position is on the path that ends at another one. A blank start always is."
+  @spec on_path?(t(), Entry.from(), Entry.from()) :: boolean()
+  def on_path?(%__MODULE__{}, _tip, {@main, 0}), do: true
+  def on_path?(%__MODULE__{} = lines, tip, position), do: in_path?(path(lines, tip), position)
 
-  # Newest first. Of two stretches that don't meet, the one that starts later is all
-  # after the other, and can't meet what comes before that either.
-  defp latest_shared([{first, last} | rest] = one, [{other_first, other_last} | later] = other) do
-    cond do
-      max(first, other_first) <= min(last, other_last) -> min(last, other_last)
-      first > other_first -> latest_shared(rest, other)
-      true -> latest_shared(one, later)
+  @doc "The same for a path."
+  @spec in_path?([stretch()], Entry.from()) :: boolean()
+  def in_path?(path, {line, number}) do
+    Enum.any?(path, fn {of, first, last} -> of == line and number >= first and number <= last end)
+  end
+
+  @doc "The last number of a line that is on both paths, 0 if none is."
+  @spec common([stretch()], [stretch()], Entry.line()) :: non_neg_integer()
+  def common(one, other, line) do
+    shared =
+      for {^line, first, last} <- one,
+          {^line, other_first, other_last} <- other,
+          max(first, other_first) <= min(last, other_last),
+          do: min(last, other_last)
+
+    Enum.max(shared, fn -> 0 end)
+  end
+
+  @doc """
+  The entries of several lines in one order: each line's own is kept, a line comes after
+  what it goes on from, and otherwise they go by the time they were written.
+
+  `lines` is what came before. An entry that goes on from a position that isn't there is
+  an error.
+  """
+  @spec merge(t(), %{optional(Entry.line()) => [Entry.t()]}) ::
+          {:ok, [Entry.t()]} | {:error, {:corrupt, Entry.position()}}
+  def merge(%__MODULE__{last: last}, entries) do
+    entries
+    |> Map.values()
+    |> Enum.reject(&(&1 == []))
+    |> Enum.reduce({last, :gb_sets.new(), %{}, []}, &line_up/2)
+    |> merge()
+  end
+
+  # `next` has the lines whose next entry can be taken, `waiting` those that go on from
+  # something that hasn't been taken yet, by the position of that.
+  defp merge({last, next, waiting, done}) do
+    if :gb_sets.is_empty(next) do
+      case waiting |> Map.values() |> Enum.concat() do
+        [] -> {:ok, Enum.reverse(done)}
+        [[entry | _later] | _others] -> {:error, {:corrupt, Entry.position(entry)}}
+      end
+    else
+      {{_at, line, [entry | later]}, next} = :gb_sets.take_smallest(next)
+      {woken, waiting} = Map.pop(waiting, Entry.position(entry), [])
+      state = {Map.put(last, line, entry.number), next, waiting, [entry | done]}
+      state = Enum.reduce(woken, state, &line_up/2)
+      merge(if(later == [], do: state, else: line_up(later, state)))
     end
   end
 
-  defp latest_shared(_one, _other), do: 0
-
-  @doc "The last position up to `position` on the path that ends at `tip`, 0 if none."
-  @spec last_on_path(t(), non_neg_integer(), non_neg_integer()) :: non_neg_integer()
-  def last_on_path(%__MODULE__{} = lines, tip, position) do
-    lines
-    |> path(tip)
-    |> Enum.reduce(0, fn
-      {first, last}, _found when first <= position -> min(last, position)
-      _later, found -> found
-    end)
-  end
-
-  defp number_after(lines, %Entry{type: :branched, branch: branch, data: %{from: from}}) do
-    other = if from > 0, do: Map.get(lines.highest, line(lines, from), 0), else: 0
-    max(next_number(lines, branch), other + 1)
-  end
-
-  defp number_after(lines, %Entry{branch: branch}), do: next_number(lines, branch)
-
-  # A `:branched` entry is always kept, also where it goes on from the position before.
-  defp jumps(lines, %Entry{type: :branched, position: position, data: %{from: from}}),
-    do: [{position, from} | lines.jumps]
-
-  defp jumps(lines, %Entry{position: position, branch: branch}) do
-    case tip(lines, branch) do
-      before when before == position - 1 -> lines.jumps
-      before -> [{position, before} | lines.jumps]
+  defp line_up([entry | _later] = list, {last, next, waiting, done}) do
+    if comes_after?(last, entry) do
+      at = DateTime.to_unix(entry.written_at, :microsecond)
+      {last, :gb_sets.add({at, entry.line, list}, next), waiting, done}
+    else
+      {last, next, Map.update(waiting, entry.data.from, [list], &[list | &1]), done}
     end
   end
 
-  defp runs([{first, branch, start} | _rest] = runs, position, branch, number)
-       when number - start == position - first,
-       do: runs
+  # Whether what it goes on from has been taken.
+  defp comes_after?(last, %Entry{type: type, data: %{from: {line, number}}})
+       when type in [:fork_started, :thread_rewound],
+       do: number <= Map.get(last, line, 0)
 
-  defp runs(runs, position, branch, number), do: [{position, branch, number} | runs]
-
-  # The line and the number of a position that was taken.
-  defp run(lines, position), do: Enum.find(lines.runs, &(elem(&1, 0) <= position))
-
-  defp line(lines, position), do: elem(run(lines, position), 1)
-
-  defp number(lines, position) do
-    {first, _branch, number} = run(lines, position)
-    number + position - first
-  end
+  defp comes_after?(_last, %Entry{}), do: true
 end

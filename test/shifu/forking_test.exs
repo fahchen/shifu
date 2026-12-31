@@ -1,15 +1,15 @@
-defmodule Shifu.BranchingTest do
-  @moduledoc "`Shifu.Branching`: the model marks a point and goes back."
+defmodule Shifu.ForkingTest do
+  @moduledoc "`Shifu.Forking`: the model marks a point and goes back."
 
   use Shifu.SessionCase, async: true
 
-  alias Shifu.Branching
   alias Shifu.DefaultLoop
+  alias Shifu.Entry
   alias Shifu.FaultyTape
+  alias Shifu.Forking
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginManager
   alias Shifu.PluginCrash
-  alias Shifu.Tape
 
   # What it does is up to the test.
   defmodule Gatekeeper do
@@ -91,7 +91,7 @@ defmodule Shifu.BranchingTest do
     Map.merge(context, %{script: script, runs: runs, toolbox: toolbox})
   end
 
-  defp open_session(context, plugins \\ [Branching, DefaultLoop], opts \\ []),
+  defp open_session(context, plugins \\ [Forking, DefaultLoop], opts \\ []),
     do: start(context, [plugins: plugins, toolbox: context.toolbox] ++ opts)
 
   defp script(context, answers), do: Agent.update(context.script, fn _old -> answers end)
@@ -101,13 +101,13 @@ defmodule Shifu.BranchingTest do
   defp rewind(summary, to), do: {"rewind", %{"summary" => summary, "to" => to}}
 
   # Sends an input and waits until the Run it opens is over.
-  defp say(context, agent, id, text) do
-    :ok = send_and_wait(agent, id, text)
-    over(context, agent)
+  defp say(context, session, id, text) do
+    :ok = send_and_wait(session, id, text)
+    over(context, session)
   end
 
-  defp over(context, agent) do
-    await(fn -> match?(%{run: nil}, Shifu.status(agent)) end)
+  defp over(context, session) do
+    await(fn -> match?(%{run: nil}, Shifu.status(session)) end)
     _state = rest(context)
     :ok
   end
@@ -115,22 +115,20 @@ defmodule Shifu.BranchingTest do
   defp session(context), do: rest(context).runtime.kernel.session
   defp messages(context), do: session(context).assigns.messages
 
-  defp tape(context) do
-    {:ok, entries} = Tape.read(context.tape)
-    entries
-  end
-
   defp ran(context), do: context.runs |> Agent.get(& &1) |> Enum.reverse()
 
-  defp went_back(context), do: Enum.count(tape(context), &(&1.type == :branched))
+  defp went_back(context), do: Enum.count(all_entries(context), &(&1.type == :thread_rewound))
+
+  defp position_of(context, fun),
+    do: context |> all_entries() |> Enum.find(fun) |> Entry.position()
 
   # The outcomes and values of the calls of a tool, also of those that were left.
   defp outcomes(context, tool) do
-    entries = tape(context)
+    entries = all_entries(context)
 
     ids =
-      for %{type: :call_requested, data: %{tool: ^tool}, position: position} <- entries,
-          do: position
+      for %{type: :call_requested, data: %{tool: ^tool}} = entry <- entries,
+          do: Entry.position(entry)
 
     for %{type: :call_finished, data: data} <- entries,
         data.call_id in ids,
@@ -150,8 +148,8 @@ defmodule Shifu.BranchingTest do
 
   describe "without the plugin" do
     test "the model has none of the tools", context do
-      agent = open_session(context, [DefaultLoop])
-      :ok = say(context, agent, "m1", "one")
+      session = open_session(context, [DefaultLoop])
+      :ok = say(context, session, "m1", "one")
       tools = Map.keys(session(context).tools)
       assert Enum.filter(tools, &(&1 in ["fork", "mark", "rewind"])) == []
     end
@@ -159,27 +157,27 @@ defmodule Shifu.BranchingTest do
 
   describe "rewind" do
     test "goes back to right after the last input, and the Run goes on", context do
-      agent = open_session(context)
+      session = open_session(context)
       script(context, [[{"search", %{}}], [rewind("found nothing")]])
 
-      :ok = say(context, agent, "m1", "look")
+      :ok = say(context, session, "m1", "look")
 
       assert [input] =
                Enum.filter(
-                 tape(context),
+                 all_entries(context),
                  &(&1.type == :input_received and &1.data.input_id == "m1")
                )
 
-      {before, [branched, said | _rest]} =
-        Enum.split_while(tape(context), &(&1.type != :branched))
+      {before, [rewound, said | _rest]} =
+        Enum.split_while(all_entries(context), &(&1.type != :thread_rewound))
 
       outcome = List.last(before)
 
       assert %{type: :call_finished, data: %{outcome: :ok, value: %{rewound_to: to}}} = outcome
-      assert to == input.position
-      assert %{type: :branched, data: %{from: ^to, branch_id: nil}} = branched
+      assert to == Entry.position(input)
+      assert %{type: :thread_rewound, data: %{from: ^to, rewind_id: nil}} = rewound
       assert %{type: :input_received, data: data} = said
-      assert data.input_id == {:rewind, nil, outcome.data.call_id}
+      assert data.input_id == {:rewind, outcome.data.call_id}
       assert data.meta == %{rewound_to: to}
 
       assert data.content ==
@@ -191,36 +189,36 @@ defmodule Shifu.BranchingTest do
       assert ran(context) == ["search"]
 
       assert [%{type: :run_finished, data: %{reason: :done}} | _earlier] =
-               Enum.reverse(tape(context))
+               Enum.reverse(all_entries(context))
 
-      assert Enum.count(tape(context), &(&1.type == :run_finished)) == 1
+      assert Enum.count(all_entries(context), &(&1.type == :run_finished)) == 1
     end
 
     test "says nothing of tools if none ran", context do
-      agent = open_session(context)
+      session = open_session(context)
       script(context, [[rewind("nothing to see")]])
-      :ok = say(context, agent, "m1", "look")
+      :ok = say(context, session, "m1", "look")
       assert users(context) == ["look", "nothing to see"]
     end
 
     test "takes the last input of the user, not what an earlier rewind has left", context do
-      agent = open_session(context)
+      session = open_session(context)
       script(context, [[rewind("first")], [rewind("second")]])
-      :ok = say(context, agent, "m1", "look")
+      :ok = say(context, session, "m1", "look")
       assert went_back(context) == 2
       assert users(context) == ["look", "second"]
     end
 
     test "goes back to a mark, also after the Session was closed", context do
-      agent = open_session(context)
+      session = open_session(context)
       script(context, [[{"search", %{}}], [mark("here"), {"search", %{}}]])
-      :ok = say(context, agent, "m1", "look")
+      :ok = say(context, session, "m1", "look")
       before = messages(context)
       :ok = Shifu.close_session(context.id)
 
-      agent = open_session(context)
+      session = open_session(context)
       script(context, [[{"edit", %{}}], [rewind("did not work", "here")]])
-      :ok = say(context, agent, "m2", "go on")
+      :ok = say(context, session, "m2", "go on")
 
       # All up to the results of the answer that made the mark.
       {kept, after_mark} = Enum.split(messages(context), 6)
@@ -234,37 +232,37 @@ defmodule Shifu.BranchingTest do
     end
 
     test "to a mark that there is none of is an error for the model", context do
-      agent = open_session(context)
+      session = open_session(context)
       script(context, [[rewind("back", "nowhere")]])
-      :ok = say(context, agent, "m1", "look")
+      :ok = say(context, session, "m1", "look")
       assert told(context, "rewind") == {:error, ~s(there is no mark named "nowhere")}
       assert went_back(context) == 0
     end
 
     test "waits for the other calls of the answer", context do
-      agent = open_session(context)
+      session = open_session(context)
       script(context, [[rewind("back"), {"wait", %{}}]])
-      {:ok, ref} = Shifu.send_input(agent, "m1", "look")
+      {:ok, ref} = Shifu.send_input(session, "m1", "look")
       assert_receive {:running, worker}
       :ok = Shifu.await_reply(ref)
       _state = rest(context)
       assert went_back(context) == 0
       send(worker, :go)
-      over(context, agent)
+      over(context, session)
 
       assert went_back(context) == 1
       assert outcomes(context, "wait") == [{:ok, "waited"}]
     end
 
     test "leaves no input behind that came while the model was answering", context do
-      agent = open_session(context)
+      session = open_session(context)
       script(context, [{:held, [rewind("back")]}])
-      {:ok, ref} = Shifu.send_input(agent, "m1", "look")
+      {:ok, ref} = Shifu.send_input(session, "m1", "look")
       assert_receive {:answering, model}
-      :ok = send_and_wait(agent, "m2", "stop that")
+      :ok = send_and_wait(session, "m2", "stop that")
       send(model, :go)
       :ok = Shifu.await_reply(ref)
-      over(context, agent)
+      over(context, session)
 
       assert outcomes(context, "rewind") == [{:error, :new_input}]
       assert went_back(context) == 0
@@ -272,80 +270,80 @@ defmodule Shifu.BranchingTest do
     end
 
     test "is refused with a call in the background", context do
-      agent = open_session(context)
+      session = open_session(context)
       script(context, [[{"later", %{}}], [rewind("back")]])
-      :ok = send_and_wait(agent, "m1", "look")
+      :ok = send_and_wait(session, "m1", "look")
       assert_receive {:running, worker}
       await(fn -> outcomes(context, "rewind") != [] end)
       assert outcomes(context, "rewind") == [{:error, :busy}]
       assert went_back(context) == 0
       send(worker, :go)
-      over(context, agent)
+      over(context, session)
     end
 
     test "of two in one answer goes back once", context do
-      agent = open_session(context)
+      session = open_session(context)
       script(context, [[rewind("one"), rewind("two")]])
-      :ok = say(context, agent, "m1", "look")
+      :ok = say(context, session, "m1", "look")
       assert [{:error, :busy}, {:ok, _value}] = outcomes(context, "rewind")
       assert users(context) == ["look", "one"]
     end
 
     test "of two goes back once when the later one ends first", context do
-      agent = open_session(context)
+      session = open_session(context)
       calls = for summary <- ["one", "two"], do: {"back", %{"summary" => summary}}
       script(context, [calls])
-      :ok = send_and_wait(agent, "m1", "look")
+      :ok = send_and_wait(session, "m1", "look")
       assert_receive {:back, "one", one}
       assert_receive {:back, "two", two}
 
       send(two, :go)
-      await(fn -> match?(%{status: :finished}, rest(context).runtime.calls.open[6]) end)
+      await(fn -> match?(%{status: :finished}, rest(context).runtime.calls.open[{"main", 6}]) end)
       send(one, :go)
-      over(context, agent)
+      over(context, session)
 
       assert [{:error, :busy}, {:ok, _value}] = outcomes(context, "back")
       assert ["look", "one" <> _hint] = users(context)
     end
 
     test "from a call in the background is refused", context do
-      agent = open_session(context)
+      session = open_session(context)
       script(context, [[{"rewind", %{"summary" => "back"}}]])
 
-      :ok = Shifu.call(agent, "rewind", %{"summary" => "back"}, id: "c1", background: true)
-      over(context, agent)
+      :ok = Shifu.call(session, "rewind", %{"summary" => "back"}, id: "c1", background: true)
+      over(context, session)
       await(fn -> outcomes(context, "rewind") != [] end)
 
       assert {:error, :in_background} in outcomes(context, "rewind")
     end
 
     test "of a call of the application goes back, too", context do
-      agent = open_session(context)
-      :ok = say(context, agent, "m1", "look")
-      :ok = Shifu.call(agent, "rewind", %{"summary" => "back"}, id: "c1")
-      over(context, agent)
+      session = open_session(context)
+      :ok = say(context, session, "m1", "look")
+      :ok = Shifu.call(session, "rewind", %{"summary" => "back"}, id: "c1")
+      over(context, session)
 
       assert went_back(context) == 1
       assert users(context) == ["look", "back"]
     end
 
     test "without any input is refused", context do
-      agent = open_session(context)
-      :ok = Shifu.call(agent, "rewind", %{"summary" => "back"}, id: "c1")
-      over(context, agent)
+      session = open_session(context)
+      :ok = Shifu.call(session, "rewind", %{"summary" => "back"}, id: "c1")
+      over(context, session)
       assert outcomes(context, "rewind") == [{:error, :no_input}]
     end
 
     test "goes nowhere off the path of the line", context do
-      agent = open_session(context)
+      session = open_session(context)
       script(context, [[{"search", %{}}], [rewind("back")]])
-      :ok = say(context, agent, "m1", "look")
+      :ok = say(context, session, "m1", "look")
       # Where the search ran has been left.
-      left = Enum.find(tape(context), &match?(%{data: %{tool: "search"}}, &1)).position
+      left = position_of(context, &match?(%{data: %{tool: "search"}}, &1))
 
-      for {to, id} <- [{left, "m2"}, {999, "m3"}] do
+      for {to, id} <- [{left, "m2"}, {{"main", 999}, "m3"}] do
         script(context, [[{"jump", %{"to" => to}}]])
-        :ok = say(context, agent, id, "jump")
+        :ok = say(context, session, id, "jump")
         assert told(context, "jump") == {:error, {:no_such_position, to}}
       end
 
@@ -353,14 +351,14 @@ defmodule Shifu.BranchingTest do
     end
 
     test "to an answer creates none of its calls again", context do
-      agent = open_session(context)
+      session = open_session(context)
       script(context, [[{"search", %{}}]])
-      :ok = say(context, agent, "m1", "look")
+      :ok = say(context, session, "m1", "look")
       # The answer that asks for the search.
-      answer = Enum.find(tape(context), &(&1.type == :call_finished)).position
+      answer = position_of(context, &(&1.type == :call_finished))
 
       script(context, [[{"jump", %{"to" => answer}}]])
-      :ok = say(context, agent, "m2", "jump")
+      :ok = say(context, session, "m2", "jump")
 
       assert ran(context) == ["search"]
       assert told(context, "search") == {:cancelled, nil}
@@ -368,35 +366,37 @@ defmodule Shifu.BranchingTest do
     end
 
     test "to where the model was asked does not count that as a failure", context do
-      agent = open_session(context, [Branching, {DefaultLoop, max_retries: 0}])
-      :ok = say(context, agent, "m1", "one")
-      request = Enum.find(tape(context), &(&1.type == :call_requested)).position
+      session = open_session(context, [Forking, {DefaultLoop, max_retries: 0}])
+      :ok = say(context, session, "m1", "one")
+      request = position_of(context, &(&1.type == :call_requested))
 
       script(context, [[{"jump", %{"to" => request}}]])
-      :ok = say(context, agent, "m2", "jump")
+      :ok = say(context, session, "m2", "jump")
 
       assert ["one", "jumped" <> _hint] = users(context)
-      assert {:cancelled, :branched} in outcomes(context, "model")
+      assert {:cancelled, :rewound} in outcomes(context, "model")
       assert [%{role: :assistant} | _earlier] = Enum.reverse(messages(context))
     end
 
     test "takes back the plugins, also one that was added later", context do
-      agent = open_session(context)
+      session = open_session(context)
       script(context, [[mark("here")]])
-      :ok = say(context, agent, "m1", "look")
+      :ok = say(context, session, "m1", "look")
       list = session(context).configured
-      :ok = Shifu.add_plugin(agent, Late)
+      :ok = Shifu.add_plugin(session, Late)
 
       script(context, [[rewind("back", "here")]])
-      :ok = say(context, agent, "m2", "go on")
+      :ok = say(context, session, "m2", "go on")
 
       assert session(context).configured == list
-      assert [_first, _second | _more] = Enum.filter(tape(context), &(&1.type == :configured))
+
+      assert [_first, _second | _more] =
+               Enum.filter(all_entries(context), &(&1.type == :plugins_changed))
     end
   end
 
   describe "plugins" do
-    defp keeper(opts), do: [{Gatekeeper, opts}, Branching, DefaultLoop]
+    defp keeper(opts), do: [{Gatekeeper, opts}, Forking, DefaultLoop]
 
     test "can deny the call", context do
       check = fn
@@ -404,25 +404,25 @@ defmodule Shifu.BranchingTest do
         _session, _entry -> :ok
       end
 
-      agent = open_session(context, keeper(check_entry: check))
+      session = open_session(context, keeper(check_entry: check))
       script(context, [[rewind("back")]])
-      :ok = say(context, agent, "m1", "look")
+      :ok = say(context, session, "m1", "look")
       assert told(context, "rewind") == {:denied, "no going back"}
       assert went_back(context) == 0
     end
 
     test "that refuse the text keep the line where it is", context do
       check = fn
-        _session, %{type: :input_received, data: %{input_id: {:rewind, _branch, _call}}} ->
+        _session, %{type: :input_received, data: %{input_id: {:rewind, _call}}} ->
           {:deny, "rude"}
 
         _session, _entry ->
           :ok
       end
 
-      agent = open_session(context, keeper(check_entry: check))
+      session = open_session(context, keeper(check_entry: check))
       script(context, [[rewind("back")]])
-      :ok = say(context, agent, "m1", "look")
+      :ok = say(context, session, "m1", "look")
       assert told(context, "rewind") == {:error, "rude"}
       assert went_back(context) == 0
     end
@@ -433,25 +433,25 @@ defmodule Shifu.BranchingTest do
         _session, _entry -> :ok
       end
 
-      agent = open_session(context, keeper(check_entry: check))
+      session = open_session(context, keeper(check_entry: check))
       script(context, [[rewind("back")]])
-      :ok = say(context, agent, "m1", "look")
+      :ok = say(context, session, "m1", "look")
       assert told(context, "rewind") == {:result_denied, %{was: :ok, reason: "no"}}
       assert went_back(context) == 0
     end
 
     test "that break on the text fail the call", context do
       check = fn
-        _session, %{type: :input_received, data: %{input_id: {:rewind, _branch, _call}}} ->
+        _session, %{type: :input_received, data: %{input_id: {:rewind, _call}}} ->
           raise "broke"
 
         _session, _entry ->
           :ok
       end
 
-      agent = open_session(context, keeper(check_entry: check))
+      session = open_session(context, keeper(check_entry: check))
       script(context, [[rewind("back")]])
-      :ok = say(context, agent, "m1", "look")
+      :ok = say(context, session, "m1", "look")
       assert {:error, %PluginCrash{plugin: Gatekeeper}} = told(context, "rewind")
       assert went_back(context) == 0
     end
@@ -460,7 +460,7 @@ defmodule Shifu.BranchingTest do
       test = self()
 
       check = fn
-        _session, %{type: :input_received, data: %{input_id: {:rewind, _branch, _call}}} ->
+        _session, %{type: :input_received, data: %{input_id: {:rewind, _call}}} ->
           {:deny, "rude"}
 
         _session, %{type: :call_finished, data: %{value: "rude"}} ->
@@ -471,9 +471,9 @@ defmodule Shifu.BranchingTest do
           :ok
       end
 
-      agent = open_session(context, keeper(check_entry: check))
+      session = open_session(context, keeper(check_entry: check))
       script(context, [[rewind("back")]])
-      :ok = send_and_wait(agent, "m1", "look")
+      :ok = send_and_wait(session, "m1", "look")
       assert_receive :broke
       await(fn -> outcomes(context, "rewind") != [] end)
       assert [{:error, %PluginCrash{}}] = outcomes(context, "rewind")
@@ -482,25 +482,24 @@ defmodule Shifu.BranchingTest do
 
     test "can add to the text, and that stays beside it", context do
       note = fn
-        _session,
-        %{type: :input_received, data: %{input_id: {:rewind, _branch, _call}}} = entry ->
+        _session, %{type: :input_received, data: %{input_id: {:rewind, _call}}} = entry ->
           {entry, [Shifu.Plugin.custom("noted", nil)]}
 
         _session, entry ->
           entry
       end
 
-      agent = open_session(context, keeper(prepare_entry: note))
+      session = open_session(context, keeper(prepare_entry: note))
       script(context, [[rewind("back")]])
-      :ok = say(context, agent, "m1", "look")
+      :ok = say(context, session, "m1", "look")
 
       said =
-        Enum.find(tape(context), &match?(%{data: %{input_id: {:rewind, _branch, _call}}}, &1))
+        Enum.find(all_entries(context), &match?(%{data: %{input_id: {:rewind, _call}}}, &1))
 
-      noted = Enum.find(tape(context), &(&1.type == :custom))
-      assert noted.position == said.position + 1
-      # Numbers and positions have parted by one, the `:branched` entry.
-      assert noted.data.beside == said.position
+      noted = Enum.find(all_entries(context), &(&1.type == :custom_recorded))
+      assert noted.number == said.number + 1
+      # The outcome and the `:thread_rewound` entry come before them.
+      assert noted.data.beside == Entry.position(said)
     end
 
     # Holds the round in which the text is checked.
@@ -508,7 +507,7 @@ defmodule Shifu.BranchingTest do
       test = self()
 
       check = fn
-        _session, %{type: :input_received, data: %{input_id: {:rewind, _branch, _call}}} ->
+        _session, %{type: :input_received, data: %{input_id: {:rewind, _call}}} ->
           send(test, {:checking, self()})
 
           receive do
@@ -519,11 +518,11 @@ defmodule Shifu.BranchingTest do
           :ok
       end
 
-      agent = open_session(context, keeper(check_entry: check))
+      session = open_session(context, keeper(check_entry: check))
       script(context, [[rewind("back")]])
-      :ok = send_and_wait(agent, "m1", "look")
+      :ok = send_and_wait(session, "m1", "look")
       assert_receive {:checking, pipeline}
-      %{agent: agent, pipeline: pipeline}
+      %{session: session, pipeline: pipeline}
     end
 
     defp let_go do
@@ -533,31 +532,31 @@ defmodule Shifu.BranchingTest do
     end
 
     test "are not overtaken by a stop", context do
-      %{agent: agent} = held_text(context)
-      :ok = Shifu.stop(agent, "s1", :run)
-      over(context, agent)
+      %{session: session} = held_text(context)
+      :ok = Shifu.stop(session, "s1", :run)
+      over(context, session)
       assert went_back(context) == 0
       assert [{:error, :stopped}] = outcomes(context, "rewind")
     end
 
     test "are asked again after the branch is gone, and it goes back once", context do
-      %{agent: agent} = held_text(context)
+      %{session: session} = held_text(context)
       pid = branch(context)
       Process.exit(pid, :kill)
       let_go()
       await(fn -> branch(context) not in [nil, pid] end)
-      over(context, agent)
+      over(context, session)
       assert went_back(context) == 1
       assert users(context) == ["look", "back"]
     end
 
     test "are asked again after the agent is gone, and it goes back once", context do
-      %{agent: agent} = held_text(context)
+      %{session: session} = held_text(context)
       pid = pid(context)
       Process.exit(pid, :kill)
       let_go()
       await(fn -> pid(context) not in [nil, pid] end)
-      over(context, agent)
+      over(context, session)
       assert went_back(context) == 1
       assert users(context) == ["look", "back"]
     end
@@ -566,15 +565,15 @@ defmodule Shifu.BranchingTest do
       held_text(context)
       :ok = GenServer.cast(branch(context), {:storage_failed, :broken})
       let_go()
-      over(context, Shifu.agent(context.id))
+      over(context, Shifu.thread(context.id))
       assert went_back(context) == 1
     end
 
     test "are asked in vain once the manager of plugins has started again", context do
-      %{agent: agent} = held_text(context)
+      %{session: session} = held_text(context)
       Process.exit(Names.whereis({:plugin_manager, context.id}), :kill)
       let_go()
-      over(context, agent)
+      over(context, session)
       assert [{:error, :restarted}] = outcomes(context, "rewind")
       assert went_back(context) == 0
     end
@@ -588,31 +587,31 @@ defmodule Shifu.BranchingTest do
 
       late =
         {Late,
-         init: fn _agent ->
+         init: fn _thread ->
            send(test, {:init, self()})
            Agent.get(answer, & &1).()
          end}
 
-      agent = open_session(context, [Branching, DefaultLoop, late])
+      session = open_session(context, [Forking, DefaultLoop, late])
       script(context, [[mark("here")]])
-      :ok = say(context, agent, "m1", "look")
+      :ok = say(context, session, "m1", "look")
       assert_received {:init, _pipeline}
-      :ok = Shifu.remove_plugin(agent, Late)
+      :ok = Shifu.remove_plugin(session, Late)
       script(context, [[rewind("back", "here")]])
-      %{agent: agent, answer: answer}
+      %{session: session, answer: answer}
     end
 
     test "has to start, or nothing goes back", context do
-      %{agent: agent, answer: answer} = removed(context)
+      %{session: session, answer: answer} = removed(context)
       Agent.update(answer, fn _was -> fn -> raise "no" end end)
-      :ok = say(context, agent, "m2", "go on")
+      :ok = say(context, session, "m2", "go on")
 
       assert [{:error, %PluginCrash{plugin: Late}}] = outcomes(context, "rewind")
       assert went_back(context) == 0
     end
 
     test "takes so long that an input comes, which is not left behind", context do
-      %{agent: agent, answer: answer} = removed(context)
+      %{session: session, answer: answer} = removed(context)
 
       Agent.update(answer, fn _was ->
         fn ->
@@ -622,11 +621,11 @@ defmodule Shifu.BranchingTest do
         end
       end)
 
-      :ok = send_and_wait(agent, "m2", "go on")
+      :ok = send_and_wait(session, "m2", "go on")
       assert_receive {:init, pipeline}
-      :ok = send_and_wait(agent, "m3", "stop that")
+      :ok = send_and_wait(session, "m3", "stop that")
       send(pipeline, :go)
-      over(context, agent)
+      over(context, session)
 
       assert outcomes(context, "rewind") == [{:error, :new_input}]
       assert went_back(context) == 0
@@ -634,7 +633,7 @@ defmodule Shifu.BranchingTest do
     end
 
     test "is not waited for by what starts meanwhile, which keeps the line", context do
-      %{agent: agent, answer: answer} = removed(context)
+      %{session: session, answer: answer} = removed(context)
 
       Agent.update(answer, fn _was ->
         fn ->
@@ -644,99 +643,99 @@ defmodule Shifu.BranchingTest do
         end
       end)
 
-      :ok = send_and_wait(agent, "m2", "go on")
+      :ok = send_and_wait(session, "m2", "go on")
       assert_receive {:init, pipeline}
-      :ok = Shifu.call(agent, "wait", %{}, id: "c1")
+      :ok = Shifu.call(session, "wait", %{}, id: "c1")
       assert_receive {:running, worker}
       send(pipeline, :go)
       await(fn -> outcomes(context, "rewind") != [] end)
 
       assert outcomes(context, "rewind") == [{:error, :busy}]
       send(worker, :go)
-      over(context, agent)
+      over(context, session)
       assert went_back(context) == 0
     end
   end
 
   describe "a crash around the group" do
     test "of the branch after it is written does nothing again", context do
-      agent = open_session(context)
+      session = open_session(context)
       script(context, [[{"search", %{}}], [rewind("back")]])
-      :ok = say(context, agent, "m1", "look")
+      :ok = say(context, session, "m1", "look")
       crash_branch(context)
       crash(context)
-      over(context, agent)
+      over(context, session)
       assert went_back(context) == 1
       assert ran(context) == ["search"]
     end
 
     test "writes all of it as one group", context do
-      %{agent: agent, pipeline: pipeline} = held_text(context)
+      %{session: session, pipeline: pipeline} = held_text(context)
       test = self()
 
-      FaultyTape.break(context.faults, :append, fn _id, _expected, entries, _opts ->
+      FaultyTape.break(context.faults, :append, fn _id, _line, _expected, entries, _opts ->
         send(test, {:group, Enum.map(entries, & &1.type)})
       end)
 
       send(pipeline, :go)
-      assert_receive {:group, [:call_finished, :branched, :input_received]}
-      over(context, agent)
+      assert_receive {:group, [:call_finished, :thread_rewound, :input_received]}
+      over(context, session)
     end
 
     test "when the write gets no answer goes back once", context do
-      %{agent: agent, pipeline: pipeline} = held_text(context)
+      %{session: session, pipeline: pipeline} = held_text(context)
       FaultyTape.break(context.faults, :append, :lost_answer)
       send(pipeline, :go)
-      over(context, agent)
+      over(context, session)
       assert went_back(context) == 1
       assert users(context) == ["look", "back"]
     end
 
     test "when the group can't be written it is tried again", context do
-      %{agent: agent, pipeline: pipeline} = held_text(context)
+      %{session: session, pipeline: pipeline} = held_text(context)
       FaultyTape.break(context.faults, :append, :error)
       send(pipeline, :go)
       let_go()
-      over(context, agent)
+      over(context, session)
       assert went_back(context) == 1
     end
 
     test "when the line can't be looked at the call fails", context do
-      agent = open_session(context)
+      session = open_session(context)
       script(context, [[{"wait", %{}}, rewind("back")]])
 
-      :ok = send_and_wait(agent, "m1", "look")
+      :ok = send_and_wait(session, "m1", "look")
       assert_receive {:running, worker}
       _state = rest(context)
       FaultyTape.break(context.faults, :read, :error)
       send(worker, :go)
-      over(context, agent)
+      over(context, session)
       assert outcomes(context, "rewind") == [{:error, :broken}]
       assert went_back(context) == 0
     end
 
     test "when the place to go back to can't be read the call fails", context do
-      agent = open_session(context)
+      session = open_session(context)
       script(context, [[{"wait", %{}}, rewind("back")]])
-      :ok = send_and_wait(agent, "m1", "look")
+      :ok = send_and_wait(session, "m1", "look")
       assert_receive {:running, worker}
       _state = rest(context)
       # The inputs are read first, then the line where they were.
-      FaultyTape.break(context.faults, :read, fn _id, _from, _opts -> :ok end)
+      FaultyTape.break(context.faults, :read, fn _id, _seen, _opts -> :ok end)
       FaultyTape.break(context.faults, :read, :error)
       send(worker, :go)
-      over(context, agent)
+      over(context, session)
 
       assert outcomes(context, "rewind") == [{:error, :broken}]
       assert went_back(context) == 0
     end
 
     test "when the manager of plugins is away the call fails", context do
-      agent = open_session(context)
-      :ok = say(context, agent, "m1", "one")
+      session = open_session(context)
+      :ok = say(context, session, "m1", "one")
       :ok = Supervisor.terminate_child(Names.via({:plugins, context.id}), PluginManager)
       script(context, [[rewind("back")]])
-      :ok = say(context, agent, "m2", "two")
+      :ok = say(context, session, "m2", "two")
       assert outcomes(context, "rewind") == [{:error, :restarting}]
     end
   end
@@ -773,14 +772,14 @@ defmodule Shifu.BranchingTest do
         {Shifu.Model.OpenAI,
          base_url: "http://service.test/v1", api_key: &__MODULE__.key/0, req_options: service}
 
-      agent =
+      session =
         open_session(%{context | toolbox: Map.delete(context.toolbox, "model")}, [
-          Branching,
+          Forking,
           {Shifu.Model, provider: provider},
           {DefaultLoop, model_params: %{model: "large"}}
         ])
 
-      :ok = say(context, agent, "m1", "look")
+      :ok = say(context, session, "m1", "look")
 
       [_first, second, _third, fourth] =
         for number <- 1..4 do

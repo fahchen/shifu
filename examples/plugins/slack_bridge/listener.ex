@@ -5,7 +5,7 @@ defmodule Shifu.Examples.SlackBridge.Listener do
   A message is acknowledged once it is on the Tape, or a plugin has refused it.
   Sending it doesn't wait for that, so several may be on their way. When nobody
   knows whether one was written, it is sent again, and its ID keeps it from
-  counting twice. The name of the agent stays valid when the agent restarts.
+  counting twice. The name in `:thread` stays valid when the process behind it restarts.
 
   After a few tries it is left to the chat, which sends what isn't acknowledged again.
   """
@@ -19,7 +19,7 @@ defmodule Shifu.Examples.SlackBridge.Listener do
   @pause 100
   @tries 8
 
-  @doc "Listens on `:channel` of `:slack` for the Session of `:agent`."
+  @doc "Listens on `:channel` of `:slack` for the Session of `:thread`."
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts), do: GenServer.start_link(__MODULE__, Map.new(opts))
 
@@ -59,7 +59,7 @@ defmodule Shifu.Examples.SlackBridge.Listener do
   end
 
   defp send_on(message, tries, state) do
-    {:ok, ref} = Shifu.send_input(state.agent, message.id, message.text)
+    {:ok, ref} = Shifu.send_input(state.thread, message.id, message.text)
     put_in(state.waiting[message.id], {ref, message, tries})
   end
 
@@ -78,7 +78,10 @@ defmodule Shifu.Examples.SlackBridge.Listener do
   end
 
   defp answered({:error, _reason}, message, _tries, state) do
-    Logger.error("a message for #{inspect(state.agent)} can't be written, it is left to the chat")
+    Logger.error(
+      "a message for #{inspect(state.thread)} can't be written, it is left to the chat"
+    )
+
     drop(message, state)
   end
 

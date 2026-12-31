@@ -15,7 +15,7 @@ end
 inputs = 1_000
 {:ok, tape} = Shifu.Tape.Memory.start_link([])
 
-{:ok, agent} =
+{:ok, session} =
   Shifu.start_session(
     id: "bench",
     tape: {Shifu.Tape.Memory, server: tape},
@@ -25,7 +25,7 @@ inputs = 1_000
 # Sends an input and waits until it is written. Before `send_input` returned
 # first, its answer was what it returned.
 send_and_wait = fn id ->
-  case Shifu.send_input(agent, id, "hi") do
+  case Shifu.send_input(session, id, "hi") do
     :ok -> :ok
     {:ok, ref} -> Shifu.await_reply(ref)
   end

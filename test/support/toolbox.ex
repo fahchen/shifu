@@ -11,7 +11,7 @@ defmodule Shifu.Toolbox do
   use Shifu.Plugin
 
   @impl Shifu.Plugin
-  def init(_agent, opts), do: %{tools: Enum.map(opts[:tools], &tool/1)}
+  def init(_thread, opts), do: %{tools: Enum.map(opts[:tools], &tool/1)}
 
   defp tool({name, fields}) do
     defaults = [name: name, input_schema: %{}, output_schema: %{}, internal: name == "model"]

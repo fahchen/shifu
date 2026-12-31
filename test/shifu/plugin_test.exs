@@ -20,7 +20,7 @@ defmodule Shifu.PluginTest do
   defmodule Counter do
     use Shifu.Plugin
 
-    def init(_agent, opts), do: %{private: %{count: opts[:from]}}
+    def init(_thread, opts), do: %{private: %{count: opts[:from]}}
     def apply_entry(session, _entry), do: update_in(session.private.count, &(&1 + 1))
     def propose(session), do: {:wait, session.private.count}
   end
@@ -65,7 +65,7 @@ defmodule Shifu.PluginTest do
            ]
 
     assert Gate.check_entry(session, entry) == {:deny, :closed}
-    %{private: private} = Counter.init(Shifu.agent("s_1"), from: 1)
+    %{private: private} = Counter.init(Shifu.thread("s_1"), from: 1)
     counted = Counter.apply_entry(%{session | private: private}, entry)
     assert Counter.propose(counted) == {:wait, 2}
   end
@@ -86,7 +86,7 @@ defmodule Shifu.PluginTest do
   end
 
   test "a process of a plugin has a name that only depends on the Session" do
-    name = fn id -> id |> Shifu.agent() |> Plugin.name(:jobs) end
+    name = fn id -> id |> Shifu.thread() |> Plugin.name(:jobs) end
     start = {Agent, :start_link, [fn -> :here end, [name: name.("s_1")]]}
     start_supervised!(%{id: :jobs, start: start})
     assert Agent.get(name.("s_1"), & &1) == :here
@@ -122,7 +122,7 @@ defmodule Shifu.PluginTest do
         use Shifu.Plugin
 
         #{impl}
-        def prepare_entry(_session, %{type: :custom} = entry), do: {entry, []}
+        def prepare_entry(_session, %{type: :custom_recorded} = entry), do: {entry, []}
         def prepare_entry(_session, entry), do: entry
 
         def helper, do: :ok
@@ -134,7 +134,7 @@ defmodule Shifu.PluginTest do
         def check_entry(_session, _entry), do: {:deny, :closed}
 
         #{impl}
-        def apply_entry(session, %{type: :custom}), do: session
+        def apply_entry(session, %{type: :custom_recorded}), do: session
       end
       """
 
@@ -161,28 +161,51 @@ defmodule Shifu.PluginTest do
       foreground = %Call{tool: "lint"}
       background = %Call{tool: "tests", mode: :background}
       finished = %Call{tool: "edit_file", outcome: :ok}
-      session = %{session | calls: %{2 => foreground, 3 => background, 4 => finished}}
+
+      session = %{
+        session
+        | calls: %{{"main", 2} => foreground, {"main", 3} => background, {"main", 4} => finished}
+      }
 
       assert Plugin.running?(session, "lint")
       assert Plugin.running?(session, "tests")
       refute Plugin.running?(session, "edit_file")
 
       assert Plugin.busy?(session)
-      refute Plugin.busy?(%{session | calls: %{3 => background, 4 => finished}})
+
+      refute Plugin.busy?(%{
+               session
+               | calls: %{{"main", 3} => background, {"main", 4} => finished}
+             })
     end
+  end
+
+  test "which of two positions is later goes by the path, not by the number", context do
+    # A fork that goes on from the fourth entry of the main line.
+    session = %{context.session | line: "7", number: 3, path: [{"7", 1, 3}, {"main", 1, 4}]}
+
+    assert Plugin.later?(session, {"7", 3}, {"7", 2})
+    assert Plugin.later?(session, {"7", 1}, {"main", 4})
+    refute Plugin.later?(session, {"main", 4}, {"7", 1})
+    refute Plugin.later?(session, {"7", 1}, {"7", 1})
+
+    # What isn't on the path comes before all that is, as an empty start does.
+    refute Plugin.later?(session, {"main", 5}, {"main", 1})
+    assert Plugin.later?(session, {"main", 1}, {"main", 0})
   end
 
   describe "proposals" do
     test "for calls" do
       assert Plugin.call("lint") == Entry.call_requested("lint", %{})
 
-      assert Plugin.call("post", %{text: "hi"}, source: {3, 1}, wake: false) ==
-               Entry.call_requested("post", %{text: "hi"}, source: {3, 1}, wake: false)
+      assert Plugin.call("post", %{text: "hi"}, source: {{"main", 3}, 1}, wake: false) ==
+               Entry.call_requested("post", %{text: "hi"}, source: {{"main", 3}, 1}, wake: false)
 
-      assert Plugin.stop_call(4) == Entry.stop_requested(4)
-      assert Plugin.stop_call(4, %{why: "slow"}) == Entry.stop_requested(4, nil, %{why: "slow"})
-      assert Plugin.defer(4) == Entry.call_deferred(4)
-      assert Plugin.defer(4, %{note: "n"}) == Entry.call_deferred(4, %{note: "n"})
+      id = {"main", 4}
+      assert Plugin.stop_call(id) == Entry.stop_requested(id)
+      assert Plugin.stop_call(id, %{why: "slow"}) == Entry.stop_requested(id, nil, %{why: "slow"})
+      assert Plugin.defer(id) == Entry.call_deferred(id)
+      assert Plugin.defer(id, %{note: "n"}) == Entry.call_deferred(id, %{note: "n"})
     end
 
     test "a plugin can only stop a single call" do
@@ -193,13 +216,13 @@ defmodule Shifu.PluginTest do
       assert Plugin.input("hi") == Entry.input_received(nil, "hi")
       assert Plugin.input("hi", %{from: 3}) == Entry.input_received(nil, "hi", %{from: 3})
       assert Plugin.run_finished(:done, %{cost: 2}) == Entry.run_finished(:done, %{cost: 2})
-      assert Plugin.custom("a", 1, meta: %{b: 2}) == Entry.custom("a", 1, meta: %{b: 2})
+      assert Plugin.custom("a", 1, meta: %{b: 2}) == Entry.custom_recorded("a", 1, meta: %{b: 2})
       assert Plugin.run_finished() == Entry.run_finished(:done)
       assert Plugin.run_finished(:gave_up) == Entry.run_finished(:gave_up)
-      assert Plugin.custom("paused", nil) == Entry.custom("paused", nil)
+      assert Plugin.custom("paused", nil) == Entry.custom_recorded("paused", nil)
 
       assert Plugin.custom("paused", 1, version: 2, entry_id: "x") ==
-               Entry.custom("paused", 1, version: 2)
+               Entry.custom_recorded("paused", 1, version: 2)
     end
   end
 

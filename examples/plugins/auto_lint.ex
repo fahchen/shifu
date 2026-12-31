@@ -14,8 +14,10 @@ defmodule Shifu.Examples.AutoLint do
 
   use Shifu.Plugin, on_crash: :fail_run
 
+  alias Shifu.Entry
+
   @impl Shifu.Plugin
-  def init(_agent, opts) do
+  def init(_thread, opts) do
     find_problems = Keyword.get(opts, :lint, fn -> [] end)
 
     lint = %Shifu.Tool{
@@ -44,12 +46,17 @@ defmodule Shifu.Examples.AutoLint do
     session
     |> note(entry, "lint")
     |> put_private(:dirty, false)
-    |> put_private(:latest, {entry.branch, entry.number})
+    |> put_private(:latest, Entry.position(entry))
   end
 
-  def apply_entry(session, %{type: :call_finished, data: data, branch: branch}) do
+  # The call was open where a line goes on from. If something becomes of
+  # it, that is another entry.
+  def apply_entry(session, %{type: :call_finished, data: %{outcome: :cancelled, value: left}})
+      when left in [:forked, :rewound],
+      do: session
+
+  def apply_entry(session, %{type: :call_finished, data: %{call_id: call} = data}) do
     interrupted? = stopping?(session)
-    call = {branch, data.call_id}
     {tool, calls} = Map.pop(session.private.calls, call)
     session = put_private(session, :calls, calls)
 
@@ -62,7 +69,7 @@ defmodule Shifu.Examples.AutoLint do
       "edit_file" ->
         need_lint(session)
 
-      # Interrupted by a stop or a rewind, or its node went down. It only reads, so
+      # Interrupted by a stop, or its node went down. It only reads, so
       # another one does no harm.
       "lint" when interrupted? or data.outcome in [:cancelled, :unknown] ->
         need_lint(session)
@@ -84,7 +91,7 @@ defmodule Shifu.Examples.AutoLint do
   end
 
   defp note(session, entry, tool) do
-    calls = Map.put(session.private.calls, {entry.branch, entry.number}, tool)
+    calls = Map.put(session.private.calls, Entry.position(entry), tool)
     put_private(session, :calls, calls)
   end
 

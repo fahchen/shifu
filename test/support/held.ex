@@ -66,21 +66,21 @@ defmodule Shifu.Held do
     last = :ets.update_counter(__MODULE__, :last, {2, 0}, {:last, 0})
 
     case :ets.lookup(__MODULE__, {:value, value}) do
-      [{_key, turn}] when last - turn < div(@numbers, 2) -> number(turn)
+      [{_key, count}] when last - count < div(@numbers, 2) -> number(count)
       _none_or_old -> keep_new(value)
     end
   end
 
   # The number can be looked up before anybody learns of it.
   defp keep_new(value) do
-    turn = :ets.update_counter(__MODULE__, :last, {2, 1}, {:last, 0})
-    number = number(turn)
+    count = :ets.update_counter(__MODULE__, :last, {2, 1}, {:last, 0})
+    number = number(count)
 
-    true = :ets.insert(__MODULE__, [{number, value, turn}, {{:value, value}, turn}])
+    true = :ets.insert(__MODULE__, [{number, value, count}, {{:value, value}, count}])
     number
   end
 
-  defp number(turn), do: rem(turn, @numbers) + 1
+  defp number(count), do: rem(count, @numbers) + 1
 
   defp fetch(number), do: :ets.lookup_element(__MODULE__, number, 2)
 end

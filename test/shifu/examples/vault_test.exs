@@ -72,7 +72,7 @@ defmodule Shifu.Examples.VaultTest do
     opts = %{"github" => {Vault, context.key}}
 
     assert %{tools: [_secret, _variable]} =
-             Shifu.Secrets.init(Shifu.agent("vault example"), secrets: opts)
+             Shifu.Secrets.init(Shifu.thread("vault example"), secrets: opts)
 
     assert_received {:asked, @path}
   end

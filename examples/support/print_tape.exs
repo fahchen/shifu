@@ -7,7 +7,7 @@ defmodule Shifu.Examples.PrintTape do
       {:shifu, ^id, {:entry, entry}} ->
         # Show the persisted entries to the person running the example.
         # credo:disable-for-next-line Credo.Check.Warning.IoInspect
-        IO.inspect(entry.data, label: "#{entry.position} #{entry.type}")
+        IO.inspect(entry.data, label: "#{entry.number} #{entry.type}")
 
         if entry.type == :run_finished, do: :ok, else: run(id)
     after

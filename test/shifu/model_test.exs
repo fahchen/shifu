@@ -43,7 +43,7 @@ defmodule Shifu.ModelTest do
                    output_schema: %{type: "array"}
                  }
                ],
-               turns: [{:user, "hi"}]
+               messages: [{:user, "hi"}]
              }
     end
 
@@ -56,7 +56,7 @@ defmodule Shifu.ModelTest do
     end
 
     test "works before there is a conversation" do
-      assert {:ok, %{request: %{turns: []}}} = run([provider: Provider], [])
+      assert {:ok, %{request: %{messages: []}}} = run([provider: Provider], [])
     end
 
     test "streams the answer" do
@@ -115,8 +115,9 @@ defmodule Shifu.ModelTest do
 
     context = %Tool.Context{
       session_id: "s_1",
-      call_id: 2,
-      agent: self(),
+      line: "main",
+      call_id: {"main", 2},
+      thread: self(),
       session: %{session | tools: tools},
       emit: fn output ->
         send(test, {:emitted, output})

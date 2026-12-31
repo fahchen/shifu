@@ -29,15 +29,15 @@ defmodule Shifu.Tape.Jsonl.KernelTest do
   # The Session as it is after a start, and how many entries were applied for that.
   defp start(tape, version) do
     {:ok, setup} = SetupHelper.new(id: "s_1", plugins: [{Inputs, version: version}], tools: %{})
-    {:ok, state, entries} = Storage.load(tape, setup.state)
+    {:ok, state, entries, _last} = Storage.load(tape, setup.state)
     {:ok, draft} = state |> Draft.new(@at) |> Draft.catch_up(entries)
     {draft.state, length(entries)}
   end
 
   defp write(tape, state) do
-    input = Entry.input_received("m#{state.session.position}", Base.encode64(:rand.bytes(300)))
+    input = Entry.input_received("m#{state.session.number}", Base.encode64(:rand.bytes(300)))
     {:ok, draft} = state |> Draft.new(@at) |> Draft.put(input)
-    :ok = Storage.append(tape, state.session.position, Draft.entries(draft))
+    :ok = Storage.append(tape, "main", state.session.number, Draft.entries(draft))
     :ok = Storage.save_snapshot(tape, draft.state)
     draft.state
   end
@@ -48,10 +48,10 @@ defmodule Shifu.Tape.Jsonl.KernelTest do
   test "a Session is the same after every start, with few entries to apply", %{tape: tape} do
     {state, 0} = start(tape, 1)
 
-    Enum.reduce(1..100, state, fn position, state ->
+    Enum.reduce(1..100, state, fn number, state ->
       state = write(tape, state)
       assert {^state, applied} = start(tape, 1)
-      assert applied <= div(position, 2) + 1
+      assert applied <= div(number, 2) + 1
       state
     end)
   end

@@ -1,6 +1,6 @@
 defmodule Shifu.Tape.Jsonl.Log do
   @moduledoc """
-  Appends groups and snapshots to one Tape file and reads them back.
+  Appends groups and snapshots to the file of one line and reads them back.
 
   There is no lock. A writer looks at the end of the file, then appends lines that
   say where it expects them to land. The operating system puts every append at
@@ -9,16 +9,17 @@ defmodule Shifu.Tape.Jsonl.Log do
   count, neither for this writer nor for any reader. That also holds for writers
   in different operating system processes.
 
-  What got in between may have been a snapshot, which takes no position. So a
+  What got in between may have been a snapshot, which takes no number. So a
   writer whose group landed elsewhere looks at the end again, and it is a conflict
-  only if the last position is another one now.
+  only if the last number is another one now.
   """
 
   alias Shifu.Entry
   alias Shifu.Tape.Jsonl.Disk
   alias Shifu.Tape.Jsonl.Format
+  alias Shifu.Tape.Jsonl.Limit
 
-  # How much is read at once to look for a snapshot from the end.
+  # How much is read at once.
   @block 1_048_576
 
   @typedoc """
@@ -34,7 +35,7 @@ defmodule Shifu.Tape.Jsonl.Log do
         }
 
   @doc """
-  Appends a group after the position `expected`, and creates the file for the
+  Appends a group after the number `expected`, and creates the file for the
   first one.
 
   Returns once the group is on the disk.
@@ -52,25 +53,30 @@ defmodule Shifu.Tape.Jsonl.Log do
   end
 
   @doc """
-  Reads the entries from position `from` on.
+  Reads the entries after the number `seen`.
 
   Starts at a snapshot if there is one that late, and not at the beginning.
 
   Everything it returns is on the disk, also when whoever wrote it crashed
   before that was certain.
   """
-  @spec read(Path.t(), Entry.position()) :: {:ok, [Entry.t()]} | {:error, term()}
-  def read(path, from) do
-    with {:ok, groups} <- open_to_read(path, [], &groups_and_sync(&1, from)),
+  @spec read(Path.t(), non_neg_integer()) :: {:ok, [Entry.t()]} | {:error, term()}
+  def read(path, seen) do
+    with {:ok, groups} <- open_to_read(path, [], &groups_and_sync(&1, seen)),
          :ok <- Disk.sync_directory(path) do
       entries =
         groups
-        |> Enum.filter(&(&1.last >= from))
-        |> Enum.flat_map(&Format.entries/1)
-        |> Enum.drop_while(&(&1.position < from))
+        |> Enum.filter(&(&1.last > seen))
+        |> Enum.flat_map(&entries/1)
+        |> Enum.drop_while(&(&1.number <= seen))
 
       {:ok, entries}
     end
+  end
+
+  defp entries(group) do
+    Limit.further()
+    Format.entries(group)
   end
 
   @doc """
@@ -94,10 +100,11 @@ defmodule Shifu.Tape.Jsonl.Log do
   One that was never finished or was damaged doesn't count, nor does one whose
   last entry isn't there any more. Then the one before is as good, only older.
 
-  With `at_most`, the last one that covers no more than that position. For that the
-  snapshot has to be a map with a `:position`.
+  With `at_most`, the last one that covers no more than that number. For that the
+  snapshot has to be a map with a `:number`.
   """
-  @spec load_snapshot(Path.t(), Entry.position() | nil) :: {:ok, term() | nil} | {:error, term()}
+  @spec load_snapshot(Path.t(), Entry.line_number() | nil) ::
+          {:ok, term() | nil} | {:error, term()}
   def load_snapshot(path, at_most \\ nil) do
     open_to_read(path, nil, fn file ->
       with :ok <- check_header(file),
@@ -117,7 +124,7 @@ defmodule Shifu.Tape.Jsonl.Log do
 
   defp early?(file, {commit, stop}, at_most) do
     {:ok, line} = lines(file, commit.offset, stop)
-    match?(%{position: position} when position <= at_most, Format.snapshot(line))
+    match?(%{number: number} when number <= at_most, Format.snapshot(line))
   end
 
   @doc "Looks at the end of a file that is open for `append/3`."
@@ -217,23 +224,24 @@ defmodule Shifu.Tape.Jsonl.Log do
     end
   end
 
-  defp groups_and_sync(file, from) do
-    with :ok <- check_header(file),
-         {:ok, size} <- :file.position(file, :eof),
-         {:ok, groups} <- groups(file, size, from),
+  defp groups_and_sync(file, seen) do
+    with {:ok, tail} <- tail(file),
+         {:ok, groups} <- groups(file, tail, seen),
          # After reading, so that this covers all that was read.
          :ok <- :file.sync(file),
          do: {:ok, groups}
   end
 
-  defp groups(file, size, 1), do: all_groups(file, size)
+  # Most lines of a long Tape are forks that are done.
+  defp groups(_file, %{last: last}, seen) when last <= seen, do: {:ok, []}
+  defp groups(file, %{size: size}, 0), do: all_groups(file, size)
 
-  defp groups(file, size, from) do
-    early = fn {commit, _stop} -> commit.after <= from end
+  defp groups(file, %{size: size}, seen) do
+    early = fn {commit, _stop} -> commit.after <= seen + 1 end
 
     with {:ok, {commit, _stop}} <- find_snapshot(file, size, early),
          {:ok, lines} <- lines(file, commit.group, size),
-         {:ok, [%{first: first} | _rest] = groups} when first <= from <-
+         {:ok, [%{first: first} | _rest] = groups} when first <= seen + 1 <-
            Format.groups(lines, commit.group) do
       {:ok, groups}
     else
@@ -290,7 +298,7 @@ defmodule Shifu.Tape.Jsonl.Log do
   defp open_to_read(path, nothing, fun) do
     case Disk.open(path, [:read, :raw, :binary], fun) do
       {:error, :enoent} ->
-        if Disk.directory?(path), do: {:ok, nothing}, else: {:error, :enoent}
+        with :ok <- Disk.parent(path), do: {:ok, nothing}
 
       result ->
         result
@@ -306,11 +314,24 @@ defmodule Shifu.Tape.Jsonl.Log do
   defp lines(file, from, to) when from <= to, do: pread(file, from, to - from)
   defp lines(_file, _from, _to), do: :error
 
-  # Nothing to read is no error here.
-  defp pread(file, offset, size) do
-    case :file.pread(file, offset, size) do
-      :eof -> {:ok, ""}
-      result -> result
+  # Nothing to read is no error here. In blocks, as each has the time limit for itself.
+  defp pread(file, offset, size), do: pread(file, offset, size, [])
+
+  defp pread(file, offset, size, read) do
+    Limit.further()
+
+    case :file.pread(file, offset, min(size, @block)) do
+      {:ok, bytes} when byte_size(bytes) == @block and size > @block ->
+        pread(file, offset + @block, size - @block, [bytes | read])
+
+      {:ok, bytes} ->
+        {:ok, [bytes | read] |> Enum.reverse() |> IO.iodata_to_binary()}
+
+      :eof ->
+        {:ok, read |> Enum.reverse() |> IO.iodata_to_binary()}
+
+      error ->
+        error
     end
   end
 end

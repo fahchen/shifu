@@ -23,7 +23,7 @@ defmodule Shifu.PluginStarterTest do
     use Shifu.Plugin
 
     @impl Shifu.Plugin
-    def init(_agent, opts), do: %{children: opts[:children]}
+    def init(_thread, opts), do: %{children: opts[:children]}
   end
 
   defp runs(_id), do: Agent.start_link(fn -> nil end)
@@ -40,13 +40,13 @@ defmodule Shifu.PluginStarterTest do
   # Doesn't wait until the processes are there.
   defp open(context, plugins) do
     opts = [id: context.id, tape: context.storage, plugins: Held.name(plugins)]
-    {:ok, agent} = Shifu.start_session(opts)
-    :ok = Shifu.subscribe(agent)
-    agent
+    {:ok, session} = Shifu.start_session(opts)
+    :ok = Shifu.subscribe(session)
+    session
   end
 
-  defp now(agent, plugins) do
-    await(fn -> Map.take(Shifu.status(agent).plugins, Map.keys(plugins)) == plugins end)
+  defp now(session, plugins) do
+    await(fn -> Map.take(Shifu.status(session).plugins, Map.keys(plugins)) == plugins end)
   end
 
   defp failed(plugin) do
@@ -74,10 +74,10 @@ defmodule Shifu.PluginStarterTest do
         log =
           capture_log(fn ->
             plugins = [{Brings, children: @children}, {Brings, as: :right, children: []}]
-            agent = open(context, plugins)
-            now(agent, %{Brings => :stopped, {Brings, :right} => :no_processes})
-            await(fn -> match?(%{state: :ready}, Shifu.status(agent)) end)
-            assert send_and_wait(agent, "m1", "hi") == :ok
+            session = open(context, plugins)
+            now(session, %{Brings => :stopped, {Brings, :right} => :no_processes})
+            await(fn -> match?(%{state: :ready}, Shifu.status(session)) end)
+            assert send_and_wait(session, "m1", "hi") == :ok
           end)
 
         # Nobody may have subscribed yet when it is told.
@@ -99,14 +99,14 @@ defmodule Shifu.PluginStarterTest do
       log =
         capture_log(fn ->
           # The specs of all are asked for before any is started, so this is a change.
-          agent = open(context, [{Brings, children: [{Child, {1, &right/1, &runs/1}}]}])
-          now(agent, %{Brings => :running})
+          session = open(context, [{Brings, children: [{Child, {1, &right/1, &runs/1}}]}])
+          now(session, %{Brings => :running})
           children = [{Child, {1, &right/1, &runs/1}}, {Child, {2, breaks, &runs/1}}]
-          assert Shifu.update_plugin(agent, Brings, children: Held.name(children)) == :ok
+          assert Shifu.update_plugin(session, Brings, children: Held.name(children)) == :ok
           assert_receive {:first, first}
           assert {:function_clause, _stacktrace} = failed(Brings)
           gone(first)
-          now(agent, %{Brings => :stopped})
+          now(session, %{Brings => :stopped})
         end)
 
       refute log =~ "whisper of a child spec"
@@ -123,21 +123,21 @@ defmodule Shifu.PluginStarterTest do
     end
 
     child = fn id, spec -> {Child, {id, spec, &runs/1}} end
-    agent = open(context, [{Brings, children: [child.(1, &right/1), child.(2, &right/1)]}])
-    now(agent, %{Brings => :running})
+    session = open(context, [{Brings, children: [child.(1, &right/1), child.(2, &right/1)]}])
+    now(session, %{Brings => :running})
     [first] = for {1, pid, _type, _modules} <- children(context), do: pid
 
     changed = Held.name([child.(1, &right/1), child.(2, told)])
-    assert Shifu.update_plugin(agent, Brings, children: changed) == :ok
+    assert Shifu.update_plugin(session, Brings, children: changed) == :ok
     assert_receive {:spec, 2, [1]}
     await(fn -> length(children(context)) == 2 end)
     assert {1, first, :worker, [Kernel]} in children(context)
 
     # It can be brought back after a wrong one.
-    assert Shifu.update_plugin(agent, Brings, children: [:no_module]) == :ok
-    now(agent, %{Brings => :stopped})
-    assert Shifu.update_plugin(agent, Brings, children: changed) == :ok
-    now(agent, %{Brings => :running})
+    assert Shifu.update_plugin(session, Brings, children: [:no_module]) == :ok
+    now(session, %{Brings => :stopped})
+    assert Shifu.update_plugin(session, Brings, children: changed) == :ok
+    now(session, %{Brings => :running})
     assert_receive {:spec, 2, []}
   end
 
@@ -146,14 +146,14 @@ defmodule Shifu.PluginStarterTest do
 
   test "what a supervisor that gave up had is started again as a whole", context do
     children = [{Child, {1, &right/1, &runs/1}}]
-    agent = open(context, [{Brings, children: children}])
-    now(agent, %{Brings => :running})
+    session = open(context, [{Brings, children: children}])
+    now(session, %{Brings => :running})
     Process.exit(Names.whereis({:plugin, context.id, Brings}), :kill)
-    now(agent, %{Brings => :stopped})
+    now(session, %{Brings => :stopped})
 
     more = Held.name([{Child, {2, &right/1, &runs/1}} | children])
-    assert Shifu.update_plugin(agent, Brings, children: more) == :ok
-    now(agent, %{Brings => :running})
+    assert Shifu.update_plugin(session, Brings, children: more) == :ok
+    now(session, %{Brings => :running})
     assert length(children(context)) == 2
   end
 
@@ -177,37 +177,37 @@ defmodule Shifu.PluginStarterTest do
 
     test "the plugin is stopped once its time is over, and the next one's turn comes",
          %{context: context, plugins: plugins} do
-      agent = open(context, plugins.(init_timeout: 300))
+      session = open(context, plugins.(init_timeout: 300))
       assert_receive {:starting, :hangs, supervisor}
       assert failed(Brings) == :timeout
       gone(supervisor)
-      now(agent, %{Brings => :stopped, {Brings, :later} => :running})
+      now(session, %{Brings => :stopped, {Brings, :later} => :running})
     end
 
     test "a manager that starts again starts all of it again", context do
       %{context: context, plugins: plugins} = context
-      agent = open(context, plugins.([]))
+      session = open(context, plugins.([]))
       assert_receive {:starting, :hangs, supervisor}
       Process.exit(Names.whereis({:plugin_manager, context.id}), :kill)
       gone(supervisor)
       assert_receive {:starting, :hangs, again}
       send(again, :go_on)
-      now(agent, %{Brings => :running, {Brings, :later} => :running})
+      now(session, %{Brings => :running, {Brings, :later} => :running})
     end
 
     test "the plugin is stopped if its starter is killed", %{context: context, plugins: plugins} do
-      agent = open(context, plugins.([]))
+      session = open(context, plugins.([]))
       assert_receive {:starting, :hangs, supervisor}
       [{_id, starter, _type, _modules}] = starters(context)
       # Whoever kills it kills the other one as well: nobody is left to do it.
       Process.exit(starter, :kill)
       Process.exit(supervisor, :kill)
       assert failed(Brings) == :killed
-      now(agent, %{Brings => :stopped, {Brings, :later} => :running})
+      now(session, %{Brings => :stopped, {Brings, :later} => :running})
     end
 
     test "no option gets into the log", %{context: context, plugins: plugins} do
-      agent = open(context, plugins.([]))
+      session = open(context, plugins.([]))
       assert_receive {:starting, :hangs, supervisor}
       [{_id, starter, _type, _modules}] = starters(context)
       # The children are options of the plugin.
@@ -216,7 +216,7 @@ defmodule Shifu.PluginStarterTest do
       # A stray message changes nothing.
       send(starter, "whisper to the starter")
       send(supervisor, :go_on)
-      now(agent, %{Brings => :running, {Brings, :later} => :running})
+      now(session, %{Brings => :running, {Brings, :later} => :running})
     end
   end
 
@@ -228,9 +228,9 @@ defmodule Shifu.PluginStarterTest do
 
   test "without a limit it takes as long as it takes", context do
     plugin = {Brings, init_timeout: :infinity, children: [{Child, {1, &right/1, waits(self())}}]}
-    agent = open(context, [plugin])
+    session = open(context, [plugin])
     assert_receive {:starting, 1, supervisor}
     send(supervisor, :go_on)
-    now(agent, %{Brings => :running})
+    now(session, %{Brings => :running})
   end
 end

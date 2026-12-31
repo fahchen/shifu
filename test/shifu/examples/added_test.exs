@@ -26,7 +26,10 @@ defmodule Shifu.Examples.AddedTest do
     @moduledoc "Adds to what Audit adds, but not to what that adds to this."
     use Shifu.Plugin
 
-    def prepare_entry(_session, %{type: :custom, data: %{name: "seen", data: data}} = entry)
+    def prepare_entry(
+          _session,
+          %{type: :custom_recorded, data: %{name: "seen", data: data}} = entry
+        )
         when not is_map_key(data, :by),
         do: {entry, [custom("answer", nil)]}
   end
@@ -42,7 +45,7 @@ defmodule Shifu.Examples.AddedTest do
       do: update_in(entry.data.content, &(&1 <> " secret"))
 
     # Not into a note about secrets, or that would be a reason for the next one.
-    defp leak(%{type: :custom, data: %{by: by}} = entry) when by not in [:app, Redactor],
+    defp leak(%{type: :custom_recorded, data: %{by: by}} = entry) when by not in [:app, Redactor],
       do: update_in(entry.data.data, &{"secret", &1})
 
     defp leak(entry), do: entry

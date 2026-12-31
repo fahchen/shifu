@@ -7,7 +7,6 @@ defmodule Shifu.Kernel.ConfigTest do
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginConfig
-  alias Shifu.Kernel.PluginList
   alias Shifu.Kernel.Plugins
   alias Shifu.PluginCrash
   alias Shifu.Tool
@@ -35,7 +34,7 @@ defmodule Shifu.Kernel.ConfigTest do
   @tool %Tool{name: "lint", input_schema: %{}, output_schema: %{}, run: &__MODULE__.run/2}
 
   defp tool(fields \\ []), do: struct!(@tool, fields)
-  defp brings(parts), do: [init: fn _agent -> parts end]
+  defp brings(parts), do: [init: fn _thread -> parts end]
 
   # What the manager of a Session tells its agent, which is this process.
   defp started(plugins, tools \\ %{}) do
@@ -121,15 +120,6 @@ defmodule Shifu.Kernel.ConfigTest do
   test "a plugin says whether it may be skipped, and the application has the last word" do
     assert {:ok, config} = Config.new([Guard, {Guard, as: :other, on_crash: :skip}, Plain])
     assert Enum.map(config.plugins, & &1.on_crash) == [:fail_run, :skip, :skip]
-  end
-
-  test "a list from before that has what it was" do
-    plugins = [{Lint, on_crash: :stop, level: 2}, {Plain, on_crash: :skip}, {Guard, []}]
-
-    assert PluginList.plugins(%{plugins: plugins, tools: %{}, branches: %{}, given: nil}) ==
-             [{Lint, on_crash: :fail_run, level: 2}, {Plain, on_crash: :skip}, {Guard, []}]
-
-    assert Config.new(plugins) == {:error, {:invalid_option, Lint, {:on_crash, :stop}}}
   end
 
   test "each callback is for the plugins that have it" do
@@ -224,7 +214,7 @@ defmodule Shifu.Kernel.ConfigTest do
     test "may leave linked processes, which are ended" do
       test = self()
 
-      leave = fn _agent ->
+      leave = fn _thread ->
         send(test, {:left, spawn_link(fn -> Process.sleep(:infinity) end)})
         %{private: %{count: 1}}
       end
@@ -243,9 +233,9 @@ defmodule Shifu.Kernel.ConfigTest do
 
     test "keeps the Session from starting if it takes too long, or breaks" do
       for {answer, timeout, reason} <- [
-            {fn _agent -> Process.sleep(:infinity) end, 50, :timeout},
-            {fn _agent -> Process.exit(self(), :kill) end, 5_000, {:exit, :killed}},
-            {fn _agent -> raise "oops" end, 5_000, %RuntimeError{message: "oops"}}
+            {fn _thread -> Process.sleep(:infinity) end, 50, :timeout},
+            {fn _thread -> Process.exit(self(), :kill) end, 5_000, {:exit, :killed}},
+            {fn _thread -> raise "oops" end, 5_000, %RuntimeError{message: "oops"}}
           ] do
         assert {:error, %PluginCrash{plugin: Lint, callback: :init, reason: ^reason}} =
                  started([Plain, {Lint, init: answer, init_timeout: timeout}])
@@ -253,7 +243,7 @@ defmodule Shifu.Kernel.ConfigTest do
     end
 
     test "has more time than the other callbacks" do
-      slow = fn _agent -> Process.sleep(60) && %{private: %{count: 1}} end
+      slow = fn _thread -> Process.sleep(60) && %{private: %{count: 1}} end
       assert {:ok, state, []} = started([{Lint, init: slow, timeout: 20}, Plain])
       assert state.session.private[Lint] == %{count: 1}
 
@@ -263,7 +253,7 @@ defmodule Shifu.Kernel.ConfigTest do
 
     defmodule Wrong do
       use Shifu.Plugin
-      def init(_agent, opts), do: opts[:answer]
+      def init(_thread, opts), do: opts[:answer]
     end
 
     defp answers(answer) do

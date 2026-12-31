@@ -83,7 +83,6 @@ defmodule Shifu.World do
     tape = Tape.new(session[:id], session[:tape])
 
     world = %{
-      agent: Shifu.agent(session[:id]),
       id: session[:id],
       options: options(session, tools(runs)),
       scenario: scenario,
@@ -92,8 +91,8 @@ defmodule Shifu.World do
     }
 
     :rand.seed(:exsss, seed)
-    send_until(world, fn -> send_and_wait(world.agent, "input 1", "do 1") end)
-    status = turns(world)
+    send_until(world, fn -> send_and_wait(world.id, "input 1", "do 1") end)
+    status = steps(world)
     entries = entries(world)
     # Gone already if it broke in the end.
     _closed = Shifu.close_session(world.id)
@@ -161,8 +160,8 @@ defmodule Shifu.World do
 
     # A pair with a module is a plugin that has an alias.
     lost =
-      for {position, _index} = source <- answered,
-          is_integer(position) and position not in asked,
+      for {{_line, _number} = position, _index} = source <- answered,
+          position not in asked,
           do: source
 
     if open != [], do: count(runs, {:unanswered, open})
@@ -198,13 +197,13 @@ defmodule Shifu.World do
     gone || flunk("the result of #{inspect(worker)} was never written")
   end
 
-  defp turns(world) do
-    status = Enum.find_value(1..1_000, fn _turn -> turn(world) end)
-    status || flunk("something could still happen after 1000 turns")
+  defp steps(world) do
+    status = Enum.find_value(1..1_000, fn _step -> step(world) end)
+    status || flunk("something could still happen after 1000 steps")
   end
 
   # The status once nothing can happen any more.
-  defp turn(world) do
+  defp step(world) do
     status = settle(world)
 
     case events(world, status) do
@@ -330,7 +329,7 @@ defmodule Shifu.World do
   defp from_user(%{type: :stop_requested, data: %{stop_id: id}}) when id != nil, do: :stops
   defp from_user(%{type: :call_deferred, data: %{meta: %{by: :user}}}), do: :moves
   defp from_user(%{type: :call_requested, data: %{source: {:app, _id}}}), do: :calls
-  defp from_user(%{type: :assigned, data: %{by: :app}}), do: :assigns
+  defp from_user(%{type: :assigns_changed, data: %{by: :app}}), do: :assigns
   defp from_user(%{data: %{name: "compact", by: :app}}), do: :summaries
   defp from_user(_other), do: nil
 
@@ -388,12 +387,12 @@ defmodule Shifu.World do
   end
 
   defp happen({:stop, _number, _target} = event, %{scenario: %{late: true}} = world) do
-    answer_after(world, fn -> tell(world.agent, event) end)
+    answer_after(world, fn -> tell(world.id, event) end)
     # It may not have got through.
-    send_until(world, fn -> tell(world.agent, event) end)
+    send_until(world, fn -> tell(world.id, event) end)
   end
 
-  defp happen(event, world), do: send_until(world, fn -> tell(world.agent, event) end)
+  defp happen(event, world), do: send_until(world, fn -> tell(world.id, event) end)
 
   defp ok?(result), do: match?({:ok, _value}, result)
 
@@ -410,7 +409,7 @@ defmodule Shifu.World do
   @spec answer_after(map(), (-> term())) :: term()
   def answer_after(world, stop) do
     branch = Names.whereis({:branch, world.id})
-    %{calls: calls} = Shifu.status(world.agent)
+    %{calls: calls} = Shifu.status(world.id)
     entries = entries(world)
     :ok = :sys.suspend(branch)
     task = Task.async(stop)
@@ -434,28 +433,33 @@ defmodule Shifu.World do
     end)
   end
 
-  defp tell(agent, {:input, number}),
-    do: send_and_wait(agent, "input #{number}", "do #{number}")
+  defp tell(session, {:input, number}),
+    do: send_and_wait(session, "input #{number}", "do #{number}")
 
-  defp tell(agent, {:stop, number, target}), do: Shifu.stop(agent, "stop #{number}", target)
-  defp tell(agent, {:move, id, meta}), do: Shifu.background(agent, id, meta)
+  defp tell(session, {:stop, number, target}), do: Shifu.stop(session, "stop #{number}", target)
+  defp tell(session, {:move, id, meta}), do: Shifu.background(session, id, meta)
 
-  defp tell(agent, {:call, number, background}) do
+  defp tell(session, {:call, number, background}) do
     opts = [id: "call #{number}", background: background]
-    Shifu.call(agent, "search", %{for: number}, opts)
+    Shifu.call(session, "search", %{for: number}, opts)
   end
 
-  defp tell(agent, {:decide, answer, decision}),
-    do: Shifu.append(agent, {answer, decision}, Entry.custom(answer, decision))
+  defp tell(session, {:decide, answer, decision}),
+    do: Shifu.append(session, {answer, decision}, Entry.custom_recorded(answer, decision))
 
-  defp tell(agent, {:assign, number}),
-    do: Shifu.append(agent, "assign #{number}", Entry.assigned(%{latest: :user, user: number}))
+  defp tell(session, {:assign, number}),
+    do:
+      Shifu.append(
+        session,
+        "assign #{number}",
+        Entry.assigns_changed(%{latest: :user, user: number})
+      )
 
-  defp tell(agent, {:reset, number}),
-    do: Shifu.append(agent, "reset #{number}", Entry.custom("budget_reset", nil))
+  defp tell(session, {:reset, number}),
+    do: Shifu.append(session, "reset #{number}", Entry.custom_recorded("budget_reset", nil))
 
-  defp tell(agent, {:compact, number}),
-    do: Shifu.append(agent, "compact #{number}", Compaction.compact())
+  defp tell(session, {:compact, number}),
+    do: Shifu.append(session, "compact #{number}", Compaction.compact())
 
   # Without an answer it may or may not have arrived, so it is sent again.
   defp send_until(world, fun) do
@@ -484,20 +488,20 @@ defmodule Shifu.World do
   end
 
   # Faster than waiting until the Session does that by itself.
-  defp mend(world), do: Shifu.ask_again(world.agent)
+  defp mend(world), do: Shifu.ask_again(world.id)
 
   # Waits until the Session has done what it can by itself, and returns its
   # status.
   defp settle(world) do
     status = Enum.find_value(1..2_000, &settled(world, &1))
-    status || flunk("the Session never settled: #{inspect(Shifu.status(world.agent))}")
+    status || flunk("the Session never settled: #{inspect(Shifu.status(world.id))}")
   end
 
   # The same before and after, or something came in between.
   defp settled(world, try) do
-    with %{state: :ready, broken: []} = status <- Shifu.status(world.agent),
+    with %{state: :ready, broken: []} = status <- Shifu.status(world.id),
          true <- quiet?(world),
-         ^status <- Shifu.status(world.agent) do
+         ^status <- Shifu.status(world.id) do
       status
     else
       _busy ->
@@ -524,7 +528,9 @@ defmodule Shifu.World do
   # Read without the faults that are meant for the Session.
   defp entries(%{tape: %{opts: opts} = tape}) do
     adapter = Keyword.get(opts, :adapter, Tape.Memory)
-    {:ok, entries} = Tape.read(%{tape | adapter: adapter})
-    entries
+    {:ok, lines} = Tape.read(%{tape | adapter: adapter})
+    # Nothing here starts a fork.
+    ["main"] = Map.keys(lines)
+    lines["main"]
   end
 end

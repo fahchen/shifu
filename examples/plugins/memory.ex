@@ -13,7 +13,7 @@ defmodule Shifu.Examples.Memory do
   use Shifu.Plugin
 
   @impl Shifu.Plugin
-  def init(_agent, opts), do: %{private: %{recall: Keyword.fetch!(opts, :recall)}}
+  def init(_thread, opts), do: %{private: %{recall: Keyword.fetch!(opts, :recall)}}
 
   @impl Shifu.Plugin
   def prepare_entry(session, %{type: :input_received, data: %{content: text} = data} = entry)

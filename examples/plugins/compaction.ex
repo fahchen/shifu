@@ -42,9 +42,13 @@ defmodule Shifu.Examples.Compaction do
   use Shifu.Plugin
 
   alias Shifu.DefaultLoop
+  alias Shifu.Entry
 
   @tool "compact"
   @tries 3
+
+  # Before every entry.
+  @start {"main", 0}
 
   # A summary costs a request. It has to save a tenth of what is allowed.
   @worth 10
@@ -56,22 +60,22 @@ defmodule Shifu.Examples.Compaction do
   """
 
   @doc "An entry that asks for a summary now, however short the conversation is."
-  @spec compact() :: Shifu.Entry.t()
+  @spec compact() :: Entry.t()
   def compact, do: custom(@tool, nil)
 
   # Private state:
   #
-  #   :seen    number of the last request that the model answered
-  #   :from    number of the last summary. What a model counted before is out of date
+  #   :seen    position of the last request that the model answered
+  #   :from    position of the last summary. What a model counted before is out of date
   #   :upto    what the last summary includes. The next one has to get further, or
   #            a loop that doesn't know summaries would have it write them for ever
   #   :ended   where the last Run ended
   #   :failed  how many tries failed in a row
   #   :asked   whether the application asked for a summary
   @impl Shifu.Plugin
-  def init(_agent, opts) do
+  def init(_thread, opts) do
     summarize = Keyword.fetch!(opts, :summarize)
-    ask = %{role: :user, position: 0, content: Keyword.get(opts, :prompt, @prompt)}
+    ask = %{role: :user, content: Keyword.get(opts, :prompt, @prompt)}
 
     tool = %Shifu.Tool{
       name: @tool,
@@ -91,7 +95,15 @@ defmodule Shifu.Examples.Compaction do
 
     %{
       tools: [tool],
-      private: %{opts: opts, seen: 0, from: 0, upto: 0, ended: 0, failed: 0, asked: false}
+      private: %{
+        opts: opts,
+        seen: @start,
+        from: @start,
+        upto: @start,
+        ended: @start,
+        failed: 0,
+        asked: false
+      }
     }
   end
 
@@ -105,7 +117,7 @@ defmodule Shifu.Examples.Compaction do
   defp compact_upto(session, upto) do
     {old, _rest} = DefaultLoop.split_messages(session, upto)
 
-    if upto > session.private.upto and worth?(session.private, old),
+    if later?(session, upto, session.private.upto) and worth?(session.private, old),
       do: {:ok, [call(@tool, %{upto: upto}, message: false)]},
       else: :pass
   end
@@ -123,7 +135,7 @@ defmodule Shifu.Examples.Compaction do
   defp new?(_session, nil), do: false
 
   defp new?(%{run: nil} = session, last),
-    do: last.role == :user and last.position > session.private.ended
+    do: last.role == :user and later?(session, last.position, session.private.ended)
 
   defp new?(_session, last), do: last.role != :assistant
 
@@ -135,10 +147,18 @@ defmodule Shifu.Examples.Compaction do
 
   # Without what the model hasn't seen: an input may still be taken back.
   defp upto(%{private: private} = session) do
-    case session |> messages() |> Enum.take(-private.opts.keep) do
-      [] -> private.seen
-      [first | _last] -> min(first.position - 1, private.seen)
-    end
+    messages = messages(session)
+    {old, kept} = Enum.split(messages, max(length(messages) - private.opts.keep, 0))
+
+    # Several messages may be of one entry, such as the results of all that a stop ended.
+    last =
+      for %{position: position} <- old,
+          Enum.all?(kept, &later?(session, &1.position, position)),
+          reduce: @start do
+        last -> if later?(session, position, last), do: position, else: last
+      end
+
+    if later?(session, last, private.seen), do: private.seen, else: last
   end
 
   # Written together with the result, so that no crash gets in between.
@@ -158,16 +178,16 @@ defmodule Shifu.Examples.Compaction do
   @impl Shifu.Plugin
   def apply_entry(session, %{type: :input_received}), do: put_private(session, :failed, 0)
 
-  def apply_entry(session, %{type: :run_finished, number: number}),
-    do: put_private(session, :ended, number)
+  def apply_entry(session, %{type: :run_finished} = entry),
+    do: put_private(session, :ended, Entry.position(entry))
 
-  def apply_entry(session, %{type: :custom, data: %{name: @tool, by: :app}}),
+  def apply_entry(session, %{type: :custom_recorded, data: %{name: @tool, by: :app}}),
     do: session |> put_private(:asked, true) |> put_private(:failed, 0)
 
-  def apply_entry(session, %{type: :custom, data: %{name: "compacted"}} = entry) do
+  def apply_entry(session, %{type: :custom_recorded, data: %{name: "compacted"}} = entry) do
     session
-    |> put_private(:from, entry.number)
-    |> put_private(:upto, min(entry.data.data.upto, entry.number))
+    |> put_private(:from, Entry.position(entry))
+    |> put_private(:upto, entry.data.data.upto)
     |> put_private(:failed, 0)
     |> put_private(:asked, false)
   end
@@ -202,7 +222,7 @@ defmodule Shifu.Examples.Compaction do
       session
       |> messages()
       |> Enum.reverse()
-      |> Enum.split_while(&(counted(&1) == nil or &1.position < private.from))
+      |> Enum.split_while(&(counted(&1) == nil or not later?(session, &1.position, private.from)))
 
     Enum.sum(for answer <- Enum.take(before, 1), do: counted(answer)) + estimate(later)
   end

@@ -1,6 +1,7 @@
 defmodule Shifu.Tape.Jsonl.Disk do
   @moduledoc """
-  Creates files whole, so that a crash never leaves half of one.
+  Creates files whole, so that a crash never leaves half of one, and the directories
+  they are in.
 
   The content goes to a temporary file in the same directory, is synced, and
   only then gets its name. Needs a local file system with hard links.
@@ -30,6 +31,15 @@ defmodule Shifu.Tape.Jsonl.Disk do
     end
   end
 
+  @doc "Creates a directory, unless it is there. The one that it goes into has to be."
+  @spec make_directory(Path.t()) :: result()
+  def make_directory(path) do
+    case File.mkdir(path) do
+      made when made in [:ok, {:error, :eexist}] -> sync_directory(path)
+      error -> error
+    end
+  end
+
   @doc "Makes sure that a file is still in its directory after a power loss."
   @spec sync_directory(Path.t()) :: result()
   def sync_directory(path) do
@@ -42,12 +52,12 @@ defmodule Shifu.Tape.Jsonl.Disk do
   end
 
   @doc """
-  Whether a file may just not have been written yet.
-
-  Without its directory the storage is missing, not empty.
+  Whether the directory is there that something would go into. Without it the storage is
+  missing, not empty.
   """
-  @spec directory?(Path.t()) :: boolean()
-  def directory?(path), do: path |> Path.dirname() |> File.dir?()
+  @spec parent(Path.t()) :: result()
+  def parent(path),
+    do: if(path |> Path.dirname() |> File.dir?(), do: :ok, else: {:error, :enoent})
 
   @doc """
   Opens a file for the duration of `fun` and returns what that returns.

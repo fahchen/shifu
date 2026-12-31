@@ -10,7 +10,7 @@ defmodule Shifu.Kernel.Names do
 
   @typedoc """
   Which line of which Session: the ID of the Session for the main one, and with the
-  name of a branch beside it for any other.
+  name of a fork beside it for any other.
   """
   @type line :: String.t() | {String.t(), String.t()}
 
@@ -27,12 +27,12 @@ defmodule Shifu.Kernel.Names do
           | {:child, line(), term()}
           | {:tool_runners, line()}
           | {:entry_pipelines, line()}
-          | {:call, line(), Entry.call_id()}
+          | {:call, String.t(), Entry.call_id()}
 
   @doc "The line of a Session."
-  @spec line(String.t(), Entry.branch()) :: line()
-  def line(session_id, nil), do: session_id
-  def line(session_id, branch), do: {session_id, branch}
+  @spec line(String.t(), Entry.line()) :: line()
+  def line(session_id, "main"), do: session_id
+  def line(session_id, line), do: {session_id, line}
 
   @doc "The keys under which processes of the plugins of a line are registered."
   @spec children(line()) :: [term()]

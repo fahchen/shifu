@@ -12,15 +12,15 @@ defmodule Shifu do
   This module is what an application uses. Plugins and the tools they bring are
   written against `Shifu.Plugin` and `Shifu.Tool`, storage against `Shifu.Tape`.
 
-      {:ok, agent} =
+      {:ok, session} =
         Shifu.start_session(
           id: "s_1",
           tape: {Shifu.Tape.Memory, server: MyApp.Tapes},
           plugins: [MyApp.Approval, {MyApp.Files, root: "/srv/app"}, MyApp.Loop]
         )
 
-      :ok = Shifu.subscribe(agent)
-      {:ok, ref} = Shifu.send_input(agent, "m_1", "Where is this function defined?")
+      :ok = Shifu.subscribe(session)
+      {:ok, ref} = Shifu.send_input(session, "m_1", "Where is this function defined?")
       :ok = Shifu.await_reply(ref)
 
   ## Answers
@@ -36,21 +36,32 @@ defmodule Shifu do
   its answer is `:ok`: keep it until then.
   """
 
+  import Shifu.Entry, only: [is_from: 1]
+
   alias Shifu.Entry
   alias Shifu.Kernel.Crash
   alias Shifu.Kernel.EntryPipeline
   alias Shifu.Kernel.LineName
+  alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.SessionSupervisor
   alias Shifu.Secrets.Ref
 
-  @typedoc """
-  The registered name of the process that owns a Session.
+  @main Lines.main()
 
-  It is a name and not a pid, because the process may restart while the
-  processes that talk to it live on.
+  @typedoc """
+  Which Session: its ID, which `start_session/1` returns. It stays good while the
+  processes of the Session restart.
+
+  What a plugin or a tool has, a `t:thread/0`, stands for its Session, too.
   """
-  @type agent :: GenServer.name()
+  @type session :: String.t() | thread()
+
+  @typedoc """
+  The name under which a line of a Session is reached, for `Shifu.Plugin.name/2`. The
+  `init` of a plugin gets it, and a tool finds it in its context.
+  """
+  @type thread :: GenServer.name()
 
   @type reply :: :ok | {:rejected, reason :: term()} | {:error, reason :: term()}
 
@@ -62,10 +73,9 @@ defmodule Shifu do
           | {:tape, Shifu.Tape.spec()}
           | {:plugins, [Shifu.Plugin.spec()]}
           | {:tools, %{optional(String.t()) => Shifu.Plugin.id()}}
-          | {:branches, %{optional(String.t()) => [plugins: [Shifu.Plugin.spec()]]}}
+          | {:forks, %{optional(String.t()) => [plugins: [Shifu.Plugin.spec()]]}}
           | {:snapshot_every, pos_integer()}
           | {:max_proposals, pos_integer() | :infinity}
-          | {:storage_timeout, timeout()}
 
   @doc """
   Starts a Session, or continues the one that is on the Tape.
@@ -80,7 +90,7 @@ defmodule Shifu do
     * `:tools` - which plugin a tool is from if several bring one of that name, as
       `%{"search" => MyApp.Search}`, or `{MyApp.Search, :docs}` for a plugin with an
       alias. Without it such a Session doesn't start.
-    * `:branches` - named lists of plugins for branches, as
+    * `:forks` - named lists of plugins for forks, as
       `%{"research" => [plugins: [MyApp.Search, MyApp.Loop]]}`. They are checked and
       written to the Tape. `fork/3` takes one by its name, with `:config`.
     * `:snapshot_every` - number of entries between two snapshots, 100 by default
@@ -88,25 +98,18 @@ defmodule Shifu do
       happens, 100 by default. After that the plugins aren't asked any more until the
       next message, and subscribers get a notice: usually a plugin forgot when to stop.
       With `:infinity` such a plugin fills the Tape, until somebody notices.
-    * `:storage_timeout` - milliseconds the storage has for one append, read or
-      snapshot, 5_000 by default, `:infinity` for no limit. A read in parts has that for
-      each part, see `c:Shifu.Tape.read_part/3`. When it is over, the process that reads
-      and writes is killed and started again, and the Session is computed again from
-      the Tape. Don't make it too short: each time counts as a restart, and after more
-      than 3 of them in 5 seconds the Session is given up. So after two kills close to
-      each other there is a pause of 3 seconds before the next try.
 
   ## The list of plugins
 
-  `:plugins`, `:tools` and `:branches` are on the Tape, in a `:configured` entry, which
+  `:plugins`, `:tools` and `:forks` are on the Tape, in a `:plugins_changed` entry, which
   is the first one of a new Tape. `add_plugin/3`, `update_plugin/3` and
   `remove_plugin/2` change the list while the Session runs.
 
     * Without `:plugins` the Session has the list on its Tape. A Tape without one that
       has entries can't be started that way, which is `{:error, :no_plugin_list}`.
-      `:tools` and `:branches` go with `:plugins`, on their own they are
+      `:tools` and `:forks` go with `:plugins`, on their own they are
       `{:error, {:needs_plugins, option}}`.
-    * With the same `:plugins`, `:tools` and `:branches` as the last time, the list on
+    * With the same `:plugins`, `:tools` and `:forks` as the last time, the list on
       the Tape counts, with the changes made at runtime.
     * With others, the application has changed its configuration: they replace the
       list on the Tape.
@@ -121,8 +124,8 @@ defmodule Shifu do
   says `:starting`: no plugin is asked, no tool starts, and what is sent waits. A stop
   and `status/1` don't.
 
-  The Tape is read for this. If it can't be, this is `{:error, reason}`, after
-  `:storage_timeout` at the latest, and there is no Session.
+  The Tape is read for this. If it can't be, this is `{:error, reason}`, and there is no
+  Session. How long the storage may take is up to its adapter, see `Shifu.Tape`.
 
   If a Session of the same ID is just being closed, this waits until it is gone.
 
@@ -130,11 +133,11 @@ defmodule Shifu do
   If it keeps crashing it is given up, and has to be started again. To have it
   started again by itself, add `{Shifu, options}` to a supervisor of your own instead.
   """
-  @spec start_session([option()]) :: {:ok, agent()} | {:error, term()}
+  @spec start_session([option()]) :: {:ok, String.t()} | {:error, term()}
   def start_session(opts) do
     with {:ok, prepared} <- SessionSupervisor.prepare(opts),
          {:ok, _pid} <- SessionSupervisor.start(prepared),
-         do: {:ok, agent(opts[:id])}
+         do: {:ok, opts[:id]}
   end
 
   @doc """
@@ -195,23 +198,23 @@ defmodule Shifu do
   def variable(name) when is_binary(name), do: %Ref{kind: :variable, name: name}
 
   @doc """
-  The name to reach a Session by, whether it is running or not.
+  The name of a line of a Session, whether it is running or not. Without `line` that is
+  the main one.
 
-  With the name of a branch it is the same Session, and `Shifu.Plugin.name/2` then
-  finds the processes of that branch. A callback of a plugin has both in its session:
-  `agent(session.id, session.branch)`.
+  `Shifu.Plugin.name/2` finds the processes of that line with it. A callback of a plugin
+  has both in its session: `thread(session.id, session.line)`.
   """
-  @spec agent(String.t(), String.t() | nil) :: agent()
-  def agent(id, branch \\ nil), do: LineName.agent(id, branch)
+  @spec thread(String.t(), Entry.line()) :: thread()
+  def thread(id, line \\ "main"), do: LineName.thread(id, line)
 
   @doc """
   Adds a plugin to a Session that runs, at the end of the list or before another one.
 
-      :ok = Shifu.add_plugin(agent, {WebSearch, site: "hexdocs.pm"}, before: MyApp.Loop)
+      :ok = Shifu.add_plugin(session, {WebSearch, site: "hexdocs.pm"}, before: MyApp.Loop)
 
-  With `:branch`, which `update_plugin/4` and `remove_plugin/3` take too, it is the
-  list of that branch. A change on one line leaves the others as they were. One that
-  would end or restart processes that a branch still shares is `{:error, :busy}`.
+  With `:line`, which `update_plugin/4` and `remove_plugin/3` take too, it is the
+  list of that fork. A change on one line leaves the others as they were. One that
+  would end or restart processes that a fork still shares is `{:error, :busy}`.
 
   Its `init` is asked, and what would keep a Session from starting with the new list
   is the error: `{:duplicate_plugin, plugin}`, `{:duplicate_tool, name, plugins}`,
@@ -232,18 +235,18 @@ defmodule Shifu do
 
   A model has no tool for this. Only the application can do it.
   """
-  @spec add_plugin(agent(), Shifu.Plugin.spec(), [
-          {:before, Shifu.Plugin.id()} | {:branch, String.t() | nil}
+  @spec add_plugin(session(), Shifu.Plugin.spec(), [
+          {:before, Shifu.Plugin.id()} | {:line, Entry.line()}
         ]) :: reply()
-  def add_plugin(agent, plugin, opts \\ []) do
-    opts = Keyword.validate!(opts, before: nil, branch: nil)
-    configure(agent, {:add, plugin, opts[:before]}, branch: opts[:branch])
+  def add_plugin(session, plugin, opts \\ []) do
+    opts = Keyword.validate!(opts, before: nil, line: @main)
+    configure(session, {:add, plugin, opts[:before]}, line: opts[:line])
   end
 
   @doc """
   Replaces the options of a plugin, all of them. Its alias stays. See `add_plugin/3`.
 
-      :ok = Shifu.update_plugin(agent, WebSearch, site: "elixir-lang.org")
+      :ok = Shifu.update_plugin(session, WebSearch, site: "elixir-lang.org")
 
   Its `init` is asked again. Processes of it whose child specification is as before go
   on, the others are ended and started again, also if a tool of it runs.
@@ -251,9 +254,9 @@ defmodule Shifu do
   Changing the options of `Shifu.Secrets` keeps what the Run has read. It is
   `{:error, :busy}` while that is so and the change would turn `:redact` off.
   """
-  @spec update_plugin(agent(), Shifu.Plugin.id(), keyword(), branch: String.t() | nil) :: reply()
-  def update_plugin(agent, plugin, plugin_opts, opts \\ []) when is_list(plugin_opts),
-    do: configure(agent, {:update, plugin, plugin_opts}, opts)
+  @spec update_plugin(session(), Shifu.Plugin.id(), keyword(), line: Entry.line()) :: reply()
+  def update_plugin(session, plugin, plugin_opts, opts \\ []) when is_list(plugin_opts),
+    do: configure(session, {:update, plugin, plugin_opts}, opts)
 
   @doc """
   Takes a plugin out of the list. See `add_plugin/3`.
@@ -268,39 +271,43 @@ defmodule Shifu do
   nothing would take it out of what is written. That is `{:error, :busy}`, try again
   later.
   """
-  @spec remove_plugin(agent(), Shifu.Plugin.id(), branch: String.t() | nil) :: reply()
-  def remove_plugin(agent, plugin, opts \\ []), do: configure(agent, {:remove, plugin}, opts)
+  @spec remove_plugin(session(), Shifu.Plugin.id(), line: Entry.line()) :: reply()
+  def remove_plugin(session, plugin, opts \\ []), do: configure(session, {:remove, plugin}, opts)
 
   # `init` of a plugin may take its time, which has limits of its own.
-  defp configure(agent, change, opts),
-    do: call(agent, on(opts, {:configure, change}), :infinity)
+  defp configure(session, change, opts),
+    do: call(session, on(opts, {:configure, change}), :infinity)
 
   @doc """
-  Goes back to an earlier `position` of the Tape: the line goes on from there, with
+  Goes back to an earlier position of the Tape: the line goes on from there, with
   the conversation, every plugin's state, the `assigns` and the list of plugins as
-  they were then. `0` is a blank start. Nothing is taken off the Tape, a `:branched`
-  entry says where the line goes on. What has happened outside, such as a changed
+  they were then. Nothing is taken off the Tape, a `:thread_rewound` entry says where
+  the line goes on.
+
+      :ok = Shifu.rewind(session, "r_1", {"main", 12})
+
+  `{"main", 0}` is a blank start. What has happened outside, such as a changed
   file or a sent message, stays.
 
   `:ok` once it is written. Sent again with the same `id`, which may be any term but
   `nil`, it is `:ok` and nothing more is written.
 
     * `{:error, :busy}` - a Run or a call is open. Stop it first.
-    * `{:error, {:no_such_position, position}}` - the Tape never was there. A
-      position is one of the Tape so far, on the path of the line or on one that it
-      had before.
+    * `{:error, {:no_such_position, position}}` - the line never was there. A position
+      is one on the path of the line or on one that it had before, or the last one of
+      a fork that has ended.
     * `{:error, reason}` - a plugin that comes back with the list couldn't start, or
       the Session can't write for now
 
-  Calls that were open at that position are written as `:cancelled` with `:branched`
+  Calls that were open at that position are written as `:cancelled` with `:rewound`
   as their value, and the Run of then is finished. Nothing is run again, and the IDs
   of what the application has sent stay taken.
 
   Entries of plugins with `whole_tape: true` don't go back, see `Shifu.Plugin`.
   """
-  @spec rewind(agent(), term(), non_neg_integer(), branch: String.t()) :: :ok | {:error, term()}
-  def rewind(agent, id, position, opts \\ []) when id != nil and is_integer(position),
-    do: call(agent, on(opts, {:rewind, Entry.branched(position, id)}), :infinity)
+  @spec rewind(session(), term(), Entry.from(), line: Entry.line()) :: :ok | {:error, term()}
+  def rewind(session, id, position, opts \\ []) when id != nil and is_from(position),
+    do: call(session, on(opts, {:rewind, Entry.thread_rewound(position, id)}), :infinity)
 
   @doc """
   Sends an input. It opens a Run if there is none.
@@ -312,15 +319,15 @@ defmodule Shifu do
   `meta` is for what isn't part of the content, such as who sent it from which channel.
   It is written with the input, for plugins and the application to read.
 
-      Shifu.send_input(agent, "m1", "deploy it", %{channel: "C1", user: "U7"})
+      Shifu.send_input(session, "m1", "deploy it", %{channel: "C1", user: "U7"})
   """
-  @spec send_input(agent(), input_id :: term(), content :: term(), meta :: map(),
-          branch: String.t()
+  @spec send_input(session(), input_id :: term(), content :: term(), meta :: map(),
+          line: Entry.line()
         ) :: {:ok, ref()}
-  def send_input(agent, input_id, content, meta \\ %{}, opts \\ []) do
+  def send_input(session, input_id, content, meta \\ %{}, opts \\ []) do
     refuse_inside_a_callback()
     request = on(opts, {:take, Entry.input_received(input_id, content, meta)})
-    {:ok, :gen_server.send_request(agent, request)}
+    {:ok, :gen_server.send_request(server(session), request)}
   end
 
   @doc """
@@ -352,7 +359,7 @@ defmodule Shifu do
   When `timeout` milliseconds are over first, it is `{:error, :timeout}`. The answer
   still comes, so it can be waited for again.
 
-      {:ok, ref} = Shifu.send_input(agent, "m_1", "Hello")
+      {:ok, ref} = Shifu.send_input(session, "m_1", "Hello")
       :ok = Shifu.await_reply(ref)
   """
   @spec await_reply(ref(), timeout()) :: reply()
@@ -366,34 +373,34 @@ defmodule Shifu do
   defp answer({:reply, reply}), do: reply
 
   # The process that owns the Session isn't there, or has ended.
-  defp answer({:error, {reason, _agent}}),
+  defp answer({:error, {reason, _process}}),
     do: {:error, {:no_reply, Crash.without_args(reason)}}
 
   @doc """
   Writes a custom entry, for the plugins to act on, or values for `assigns`.
 
-      Shifu.append(agent, "a_1", Shifu.Entry.custom("approved", %{source: {3, 1}}))
+      Shifu.append(session, "a_1", Shifu.Entry.custom_recorded("approved", decision))
 
   As with `send_input/3`, a second entry with the same ID is `:ok` and isn't written,
   whatever is in it.
 
   A custom entry may have any `:version`. Values for `assigns` have the one that
-  `Shifu.Entry.assigned/2` gives them, and another one raises.
+  `Shifu.Entry.assigns_changed/2` gives them, and another one raises.
   """
-  @spec append(agent(), entry_id :: term(), Entry.t(), branch: String.t()) :: reply()
-  def append(agent, entry_id, %Entry{type: type} = entry, opts \\ [])
-      when type in [:custom, :assigned] do
+  @spec append(session(), entry_id :: term(), Entry.t(), line: Entry.line()) :: reply()
+  def append(session, entry_id, %Entry{type: type} = entry, opts \\ [])
+      when type in [:custom_recorded, :assigns_changed] do
     if not Entry.known_version?(entry) do
       raise ArgumentError, "an entry of the type #{inspect(type)} can't have another version"
     end
 
-    call(agent, on(opts, {:take, put_in(entry.data.entry_id, entry_id)}))
+    call(session, on(opts, {:take, put_in(entry.data.entry_id, entry_id)}))
   end
 
   @doc """
   Sets a value in `assigns`, which all plugins and tools can read.
 
-      Shifu.assign(agent, :mode, :plan)
+      Shifu.assign(session, :mode, :plan)
 
   It is written to the Tape, and a plugin may change or deny it. Plugins are asked
   again what to do next, but it opens no Run.
@@ -401,17 +408,17 @@ defmodule Shifu do
   Sent twice, it is written twice. To avoid that, or to set several values at once,
   use `append/3`:
 
-      Shifu.append(agent, "a_2", Shifu.Entry.assigned(%{mode: :plan, title: "Fix it"}))
+      Shifu.append(session, "a_2", Shifu.Entry.assigns_changed(%{mode: :plan, title: "Fix it"}))
   """
-  @spec assign(agent(), term(), term(), branch: String.t()) :: reply()
-  def assign(agent, key, value, opts \\ []),
-    do: call(agent, on(opts, {:take, Entry.assigned(%{key => value})}))
+  @spec assign(session(), term(), term(), line: Entry.line()) :: reply()
+  def assign(session, key, value, opts \\ []),
+    do: call(session, on(opts, {:take, Entry.assigns_changed(%{key => value})}))
 
   @doc """
   Starts a tool. It goes the way of any other call: plugins are asked, and it is on
   the Tape, so the model learns of it and a stop ends it.
 
-      case Shifu.call(agent, "deploy", %{env: "prod"}, id: "d_1") do
+      case Shifu.call(session, "deploy", %{env: "prod"}, id: "d_1") do
         :ok -> :started
         {:error, {:held, reason}} -> {:wait_for_approval, reason}
       end
@@ -449,18 +456,18 @@ defmodule Shifu do
   to approve the call above for `Shifu.Examples.Approval`:
 
       decision = %{source: {:app, "d_1"}, args: %{"env" => "prod"}}
-      :ok = Shifu.append(agent, "a_1", Shifu.Entry.custom("approved", decision))
-      :ok = Shifu.call(agent, "deploy", %{env: "prod"}, id: "d_1")
+      :ok = Shifu.append(session, "a_1", Shifu.Entry.custom_recorded("approved", decision))
+      :ok = Shifu.call(session, "deploy", %{env: "prod"}, id: "d_1")
   """
-  @spec call(agent(), tool :: String.t(), args :: term(), [
+  @spec call(session(), tool :: String.t(), args :: term(), [
           {:id, term()}
           | {:meta, map()}
           | {:background, boolean() | nil}
-          | {:branch, String.t() | nil}
+          | {:line, Entry.line()}
         ]) :: reply()
-  def call(agent, tool, args, opts) when is_binary(tool) do
-    opts = Keyword.validate!(opts, id: nil, meta: %{}, background: nil, branch: nil)
-    %{id: id, meta: %{} = meta, background: background, branch: branch} = Map.new(opts)
+  def call(session, tool, args, opts) when is_binary(tool) do
+    opts = Keyword.validate!(opts, id: nil, meta: %{}, background: nil, line: @main)
+    %{id: id, meta: %{} = meta, background: background, line: line} = Map.new(opts)
     if id == nil, do: raise(ArgumentError, "a call needs an :id, to be sent again safely")
 
     if background not in [nil, true, false] do
@@ -468,63 +475,63 @@ defmodule Shifu do
     end
 
     entry = Entry.call_requested(tool, args, source: {:app, id}, background: background)
-    call(agent, on([branch: branch], {:start, put_in(entry.data.meta, meta)}))
+    call(session, on([line: line], {:start, put_in(entry.data.meta, meta)}))
   end
 
   @doc """
-  Opens a branch: a line of its own that goes on from a position of this one, is told
+  Opens a fork: a line of its own that goes on from a position of this one, is told
   `text`, and works while this one does.
 
-      :ok = Shifu.fork(agent, "Find out why the tests are slow", id: "f_1")
+      :ok = Shifu.fork(session, "Find out why the tests are slow", id: "f_1")
 
   It is a call, with `"fork"` as its tool. So plugins are asked, a stop ends it, and
   it ends in a `:call_finished` entry: the value is what the loop concluded with, for
-  `Shifu.DefaultLoop` the last answer of the model. Nothing else of the branch comes
-  back. `Shifu.rewind/4` to the last position of a branch that has ended takes over
+  `Shifu.DefaultLoop` the last answer of the model. Nothing else of the fork comes
+  back. `Shifu.rewind/4` to the last position of a fork that has ended takes over
   what it has.
 
-  The entries of a branch have its name as their `branch`, which other functions
+  The entries of a fork have its name as their `line`, which other functions
   here take as an option. `status/2` names those that work.
 
   ## Options
 
     * `:id` - as that of `call/4`. Required.
-    * `:from` - the position of the Tape that the branch goes on from. It has to be one
-      of the line that is forked. 0 is a blank start, and without it the branch goes on
-      from the end.
-    * `:branch` - the branch to fork, the main line without it
-    * `:background` - `false` to have the Run wait for the branch. `true` by default.
-    * `:timeout` - milliseconds after which the branch is stopped, and the call ends as
+    * `:from` - the position that the fork goes on from. It has to be on the path of the
+      line that is forked. `{"main", 0}` is a blank start, and without it the fork goes
+      on from the end.
+    * `:line` - the line to fork, the main line without it
+    * `:background` - `false` to have the Run wait for the fork. `true` by default.
+    * `:timeout` - milliseconds after which the fork is stopped, and the call ends as
       `{:error, :timeout}`. None by default.
     * `:meta` - as that of `call/4`
-    * `:config` - the name of one of the lists in `:branches`, for the branch to use
+    * `:config` - the name of one of the lists in `:forks`, for the fork to use
     * `:plugins` - a list of its own, as for `start_session/1`. Not with `:config`.
 
-  Without either the branch has the list the forked line has when it opens. The Tape
-  always holds the list, never the name, and the branch keeps it over restarts. What
+  Without either the fork has the list the forked line has when it opens. The Tape
+  always holds the list, never the name, and the fork keeps it over restarts. What
   a fork names is checked before anything is written:
   `{:error, {:no_such_config, name}}`, or what `start_session/1` would say of the
   list. What only `init` of a plugin finds out ends the call as `{:error, reason}`.
 
-  A plugin that the branch has as the forked line does, with the same options, shares
+  A plugin that the fork has as the forked line does, with the same options, shares
   its processes. Any other gets processes of its own, see `Shifu.Plugin.name/2`.
 
   It answers as `call/4` does, and `{:error, {:no_such_position, from}}` for a
-  `:from` that the line has never been at.
+  `:from` that isn't on the path of the line.
   """
-  @spec fork(agent(), text :: term(), [
+  @spec fork(session(), text :: term(), [
           {:id, term()}
-          | {:from, non_neg_integer() | nil}
-          | {:branch, String.t() | nil}
+          | {:from, Entry.from() | nil}
+          | {:line, Entry.line()}
           | {:background, boolean()}
           | {:timeout, pos_integer() | nil}
           | {:meta, map()}
           | {:config, String.t() | nil}
           | {:plugins, [Shifu.Plugin.spec()] | nil}
         ]) :: reply()
-  def fork(agent, text, opts) do
+  def fork(session, text, opts) do
     defaults =
-      [id: nil, from: nil, branch: nil, background: true, timeout: nil, meta: %{}] ++
+      [id: nil, from: nil, line: @main, background: true, timeout: nil, meta: %{}] ++
         [config: nil, plugins: nil]
 
     opts = opts |> Keyword.validate!(defaults) |> Map.new()
@@ -536,7 +543,7 @@ defmodule Shifu do
     call_opts = [source: {:app, opts.id}, background: opts.background]
     entry = Entry.fork_requested(args, call_opts)
 
-    call(agent, on([branch: opts.branch], {:start, put_in(entry.data.meta, opts.meta)}))
+    call(session, on([line: opts.line], {:start, put_in(entry.data.meta, opts.meta)}))
   end
 
   defp check_fork!(%{id: nil}),
@@ -547,7 +554,7 @@ defmodule Shifu do
        do: raise(ArgumentError, "a fork takes :config or :plugins, not both")
 
   defp check_fork!(%{from: from, timeout: timeout, background: background, meta: meta}) do
-    if not (is_nil(from) or (is_integer(from) and from >= 0)),
+    if not (is_nil(from) or is_from(from)),
       do: raise(ArgumentError, ":from has to be a position, got: #{inspect(from)}")
 
     if not (is_nil(timeout) or (is_integer(timeout) and timeout > 0)),
@@ -568,18 +575,18 @@ defmodule Shifu do
   background alone. An input after the stop starts the next Run.
 
   With an error the stop isn't on the Tape yet, or nobody can tell. The processes are
-  killed all the same, and it is written once the storage works again. Only an agent
+  killed all the same, and it is written once the storage works again. Only a Session
   that has just started and couldn't read the Tape so far kills those of a Run later,
-  once it knows them. If the agent crashes before the stop is written, it is
+  once it knows them. If its process crashes before the stop is written, it is
   forgotten, so send it again until the answer is `:ok`. With the same ID it is
   written once.
 
   `meta` is written with the stop, for instance who pressed the button.
   """
-  @spec stop(agent(), stop_id :: term(), Entry.target(), meta :: map(), branch: String.t()) ::
+  @spec stop(session(), stop_id :: term(), Entry.target(), meta :: map(), line: Entry.line()) ::
           reply()
-  def stop(agent, stop_id, target, meta \\ %{}, opts \\ []),
-    do: call(agent, on(opts, {:stop, Entry.stop_requested(target, stop_id, meta)}))
+  def stop(session, stop_id, target, meta \\ %{}, opts \\ []),
+    do: call(session, on(opts, {:stop, Entry.stop_requested(target, stop_id, meta)}))
 
   @doc """
   Moves a foreground call to the background. The call itself just goes on, and the
@@ -588,13 +595,13 @@ defmodule Shifu do
   The metadata is merged with that of the call. One that belongs there from the start
   has `background: true`, see `call/4` and `Shifu.Tool`.
   """
-  @spec background(agent(), Entry.call_id(), map(), branch: String.t()) :: reply()
-  def background(agent, call_id, meta \\ %{}, opts \\ []) when is_map(meta),
-    do: call(agent, on(opts, {:background, call_id, meta}))
+  @spec background(session(), Entry.call_id(), map(), line: Entry.line()) :: reply()
+  def background(session, call_id, meta \\ %{}, opts \\ []) when is_map(meta),
+    do: call(session, on(opts, {:background, call_id, meta}))
 
   @doc "Has the plugins asked again what to do next."
-  @spec ask_again(agent()) :: :ok | {:error, term()}
-  def ask_again(agent), do: call(agent, :ask_again)
+  @spec ask_again(session()) :: :ok | {:error, term()}
+  def ask_again(session), do: call(session, :ask_again)
 
   @doc """
   What the Session is doing.
@@ -604,7 +611,7 @@ defmodule Shifu do
       there when it is `:ready`.
     * `plugins` - how the processes of each are doing: `:no_processes`, `:starting`,
       `:running` or `:stopped`
-    * `position` - of the last entry
+    * `position` - of the last entry of the line
     * `behind` - how many entries the plugins have not seen yet, for instance after
       a restart. Their `assigns` are older by that.
     * `run` - the open Run, or `nil`
@@ -615,63 +622,69 @@ defmodule Shifu do
     * `broken` - the plugins that broke and hold something up, such as the result of a
       call, and the ones that are skipped, as `t:Shifu.PluginCrash.t/0`
     * `assigns` - what the application, the plugins and the tools share
-    * `branches` - the status of each branch that runs, by name. Only there while
+    * `forks` - the status of each fork that runs, by name. Only there while
       some do. One that doesn't answer in a second is `%{state: :starting}`.
 
-  With `branch: name` it is that of one branch, or `{:rejected, :branch_finished}`.
+  With `line: name` it is that of one fork, or `{:rejected, :fork_finished}`.
   """
-  @spec status(agent(), branch: String.t()) :: map() | {:error, term()} | {:rejected, term()}
-  def status(agent, opts \\ []) do
-    case Keyword.validate!(opts, branch: nil)[:branch] do
-      nil -> with_branches(agent, call(agent, :status))
-      branch -> call(agent, {:on, branch, :status})
+  @spec status(session(), line: Entry.line()) :: map() | {:error, term()} | {:rejected, term()}
+  def status(session, opts \\ []) do
+    case Keyword.validate!(opts, line: @main)[:line] do
+      @main -> with_forks(session, call(session, :status))
+      line -> call(session, {:on, line, :status})
     end
   end
 
-  # In milliseconds, for all branches together: one that doesn't answer holds up the
+  # In milliseconds, for all forks together: one that doesn't answer holds up the
   # status of the others no longer than that.
-  @branch_status_timeout 1_000
+  @fork_status_timeout 1_000
 
-  defp with_branches(agent, %{} = status) do
-    case call(agent, :branches) do
-      [_first | _rest] = names -> Map.put(status, :branches, branch_statuses(agent, names))
+  defp with_forks(session, %{} = status) do
+    case call(session, :forks) do
+      [_first | _rest] = names -> Map.put(status, :forks, fork_statuses(session, names))
       _none -> status
     end
   end
 
-  defp with_branches(_agent, error), do: error
+  defp with_forks(_session, error), do: error
 
   # One that has ended meanwhile is left out.
-  defp branch_statuses(agent, names) do
+  defp fork_statuses(session, names) do
     requests =
-      for name <- names, do: {name, :gen_server.send_request(agent, {:on, name, :status})}
+      for name <- names,
+          do: {name, :gen_server.send_request(server(session), {:on, name, :status})}
 
-    until = System.monotonic_time(:millisecond) + @branch_status_timeout
+    until = System.monotonic_time(:millisecond) + @fork_status_timeout
 
     for {name, request} <- requests,
-        status = branch_status(:gen_server.receive_response(request, {:abs, until})),
+        status = fork_status(:gen_server.receive_response(request, {:abs, until})),
         into: %{},
         do: {name, status}
   end
 
-  defp branch_status({:reply, reply}), do: if(is_map(reply), do: reply)
-  defp branch_status(_no_answer), do: %{state: :starting}
+  defp fork_status({:reply, reply}), do: if(is_map(reply), do: reply)
+  defp fork_status(_no_answer), do: %{state: :starting}
 
   @doc """
   Sends what happens in the Session to the calling process.
 
-    * `{:shifu, id, {:entry, entry}}` for each entry from position `from` on, once
-      and in order
+    * `{:shifu, id, {:entry, entry}}` for each entry, once. Those of one line come in
+      order, and there is no order between two lines.
     * `{:shifu, id, {:notice, notice}}` for what is not on the Tape. A notice that
       is missed is gone, `status/1` shows what still matters.
 
-  The process that owns the Session forgets its subscribers when it restarts.
-  Monitor it, and subscribe again from the position after the last entry you
-  got.
+  `seen` says up to which number of each line the caller has the entries, such as
+  `%{"main" => 12, "21" => 3}`, so that it goes on from there. It gets all of any other
+  line.
+
+  The process that sends all this forgets its subscribers when it restarts. Monitor
+  it, and subscribe again with the numbers of the last entries you got:
+
+      session |> Shifu.thread() |> GenServer.whereis() |> Process.monitor()
 
   ## Notices
 
-  What a branch has to say comes as `{:shifu, id, {:branch, name, notice}}`.
+  What a fork has to say comes as `{:shifu, id, {:fork, name, notice}}`.
 
   A `plugin` in here is its module, or `{module, alias}`, see `t:Shifu.Plugin.id/0`.
 
@@ -701,25 +714,39 @@ defmodule Shifu do
     * `{:too_many_steps, number}` - plugins keep proposing entries without
       anything else happening. They are asked again after the next message.
   """
-  @spec subscribe(agent(), Entry.position()) :: :ok | {:error, term()}
-  def subscribe(agent, from \\ 1) when is_integer(from) and from > 0,
-    do: call(agent, {:subscribe, self(), from})
+  @spec subscribe(session(), %{optional(Entry.line()) => non_neg_integer()}) ::
+          :ok | {:error, term()}
+  def subscribe(session, seen \\ %{}) when is_map(seen) do
+    unless Enum.all?(seen, &last_number?/1) do
+      raise ArgumentError,
+            "expected the last number that is known of each line, such as " <>
+              "%{\"main\" => 12}, got: #{inspect(seen)}"
+    end
 
-  # The request as one for the line of `:branch`.
+    call(session, {:subscribe, self(), seen, :start})
+  end
+
+  defp last_number?({line, number}),
+    do: is_binary(line) and is_integer(number) and number >= 0
+
+  # The request as one for the line of `:line`.
   defp on(opts, request) do
-    case Keyword.validate!(opts, branch: nil)[:branch] do
-      nil -> request
-      branch -> {:on, branch, request}
+    case Keyword.validate!(opts, line: @main)[:line] do
+      @main -> request
+      line -> {:on, line, request}
     end
   end
 
   # Without an answer nobody knows what happened, which is not the caller's crash.
-  defp call(agent, request, timeout \\ 5_000) do
+  defp call(session, request, timeout \\ 5_000) do
     refuse_inside_a_callback()
-    GenServer.call(agent, request, timeout)
+    GenServer.call(server(session), request, timeout)
   catch
     :exit, reason -> {:error, {:no_reply, reason}}
   end
+
+  defp server(id) when is_binary(id), do: LineName.thread(id, @main)
+  defp server(thread), do: thread
 
   defp refuse_inside_a_callback do
     if EntryPipeline.inside?(),
