@@ -125,7 +125,9 @@ defmodule Shifu.Kernel.Runtime do
       * `idle` - why nothing was written the last time plugins were asked
       * `steps` - proposals since the last message
       * `idle?` - nothing was left to do the last time that was looked at, and no Run has
-        started since. After a restart nobody knows, so a line that had a Run is asked first.
+        started since. If a process before this one broke, or the line is a fork, nobody knows
+        whether that was told, so one that had a Run is asked first. A Session that is opened
+        again tells nobody what it told before it was closed.
       * `failed` - how the open Run is to end if it can't go on, and why. It isn't on the Tape: if this
         process breaks before the Run has ended, the next one computes that again.
       * `advancing?` - an `:advance` is on its way
@@ -609,13 +611,13 @@ defmodule Shifu.Kernel.Runtime do
     do: found(%{runtime | reading: nil}, about, answer)
 
   defp found(runtime, :load, {:ok, state, steps, _last}) do
-    restarted? = runtime.kernel == nil
+    first? = runtime.kernel == nil
     state = current(state, runtime.initial)
     runtime = %{runtime | kernel: state, behind: nil, idle: @idle, steps: 0}
     runtime = lag(%{runtime | snapshot_at: state.session.number}, steps)
     %{session: %{run: run}, last_run: last_run} = runtime.kernel
-    told? = not restarted? or last_run == nil
-    runtime = %{runtime | idle?: runtime.idle? and told? and run == nil}
+    idle? = run == nil and (runtime.idle? or (first? and last_run == nil))
+    runtime = %{runtime | idle?: idle?}
     runtime |> mark_failed() |> loaded(runtime.kernel.lines.last) |> up()
   end
 

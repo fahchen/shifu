@@ -369,6 +369,40 @@ defmodule Shifu.RestartTest do
     end
   end
 
+  test "doesn't say again that the line is idle, once it was closed and is opened", context do
+    test = self()
+
+    # Once the test says so, or the line would be idle before anybody follows it.
+    propose = fn _session ->
+      send(test, {:asked, self()})
+      receive(do: (:go_on -> :pass))
+    end
+
+    options = [plugins: [{Scripted, propose: fn _session -> :pass end}]]
+    session = start(context, options)
+    :ok = send_and_wait(session, "m1", "hi")
+    await_idle(context)
+    :ok = Shifu.close_session(session)
+
+    session = start(context, plugins: [{Scripted, propose: propose, timeout: :infinity}])
+    assert_receive {:asked, plugin}
+    :ok = Shifu.subscribe(session)
+    send(plugin, :go_on)
+    await_idle(context)
+    refute_received {:shifu, _id, {:notice, {:idle, "main"}}}
+
+    {:ok, ref} = Shifu.push(session, {:user, "again"}, id: "m2")
+    assert Shifu.await_reply(ref, 3_000) == :ok
+    assert List.last(entry(context, :run_started)).fresh
+    refute_received {:shifu, _id, {:notice, {:idle, "main"}}}
+    assert_receive {:asked, plugin}
+    send(plugin, :go_on)
+    assert_receive {:asked, plugin}
+    send(plugin, :go_on)
+    assert_receive {:shifu, _id, {:notice, {:idle, "main"}}}
+    assert List.last(types(context)) == :run_finished
+  end
+
   # As if the node went down: nobody writes anything.
   defp die_all(context) do
     tree = Names.whereis({:session, context.id})

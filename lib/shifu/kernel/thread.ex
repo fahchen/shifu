@@ -199,7 +199,8 @@ defmodule Shifu.Kernel.Thread do
       calls: %Calls{session_id: session_id, line: name, fork_opts: fork_opts, config: config},
       snapshot_every: Keyword.fetch!(opts, :snapshot_every),
       max_proposals: Keyword.fetch!(opts, :max_proposals),
-      max_run_restarts: Keyword.fetch!(opts, :max_run_restarts)
+      max_run_restarts: Keyword.fetch!(opts, :max_run_restarts),
+      idle?: opts[:fork] == nil and not worked?(opts[:worked])
     }
 
     thread = %__MODULE__{
