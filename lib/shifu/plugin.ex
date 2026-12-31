@@ -212,7 +212,7 @@ defmodule Shifu.Plugin do
     * `:tools` - what its calls and those of others can run
     * `:private` - its own state for an empty Tape
     * `:children` - processes, such as one that listens to a chat channel. They run
-      under a supervisor of their own and outlive a crash of the line. Use
+      under a supervisor of their own, and start again when the line does. Use
       `name/2` to find them. They start after `Shifu.start_session/1` has returned,
       plugin by plugin, and no plugin is asked before all of them have. So one of them
       must not wait for the Session while it starts, but in its `handle_continue`. If one

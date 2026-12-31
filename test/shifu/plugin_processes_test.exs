@@ -24,6 +24,12 @@ defmodule Shifu.PluginProcessesTest do
   # Besides those of the test there is the one that `start/2` adds.
   defp same?(some, plugins), do: Map.take(plugins, Map.keys(some)) == some
 
+  defp kill_branch(context) do
+    old = branch(context)
+    Process.exit(old, :kill)
+    await(fn -> branch(context) not in [nil, old] end)
+  end
+
   defp now(session, some),
     do: await(fn -> same?(some, Shifu.status(session).plugins) end)
 
@@ -124,8 +130,10 @@ defmodule Shifu.PluginProcessesTest do
     assert send_and_wait(session, "m1", "hi") == :ok
     await(fn -> types(context) == [:input_received, :run_finished] end)
 
-    # The next branch knows as well.
-    crash_branch(context)
+    # The next branch tries again.
+    kill_branch(context)
+    assert_receive {:starting, one}
+    send(one, {:fail, :no_network})
     now(session, stopped)
   end
 
@@ -164,9 +172,9 @@ defmodule Shifu.PluginProcessesTest do
     assert send_and_wait(session, "m1", "hi") == :ok
     refute_received {:shifu, _id, {:notice, _notice}}
 
-    # The next branch finds out.
+    # The next branch tries again.
     crash_branch(context)
-    now(session, %{Echo => :stopped, {Echo, :docs} => :running})
+    now(session, %{Echo => :running, {Echo, :docs} => :running})
   end
 
   defp child_of(supervisor) do
@@ -237,78 +245,24 @@ defmodule Shifu.PluginProcessesTest do
     refute log =~ "whisper of a child"
   end
 
-  test "outlive the branch, which hears how they are", context do
+  test "end with the branch, and the next one starts them", context do
     plugins = [Echo, {Starting, fun: fn -> {:error, :no_network} end}, Finisher]
     states = %{Echo => :running, Starting => :stopped, Finisher => :no_processes}
     session = start(context, plugins: plugins)
     now(session, states)
     process = plugin(context, Echo)
     children = Names.whereis({:plugin_children, context.id, Echo})
-    :ok = Shifu.subscribe(session)
+    ended = for pid <- [process, children, child_of(children)], do: Process.monitor(pid)
 
     crash_branch(context)
+    for monitor <- ended, do: assert_receive({:DOWN, ^monitor, :process, _pid, _reason})
     now(session, states)
-    assert plugin(context, Echo) == process
-    assert Names.whereis({:plugin_children, context.id, Echo}) == children
-    assert send_and_wait(session, "m1", "hi") == :ok
-    refute_received {:shifu, _id, {:notice, _notice}}
-  end
-
-  describe "a branch that takes over a plugin that is slow to say how it is" do
-    setup context do
-      session = start(context, plugins: [Echo, {Echo, as: :docs}])
-      supervisor = Names.whereis({:plugin_children, context.id, Echo})
-      before = child_of(supervisor)
-      slow = plugin(context, Echo)
-      :ok = :sys.suspend(slow)
-
-      old = branch(context)
-      Process.exit(old, :kill)
-      await(fn -> branch(context) not in [nil, old] end)
-
-      # The other one has said it.
-      await(fn -> match?({:here, [{^slow, _monitor}]}, taking_over(context).at) end)
-      %{session: session, slow: slow, supervisor: supervisor, before: before}
-    end
-
-    defp taking_over(context), do: :sys.get_state(branch(context)).plugins
-
-    test "leaves its processes alone", context do
-      %{session: session, slow: slow, supervisor: supervisor, before: before} = context
-      # Of something else.
-      send(branch(context), {:DOWN, make_ref(), :process, self(), :gone})
-      assert {:here, [_slow]} = taking_over(context).at
-
-      :ok = :sys.resume(slow)
-      now(session, %{Echo => :running, {Echo, :docs} => :running})
-      assert plugin(context, Echo) == slow
-      assert child_of(supervisor) == before
-    end
-
-    test "starts it again if it ends instead", context do
-      %{session: session, slow: slow, before: before} = context
-      Process.exit(slow, :kill)
-      now(session, %{Echo => :running, {Echo, :docs} => :running})
-      assert plugin(context, Echo) not in [nil, slow]
-      assert child_of(Names.whereis({:plugin_children, context.id, Echo})) != before
-    end
-  end
-
-  test "start again if their supervisor breaks as the next branch asks for them", context do
-    session = start(context, plugins: [Echo])
-    supervisor = Names.whereis({:plugins, context.id})
-    :ok = :sys.suspend(supervisor)
-    old = branch(context)
-    Process.exit(old, :kill)
-    await(fn -> branch(context) not in [nil, old] end)
-    assert {:handing_over, _task} = taking_over(context).at
-
-    Process.exit(supervisor, :kill)
-    now(session, %{Echo => :running})
+    assert plugin(context, Echo) not in [nil, process]
+    assert Names.whereis({:plugin_children, context.id, Echo}) not in [nil, children]
     assert send_and_wait(session, "m1", "hi") == :ok
   end
 
-  test "outlive the branch also while they start", context do
+  test "end with the branch also while they start", context do
     options = [
       id: context.id,
       tape: context.storage,
@@ -317,11 +271,11 @@ defmodule Shifu.PluginProcessesTest do
 
     {:ok, session} = Shifu.start_session(options)
     assert_receive {:starting, one}
-    old = branch(context)
-    Process.exit(old, :kill)
-    await(fn -> branch(context) not in [nil, old] end)
-    await(fn -> match?(%{plugins: %{Starting => :starting}}, Shifu.status(session)) end)
-    send(one, :go_on)
+    monitor = Process.monitor(one)
+    kill_branch(context)
+    assert_receive {:DOWN, ^monitor, :process, ^one, _reason}
+    assert_receive {:starting, two}
+    send(two, :go_on)
     now(session, %{Starting => :running, Echo => :running})
     refute_received {:starting, _another}
   end

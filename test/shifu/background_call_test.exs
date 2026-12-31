@@ -184,14 +184,15 @@ defmodule Shifu.BackgroundCallTest do
   end
 
   # What the request and the tool say was for the start.
-  test "one that was moved is still in the background after a restart", context do
+  test "one that was moved is still in the background once the Tape is read again", context do
     tool = [run: waits(), background: true]
     session = run(context, [[background: false]], tool)
     worker = running({"main", 3})
     assert Shifu.background(session, {"main", 3}) == :ok
     assert %{type: :run_finished} = entry({"main", 5})
 
-    crash_branch(context)
+    crash(context)
+    :ok = Shifu.subscribe(session, %{"main" => 5})
     assert %{run: nil, calls: %{{"main", 3} => %{mode: :background}}} = Shifu.status(session)
 
     send(worker, {:return, {:ok, "up"}})

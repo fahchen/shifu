@@ -345,7 +345,10 @@ defmodule Shifu.CallsTest do
       old = suspend(context)
       send(worker, {:raise, "oops"})
       await(fn -> Process.info(old, :message_queue_len) == {:message_queue_len, 1} end)
-      crash_branch(context)
+      agent = pid(context)
+      Process.exit(agent, :kill)
+      await(fn -> pid(context) not in [nil, agent] end)
+      :ok = :sys.resume(old)
       :ok = Shifu.subscribe(session, %{"main" => 3})
       assert outcome({"main", 4}) == {{"main", 3}, :error, {:exit, "** (RuntimeError) oops"}}
     end
@@ -856,7 +859,7 @@ defmodule Shifu.CallsTest do
       refute_received {:running, _id, _pid}
     end
 
-    test "a result that was reported to the one before is not lost", context do
+    test "a result that only the branch that is gone had heard of is lost", context do
       session = run(context, [{"tests", []}], %{"tests" => [run: waits()]})
       worker = running({"main", 3})
       old = suspend(context)
@@ -869,13 +872,10 @@ defmodule Shifu.CallsTest do
       crash_branch(context)
       :ok = Shifu.subscribe(session, %{"main" => 3})
 
-      assert outcome({"main", 4}) == {{"main", 3}, :ok, "green"}
+      assert outcome({"main", 4}) == {{"main", 3}, :unknown, :lost}
       assert %{type: :run_finished} = entry({"main", 5})
-      await(fn -> not Process.alive?(worker) end)
-
-      # As if it had been reported to both.
-      GenServer.cast(branch(context), {:result, worker, {:ok, "green"}})
-      assert %{position: {"main", 5}} = Shifu.status(session)
+      refute Process.alive?(worker)
+      refute_received {:running, _id, _pid}
     end
 
     test "and of the storage alike", context do

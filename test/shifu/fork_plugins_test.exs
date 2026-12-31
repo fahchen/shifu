@@ -448,6 +448,18 @@ defmodule Shifu.ForkPluginsTest do
     assert await(fn -> outcome(context, "a") end) == {:ok, "a"}
   end
 
+  test "a plugin of a fork whose process breaks while init is asked is asked again", context do
+    {:ok, answers} = GenServer.start_link(Answers, self())
+    session = open(context)
+    :ok = GenServer.cast(answers, :wait)
+    :ok = Shifu.fork(session, "hi", id: "a", plugins: list(context, [{Asking, ask: answers}]))
+    assert_receive {:init, _from}
+    GenServer.cast(answers, :ok)
+    first = Names.line(context.id, name(context, "a"))
+    Process.exit(Names.whereis({:plugin, first, Asking}), :kill)
+    assert await(fn -> outcome(context, "a") end) == {:ok, ~s(done: "hi")}
+  end
+
   describe "a fork shares again" do
     setup context do
       session = open(context, plugins: [{Tagged, as: :main, key: :main, tag: "main"}])
@@ -471,22 +483,8 @@ defmodule Shifu.ForkPluginsTest do
       await(fn -> sharing?(context) end)
       assert Shifu.remove_plugin(session, {Tagged, :main}) == {:error, :busy}
       assert tag(context, session, first, :main, "t1") == "main"
-      assert processes(context, "main", {Tagged, :main}) == shared
-    end
-
-    test "once the process of the main line is back", context do
-      %{session: session, fork: first} = context
-      supervisor = Names.whereis({:branch_supervisor, context.id})
-      fork = Names.whereis({:branch, Names.line(context.id, first)})
-      :ok = :sys.suspend(supervisor)
-      Process.exit(branch(context), :kill)
-
-      # It asks for that one again and again.
-      await(fn -> match?(%{at: {:parent, _list}, parent: nil}, :sys.get_state(fork).plugins) end)
-      send(fork, :stray)
-      :ok = :sys.resume(supervisor)
-      await(fn -> sharing?(context) end)
-      assert tag(context, session, first, :main, "t1") == "main"
+      assert processes(context, "main", {Tagged, :main}) not in [nil, shared]
+      assert processes(context, first, {Tagged, :main}) == nil
     end
 
     test "and a change that waits for a plugin to work again is over then", context do
@@ -541,7 +539,7 @@ defmodule Shifu.ForkPluginsTest do
 
       adding = Task.async(fn -> Shifu.add_plugin(session, Notes, line: second) end)
       assert_receive :hangs
-      crash_branch(context)
+      crash_plugin(context, {Tagged, :main})
       assert Task.await(adding) == {:error, :restarted}
       await(fn -> match?(%{state: :ready, behind: 0}, Shifu.status(session, line: second)) end)
       assert length(configured(context, second)) == 1

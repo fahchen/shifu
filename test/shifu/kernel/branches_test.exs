@@ -60,6 +60,11 @@ defmodule Shifu.Kernel.BranchesTest do
     {pid, context}
   end
 
+  defp waiting_any do
+    assert_receive {:waiting, name, pid, _context}, 2_000
+    {name, pid}
+  end
+
   defp process(context, part, line),
     do: Names.whereis({part, Names.line(context.id, line)})
 
@@ -188,32 +193,61 @@ defmodule Shifu.Kernel.BranchesTest do
     end
   end
 
-  test "a branch that is killed leaves its tools and its forks to run", context do
+  test "a branch that is killed takes its tools and its forks along, which go on after it",
+       context do
     session = open(context)
     :ok = fork(session, "f1", "wait a")
-    {tool, _context} = waiting("a")
+    waiting("a")
     first = name(context, "f1")
     :ok = fork(session, "f2", "wait b", line: first)
     {inner, _context} = waiting("b")
+    :ok = fork(session, "f3", "wait c")
+    {other, _context} = waiting("c")
     nested = process(context, :branch_supervisor, name(context, "f2"))
+    monitors = for pid <- [inner, nested], do: Process.monitor(pid)
+    supervisor = process(context, :branch_supervisor, first)
     branch = process(context, :branch, first)
 
     Process.exit(branch, :kill)
-    await(fn -> process(context, :branch, first) not in [nil, branch] end)
-    await(fn -> match?(%{state: :ready}, on(session, first, :status)) end)
+    for monitor <- monitors, do: assert_receive({:DOWN, ^monitor, :process, _pid, _reason})
 
-    assert Process.alive?(tool)
-    assert Process.alive?(inner)
-    assert process(context, :branch_supervisor, name(context, "f2")) == nested
-    send(inner, {:say, "inner"})
-    send(tool, {:say, "outer"})
-    assert {:ok, _value} = run_of(context, "f1")
-    assert {:ok, _value} = outcome(context, "f2")
-    refute_received {:waiting, _name, _pid, _context}
+    # Each asks its model once more, and nobody else has noticed.
+    again = for _fork <- 1..2, do: waiting_any()
+    assert again |> Enum.map(&elem(&1, 0)) |> Enum.sort() == ["a", "b"]
+    assert process(context, :branch_supervisor, first) == supervisor
+    assert Process.alive?(other)
+    for {name, pid} <- again, do: send(pid, {:say, name})
+    assert await(fn -> outcome(context, "f2") end) == {:ok, "b"}
+    # It hears of that before it is done.
+    assert {:ok, "done: " <> _what_b_said} = run_of(context, "f1")
+    assert length(for(%{type: :fork_started} = entry <- tape(context), do: entry)) == 3
+  end
+
+  for {what, part} <- [
+        {"of the forks", :branches},
+        {"of the tools", :tool_runners},
+        {"of the plugins", :plugins}
+      ] do
+    test "the supervisor #{what} that breaks takes the forks along, which go on", context do
+      session = open(context)
+      :ok = fork(session, "f1", "wait a")
+      {tool, _context} = waiting("a")
+      monitor = Process.monitor(tool)
+      branch = process(context, :branch, "main")
+
+      Process.exit(process(context, unquote(part), "main"), :kill)
+      assert_receive {:DOWN, ^monitor, :process, ^tool, _reason}
+      {again, _context} = waiting("a")
+      send(again, {:say, "found"})
+      assert run_of(context, "f1") == {:ok, "found"}
+      assert process(context, :branch, "main") == branch
+    end
   end
 
   test "a fork that breaks again and again ends with its forks, as an error", context do
-    session = open(context)
+    # Each time a request is lost, which the loop takes for one that failed.
+    loop = {Shifu.DefaultLoop, max_retries: 20}
+    session = start(context, plugins: [loop], toolbox: context.toolbox)
     :ok = fork(session, "f1", "wait a")
     waiting("a")
     first = name(context, "f1")
@@ -223,7 +257,7 @@ defmodule Shifu.Kernel.BranchesTest do
     supervisor = process(context, :branch_supervisor, first)
     over = Process.monitor(supervisor)
 
-    Enum.reduce_while(1..10, nil, fn _time, last ->
+    Enum.reduce_while(1..12, nil, fn _time, last ->
       next = fn ->
         pid = process(context, :branch, first)
 
@@ -266,6 +300,20 @@ defmodule Shifu.Kernel.BranchesTest do
     assert {:ok, _value} = run_of(context, "f1")
     assert {:ok, _value} = run_of(context, "f2")
     refute_received {:waiting, _name, _pid, _context}
+  end
+
+  test "a fork that is done while the line is computed again says so once more", context do
+    session = open(context)
+    :ok = fork(session, "f1", "wait a")
+    {tool, _context} = waiting("a")
+    fork = process(context, :branch, name(context, "f1"))
+    main = process(context, :branch, "main")
+    :ok = :sys.suspend(main)
+    :ok = GenServer.cast(main, {:storage_failed, :broken})
+    send(tool, {:say, "found"})
+    await(fn -> :sys.get_state(fork).reported != nil end)
+    :ok = :sys.resume(main)
+    assert run_of(context, "f1") == {:ok, "found"}
   end
 
   test "a stopped fork ends what it has open on the Tape, then its processes", context do

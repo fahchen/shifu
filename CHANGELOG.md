@@ -70,8 +70,9 @@ The first version. Nothing is released yet.
   `:starting`, and what is sent to it waits. `Shifu.status/1` says how the processes of
   each plugin are doing. Closing a Session ends its calls first, then the processes of
   plugins, and holds up no other Session. What a Session does is decided by a process
-  apart from the one that applications talk to, so a crash of either leaves the other
-  and the tools running.
+  apart from the one that applications talk to, so a crash of the latter leaves the tools
+  running. A crash of the former ends the tools, forks and plugins of its line, which goes
+  on from the Tape: a tool that ran is `:unknown`, and forks are opened again.
 - **Storage that hangs holds up nothing but writing.** The Tape is read and written by
   a process of its own, so a stop still ends tools and `Shifu.status/1` still answers.
   Each adapter ends what takes too long itself, after its own `:timeout`, 5 seconds by
@@ -89,7 +90,8 @@ The first version. Nothing is released yet.
   seconds. The application gets `{:plugin_crashed, crash}` each time and then
   `{:plugin_failed, plugin}`. A plugin says with `use Shifu.Plugin, on_crash: :fail_run`
   that its Run fails then, which ends with `:plugin_failed`. Without that it is skipped.
-  `init` is asked again up to 5 times after a restart. A Session whose storage doesn't work for a
+  `init` is asked again up to 5 times after a restart. A line that crashes more than 10
+  times in 5 seconds is given up. A Session whose storage doesn't work for a
   minute ends, and says `{:session_failed, reason}` before that. `Shifu.monitor_session/1`
   monitors a whole Session, whatever it ends of.
 - **Plugins.** `Shifu.Plugin` has six callbacks, all of them optional, to propose what

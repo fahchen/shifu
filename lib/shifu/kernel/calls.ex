@@ -17,7 +17,6 @@ defmodule Shifu.Kernel.Calls do
   alias Shifu.Entry
   alias Shifu.Kernel.Branches
   alias Shifu.Kernel.Config
-  alias Shifu.Kernel.EntryPipeline
   alias Shifu.Kernel.LineName
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
@@ -175,9 +174,25 @@ defmodule Shifu.Kernel.Calls do
     opts = [id: calls.session_id, line: name, fork: fork] ++ calls.branch_opts
 
     with {:ok, pid} <- Branches.start(line(calls), opts) do
-      worker = {pid, Process.monitor(pid)}
-      {:ok, put(calls, %{open | status: :running, request: nil, worker: worker, line: name})}
+      {:ok, put(calls, run_by_fork(calls, %{open | line: name}, pid))}
     end
+  end
+
+  defp run_by_fork(calls, open, pid) do
+    worker = {pid, Process.monitor(pid)}
+    branches = Names.whereis({:branches, line(calls)})
+    %{open | status: :running, request: nil, worker: worker, branches: branches}
+  end
+
+  @doc """
+  Takes note that the fork of a call is gone. It is to be opened again if all forks of the
+  line have gone at once: it isn't what broke then.
+  """
+  @spec fork_gone(t(), OpenCall.t()) :: {:again, t()} | :broke
+  def fork_gone(%__MODULE__{} = calls, %OpenCall{branches: branches} = open) do
+    if branches != nil and Process.alive?(branches),
+      do: :broke,
+      else: {:again, put(calls, %{open | status: :requested, worker: nil, branches: nil})}
   end
 
   # What the fork is opened with: the arguments of `Shifu.fork/3` as they are, and
@@ -213,9 +228,9 @@ defmodule Shifu.Kernel.Calls do
         {:ok, put(calls, %OpenCall{id: id, status: :requested, line: name})}
 
       {_kept, pid} ->
-        open = %OpenCall{id: id, status: :running, worker: {pid, Process.monitor(pid)}}
         :ok = GenServer.cast(Names.via({:branch, line}), :report)
-        {:ok, put(calls, %{open | line: name})}
+        open = %OpenCall{id: id, status: :running, line: name}
+        {:ok, put(calls, run_by_fork(calls, open, pid))}
     end
   end
 
@@ -242,10 +257,8 @@ defmodule Shifu.Kernel.Calls do
   end
 
   @doc """
-  Ends what a branch before this one left behind: a round, workers of calls
-  that have their outcome by now, and such forks.
-
-  It also waits for whatever that branch may have asked the supervisors to start.
+  Ends the workers and forks of calls that turn out to have their outcome: the Tape had it,
+  though writing it was answered with an error.
   """
   @spec sweep(t(), [Entry.call_id()], [Entry.call_id()]) :: :ok
   def sweep(%__MODULE__{} = calls, open_ids, forks) do
@@ -258,7 +271,7 @@ defmodule Shifu.Kernel.Calls do
         not Enum.any?(Registry.keys(Shifu.Registry, pid), &(&1 in names)),
         do: Process.exit(pid, :kill)
 
-    EntryPipeline.end_orphans(Names.via({:entry_pipelines, line(calls)}))
+    :ok
   end
 
   @doc """

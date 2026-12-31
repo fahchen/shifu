@@ -25,7 +25,7 @@ defmodule Shifu.Kernel.LinePlugins do
 
   The line that a fork is from notes what each shares, and refuses a change that would end
   or restart such processes while that fork isn't done. If they end all the same, the fork
-  is told, and shares again.
+  is told, and shares again. A fork never outlives the process of the line it is from.
 
   ## Changes
 
@@ -36,12 +36,6 @@ defmodule Shifu.Kernel.LinePlugins do
 
   A plugin that is gone keeps its `Shifu.Kernel.Plugin` and its processes until the last
   call of one of its tools has ended.
-
-  ## A new process of the line
-
-  The plugins and their processes go on if the line's own process breaks. The next one has
-  them handed over: each says what it brought, what it was told and how it is doing. So
-  `init` isn't asked again, and only what isn't as the list on the Tape says is changed.
 
   ## Trying again
 
@@ -129,7 +123,7 @@ defmodule Shifu.Kernel.LinePlugins do
   """
   @type loss ::
           {:plugin, Shifu.Plugin.id(), pid(), term()}
-          | {:children, Shifu.Plugin.id(), pid(), Plugin.told()}
+          | {:children, Shifu.Plugin.id(), pid(), told()}
 
   # A `Shifu.Kernel.Plugin`: about to be started, there, told to end, or waiting for the
   # next try.
@@ -138,6 +132,9 @@ defmodule Shifu.Kernel.LinePlugins do
            | {:up, pid(), reference()}
            | {:leaving, reference()}
            | {:waiting, reference()}
+
+  # How the plugin is configured, what its `init` brought, and which processes it has here.
+  @typep told :: {PluginConfig.t(), Setup.part(), children :: [term()]}
 
   @typep change :: %{
            from: Runtime.from(),
@@ -149,9 +146,7 @@ defmodule Shifu.Kernel.LinePlugins do
     @typedoc """
       * `args` - of the call that opens the fork, `nil` on the main line
       * `given` - by the application, see `Shifu.Kernel.PluginList.given/1`
-      * `at` - what the start waits for, `nil` once the list is known. `:here` has the
-        plugins that were handed over and have yet to say how they are.
-      * `parent` - the process of the line it is from, and its monitor
+      * `at` - what the start waits for, `nil` once the list is known
       * `inherited` - the plugins of that line and what they brought
       * `shared` - the plugins whose processes are those of that line
       * `sharers` - the lines that share what there is here, and what each does
@@ -162,7 +157,7 @@ defmodule Shifu.Kernel.LinePlugins do
         brought, and whether its process has been told
       * `setup` - what the line has now
       * `base` - the list on the Tape when that was read
-      * `worked?` - the line has had a setup, maybe before this process
+      * `worked?` - the line has had a setup, maybe with another process than this one
       * `error` - why there is none, while the line decides about that
       * `unread?` - the Tape couldn't be read the last time
       * `tries` - how often what went wrong did: the `init` of each plugin, `:setup` for
@@ -172,8 +167,6 @@ defmodule Shifu.Kernel.LinePlugins do
       * `without` - the crash of each plugin that the line goes on without
       * `change` - asked and on its way to the Tape
       * `queue` - the changes that wait
-      * `brought` - what plugins have said they bring to the process of the line before this
-        one
       * `draining` - the tools of each plugin that is gone, which stays while one of these
         runs
       * `processes` - the `Shifu.Kernel.Plugin` of each plugin
@@ -195,15 +188,9 @@ defmodule Shifu.Kernel.LinePlugins do
     field :requests, Requests.t(), enforce: true
 
     field :at,
-          :supervisor
-          | {:handing_over, Task.t()}
-          | {:here, [{pid(), reference()}]}
-          | :list
-          | {:parent, PluginList.t() | nil}
-          | :pause,
+          :supervisor | :list | {:parent, PluginList.t() | nil} | :pause,
           default: :supervisor
 
-    field :parent, {pid(), reference()}
     field :inherited, {[PluginConfig.t()], [Setup.part()]}, default: {[], []}
     field :shared, [Shifu.Plugin.id()], default: []
     field :sharers, %{optional(pid()) => [Shifu.Plugin.id()]}, default: %{}
@@ -222,14 +209,13 @@ defmodule Shifu.Kernel.LinePlugins do
     field :without, %{optional(PluginConfig.t()) => PluginCrash.t()}, default: %{}
     field :change, change()
     field :queue, :queue.queue({Runtime.from(), PluginList.change()}), default: :queue.new()
-    field :brought, Plugin.brought(), default: %{}
     field :draining, %{optional(Shifu.Plugin.id()) => [String.t()]}, default: %{}
     field :processes, %{optional(Shifu.Plugin.id()) => process()}, default: %{}
 
     field :crashes, %{optional(Shifu.Plugin.id()) => {pos_integer(), integer() | nil}},
       default: %{}
 
-    field :has, %{optional(Shifu.Plugin.id()) => Plugin.told()}, default: %{}
+    field :has, %{optional(Shifu.Plugin.id()) => told()}, default: %{}
     field :states, %{optional(Shifu.Plugin.id()) => PluginState.t()}, default: %{}
     field :left, [Shifu.Plugin.id()], default: []
     field :telling, Shifu.Plugin.id()
@@ -240,29 +226,27 @@ defmodule Shifu.Kernel.LinePlugins do
   # What the line says
 
   @doc """
-  Knows nothing yet. Takes the options of `Shifu.Kernel.Branch`.
-
-  Plugins that a process of the line before this one had go on, and say how they are.
+  Knows nothing yet, and waits for `supervised/1`. Takes the options of
+  `Shifu.Kernel.Branch`.
   """
   @spec new(keyword()) :: t()
   def new(opts) do
     fork = opts[:fork]
 
-    plugins = %__MODULE__{
+    struct!(__MODULE__,
       session_id: opts[:id],
       line: opts[:line],
       hibernate_after: Keyword.get(opts, :hibernate_after, :infinity),
       args: fork && fork.args,
       given: opts[:given] && opts[:given].(),
       requests: Requests.new(opts[:id])
-    }
-
-    take_back_if_there(plugins)
+    )
   end
 
   @doc "Goes on once the supervisor of the plugins is there."
   @spec supervised(t()) :: t()
-  def supervised(%__MODULE__{at: :supervisor} = plugins), do: take_back(plugins)
+  def supervised(%__MODULE__{at: :supervisor} = plugins), do: read(plugins)
+  # Another one, after the first broke. That each plugin is gone is heard of each.
   def supervised(%__MODULE__{} = plugins), do: plugins
 
   @doc "What the line has to do, in that order."
@@ -348,13 +332,8 @@ defmodule Shifu.Kernel.LinePlugins do
   # What the line it is from says
 
   @doc "Takes over what that line has."
-  @spec inherit(t(), pid(), PluginList.t(), term()) :: t()
-  def inherit(
-        %__MODULE__{at: {:parent, on_tape}, parent: {parent, _monitor}} = plugins,
-        parent,
-        list,
-        {configs, parts, without}
-      ) do
+  @spec inherit(t(), PluginList.t(), term()) :: t()
+  def inherit(%__MODULE__{at: {:parent, on_tape}} = plugins, list, {configs, parts, without}) do
     plugins = %{
       plugins
       | at: nil,
@@ -370,14 +349,11 @@ defmodule Shifu.Kernel.LinePlugins do
   end
 
   # It was asked once more since.
-  def inherit(%__MODULE__{} = plugins, _parent, _list, _late), do: plugins
+  def inherit(%__MODULE__{} = plugins, _list, _late), do: plugins
 
   @doc "What this line shares has ended, or is about to."
-  @spec share_again(t(), pid()) :: t()
-  def share_again(%__MODULE__{parent: {parent, _monitor}} = plugins, parent),
-    do: over_again(plugins)
-
-  def share_again(%__MODULE__{} = plugins, _another), do: plugins
+  @spec share_again(t()) :: t()
+  def share_again(%__MODULE__{} = plugins), do: over_again(plugins)
 
   # What a plugin says
 
@@ -388,9 +364,6 @@ defmodule Shifu.Kernel.LinePlugins do
   @spec hear(t(), pid(), Shifu.Plugin.id(), Plugin.news()) :: {:ok, t()} | {:lost, loss()}
   def hear(%__MODULE__{processes: processes} = plugins, pid, id, news) do
     case {processes[id], news} do
-      {_unknown, {:here, brought, told, state}} ->
-        {:ok, here(plugins, pid, id, {brought, told, state})}
-
       {{:up, ^pid, _monitor}, :ended} ->
         {:lost, {:children, id, pid, plugins.has[id]}}
 
@@ -409,15 +382,6 @@ defmodule Shifu.Kernel.LinePlugins do
   @spec handle(t(), term()) :: {:ok, t()} | {:lost, loss()} | :none
   def handle(%__MODULE__{} = plugins, {__MODULE__, message}), do: {:ok, due(plugins, message)}
 
-  def handle(%__MODULE__{at: {:handing_over, %Task{ref: ref}}} = plugins, {ref, answer}) do
-    Process.demonitor(ref, [:flush])
-
-    case answer do
-      {:ok, pids} -> {:ok, all_here(wait_for(plugins, pids))}
-      :unavailable -> {:ok, take_back_if_there(plugins)}
-    end
-  end
-
   def handle(%__MODULE__{} = plugins, {ref, answer} = message) when is_reference(ref) do
     case Enum.find(plugins.processes, &match?({_id, {:starting, %Task{ref: ^ref}}}, &1)) do
       {id, _starting} ->
@@ -429,12 +393,6 @@ defmodule Shifu.Kernel.LinePlugins do
     end
   end
 
-  def handle(
-        %__MODULE__{parent: {_pid, monitor}} = plugins,
-        {:DOWN, monitor, :process, _gone, _reason}
-      ),
-      do: {:ok, over_again(%{plugins | parent: nil})}
-
   def handle(%__MODULE__{sharers: sharers} = plugins, {:DOWN, _monitor, :process, pid, _reason})
       when is_map_key(sharers, pid),
       do: {:ok, tell_parent(%{plugins | sharers: Map.delete(sharers, pid)})}
@@ -443,7 +401,7 @@ defmodule Shifu.Kernel.LinePlugins do
     case Enum.find(plugins.processes, &monitored?(&1, monitor)) do
       {id, {:up, _pid, _monitor}} -> {:lost, {:plugin, id, pid, reason}}
       {id, {:leaving, _monitor}} -> {:ok, go_on(forget(plugins, id))}
-      nil -> not_here(plugins, message)
+      nil -> answer(plugins, message)
     end
   end
 
@@ -470,19 +428,6 @@ defmodule Shifu.Kernel.LinePlugins do
   defp monitored?({_id, {:leaving, monitor}}, monitor), do: true
   defp monitored?(_another, _monitor), do: false
 
-  # One that was handed over may end before it says how it is.
-  defp not_here(
-         %{at: {:here, waiting}} = plugins,
-         {:DOWN, monitor, :process, pid, _reason} = message
-       ) do
-    case List.delete(waiting, {pid, monitor}) do
-      ^waiting -> answer(plugins, message)
-      left -> {:ok, all_here(%{plugins | at: {:here, left}})}
-    end
-  end
-
-  defp not_here(plugins, message), do: answer(plugins, message)
-
   defp answer(plugins, message) do
     case Requests.answer(plugins.requests, message) do
       {:ok, :plugin_list, answer, requests} ->
@@ -496,9 +441,6 @@ defmodule Shifu.Kernel.LinePlugins do
   # What this has sent itself
   defp due(%{at: :pause} = plugins, :read_again), do: read(plugins)
 
-  defp due(%{at: {:parent, on_tape}, parent: nil} = plugins, :ask_parent),
-    do: ask_parent(plugins, on_tape)
-
   defp due(plugins, {:start, id, ref}) do
     if plugins.processes[id] == {:waiting, ref}, do: start(plugins, id), else: plugins
   end
@@ -510,30 +452,6 @@ defmodule Shifu.Kernel.LinePlugins do
   defp event(plugins, event), do: %{plugins | events: [event | plugins.events]}
 
   # Which list it is
-
-  # A supervisor that isn't there yet says so once it is.
-  defp take_back_if_there(plugins) do
-    if Names.whereis({:plugins, key(plugins)}),
-      do: take_back(plugins),
-      else: %{plugins | at: :supervisor}
-  end
-
-  # From the process of the line before this one.
-  defp take_back(plugins) do
-    line = key(plugins)
-    keys = MapSet.new(Names.children(line))
-    %{plugins | at: {:handing_over, Plugins.hand_over(line, self())}, keys: keys}
-  end
-
-  # Some may have said already how they are. Without the others this would take them for
-  # gone, and start them again.
-  defp wait_for(plugins, pids) do
-    up = for {_id, {:up, pid, _monitor}} <- plugins.processes, do: pid
-    %{plugins | at: {:here, for(pid <- pids -- up, do: {pid, Process.monitor(pid)})}}
-  end
-
-  defp all_here(%{at: {:here, []}} = plugins), do: read(plugins)
-  defp all_here(plugins), do: plugins
 
   # Everything starts over, also what is being asked. What runs goes on until it is clear
   # that it isn't as it should be.
@@ -573,23 +491,9 @@ defmodule Shifu.Kernel.LinePlugins do
 
   # What that line has, which may take until it is ready.
   defp ask_parent(plugins, on_tape) do
-    plugins = watch_parent(%{plugins | at: {:parent, on_tape}})
-    with {pid, _monitor} <- plugins.parent, do: GenServer.cast(pid, {:share, self()})
-    plugins
+    cast_parent(plugins, {:share, self()})
+    %{plugins | at: {:parent, on_tape}}
   end
-
-  defp watch_parent(%{parent: nil} = plugins) do
-    case Names.whereis({:branch, parent_key(plugins)}) do
-      nil ->
-        later(:ask_parent, @soon)
-        plugins
-
-      pid ->
-        %{plugins | parent: {pid, Process.monitor(pid)}}
-    end
-  end
-
-  defp watch_parent(plugins), do: plugins
 
   # A call of a tool still has the name of a list, which may be gone by now.
   defp own_list(plugins, nil, list) do
@@ -653,16 +557,7 @@ defmodule Shifu.Kernel.LinePlugins do
   defp known(%{without: without}, plugin) when is_map_key(without, plugin), do: nil
 
   defp known(plugins, plugin),
-    do:
-      part_of(plugins.inherited, plugin) || part_of(own(plugins), plugin) ||
-        already(plugins, plugin)
-
-  defp already(%{brought: brought}, plugin) do
-    case brought do
-      %{^plugin => {_id, _brought} = part} -> part
-      _asked_or_unknown -> nil
-    end
-  end
+    do: part_of(plugins.inherited, plugin) || part_of(own(plugins), plugin)
 
   defp own(%{setup: nil}), do: {[], []}
   defp own(%{setup: setup}), do: {setup.state.config.plugins, setup.parts}
@@ -679,8 +574,7 @@ defmodule Shifu.Kernel.LinePlugins do
         start(plugins, id)
 
       {:up, pid, _monitor} ->
-        # The line before this one may have done that.
-        unless plugins.brought[plugin] == :asked, do: Plugin.ask_init(pid, plugin)
+        :ok = Plugin.ask_init(pid, plugin)
         %{plugins | asking: {plugin, later, parts, true}}
 
       _not_there ->
@@ -742,7 +636,7 @@ defmodule Shifu.Kernel.LinePlugins do
     if plugins.setup == nil and setup.state.config.pipeline.propose == [],
       do: warn_no_propose(plugins)
 
-    %{plugins | setup: setup, shared: shared, worked?: true, tries: %{}, brought: %{}}
+    %{plugins | setup: setup, shared: shared, worked?: true, tries: %{}}
     |> event({:setup, setup})
     |> follow()
   end
@@ -838,13 +732,7 @@ defmodule Shifu.Kernel.LinePlugins do
     %{plugins | crashes: crashes} |> tidy() |> go_on()
   end
 
-  # By the process of the line before this one, just before its end.
-  defp started(plugins, id, {:error, {:already_started, pid}}) do
-    :ok = Plugin.hand_over(pid, self())
-    start_later(plugins, id, @soon)
-  end
-
-  # The supervisor isn't there.
+  # The supervisor isn't there, or it broke and what it had before is still ending.
   defp started(plugins, id, _unavailable), do: start_later(plugins, id, @soon)
 
   defp start_later(plugins, id, delay) do
@@ -853,16 +741,12 @@ defmodule Shifu.Kernel.LinePlugins do
     put_in(plugins.processes[id], {:waiting, ref})
   end
 
-  defp forget(plugins, id) do
-    lost? = fn {plugin, brought} -> brought == :asked and PluginConfig.id(plugin) == id end
-
-    %{
+  defp forget(plugins, id),
+    do: %{
       plugins
       | processes: Map.delete(plugins.processes, id),
-        has: Map.delete(plugins.has, id),
-        brought: Map.reject(plugins.brought, lost?)
+        has: Map.delete(plugins.has, id)
     }
-  end
 
   # Ends those that nobody needs.
   defp tidy(plugins) do
@@ -1045,8 +929,8 @@ defmodule Shifu.Kernel.LinePlugins do
         start(plugins, id)
 
       {:up, pid, _monitor} ->
-        {plugin, part, children} = told = to_tell(plugins, id)
-        :ok = Plugin.set_up(pid, plugin, part, children)
+        {plugin, _part, children} = told = to_tell(plugins, id)
+        :ok = Plugin.set_up(pid, plugin, children)
         plugins = put_in(plugins.states[id], state(plugins, id, true))
         put_in(%{plugins | left: later, telling: id}.has[id], told)
 
@@ -1059,34 +943,7 @@ defmodule Shifu.Kernel.LinePlugins do
 
   # What came of it
 
-  # From the process of the line before this one.
-  defp here(plugins, pid, id, {brought, told, state}) do
-    plugins = put_in(plugins.processes[id], {:up, pid, Process.monitor(pid)})
-
-    %{
-      plugins
-      | at: still_to_say(plugins.at, pid),
-        brought: Map.merge(plugins.brought, brought),
-        has: if(told, do: Map.put(plugins.has, id, told), else: plugins.has),
-        states: Map.put(plugins.states, id, state),
-        telling: if(state == :starting, do: id, else: plugins.telling),
-        failed: if(state == :stopped, do: MapSet.put(plugins.failed, id), else: plugins.failed)
-    }
-    |> go_on()
-    |> all_here()
-  end
-
-  defp still_to_say({:here, waiting}, pid) do
-    {said, left} = Enum.split_with(waiting, &match?({^pid, _monitor}, &1))
-    for {_pid, monitor} <- said, do: Process.demonitor(monitor, [:flush])
-    {:here, left}
-  end
-
-  defp still_to_say(at, _pid), do: at
-
   defp told(%{asking: {plugin, later, parts, true}} = plugins, _id, {:init, plugin, result}) do
-    plugins = %{plugins | brought: Map.delete(plugins.brought, plugin)}
-
     case result do
       {:ok, part} ->
         without = Map.delete(plugins.without, plugin)
@@ -1098,13 +955,8 @@ defmodule Shifu.Kernel.LinePlugins do
     end
   end
 
-  # For the line before this one, and this one will want to know.
-  defp told(%{setup: nil} = plugins, _id, {:init, plugin, {:ok, part}}),
-    do: put_in(plugins.brought[plugin], part)
-
   # What it was asked for has come to nothing meanwhile.
-  defp told(plugins, _id, {:init, plugin, _result}),
-    do: %{plugins | brought: Map.delete(plugins.brought, plugin)}
+  defp told(plugins, _id, {:init, _plugin, _result}), do: plugins
 
   defp told(plugins, id, {:started, keys}) do
     keys = MapSet.union(plugins.keys, MapSet.new(keys))
@@ -1145,7 +997,7 @@ defmodule Shifu.Kernel.LinePlugins do
 
     for fork <- askers do
       unless is_map_key(plugins.sharers, fork), do: Process.monitor(fork)
-      GenServer.cast(fork, {:shared, self(), setup.data, inherited})
+      GenServer.cast(fork, {:shared, setup.data, inherited})
     end
 
     sharers = Map.merge(plugins.sharers, Map.new(askers, &{&1, ids(setup)}))
@@ -1202,7 +1054,7 @@ defmodule Shifu.Kernel.LinePlugins do
     do: GenServer.cast(Names.via({:branch, parent_key(plugins)}), message)
 
   defp tell_sharers(plugins) do
-    for {fork, _ids} <- plugins.sharers, do: GenServer.cast(fork, {:share_again, self()})
+    for {fork, _ids} <- plugins.sharers, do: GenServer.cast(fork, :share_again)
     :ok
   end
 

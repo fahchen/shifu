@@ -412,14 +412,14 @@ defmodule Shifu.Kernel.PluginTest do
       await(fn -> plugin(context, Brings) not in [nil, pid] end)
     end
 
-    test "that a line before this one had started at its end is taken over", context do
+    test "comes back once one that is still ending is gone", context do
       session = open(context, [{Brings, children: []}])
       _state = rest(context)
       pid = plugin(context, Brings)
       Process.exit(pid, :kill)
       gone(pid)
 
-      # This one is there first.
+      # This one still has the name.
       arg = %{
         session_id: context.id,
         line: "main",
@@ -430,9 +430,14 @@ defmodule Shifu.Kernel.PluginTest do
 
       plugins = Names.via({:plugins, context.id})
       {:ok, pid} = DynamicSupervisor.start_child(plugins, {Plugin, arg})
-      await(fn -> match?(%{state: :starting}, Shifu.status(session)) end)
+
+      await(fn ->
+        match?(%{Brings => {:starting, _}}, :sys.get_state(branch(context)).plugins.processes)
+      end)
+
+      :ok = Plugin.stop(pid)
       assert send_and_wait(session, "m1", "hi") == :ok
-      assert plugin(context, Brings) == pid
+      assert plugin(context, Brings) not in [nil, pid]
     end
 
     # Asks its supervisor whether the line is closing, which doesn't answer yet.
@@ -521,8 +526,9 @@ defmodule Shifu.Kernel.PluginTest do
 
     # Takes the 5 seconds that are waited.
     test "doesn't wait for ever for what one that was killed has left", context do
-      _session = open(context, [{Shifu.SlowToEnd, test: self()}])
+      session = open(context, [{Shifu.SlowToEnd, test: self()}])
       assert_receive {:started, slow}
+      now(session, %{Shifu.SlowToEnd => :running})
       Process.exit(plugin(context, Shifu.SlowToEnd), :kill)
       assert_receive {:ending, ^slow}
       assert_receive {:started, _next}, 7_000

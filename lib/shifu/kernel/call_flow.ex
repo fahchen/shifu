@@ -29,8 +29,7 @@ defmodule Shifu.Kernel.CallFlow do
   Takes up the calls that are open after the Tape was read.
 
   One that a worker on this node still runs goes on. Any other may have been
-  running, and nobody can tell what it did. Whatever else an earlier branch left
-  behind is ended.
+  running, and nobody can tell what it did.
   """
   @spec resume(Runtime.t(), (Runtime.t() -> Runtime.t())) :: Runtime.t()
   def resume(%Runtime{} = runtime, then) do
@@ -201,10 +200,14 @@ defmodule Shifu.Kernel.CallFlow do
       %{status: :finished} = open ->
         %{runtime | calls: Calls.put(runtime.calls, %{open | worker: nil})}
 
-      # A fork that was gone already when it was taken back is started again.
-      %{line: name} = open when name != nil and reason == :noproc ->
-        open = %{open | status: :requested, worker: nil}
-        Runtime.advance(%{runtime | calls: Calls.put(runtime.calls, open)})
+      %{line: name} = open when name != nil ->
+        case Calls.fork_gone(runtime.calls, open) do
+          {:again, calls} ->
+            Runtime.advance(%{runtime | calls: calls})
+
+          :broke ->
+            take_result(runtime, %{open | worker: nil}, ToolRunner.crashed(reason))
+        end
 
       # It was gone already when it was taken back.
       open when reason == :noproc ->

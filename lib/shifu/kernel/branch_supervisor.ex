@@ -2,7 +2,7 @@ defmodule Shifu.Kernel.BranchSupervisor do
   @moduledoc """
   The processes of one line of a Session.
 
-      BranchSupervisor         one_for_one
+      BranchSupervisor         rest_for_one
       ├─ Branch                coordinates the line
       ├─ EntryPipelines        ask plugins about entries, and `init`
       ├─ Plugins               one Plugin for each, and the processes they bring along
@@ -12,9 +12,13 @@ defmodule Shifu.Kernel.BranchSupervisor do
   Every line has this, a fork as the main one. `Plugins` has only those processes that
   plugins bring along which the line doesn't share with the one it was opened from.
 
-  They start in that order and end in the reverse one. Each is started again alone, so
-  calls and plugins go on when the branch breaks. When this supervisor closes, it doesn't
-  answer, which tells the branch so.
+  They start in that order and end in the reverse one. If one breaks, those after it are
+  ended and all of them start again. So without the branch nothing goes on, and the next one
+  computes the line from the Tape: forks that weren't done are opened again, and of a call
+  that ran nobody knows what it did. If that happens more than 10 times in 5 seconds, the
+  line is given up.
+
+  When this supervisor closes, it doesn't answer, which tells the branch so.
 
   Killed, it leaves the supervisors below ending what they hold, under the names the
   next ones take. So the next one is started once they are gone, which holds up the
@@ -77,7 +81,7 @@ defmodule Shifu.Kernel.BranchSupervisor do
       Supervisor.child_spec({DynamicSupervisor, branches}, id: :branches)
     ]
 
-    Supervisor.init(children, strategy: :one_for_one)
+    Supervisor.init(children, strategy: :rest_for_one, max_restarts: 10, max_seconds: 5)
   end
 
   defp line(opts), do: Names.line(Keyword.fetch!(opts, :id), Keyword.fetch!(opts, :line))

@@ -21,6 +21,7 @@ defmodule Shifu.Kernel.OpenCall do
     * `kills` - how often its fork was killed as it started
     * `line` - the name of the fork that the call opened. The worker is the
       supervisor of its processes.
+    * `branches` - what that supervisor was started under
   """
 
   use TypedStructor
@@ -39,6 +40,7 @@ defmodule Shifu.Kernel.OpenCall do
     field :timer, reference()
     field :kills, non_neg_integer(), default: 0
     field :line, String.t()
+    field :branches, pid()
   end
 
   @type result :: {Entry.t(), added :: [Entry.t()] | Shifu.Kernel.ModelRewind.wanted()}

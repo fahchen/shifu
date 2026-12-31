@@ -51,39 +51,6 @@ defmodule Shifu.Kernel.Plugins do
     end)
   end
 
-  @doc """
-  Hands the plugins over to a new process of the line. Each tells it how it is doing, see
-  `Shifu.Kernel.Plugin.hand_over/2`. Processes of a plugin that was killed end.
-
-  Doesn't wait for it: the task has `{:ok, pids}` once all are told, which may not have
-  answered yet, or `:unavailable` if there is no supervisor.
-  """
-  @spec hand_over(Names.line(), pid()) :: Task.t()
-  def hand_over(line, owner) do
-    apart(fn ->
-      {plugins, others} =
-        line |> name() |> DynamicSupervisor.which_children() |> Enum.split_with(&plugin?/1)
-
-      for {_id, pid, _type, _modules} <- plugins, do: Plugin.hand_over(pid, owner)
-
-      kept =
-        for {_id, pid, _type, _modules} <- plugins, child <- children_of(line, pid), do: child
-
-      for {_id, pid, _type, _modules} <- others,
-          pid not in kept,
-          do: PluginChildren.stop(pid, @patience)
-
-      {:ok, for({_id, pid, _type, _modules} <- plugins, do: pid)}
-    end)
-  end
-
-  defp plugin?({_id, _pid, _type, modules}), do: modules == [Plugin]
-
-  defp children_of(line, plugin) do
-    for {:plugin, ^line, id} <- Registry.keys(Shifu.Registry, plugin),
-        do: Names.whereis({:plugin_children, line, id})
-  end
-
   # Nothing in there breaks but the kernel itself, so it is linked to the line.
   defp apart(fun), do: Task.async(fn -> answer(fun) end)
 

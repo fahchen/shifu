@@ -23,9 +23,6 @@ defmodule Shifu.Kernel.Plugin do
 
   When this process ends, whatever it has going on ends with it. Only if it is killed, it
   can't see to that, and the line does.
-
-  It outlives the process of the line, and so do the processes of the plugin. The next one
-  has it handed over, and is told how things are.
   """
 
   use GenServer, restart: :temporary
@@ -40,7 +37,6 @@ defmodule Shifu.Kernel.Plugin do
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginChildren
   alias Shifu.Kernel.PluginConfig
-  alias Shifu.Kernel.PluginState
   alias Shifu.Kernel.Setup
   alias Shifu.Plugin
   alias Shifu.PluginCrash
@@ -61,35 +57,22 @@ defmodule Shifu.Kernel.Plugin do
   @typedoc """
   What this process tells the line.
 
-    * `{:here, brought, told, state}` - to a new process of the line: what `init` brought
-      with each configuration it was asked for, what the line before has told this one with
-      `set_up/4`, and how the processes are doing
     * `{:init, plugin, result}` - what `init` brought with that configuration
     * `{:started, keys}` - the processes run, and what those of the line are registered as
     * `{:failed, reason}` - one of them didn't start, so none runs
     * `:ended` - they crashed too often, and their supervisor gave up
   """
   @type news ::
-          {:here, brought(), told() | nil, PluginState.t()}
-          | {:init, PluginConfig.t(), {:ok, Setup.part()} | {:crash, PluginCrash.t()}}
+          {:init, PluginConfig.t(), {:ok, Setup.part()} | {:crash, PluginCrash.t()}}
           | {:started, [term()]}
           | {:failed, term()}
           | :ended
-
-  @typedoc "What the line has told it with `set_up/4`."
-  @type told :: {PluginConfig.t(), Setup.part(), children :: [term()]}
-
-  @typedoc "What `init` brought with each configuration, `:asked` while it is still at it."
-  @type brought :: %{optional(PluginConfig.t()) => Setup.part() | :asked}
 
   # A process as `init` names it, and as it was started.
   @typep child :: {term(), Supervisor.child_spec()}
 
   typed_structor do
     @typedoc """
-      * `told` - how the plugin is configured now, what its `init` brought, and which
-        processes it is to have here
-      * `answer` - what `init` brought last, which may be with another configuration
       * `executions` - what goes on, and what each is for
       * `starting` - the task that starts processes, and the timer for all of it
       * `supervisor` - of the processes, and its monitor
@@ -100,8 +83,6 @@ defmodule Shifu.Kernel.Plugin do
     field :line, Entry.line(), enforce: true
     field :id, Plugin.id(), enforce: true
     field :owner, pid(), enforce: true
-    field :told, told()
-    field :answer, %{optional(PluginConfig.t()) => Setup.part()}, default: %{}
     field :executions, [{{:init, PluginConfig.t()}, EntryPipeline.t()}], default: []
     field :starting, {Task.t(), reference() | nil}
     field :supervisor, {pid(), reference()}
@@ -123,16 +104,12 @@ defmodule Shifu.Kernel.Plugin do
   def ask_init(pid, %PluginConfig{} = plugin), do: GenServer.cast(pid, {:init, plugin})
 
   @doc """
-  Says how the plugin is configured from now on, what its `init` brought, and which
-  processes it is to have here. Those that aren't as before are ended first.
+  Says how the plugin is configured from now on, and which processes it is to have here.
+  Those that aren't as before are ended first.
   """
-  @spec set_up(pid(), PluginConfig.t(), Setup.part(), [term()]) :: :ok
-  def set_up(pid, %PluginConfig{} = plugin, part, children),
-    do: GenServer.cast(pid, {:set_up, plugin, part, children})
-
-  @doc "Has it work for a new process of the line, which hears `{:here, ...}` first."
-  @spec hand_over(pid(), owner :: pid()) :: :ok
-  def hand_over(pid, owner), do: GenServer.cast(pid, {:hand_over, owner})
+  @spec set_up(pid(), PluginConfig.t(), [term()]) :: :ok
+  def set_up(pid, %PluginConfig{init_timeout: timeout}, children),
+    do: GenServer.cast(pid, {:set_up, children, timeout})
 
   @doc "Has it end, after the processes of the plugin."
   @spec stop(pid()) :: :ok
@@ -152,18 +129,8 @@ defmodule Shifu.Kernel.Plugin do
       else: {:noreply, execute(state, {:init, plugin}, init_of(state, plugin))}
   end
 
-  def handle_cast({:set_up, plugin, part, children}, state),
-    do: {:noreply, start_children(%{state | told: {plugin, part, children}}, children)}
-
-  def handle_cast({:hand_over, owner}, state) do
-    state = %{state | owner: owner}
-
-    asked = for {{:init, plugin}, _task} <- state.executions, into: %{}, do: {plugin, :asked}
-    now = with {plugin, part, _children} <- state.told, do: %{plugin => part}
-    brought = asked |> Map.merge(state.answer) |> Map.merge(now || %{})
-    tell(state, {:here, brought, state.told, doing(state)})
-    {:noreply, state}
-  end
+  def handle_cast({:set_up, children, timeout}, state),
+    do: {:noreply, start_children(state, children, timeout)}
 
   def handle_cast(:stop, state), do: {:stop, :normal, state}
 
@@ -232,12 +199,6 @@ defmodule Shifu.Kernel.Plugin do
   defp tell(state, news),
     do: GenServer.cast(state.owner, {:plugin, self(), state.id, news})
 
-  # How the processes are doing.
-  defp doing(%{starting: {_task, _timer}}), do: :starting
-  defp doing(%{supervisor: {_pid, _monitor}}), do: :running
-  defp doing(%{told: {_plugin, _part, [_first | _rest]}}), do: :stopped
-  defp doing(_without), do: :no_processes
-
   # Executions
 
   defp init_of(state, plugin) do
@@ -275,13 +236,8 @@ defmodule Shifu.Kernel.Plugin do
   end
 
   defp executed(state, {:init, plugin}, answer) do
-    result = Setup.part(plugin, answer)
-    tell(state, {:init, plugin, result})
-
-    case result do
-      {:ok, part} -> %{state | answer: %{plugin => part}}
-      {:crash, _crash} -> state
-    end
+    tell(state, {:init, plugin, Setup.part(plugin, answer)})
+    state
   end
 
   # Nobody follows the Session yet.
@@ -296,12 +252,12 @@ defmodule Shifu.Kernel.Plugin do
 
   # The processes of the plugin
 
-  defp start_children(%{supervisor: nil} = state, []) do
+  defp start_children(%{supervisor: nil} = state, [], _timeout) do
     tell(state, {:started, []})
     state
   end
 
-  defp start_children(%{told: {%{init_timeout: timeout}, _part, _children}} = state, children) do
+  defp start_children(state, children, timeout) do
     job = %{line: key(state), id: state.id, children: state.children}
     # The options of the plugin are not for a log.
     task = Task.async(fn -> Crash.private(fn -> start_all(job, children) end) end)

@@ -116,7 +116,7 @@ defmodule Shifu.RandomKillTest do
     end
   end
 
-  # One line at most once, so that its supervisor doesn't give up on it.
+  # One line at most once.
   defp kill_a_fork(context) do
     with [_first | _rest] = names <- open_forks(context),
          name = Enum.random(names),
@@ -133,16 +133,15 @@ defmodule Shifu.RandomKillTest do
     :exit, _restarting -> []
   end
 
-  defp retry(seed, what, fun, left \\ 400) do
-    assert left > 0, "seed #{seed}: #{what} is never written"
+  defp retry(seed, what, fun, left \\ 400)
 
-    case fun.() do
-      :ok ->
-        :ok
+  defp retry(seed, what, fun, 0),
+    do: flunk("seed #{seed}: #{what} is never written, the last answer is #{inspect(fun.())}")
 
-      {:error, _reason} ->
-        Process.sleep(5)
-        retry(seed, what, fun, left - 1)
+  defp retry(seed, what, fun, left) do
+    with {:error, _reason} <- fun.() do
+      Process.sleep(5)
+      retry(seed, what, fun, left - 1)
     end
   end
 
@@ -178,9 +177,9 @@ defmodule Shifu.RandomKillTest do
     assert Enum.sort(inputs) == Enum.to_list(1..@forks), message
   end
 
-  # The supervisors give up after more than 3 restarts in 5 seconds: those of the
-  # Session count the agent and the writer together, those of the line the branch. A
-  # plugin is started again up to 5 times in a row.
+  # The supervisor of the Session gives up after more than 3 restarts in 5 seconds, of the
+  # agent and the writer together, and that of a line after more than 10. A plugin is
+  # started again up to 5 times in a row.
   defp kill_at_random(context, kills) do
     [:agent, :agent, :tape_writer, :branch, :branch, :branch, :plugin, :plugin]
     |> Enum.shuffle()
@@ -196,18 +195,8 @@ defmodule Shifu.RandomKillTest do
   defp part(context, :plugin), do: plugin(context, Shifu.Toolbox)
   defp part(context, part), do: Names.whereis({part, context.id})
 
-  defp send_until(context, session, id, seed, left \\ 400) do
-    assert left > 0, "seed #{seed}: input #{id} is never written"
-
-    case send_and_wait(session, id, "go") do
-      :ok ->
-        :ok
-
-      {:error, _reason} ->
-        Process.sleep(5)
-        send_until(context, session, id, seed, left - 1)
-    end
-  end
+  defp send_until(_context, session, id, seed),
+    do: retry(seed, "input #{id}", fn -> send_and_wait(session, id, "go") end)
 
   # Back to anywhere on the line so far, or to an empty start.
   defp rewind_until(session, id, seed) do

@@ -499,14 +499,13 @@ defmodule Shifu.SecretsRedactTest do
       refute_on_tape(context, "made up")
     end
 
-    test "follows the Session again after its process restarted", context do
+    test "follows the Session again after its agent restarted", context do
       loop = {Scripted, propose: &finish/1}
       session = session(context, %{"hold" => holding(self())}, more: [loop])
       call(session, "hold", "c1")
       assert_receive {:holding, held}
 
       crash(context)
-      crash_branch(context)
       send(held, :go_on)
 
       assert result_of(context, "c1").value == @placeholder

@@ -723,9 +723,9 @@ defmodule Shifu.SessionProcessTest do
       start_supervised!({Shifu.Kernel.Agent, [hibernate_after: 50] ++ options})
       start_supervised!({Shifu.Kernel.TapeWriter, options})
 
-      start_supervised!({Shifu.Kernel.Plugins, context.id})
       branch = [hibernate_after: 50, line: "main", given: fn -> given end] ++ options
       pid = start_supervised!({Shifu.Kernel.Branch, branch})
+      start_supervised!({Shifu.Kernel.Plugins, context.id})
       session = context.id
 
       memory = fn -> pid |> Process.info(:memory) |> elem(1) end

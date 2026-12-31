@@ -640,9 +640,9 @@ defmodule Shifu.SecretsTest do
         end
       end)
 
-      Process.exit(branch(context), :kill)
+      :ok = GenServer.cast(branch(context), {:storage_failed, :broken})
       assert_receive {:reading, writer}
-      assert_receive {:trace, _pid, :receive, {_tag, %{state: :starting}}}
+      assert_receive {:trace, _pid, :receive, {_tag, %{state: :rebuilding}}}
       :erlang.trace(task.pid, false, [:receive])
       send(writer, :read)
       send(asking, {:answer, {:ok, "made-up-slow"}})

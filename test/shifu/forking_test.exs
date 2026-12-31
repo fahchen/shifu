@@ -537,15 +537,12 @@ defmodule Shifu.ForkingTest do
       assert [{:error, :stopped}] = outcomes(context, "rewind")
     end
 
-    test "are asked again after the branch is gone, and it goes back once", context do
+    test "aren't asked again after the branch is gone, and it doesn't go back", context do
       %{session: session} = held_text(context)
-      pid = branch(context)
-      Process.exit(pid, :kill)
-      let_go()
-      await(fn -> branch(context) not in [nil, pid] end)
+      crash_branch(context)
       over(context, session)
-      assert went_back(context) == 1
-      assert users(context) == ["look", "back"]
+      assert went_back(context) == 0
+      assert [{:unknown, :lost}] = outcomes(context, "rewind")
     end
 
     test "are asked again after the agent is gone, and it goes back once", context do

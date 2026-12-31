@@ -64,8 +64,8 @@ defmodule Shifu.Kernel.Branch do
   When the Tape can't be written, this process computes the Session again from
   the Tape without exiting. A storage that is down for a while would otherwise
   use up the restarts of the supervisor and take the running calls with it.
-  After a crash of this process the same code runs. The plugins and their processes go on
-  meanwhile, and say how they are doing.
+  After a crash of this process the same code runs, for a line of which nothing else is left:
+  its plugins, tools and forks have ended with it.
 
   A Session may be idle for days between two inputs. So after a while without a
   message this process hibernates, which frees what earlier messages have left in its
@@ -262,11 +262,11 @@ defmodule Shifu.Kernel.Branch do
     do: {:noreply, coordinate(branch, &LinePlugins.shares(&1, fork, plugins))}
 
   # From the line this fork is from.
-  def handle_cast({:shared, parent, list, inherited}, branch),
-    do: {:noreply, coordinate(branch, &LinePlugins.inherit(&1, parent, list, inherited))}
+  def handle_cast({:shared, list, inherited}, branch),
+    do: {:noreply, coordinate(branch, &LinePlugins.inherit(&1, list, inherited))}
 
-  def handle_cast({:share_again, parent}, branch),
-    do: {:noreply, coordinate(branch, &LinePlugins.share_again(&1, parent))}
+  def handle_cast(:share_again, branch),
+    do: {:noreply, coordinate(branch, &LinePlugins.share_again/1)}
 
   # From the task that asks the plugins, or a tool. Some come too late.
   def handle_cast({from, _id, _news} = message, branch) when from in [EntryPipeline, :result],

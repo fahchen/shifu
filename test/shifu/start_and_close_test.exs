@@ -114,9 +114,8 @@ defmodule Shifu.StartAndCloseTest do
              {:branches, Names.whereis({:branches, context.id}), :permanent}
            ]
 
-    assert elem(:sys.get_state(line), 2) == :one_for_one
-
     # There is no other way to ask a supervisor.
+    assert elem(:sys.get_state(line), 2) == :rest_for_one
     assert elem(:sys.get_state(tree), 2) == :one_for_one
     plugins = Names.whereis({:plugins, context.id})
 
@@ -657,7 +656,7 @@ defmodule Shifu.StartAndCloseTest do
       assert session(context) == supervisor
     end
 
-    test "the process of a plugin and the branch: init of that one is asked again", context do
+    test "the process of a plugin and the branch: init of each is asked once more", context do
       plugins = [{First, init: gated(self())}, {Second, init: gated(self())}]
       starting = Task.async(fn -> Shifu.start_session(options(context, plugins)) end)
       answer(asked())
@@ -671,9 +670,10 @@ defmodule Shifu.StartAndCloseTest do
       Process.exit(plugin(context, First), :kill)
       Process.exit(branch, :kill)
       answer(asked())
+      answer(asked())
       await(fn -> match?(%{state: :ready}, Shifu.status(session)) end)
       refute_received {:init, _another}
-      assert plugin(context, Second) == other
+      assert plugin(context, Second) not in [nil, other]
     end
 
     test "the process of a plugin while a round goes on: the round starts over", context do
@@ -711,7 +711,7 @@ defmodule Shifu.StartAndCloseTest do
       session
     end
 
-    test "the supervisor of plugins: calls go on, the processes start again", context do
+    test "the supervisor of plugins: calls end with it, the processes start again", context do
       plugins = [
         {First, propose: once(Shifu.Plugin.call("wait", %{}))},
         {Starting, fun: Starting.waits(self())}
@@ -725,16 +725,19 @@ defmodule Shifu.StartAndCloseTest do
       assert_receive {:starting, one}
       send(one, :go_on)
       assert_receive {:running, runner}
+      monitor = Process.monitor(runner)
+      branch = branch(context)
 
       Process.exit(Names.whereis({:plugins, context.id}), :kill)
-      assert_receive {:starting, two}
+      assert_receive {:DOWN, ^monitor, :process, ^runner, _reason}
+      assert_receive {:starting, two}, 2_000
       assert %{state: :starting, plugins: %{Starting => :starting}} = Shifu.status(session)
-      assert Process.alive?(runner)
 
       send(two, :go_on)
       await(fn -> match?(%{plugins: %{Starting => :running}}, Shifu.status(session)) end)
-      assert Process.alive?(runner)
-      assert types(context) == [:call_requested]
+      await(fn -> types(context) == [:call_requested, :call_finished] end)
+      assert %{data: %{outcome: :error}} = List.last(entries(context))
+      assert branch(context) == branch
     end
 
     test "the supervisors of calls and of rounds: the Session goes on", context do
@@ -861,8 +864,8 @@ defmodule Shifu.StartAndCloseTest do
       assert_receive {:late, late}
       late = Process.monitor(late)
 
-      Process.exit(Names.whereis({:plugins, context.id}), :kill)
-      assert_receive {:starting, two}
+      Process.exit(plugin(context, Starting), :kill)
+      assert_receive {:starting, two}, 2_000
       send(finishes, :go_on)
       Process.exit(breaks, :kill)
       # Its time limit holds while the Session starts.
