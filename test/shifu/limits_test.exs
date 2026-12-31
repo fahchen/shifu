@@ -203,8 +203,7 @@ defmodule Shifu.LimitsTest do
         end
 
       more_tries(context, 4)
-      assert %{runtime: %{asked: asked}} = :sys.get_state(thread(context))
-      assert :queue.len(asked) == 19
+      assert %{queue: 20} = Shifu.status(session)
       told = notices()
       assert length(crashes(told)) == 5
       refute {:plugin_failed, Guard} in told
@@ -361,14 +360,14 @@ defmodule Shifu.LimitsTest do
       input = Task.async(fn -> send_and_wait(session, "m2", "hi") end)
       more_tries(context, 4)
       assert [%PluginCrash{callback: :apply_entry}] = Shifu.status(session).broken
-      assert types(context) == [:run_started, :input_received]
+      assert types(context) == [:run_started, :input_received, :run_restarted]
       assert Task.yield(input, 0) == nil
 
       :ok = try_now(thread(context))
       assert {:error, %PluginCrash{plugin: Guard}} = Task.await(input)
       await(fn -> match?([%{status: :failed}], ended(context)) end)
       _state = rest(context)
-      assert %{run: nil, position: {"main", 4}, behind: 4} = Shifu.status(session)
+      assert %{run: nil, position: {"main", 5}, behind: 5} = Shifu.status(session)
       assert Enum.count(notices(), &(&1 == {:plugin_failed, Guard})) == 1
 
       # It has one try for each thing that happens, and nobody waits for more.

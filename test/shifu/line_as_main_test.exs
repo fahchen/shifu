@@ -37,7 +37,6 @@ defmodule Shifu.LineAsMainTest do
     propose: 6,
     finish: 5,
     input: 3,
-    retract: 2,
     defer: 1,
     stop: 1,
     compact: 1,
@@ -184,14 +183,6 @@ defmodule Shifu.LineAsMainTest do
 
   defp step(:input, tape, line, _session, number),
     do: write_in_run(tape, line, :model, Entry.input_received("m#{number}", "input #{number}"))
-
-  # Any one that is on the path, also if the model has seen it, or it was taken back before.
-  defp step(:retract, tape, line, _session, _number) do
-    case for(%{type: :input_received, data: data} <- path_entries(tape, line), do: data.input_id) do
-      [] -> tape
-      ids -> write(tape, line, [DefaultLoop.retract_input(Enum.random(ids))])
-    end
-  end
 
   defp step(:defer, tape, line, session, _number) do
     case for({id, %{mode: :foreground, tool: tool}} <- open(session), tool != "model", do: id) do

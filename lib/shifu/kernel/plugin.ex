@@ -414,10 +414,13 @@ defmodule Shifu.Kernel.Plugin do
 
   defp asker_gone(_state, _message), do: :none
 
-  defp owner_gone(state, {:DOWN, monitor, :process, _pid, _reason}) do
-    Enum.find_value(state.owners, :none, fn {id, owner} ->
-      if owner == monitor, do: went(state, id, Execution.interrupt(state.executions[id]))
-    end)
+  # If their supervisor has ended it, the call is being ended the same way, in its own time.
+  defp owner_gone(state, {:DOWN, monitor, :process, _pid, reason}) do
+    case Enum.find(state.owners, &(elem(&1, 1) == monitor)) do
+      nil -> :none
+      {id, _monitor} when reason == :shutdown -> disowned(state, id)
+      {id, _monitor} -> went(state, id, Execution.interrupt(state.executions[id]))
+    end
   end
 
   defp owner_gone(_state, _message), do: :none

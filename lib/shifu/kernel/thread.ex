@@ -1023,7 +1023,8 @@ defmodule Shifu.Kernel.Thread do
     thread = %{thread | runtime: runtime}
 
     with nil <- next_asked(thread),
-         {nil, _runtime} <- CallFlow.next_result(runtime) do
+         {nil, runtime} <- CallFlow.next_result(runtime),
+         {nil, _runtime} <- Runtime.next_pushed(runtime) do
       at_rest(thread)
     else
       {job, runtime} -> update(thread, fn _before -> came_of(runtime, job, {crash, nil}) end)

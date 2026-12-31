@@ -62,6 +62,12 @@ defmodule Shifu.CallsTest do
     {data.call_id, data.outcome, data.value}
   end
 
+  # Where the Run goes on, and what doesn't run again then is lost.
+  defp restarted(position) do
+    assert %Entry{type: :run_restarted, data: data} = entry(position)
+    {data.reason, data.kept}
+  end
+
   describe "a call" do
     test "runs outside of the thread, and its result is written", context do
       run(context, [{"lint", []}], %{"lint" => [run: waits()]})
@@ -525,7 +531,8 @@ defmodule Shifu.CallsTest do
       assert two != one
       await(fn -> not Process.alive?(one) end)
       send(two, {:return, {:ok, 2}})
-      assert outcome({"main", 5}) == {{"main", 4}, :ok, 2}
+      assert restarted({"main", 5}) == {:run_crashed, []}
+      assert outcome({"main", 6}) == {{"main", 4}, :ok, 2}
     end
   end
 
@@ -1017,8 +1024,7 @@ defmodule Shifu.CallsTest do
 
       await(fn -> List.last(types(context)) == :run_finished end)
 
-      assert [_run, _input, _model, _stop, %{data: %{outcome: :cancelled}}, _end] =
-               entries(context)
+      assert outcomes(context) == [{{"main", 4}, :cancelled, nil}]
 
       await(fn -> not Process.alive?(worker) end)
     end
@@ -1054,7 +1060,7 @@ defmodule Shifu.CallsTest do
       crash(context)
       :ok = Shifu.subscribe(session, %{"main" => 3})
 
-      assert outcome({"main", 5}) == {{"main", 4}, :unknown, :lost}
+      assert restarted({"main", 5}) == {:thread_restarted, []}
       assert %{type: :run_finished} = entry({"main", 6})
       refute Process.alive?(worker)
       refute_received {:running, _id, _pid}
@@ -1081,7 +1087,7 @@ defmodule Shifu.CallsTest do
       send(worker, {:return, {:ok, "a"}})
       await(fn -> List.last(types(context)) == :run_finished end)
       await(fn -> not Process.alive?(worker) end)
-      assert [_run, _input, _a, %{data: %{outcome: :ok}}, _end] = entries(context)
+      assert [_run, _input, _a, %{data: %{outcome: :ok}}, _again, _end] = entries(context)
     end
 
     test "a call that is written but didn't start is lost", context do
@@ -1098,8 +1104,7 @@ defmodule Shifu.CallsTest do
       :ok = send_and_wait(session, "m1", "go")
       await(fn -> List.last(types(context)) == :run_finished end)
       # Nobody can tell this from one that ran and was killed.
-      assert [_run, _input, _a, %{data: %{outcome: :unknown, value: :lost}}, _end] =
-               entries(context)
+      assert outcomes(context) == [{{"main", 4}, :unknown, :lost}]
 
       refute_received {:running, _id, _pid}
     end
@@ -1124,7 +1129,9 @@ defmodule Shifu.CallsTest do
       running({"main", 4})
       session = restart(context, %{"tool" => [run: waits()]})
       assert outcome({"main", 5}) == {{"main", 4}, :unknown, :lost}
-      assert %{type: :run_finished, data: %{status: :completed}} = entry({"main", 6})
+      assert %{type: :session_closed} = entry({"main", 6})
+      assert restarted({"main", 7}) == {:session_closed, []}
+      assert %{type: :run_finished, data: %{status: :completed}} = entry({"main", 8})
       refute_received {:running, _id, _pid}
       assert %{calls: calls, run: nil} = Shifu.status(session)
       assert calls == %{}
@@ -1136,10 +1143,10 @@ defmodule Shifu.CallsTest do
       run(context, tools, %{"tool" => waits, "other" => waits})
       for number <- [4, 6], do: running({"main", number})
       await(fn -> List.last(types(context)) == :run_finished end)
-      # The tool is gone from the toolbox, so the list is new and written at 9.
       restart(context, %{}, seen: 8)
-      assert outcome({"main", 10}) == {{"main", 4}, :unknown, :lost}
-      assert outcome({"main", 11}) == {{"main", 6}, :unknown, :lost}
+      assert outcome({"main", 9}) == {{"main", 4}, :unknown, :restarted}
+      assert outcome({"main", 10}) == {{"main", 6}, :unknown, :restarted}
+      assert %{type: :session_closed} = entry({"main", 11})
     end
 
     test "a stop is carried on", context do
@@ -1155,9 +1162,8 @@ defmodule Shifu.CallsTest do
       await(fn -> Names.whereis({:session, context.id}) == nil end)
       start_again(context, plugins: [{Caller, calls: []}], toolbox: %{"tool" => [run: waits()]})
       await(fn -> List.last(types(context)) == :run_finished end)
-      assert [_run, _input, _call, %{type: :stop_requested}, finished, ended] = entries(context)
-      assert %{outcome: :cancelled, value: nil} = finished.data
-      assert %{reason: :stopped} = ended.data
+      assert outcomes(context) == [{{"main", 4}, :cancelled, nil}]
+      assert %{reason: :stopped} = List.last(entries(context)).data
     end
   end
 
@@ -1234,8 +1240,10 @@ defmodule Shifu.CallsTest do
         send(worker, {:return, {:ok, 1}})
         await(fn -> List.last(types(context)) == :run_finished end)
 
-        assert [_run, _input, %{type: :call_requested}, _note, finished, _end] = entries(context)
-        assert %{call_id: {"main", 4}, outcome: :ok, value: 1} = finished.data
+        assert %{type: :call_finished, data: data} =
+                 Enum.find(entries(context), &(&1.type == :call_finished))
+
+        assert %{call_id: {"main", 4}, outcome: :ok, value: 1} = data
         refute_received {:running, _id, _pid}
 
         await(fn ->
@@ -1293,7 +1301,8 @@ defmodule Shifu.CallsTest do
       :ok = emit.("one")
       assert notice(:output) == {:output, {"main", 4}, "one"}
       send(first, {:return, {:ok, 1}})
-      assert outcome({"main", 5}) == {{"main", 4}, :ok, 1}
+      for number <- [5, 6], do: restarted({"main", number})
+      assert outcome({"main", 7}) == {{"main", 4}, :ok, 1}
     end
 
     test "waits for a plugin that breaks as it catches up", context do
@@ -1332,8 +1341,7 @@ defmodule Shifu.CallsTest do
       start_again(context, plugins: [counts(), {Caller, calls: []}], toolbox: tools)
       await(fn -> List.last(types(context)) == :run_finished end)
 
-      assert [_run, _input, _call, _stop, %{data: %{outcome: :cancelled}}, _end] =
-               entries(context)
+      assert outcomes(context) == [{{"main", 4}, :cancelled, nil}]
 
       refute_received {:running, _id, _pid}
     end
@@ -1359,8 +1367,7 @@ defmodule Shifu.CallsTest do
       Agent.update(sent_again, &not/1)
       start(context, plugins: plugins, snapshot_every: 1)
       await(fn -> List.last(types(context)) == :run_finished end)
-      assert [_run, _input, _call, finished, _end] = entries(context)
-      assert %{outcome: :unknown, value: :lost} = finished.data
+      assert outcomes(context) == [{{"main", 4}, :unknown, :lost}]
       refute_received {:running, _id, _pid}
     end
   end
@@ -1415,24 +1422,20 @@ defmodule Shifu.CallsTest do
 
         await(fn -> List.last(types(context)) == :run_finished end)
 
-        assert Enum.sort(types(context)) ==
-                 Enum.sort([
-                   :run_started,
-                   :input_received,
-                   :call_requested,
-                   :call_requested,
-                   :call_finished,
-                   :call_finished,
-                   :run_finished
-                 ])
+        written = types(context) |> Enum.uniq() |> Enum.reject(&(&1 == :run_restarted))
+
+        assert Enum.sort(written -- [:call_finished]) ==
+                 [:call_requested, :input_received, :run_finished, :run_started]
 
         # One that runs while its line breaks may have done something, so nobody starts it
         # again.
-        finished = for %{type: :call_finished, data: data} <- entries(context), do: data
-        lost = for %{outcome: :unknown, value: :lost, call_id: id} <- finished, do: id
+        called = for %{type: :call_requested} = entry <- entries(context), do: Entry.position(entry)
+        assert [_a, _b] = called
+        assert called == for({id, _outcome, _value} <- Enum.sort(outcomes(context)), do: id)
+        lost = for {id, :unknown, :lost} <- outcomes(context), do: id
         ran = runs |> Agent.get(& &1) |> Enum.sort()
         assert ran == Enum.uniq(ran)
-        assert ([{"main", 4}, {"main", 5}] -- lost) -- ran == []
+        assert (called -- lost) -- ran == []
         assert lost == [] or unquote(group) in 3..6
       end
     end

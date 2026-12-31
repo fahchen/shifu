@@ -104,7 +104,7 @@ defmodule Shifu.Kernel.GroupTest do
 
       for {entry, kind} <- [{@input, :model}, {call, :call}], fresh? <- [true, false] do
         draft = %{draft(idle([First])) | fresh?: fresh?}
-        assert {:ok, draft} = Group.take(draft, entry)
+        assert {:ok, draft} = Group.take(draft, entry, [], kind)
 
         assert [{{"main", 1}, :run_started, started}, {{"main", 2}, type, _data}] = written(draft)
         assert started == %{kind: kind, fresh: fresh?, meta: %{}}

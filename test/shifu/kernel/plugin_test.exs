@@ -558,7 +558,7 @@ defmodule Shifu.Kernel.PluginTest do
       end
 
       limits = %{timeout: :infinity, max_retries: 1, retry_delay: 0, max_retry_delay: 0}
-      :ok = Plugin.run(plugin, Map.merge(limits, %{id: 1, run: run}))
+      :ok = Plugin.run(plugin, Map.merge(limits, %{id: 1, run: run}), nil)
       assert_receive {:runs, task}
       Process.exit(task, :kill)
 
@@ -725,7 +725,7 @@ defmodule Shifu.Kernel.PluginTest do
 
       asker = ask(plugin, tries(self()), %{retry_delay: 60_000})
       send(trying(), fn -> raise "oops" end)
-      :ok = Plugin.run(plugin, call)
+      :ok = Plugin.run(plugin, call, nil)
       waiting(plugin)
 
       :ok = Plugin.retry_now(plugin)

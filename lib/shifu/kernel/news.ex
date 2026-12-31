@@ -205,7 +205,7 @@ defmodule Shifu.Kernel.News do
         {[], read(%{news | jobs: :queue.in_r(heard, news.jobs)}, news.last)}
 
       fresh == [] ->
-        {[], news}
+        {[], %{news | down: nil}}
 
       true ->
         subscribers = Subscribers.send_entries(news.subscribers, fresh)

@@ -585,20 +585,20 @@ defmodule Shifu.LinesTest do
     write(context.tape, LinesTape.entries(table()))
 
     session = start(context, plugins: [Waits])
-    :ok = send_and_wait(session, "m2", "and?")
+    :ok = say_inside(session, "m2", "and?")
     # A subscriber that starts in the middle.
     :ok = Shifu.subscribe(session, %{"main" => 22, "21" => 14, "22" => 13})
 
     assert_receive {:shifu, _, {:entry, %{line: "21", number: 15, type: :run_finished}}}
     assert_receive {:shifu, _, {:entry, %{line: "main", number: 23}}}
-    # The list of plugins comes first, then the input.
+    # The list of plugins comes first, then the Run goes on.
     assert_receive {:shifu, _, {:entry, %{line: "main", number: 24, type: :plugins_changed}}}
-    assert_receive {:shifu, _, {:entry, %{line: "main", number: 25, type: :input_received}}}
-    assert %{position: {"main", 25}, run: %{id: {"main", 17}}} = Shifu.status(session)
+    assert_receive {:shifu, _, {:entry, %{line: "main", number: 25, type: :run_restarted}}}
+    assert_receive {:shifu, _, {:entry, %{line: "main", number: 26, type: :input_received}}}
+    assert %{position: {"main", 26}, run: %{id: {"main", 17}}} = Shifu.status(session)
 
     # The fork that isn't finished goes on, too.
-    assert {:ok, _ref} = Shifu.push(session, {:user, "and?"}, id: "m3", line: "22")
-    assert_receive {:shifu, _, {:entry, %{line: "22", number: 14, data: %{input_id: "m3"}}}}
+    assert_receive {:shifu, _, {:entry, %{line: "22", number: 14, type: :run_restarted}}}
     assert %{forks: %{"22" => %{run: %{id: {"22", 5}}}}} = Shifu.status(session)
   end
 

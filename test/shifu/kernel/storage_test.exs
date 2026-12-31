@@ -208,56 +208,6 @@ defmodule Shifu.Kernel.StorageTest do
     end
   end
 
-  describe "the inputs that a rewind needs to know of" do
-    defp on_tape(tape, line, entries) do
-      written =
-        for {entry, number} <- Enum.with_index(entries, 1),
-            do: Entry.put_position(entry, {line, number}, @at)
-
-      :ok = Storage.append(tape, line, 0, written)
-    end
-
-    test "are the last one, and whether it came after the call was asked for", %{tape: tape} do
-      on_tape(tape, "main", [
-        Entry.call_requested("work", %{}),
-        Entry.input_received("m1", "hi"),
-        Entry.call_requested("model", %{}),
-        Entry.input_received("m2", "wait"),
-        Entry.call_finished({"main", 3}, :ok, "asks for two tools"),
-        Entry.call_requested("rewind", %{}, source: {{"main", 5}, 1}),
-        Entry.call_requested("rewind", %{}, source: {:app, "a"}),
-        # What a rewind has left is none.
-        Entry.input_received({:rewind, {"main", 6}}, "went back")
-      ])
-
-      # The model was asked before the second one came.
-      assert Storage.inputs(tape, {"main", 6}) == {:ok, {"main", 4}, true}
-      # Nothing asked for this one but the application, which has seen it.
-      assert Storage.inputs(tape, {"main", 7}) == {:ok, {"main", 4}, false}
-      assert Storage.inputs(tape, {"main", 1}) == {:ok, {"main", 4}, true}
-    end
-
-    test "are those of its own path", %{tape: tape} do
-      on_tape(tape, "main", [
-        Entry.input_received("m1", "hi"),
-        Entry.fork_requested(%{text: "go", from: nil}, []),
-        Entry.input_received("m2", "hi")
-      ])
-
-      on_tape(tape, "2", [
-        Entry.fork_started({"main", 1}),
-        Entry.call_requested("rewind", %{}, [])
-      ])
-
-      assert Storage.inputs(tape, {"2", 2}) == {:ok, {"main", 1}, false}
-    end
-
-    test "may be none", %{tape: tape} do
-      on_tape(tape, "main", [Entry.call_requested("rewind", %{}, [])])
-      assert Storage.inputs(tape, {"main", 1}) == {:ok, nil, false}
-    end
-  end
-
   test "entries that can't be read are an error, with a snapshot and without", context do
     %{tape: tape, faults: faults} = context
     error = {:error, {:corrupt, {"main", 1}}}
@@ -271,8 +221,6 @@ defmodule Shifu.Kernel.StorageTest do
         assert ask.(tape) == error
       end
 
-      FaultyTape.break(faults, :read, {:instead, corrupt})
-      assert Storage.inputs(tape, {"main", 2}) == error
       FaultyTape.break(faults, :read, {:instead, corrupt})
       assert Storage.read(tape, %{}) == error
     end

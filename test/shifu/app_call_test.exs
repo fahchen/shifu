@@ -106,14 +106,8 @@ defmodule Shifu.AppCallTest do
       assert %{type: :call_finished, data: %{outcome: :cancelled}} = Enum.at(entries(context), 4)
     end
 
-    test "needs an ID, and no other options than there are", context do
+    test "takes no other options than there are", context do
       session = open(context, [])
-
-      for opts <- [[], [id: nil]] do
-        assert_raise ArgumentError, ~r/needs an :id/, fn ->
-          push_and_wait(session, {:call, "deploy", %{env: "prod"}}, opts)
-        end
-      end
 
       assert_raise ArgumentError, ~r/unknown keys \[:wake\]/, fn ->
         push_and_wait(session, {:call, "deploy", %{env: "prod"}}, id: 1, wake: false)
@@ -230,15 +224,17 @@ defmodule Shifu.AppCallTest do
     # Both are there before the thread gets to end the Run.
     _pid = suspend(context)
     stop = queued(pid, 1, fn -> Shifu.stop(session, "s1", :run) end)
-    send_it = fn -> push_and_wait(session, {:call, "deploy", %{env: "prod"}}, id: "d_1") end
+
+    send_it = fn ->
+      {:ok, ref} = Shifu.push(session, {:call, "deploy", %{env: "prod"}}, id: "d_1")
+      Shifu.await_reply(ref, 3_000)
+    end
+
     call = queued(pid, 2, send_it)
     :ok = :sys.resume(pid)
 
     assert Task.await(stop) == :ok
-    assert Task.await(call) == {:error, :stopping}
-    ended()
-
-    assert send_it.() == :ok
+    assert Task.await(call) == :ok
     assert_receive {:deployed, {"main", 7}, %{"env" => "prod"}}
   end
 

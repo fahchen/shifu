@@ -309,7 +309,7 @@ defmodule Shifu.ModelInSessionTest do
     session = start_model(context, service)
     :ok = send_and_wait(session, "m1", "first")
     assert_receive {:repeating, 1, service}
-    :ok = send_and_wait(session, "m2", "second")
+    :ok = send_on(session, "m2", "second")
     FakeService.stop(service)
 
     assert_receive {:request, 2, %{body: body}}

@@ -41,7 +41,7 @@ defmodule Shifu.UnwrittenStopTest do
     assert %{state: :storage_down} = Shifu.status(session)
   end
 
-  defp outcomes(context) do
+  defp finished_calls(context) do
     for %{type: :call_finished, data: data} <- entries(context), into: %{} do
       {data.call_id, {data.outcome, data.value}}
     end
@@ -74,7 +74,7 @@ defmodule Shifu.UnwrittenStopTest do
                  :run_finished
                ]
 
-      assert outcomes(context) == %{{"main", 4} => {:cancelled, nil}}
+      assert finished_calls(context) == %{{"main", 4} => {:cancelled, nil}}
       assert Shifu.stop(session, "s1", :run) == :ok
       assert send_and_wait(session, "m2", "again") == :ok
       assert running({"main", 10})
@@ -92,7 +92,7 @@ defmodule Shifu.UnwrittenStopTest do
     assert Shifu.stop(session, "s1", :run) == {:error, :storage_down}
     finished(context)
     assert [%{stop_id: "s1", target: :run}] = stops(context)
-    assert outcomes(context) == %{{"main", 4} => {:cancelled, nil}}
+    assert finished_calls(context) == %{{"main", 4} => {:cancelled, nil}}
   end
 
   test "it may be written twice without an ID, which changes nothing", context do
@@ -102,7 +102,7 @@ defmodule Shifu.UnwrittenStopTest do
     assert {:error, _reason} = Shifu.stop(session, nil, :run)
     finished(context)
     assert [_written, _again] = stops(context)
-    assert outcomes(context) == %{{"main", 4} => {:cancelled, nil}}
+    assert finished_calls(context) == %{{"main", 4} => {:cancelled, nil}}
     assert Shifu.status(session).run == nil
   end
 
@@ -125,8 +125,8 @@ defmodule Shifu.UnwrittenStopTest do
     assert Process.alive?(server)
     finished(context)
     send(server, {:return, {:ok, "bye"}})
-    await(fn -> map_size(outcomes(context)) == 2 end)
-    assert outcomes(context) == %{{"main", 4} => {:ok, "bye"}, {"main", 6} => {:cancelled, nil}}
+    await(fn -> map_size(finished_calls(context)) == 2 end)
+    assert finished_calls(context) == %{{"main", 4} => {:ok, "bye"}, {"main", 6} => {:cancelled, nil}}
   end
 
   test "it leaves alone what may have moved there", context do
@@ -142,7 +142,7 @@ defmodule Shifu.UnwrittenStopTest do
     send(moved, {:return, {:ok, 1}})
 
     await(fn ->
-      outcomes(context) == %{{"main", 4} => {:ok, 1}, {"main", 5} => {:cancelled, nil}}
+      finished_calls(context) == %{{"main", 4} => {:ok, 1}, {"main", 5} => {:cancelled, nil}}
     end)
   end
 
@@ -155,7 +155,7 @@ defmodule Shifu.UnwrittenStopTest do
     await(fn -> not Process.alive?(worker) end)
     send(other, {:return, {:ok, 1}})
     finished(context)
-    assert outcomes(context) == %{{"main", 4} => {:cancelled, nil}, {"main", 5} => {:ok, 1}}
+    assert finished_calls(context) == %{{"main", 4} => {:cancelled, nil}, {"main", 5} => {:ok, 1}}
     assert %{data: %{status: :completed}} = List.last(entries(context))
   end
 
@@ -169,7 +169,7 @@ defmodule Shifu.UnwrittenStopTest do
     assert Shifu.stop(session, "s1", :run) == {:error, :storage_down}
     await(fn -> not Process.alive?(other) end)
     finished(context)
-    assert outcomes(context) == %{{"main", 4} => {:ok, 1}, {"main", 5} => {:cancelled, nil}}
+    assert finished_calls(context) == %{{"main", 4} => {:ok, 1}, {"main", 5} => {:cancelled, nil}}
     assert Shifu.status(session).assigns == %{a: 1}
   end
 
@@ -185,7 +185,7 @@ defmodule Shifu.UnwrittenStopTest do
     finished(context)
     assert Enum.sort(for %{stop_id: id} <- stops(context), do: id) == ["s1", "s2"]
 
-    assert outcomes(context) == %{
+    assert finished_calls(context) == %{
              {"main", 4} => {:cancelled, nil},
              {"main", 5} => {:cancelled, nil}
            }
@@ -199,7 +199,7 @@ defmodule Shifu.UnwrittenStopTest do
     assert Shifu.stop(session, "s1", :run) == {:error, :storage_down}
     crash(context)
     # Nobody knows any more that this was wanted, nor how the call ended.
-    await(fn -> outcomes(context) == %{{"main", 4} => {:unknown, :lost}} end)
+    await(fn -> outcomes(context) == [{{"main", 4}, :unknown, :lost}] end)
     assert stops(context) == []
   end
 
@@ -216,7 +216,7 @@ defmodule Shifu.UnwrittenStopTest do
     await(fn -> not Process.alive?(other) end)
     finished(context)
 
-    assert outcomes(context) == %{
+    assert finished_calls(context) == %{
              {"main", 4} => {:cancelled, nil},
              {"main", 5} => {:cancelled, nil}
            }

@@ -57,8 +57,8 @@ defmodule Shifu.Secrets.Keeper do
     Process.flag(:sensitive, true)
 
     # `waiting`, by key: a monitor of who waits, and the answer. `kept`, by the read.
-    # `follower` tells of what is written, and `seen` is the last number of each line that it has told of, or that
-    # it started after.
+    # `follower` tells of what is written, and `seen` is the last number of each line that it
+    # has told of, or that it started after.
     state = %{
       thread: Keyword.fetch!(opts, :thread),
       waiting: %{},

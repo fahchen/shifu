@@ -501,11 +501,10 @@ defmodule Shifu.Kernel.Runtime do
   on the Tape already doesn't wait, and nor does anybody for a Tape that doesn't work.
   """
   @spec push(t(), Entry.t(), GenServer.from()) :: t()
-  def push(%__MODULE__{down: down} = runtime, entry, from) do
-    session = session(runtime)
-
+  def push(%__MODULE__{down: down, kernel: kernel} = runtime, entry, from) do
     cond do
-      session != nil and Session.find_duplicate(session, entry) != nil ->
+      # Not if nobody knows yet whether it is there.
+      kernel != nil and Session.find_duplicate(kernel.session, entry) != nil ->
         answer(runtime, from, :ok)
 
       down != nil ->

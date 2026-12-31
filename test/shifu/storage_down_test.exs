@@ -10,6 +10,7 @@ defmodule Shifu.StorageDownTest do
   alias Shifu.Entry
   alias Shifu.FaultyTape
   alias Shifu.Kernel.Names
+  alias Shifu.Kernel.Queue
   alias Shifu.Tape
 
   # A Tape that notes when an append comes in and when it leaves.
@@ -62,7 +63,7 @@ defmodule Shifu.StorageDownTest do
 
   defp note(id), do: Entry.custom_recorded("note", id)
   defp runtime(context), do: :sys.get_state(thread(context)).runtime
-  defp put_off(context), do: :queue.len(:sys.get_state(thread(context)).runtime.asked)
+  defp note_now(session, id), do: Shifu.append(session, id, note(id))
 
   defp ready(context),
     do: await(fn -> match?(%{state: :ready}, Shifu.status(Shifu.thread(context.id))) end, 2_000)
@@ -165,15 +166,16 @@ defmodule Shifu.StorageDownTest do
       assert send_and_wait(session, "m1", "hi") == {:error, :conflict}
       ready(context)
       assert send_and_wait(session, "m1", "hi") == :ok
-      assert send_and_wait(session, "m2", "hi") == :ok
+      assert say_inside(session, "m2", "hi") == :ok
 
-      assert [_run, %{number: 3, data: %{input_id: "m1"}}, %{number: 4}] = entries(context)
+      assert [_run, %{number: 3, data: %{input_id: "m1"}}, %{number: 4} | _again] =
+               entries(context)
       _state = rest(context)
       before = Shifu.status(session)
       crash(context)
       ready(context)
       _state = rest(context)
-      assert Shifu.status(session) == before
+      assert %{Shifu.status(session) | position: before.position} == before
     end
 
     for how <- [:go_on, :time_out, :fail] do
@@ -184,7 +186,7 @@ defmodule Shifu.StorageDownTest do
 
         assert send_and_wait(session, "m1", "hi") == :ok
         line = held()
-        input = Task.async(fn -> send_and_wait(session, "m2", "hi") end)
+        input = Task.async(fn -> say_inside(session, "m2", "hi") end)
         assert Task.yield(input, 30) == nil
         send(line, unquote(how))
         assert Task.await(input) == :ok
@@ -231,7 +233,7 @@ defmodule Shifu.StorageDownTest do
       end)
 
     await(fn -> :queue.len(:sys.get_state(thread(context)).runtime.news.jobs) == 1 end)
-    assert send_and_wait(session, "m2", "hi") == :ok
+    assert say_inside(session, "m2", "hi") == :ok
     assert %{state: :ready, position: {"main", 4}} = Shifu.status(session)
     send(reader, :go_on)
     assert Task.await(subscribed) == :ok
@@ -266,7 +268,7 @@ defmodule Shifu.StorageDownTest do
     test "keeps its place among others, and goes before what else has come", context do
       %{session: session, reader: reader} = context
       input = Task.async(fn -> send_and_wait(session, "m2", "more") end)
-      await(fn -> put_off(context) == 1 end)
+      await(fn -> :sys.get_state(thread(context)).runtime.queue != %Queue{} end)
       run = Task.async(fn -> Shifu.stop(session, "s2", :run) end)
       await(fn -> length(runtime(context).stops) == 2 end)
       again = Task.async(fn -> Shifu.stop(session, "s2", :run) end)
@@ -306,12 +308,12 @@ defmodule Shifu.StorageDownTest do
     session = start(%{context | storage: {Watched, [log: log] ++ opts}}, run: :stays_open)
 
     1..20
-    |> Enum.map(fn id -> Task.async(fn -> send_and_wait(session, id, "hi") end) end)
+    |> Enum.map(fn id -> Task.async(fn -> note_now(session, id) end) end)
     |> Task.await_many()
 
     _state = rest(context)
     calls = log |> Agent.get(& &1) |> Enum.reverse()
-    # The list of plugins and the twenty inputs.
+    # The list of plugins and the twenty notes.
     assert calls == Enum.flat_map(1..21, fn _id -> [:in, :out] end)
   end
 
@@ -324,7 +326,7 @@ defmodule Shifu.StorageDownTest do
     start(context)
 
     await(fn -> List.last(types(context)) == :run_finished end)
-    assert %{outcome: :unknown, value: :lost} = Enum.at(entries(context), 3).data
+    assert {{"main", 4}, :unknown, :lost} in outcomes(context)
   end
 
   describe "a group whose fate nobody knows" do

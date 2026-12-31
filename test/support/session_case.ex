@@ -87,11 +87,11 @@ defmodule Shifu.SessionCase do
   Has an input written into the Run that is open, as one that a plugin proposes is, or sends it
   if there is none. For what is about entries, whatever the Runs are.
   """
-  @spec say_inside(Shifu.session(), term(), term()) :: Shifu.reply()
-  def say_inside(session, input_id, content) do
+  @spec say_inside(Shifu.session(), term(), term(), map()) :: Shifu.reply()
+  def say_inside(session, input_id, content, meta \\ %{}) do
     if run_open?(session, nil),
-      do: take(session, Entry.input_received(input_id, content), []),
-      else: send_and_wait(session, input_id, content)
+      do: take(session, Entry.input_received(input_id, content), meta: meta),
+      else: send_and_wait(session, input_id, content, meta)
   end
 
   @doc "Sends an input that is to wait for the next Run, and doesn't wait for its answer."
@@ -129,11 +129,10 @@ defmodule Shifu.SessionCase do
   @doc "How all calls of the main line have ended, also those that nobody wrote that of."
   @spec outcomes(map()) :: [{Entry.call_id(), Entry.outcome(), term()}]
   def outcomes(context) do
-    [%{number: first} | _more] = entries = entries(context)
-    session = %{Session.new(context.id) | number: first - 1}
+    entries = for %{line: "main"} = entry <- all_entries(context), do: entry
 
     {all, _session} =
-      Enum.reduce(entries, {[], session}, fn entry, {all, session} ->
+      Enum.reduce(entries, {[], Session.new(context.id)}, fn entry, {all, session} ->
         session = Session.record(session, entry)
         lost = Plugin.lost_calls(entry, session)
         ended = for %{type: :call_finished, data: data} <- [entry | lost], do: data

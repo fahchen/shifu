@@ -126,12 +126,15 @@ defmodule Shifu.Kernel.GroupsTest do
       at_work = %{runtime | group: %Groups{job: look(), by: {pid, ref}}}
       Process.exit(pid, :kill)
       assert_receive {:DOWN, ^monitor, :process, ^pid, :killed} = down
-      assert {:ok, %{run: nil, group: nil, advancing?: true}} = Groups.news(at_work, down)
+      assert Groups.news(at_work, down) == :none
+      assert %{run: :broken, group: nil, advancing?: true} = Runtime.run_broke(at_work, pid)
 
       # What goes on beside it is not about it.
       beside = %{runtime | group: %Groups{job: asked(), by: nil}}
-      assert {:ok, %{run: nil, group: group}} = Groups.news(beside, down)
+      assert %{run: :broken, group: group} = Runtime.run_broke(beside, pid)
       assert group == beside.group
+      # One that is over by now.
+      assert Runtime.run_broke(beside, self()) == beside
     end
 
     test "says what came of its work, and passes over what comes too late" do

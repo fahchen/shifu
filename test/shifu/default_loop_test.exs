@@ -467,8 +467,6 @@ defmodule Shifu.DefaultLoopTest do
   describe "an entry for the loop" do
     test "is rejected if the application got it wrong", %{session: s} do
       right = [
-        DefaultLoop.retract_input("m1"),
-        DefaultLoop.retract_input(nil),
         DefaultLoop.compacted({"main", 4}, "They said hi."),
         DefaultLoop.retry_model()
       ]
@@ -485,8 +483,6 @@ defmodule Shifu.DefaultLoopTest do
       upto = {"main", 4}
 
       wrong = [
-        {"retract_input", [nil, "m1", [], [input_id: "m1"], %{}, %{id: "m1"}]},
-        {"retract_input", [%{input_id: "m1", why: "typo"}, %{"input_id" => "m1"}]},
         {"compacted",
          [nil, "all", %{upto: upto}, %{summary: "all"}, %{upto: upto, summary: nil}]},
         {"compacted", [%{upto: 3, summary: "all"}, %{upto: {"main", -1}, summary: "all"}]},
@@ -733,79 +729,6 @@ defmodule Shifu.DefaultLoopTest do
     end
   end
 
-  describe "retracting an input" do
-    setup %{session: s} do
-      %{session: fold(s, [Entry.input_received("m1", "delete everything")])}
-    end
-
-    test "that the model has not seen makes it as if it never came", %{session: s} do
-      s = fold(s, [DefaultLoop.retract_input("m1")])
-
-      assert s.assigns.messages == []
-      assert next(s) == :pass
-    end
-
-    test "leaves the others alone", %{session: s} do
-      s = fold(s, [Entry.input_received("m2", "hi"), DefaultLoop.retract_input("m1")])
-
-      assert [%{content: "hi"}] = s.assigns.messages
-      assert next(s) == :run
-    end
-
-    test "that the model has seen changes nothing", %{session: s} do
-      s = s |> ask() |> fold([answer({"main", 3}, "done")])
-      retracted = fold(s, [DefaultLoop.retract_input("m1")])
-
-      assert retracted.assigns == s.assigns
-      assert retracted.private == s.private
-    end
-
-    test "that is not on the Tape changes nothing", %{session: s} do
-      retracted = fold(s, [DefaultLoop.retract_input("m2")])
-
-      assert retracted.assigns == s.assigns
-      assert retracted.private == s.private
-    end
-
-    test "waits for the outcome of a request that contains it", %{session: s} do
-      s = s |> ask() |> fold([DefaultLoop.retract_input("m1")])
-      assert [%{position: {"main", 1}}] = s.assigns.messages
-
-      answered = fold(s, [answer({"main", 3}, "done")])
-      assert [%{role: :user}, %{role: :assistant}] = answered.assigns.messages
-
-      failed = fold(s, [Entry.call_finished({"main", 3}, :error, :overloaded)])
-      assert failed.assigns.messages == []
-      assert failed |> over(:failed, {:model_failed, :overloaded}) |> next() == :pass
-    end
-
-    test "works for one that arrived while the model was busy", %{session: s} do
-      s =
-        s
-        |> ask()
-        |> fold([
-          Entry.input_received("m2", "wait"),
-          DefaultLoop.retract_input("m2"),
-          answer({"main", 3}, "done")
-        ])
-
-      assert [%{position: {"main", 1}}, %{role: :assistant}] = s.assigns.messages
-      assert next_run(s) == :pass
-    end
-
-    test "works for one that a stop left behind", %{session: s} do
-      s =
-        s
-        |> start()
-        |> fold([Entry.stop_requested(:run, "s1")])
-        |> over(:cancelled, :stopped)
-        |> fold([DefaultLoop.retract_input("m1")])
-
-      assert s.assigns.messages == []
-      assert next(s) == :pass
-    end
-  end
-
   describe "a summary" do
     # 1 "one", 3 request, 4 asks for a and b, 7 and 8 their results, 11 request,
     # 12 "nine", 13 "ten"
@@ -924,13 +847,8 @@ defmodule Shifu.DefaultLoopTest do
       s = s |> ask() |> fold([DefaultLoop.compacted({"main", 13}, "so far")])
       assert List.last(s.assigns.messages).content == "ten"
 
-      s =
-        fold(s, [
-          Entry.call_finished({"main", 16}, :error, :overloaded),
-          DefaultLoop.retract_input("m2")
-        ])
-
-      assert Enum.map(s.assigns.messages, & &1.position) == [{"main", 8}, {"main", 12}]
+      s = fold(s, [Entry.call_finished({"main", 16}, :error, :overloaded)])
+      assert for(m <- s.assigns.messages, do: elem(m.position, 1)) == [8, 12, 13]
       assert s |> over(:failed, {:model_failed, :overloaded}) |> next() == :pass
     end
 
@@ -1019,7 +937,6 @@ defmodule Shifu.DefaultLoopTest do
   defp customs_of_others do
     [
       Entry.custom_recorded("paused", nil),
-      Entry.custom_recorded("retract_input", "m1"),
       Entry.custom_recorded("compacted", %{upto: nil, summary: "all"}),
       Entry.custom_recorded("model", %{input_id: "m1", tools: []})
     ]

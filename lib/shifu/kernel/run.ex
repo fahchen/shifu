@@ -49,7 +49,7 @@ defmodule Shifu.Kernel.Run do
 
   @impl GenServer
   def handle_cast({:work, ref, fun}, thread) do
-    send(thread, {ref, fun.()})
+    send(thread, {ref, Crash.private(fun)})
     {:noreply, thread}
   end
 

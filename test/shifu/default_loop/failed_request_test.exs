@@ -97,7 +97,7 @@ defmodule Shifu.DefaultLoop.FailedRequestTest do
     end
 
     test "a new input waits as well", context do
-      :ok = send_and_wait(context.session, "m2", "are you there?")
+      :ok = send_on(context.session, "m2", "are you there?")
       _state = rest(context)
       assert %{wait: :calls} = Shifu.status(context.session)
       assert finished(context) == []

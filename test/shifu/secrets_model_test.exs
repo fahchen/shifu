@@ -131,7 +131,7 @@ defmodule Shifu.SecretsModelTest do
       assert_receive {:request, 1, %{headers: headers}}
       assert headers[unquote(header)] == [unquote(sent)]
 
-      assert %{data: %{args: %{for: {"main", 3}, name: "key"}}} =
+      assert %{data: %{source: {:call, {"main", 3}}, args: %{name: "key"}}} =
                Enum.find(on_tape(context), &match?(%{data: %{tool: "read_secret"}}, &1))
 
       refute_on_tape(context, @key)

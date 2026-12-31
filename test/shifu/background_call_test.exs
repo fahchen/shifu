@@ -103,10 +103,12 @@ defmodule Shifu.BackgroundCallTest do
 
       :ok = Shifu.close_session(context.id)
       start_again(context, plugins: [{Caller, calls: []}], toolbox: %{"server" => [run: waits()]})
-      await(fn -> length(entries(context)) == 6 end)
+      await(fn -> length(entries(context)) == 7 end)
 
-      assert %{data: %{call_id: {"main", 4}, outcome: :unknown, value: :lost}} =
-               List.last(entries(context))
+      assert [%{data: %{call_id: {"main", 4}, outcome: :unknown, value: :restarted}}, closed] =
+               Enum.take(entries(context), -2)
+
+      assert closed.type == :session_closed
 
       refute_received {:running, _id, _pid}
     end
