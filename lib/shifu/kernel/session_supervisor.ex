@@ -42,7 +42,8 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
   @defaults [
     snapshot_every: 100,
-    max_proposals: 100
+    max_proposals: 100,
+    max_run_restarts: 5
   ]
   @required [:id, :tape]
   # Without a default, because it matters whether they are given.
@@ -67,12 +68,16 @@ defmodule Shifu.Kernel.SessionSupervisor do
     _tape = Keyword.fetch!(opts, :tape)
 
     with :ok <- max_proposals(opts[:max_proposals]),
+         :ok <- max_run_restarts(opts[:max_run_restarts]),
          {:ok, given} <- PluginList.given(opts),
          do: {:ok, {:prepared, given, Keyword.drop(opts, @list)}}
   end
 
   defp max_proposals(max) when max == :infinity or (is_integer(max) and max > 0), do: :ok
   defp max_proposals(other), do: {:error, {:invalid_option, {:max_proposals, other}}}
+
+  defp max_run_restarts(max) when is_integer(max) and max >= 0, do: :ok
+  defp max_run_restarts(other), do: {:error, {:invalid_option, {:max_run_restarts, other}}}
 
   @doc """
   Starts a Session under `Shifu.Sessions`, and waits until its plugins have said what
@@ -209,6 +214,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
       given: fn -> given end,
       snapshot_every: opts[:snapshot_every],
       max_proposals: opts[:max_proposals],
+      max_run_restarts: opts[:max_run_restarts],
       hibernate_after: @hibernate_after,
       waiter: opts[:waiter],
       worked: :atomics.new(1, [])
@@ -229,7 +235,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
     forks = [name: Names.via({:forks, line})] ++ idle
 
     children = [
-      {Thread, opts},
+      Supervisor.child_spec({Thread, opts}, shutdown: shutdown(opts[:tape])),
       {Plugins, line},
       Supervisor.child_spec({Task.Supervisor, workers}, id: :workers),
       # Last, so forks are ended first: they may need what is above.
@@ -237,6 +243,14 @@ defmodule Shifu.Kernel.SessionSupervisor do
     ]
 
     Supervisor.init(children, strategy: :rest_for_one, max_restarts: 10, max_seconds: 5)
+  end
+
+  # It writes something as it ends, and an adapter says how long that may take.
+  defp shutdown(%Tape{opts: opts}) do
+    case Keyword.get(opts, :timeout, 5_000) do
+      :infinity -> :infinity
+      timeout -> timeout + 5_000
+    end
   end
 
   defp line(opts), do: Names.line(Keyword.fetch!(opts, :id), Keyword.fetch!(opts, :line))

@@ -99,7 +99,7 @@ defmodule Shifu.Kernel.Groups do
         %{runtime | group: %__MODULE__{job: job, by: task}}
 
       :run ->
-        %{run: {pid, _monitor}} = runtime = with_run(runtime)
+        {pid, runtime} = Runtime.with_run(runtime)
         %{runtime | group: %__MODULE__{job: job, by: {pid, Run.work(pid, fun)}}}
     end
   catch
@@ -116,13 +116,6 @@ defmodule Shifu.Kernel.Groups do
 
     if foreground? and match?(%{stopping: false}, session.run), do: :run, else: :task
   end
-
-  defp with_run(%{run: nil} = runtime) do
-    {:ok, pid} = Run.start(workers(runtime), self())
-    %{runtime | run: {pid, Process.monitor(pid)}}
-  end
-
-  defp with_run(runtime), do: runtime
 
   defp workers(runtime), do: Names.via({:workers, Runtime.line(runtime)})
 
@@ -263,16 +256,6 @@ defmodule Shifu.Kernel.Groups do
     if reason in [:killed, :shutdown, :noproc],
       do: {:ok, wait(Runtime.put_back(runtime, job), :replay, @soon)},
       else: exit({:shifu_kernel, reason})
-  end
-
-  # The process of the Run is started again for the next job of it.
-  def news(%Runtime{run: {pid, monitor}} = runtime, {:DOWN, monitor, :process, pid, _reason}) do
-    runtime = %{runtime | run: nil}
-
-    case runtime.group do
-      %{by: {^pid, _ref}} -> {:ok, drop(%{runtime | group: %{runtime.group | by: nil}})}
-      _nothing_of_it -> {:ok, runtime}
-    end
   end
 
   def news(%Runtime{}, _message), do: :none

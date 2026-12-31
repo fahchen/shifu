@@ -547,6 +547,35 @@ defmodule Shifu.Plugin do
   end
 
   @doc """
+  How the calls have ended that end with an entry though it is no `:call_finished`: with the
+  `:run_restarted` or the `:run_finished` of a Run that was cut off.
+
+  Each is what its `:call_finished` would be if somebody had been there to write it, at the
+  position of that entry. So a plugin that follows its calls takes these the same way:
+
+      def apply_entry(session, %{type: type} = entry) when type in [:run_restarted, :run_finished],
+        do: entry |> lost_calls(session) |> Enum.reduce(session, &apply_entry(&2, &1))
+  """
+  @spec lost_calls(Entry.t(), Session.t()) :: [Entry.t()]
+  def lost_calls(%Entry{type: type} = entry, %Session{calls: calls})
+      when type in [:run_restarted, :run_finished] do
+    at = Entry.position(entry)
+
+    for {id, %{lost_at: ^at, outcome: outcome}} <- Enum.sort(calls) do
+      value = if outcome == :unknown, do: :lost
+
+      %{
+        Entry.call_finished(id, outcome, value)
+        | line: entry.line,
+          number: entry.number,
+          written_at: entry.written_at
+      }
+    end
+  end
+
+  def lost_calls(%Entry{}, %Session{}), do: []
+
+  @doc """
   Proposes a call.
 
   The keys of the arguments may be atoms if the tool has a schema for them: they are

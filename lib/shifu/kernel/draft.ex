@@ -99,7 +99,7 @@ defmodule Shifu.Kernel.Draft do
   def apply_entry(%__MODULE__{} = draft, %Entry{} = entry) do
     draft = add(draft, entry)
     draft = %{draft | state: State.note(draft.state, entry)}
-    draft = update_session(draft, &Session.record(&1, entry))
+    draft = put_in(draft.state.session, State.record_in_session(draft.state, entry))
 
     with {:ok, draft} <- apply_plugins(draft, entry, State.plugins(draft.state, :apply_entry)),
          do: {:ok, finish(draft, entry)}
@@ -125,6 +125,14 @@ defmodule Shifu.Kernel.Draft do
 
   defp requests(draft, %Entry{type: :call_finished, data: data}),
     do: Map.delete(draft.requests, data.call_id)
+
+  # With these, calls may end that have no other entry for that.
+  defp requests(%{state: %{session: %{calls: calls}}} = draft, %Entry{type: type})
+       when type in [:run_restarted, :run_finished],
+       do:
+         Map.filter(draft.requests, fn {id, _session} ->
+           match?(%{^id => %{outcome: nil}}, calls)
+         end)
 
   defp requests(draft, _entry), do: draft.requests
 

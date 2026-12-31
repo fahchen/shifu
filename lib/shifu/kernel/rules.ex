@@ -32,6 +32,7 @@ defmodule Shifu.Kernel.Rules do
 
   @keys %{
     run_started: [:fresh, :kind, :meta],
+    run_restarted: [:kept, :meta, :reason, :run],
     run_finished: [:meta, :reason, :run, :status],
     input_received: [:content, :input_id, :meta],
     call_requested: [:args, :background, :meta, :source, :tool],
@@ -43,7 +44,8 @@ defmodule Shifu.Kernel.Rules do
     plugins_changed: [:forks, :given, :meta, :plugins, :tools],
     fork_started: [:from, :meta],
     thread_rewound: [:from, :meta, :rewind_id],
-    fork_reported: [:fork, :meta, :outcome, :value]
+    fork_reported: [:fork, :meta, :outcome, :value],
+    session_closed: [:meta]
   }
 
   # What a plugin may rewrite. Everything else says what the entry is.
@@ -112,10 +114,14 @@ defmodule Shifu.Kernel.Rules do
     end
   end
 
-  defp check(%{run: %{id: run}} = session, :run_finished, %{run: run}),
-    do: if(Plugin.busy?(session), do: {:error, :busy}, else: :ok)
+  # With any other status, what is still open ends with the Run.
+  defp check(%{run: %{id: run}} = session, :run_finished, %{run: run, status: status}),
+    do: if(status == :completed and Plugin.busy?(session), do: {:error, :busy}, else: :ok)
 
-  defp check(_session, :run_finished, _data), do: {:error, :no_run}
+  defp check(%{run: %{id: run}}, :run_restarted, %{run: run}), do: :ok
+
+  defp check(_session, type, _data) when type in [:run_finished, :run_restarted],
+    do: {:error, :no_run}
 
   defp check(_session, _type, _data), do: :ok
 

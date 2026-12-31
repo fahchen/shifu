@@ -24,7 +24,10 @@ defmodule Shifu.Kernel.Snapshot do
   alias Shifu.Session
 
   # Goes up with every change to the Session or to the rules for its fields.
-  @format 7
+  @format 8
+
+  # What the kernel knows of the line besides.
+  @of_line [:last_run, :restarts, :closed?]
 
   @doc "Packs the state, unless a plugin is skipped and its part is out of date."
   @spec pack(State.t()) :: {:ok, term()} | :error
@@ -38,7 +41,8 @@ defmodule Shifu.Kernel.Snapshot do
          number: state.session.number,
          plugins: fingerprint(state.config),
          session: without_tools(state),
-         lines: state.lines
+         lines: state.lines,
+         line: Map.take(state, @of_line)
        }}
 
   # They come from the plugins, not from the Tape.
@@ -50,9 +54,10 @@ defmodule Shifu.Kernel.Snapshot do
   """
   @spec unpack(State.t(), term()) :: {:ok, State.t()} | :error
   def unpack(%State{} = state, %{format: @format, plugins: plugins} = snapshot) do
-    %{session: %Session{} = session, lines: %Lines{} = lines} = snapshot
+    %{session: %Session{} = session, lines: %Lines{} = lines, line: known} = snapshot
 
     if plugins == fingerprint(state.config) and session.id == state.session.id do
+      state = if session.line == state.session.line, do: struct!(state, known), else: state
       session = of_line(%{session | tools: state.session.tools}, state.session.line)
       {:ok, %{state | session: session, lines: lines}}
     else

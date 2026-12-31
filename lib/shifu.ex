@@ -81,6 +81,7 @@ defmodule Shifu do
           | {:forks, %{optional(String.t()) => [plugins: [Shifu.Plugin.spec()]]}}
           | {:snapshot_every, pos_integer()}
           | {:max_proposals, pos_integer() | :infinity}
+          | {:max_run_restarts, non_neg_integer()}
 
   @doc """
   Starts a Session, or continues the one that is on the Tape.
@@ -103,6 +104,9 @@ defmodule Shifu do
       happens, 100 by default. After that the plugins aren't asked any more until the
       next message, and subscribers get a notice: usually a plugin forgot when to stop.
       With `:infinity` such a plugin fills the Tape, until somebody notices.
+    * `:max_run_restarts` - how often in a row a Run is cut off by a crash and goes on, 5 by
+      default. The next time it ends as `:crashed`, and the line waits for an input. A Run
+      that ends in any other way than `:failed` has the count begin anew.
 
   ## The list of plugins
 
@@ -168,8 +172,9 @@ defmodule Shifu do
   The calling process closes it, and waits until its processes have ended: the calls
   first, then the processes of plugins, then the rest. There is no time limit, and it
   holds up no other Session. A call that is cut off this way is `:unknown` with
-  `:lost` once the Session is started again, unless its tool has `:resend`, as the one of
-  `Shifu.Model` does: then it runs again.
+  `:lost`, unless its tool has another try left, or `:resend`, as the one of `Shifu.Model`
+  has: then it runs again once the Session is started again. One in the background is
+  `:unknown` with `:restarted` in any case.
   """
   @spec close_session(String.t()) :: :ok | {:error, :not_found}
   def close_session(id), do: SessionSupervisor.close(id)
@@ -629,6 +634,25 @@ defmodule Shifu do
   def set_timeout(session, {line, _number} = call_id, timeout)
       when timeout == :infinity or (is_integer(timeout) and timeout > 0),
       do: ask(session, line, {:set_timeout, call_id, timeout})
+
+  @doc """
+  How a call is, on any line. `:running` is also one that has yet to start.
+
+      {:ok, {:ok, %{status: 0}}} = Shifu.call_state(session, {"main", 6})
+      {:ok, {:unknown, :lost}} = Shifu.call_state(session, {"main", 9})
+
+  A call that was cut off by a crash may have no outcome on the Tape, see `Shifu.Entry`, so
+  ask here instead of looking for one. This reads the whole Tape. `{:rejected, :not_found}`
+  means that there is no such call.
+  """
+  @spec call_state(session(), Entry.call_id()) ::
+          {:ok, :running | {Entry.outcome(), term()}}
+          | {:rejected, :not_found}
+          | {:error, term()}
+  def call_state(session, call_id) do
+    with {:ok, :none} <- ask(session, @main, {:call_state, call_id}, :infinity),
+         do: {:rejected, :not_found}
+  end
 
   @doc """
   Has the plugins asked again what to do next.

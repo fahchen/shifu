@@ -9,6 +9,8 @@ defmodule Shifu.Kernel.State do
       every try. They are not called any more until the line is started again.
     * `forked_at` - when the line was opened, if it is a fork
     * `last_run` - how the last Run of the line ended
+    * `restarts` - how often in a row Runs of the line were cut off by a crash
+    * `closed?` - the Session was closed after whatever came last
     * `reported` - what a fork has concluded with, once that is on its line
   """
 
@@ -32,6 +34,8 @@ defmodule Shifu.Kernel.State do
     field :skipped, %{optional(Plugin.id()) => PluginCrash.t()}, default: %{}
     field :forked_at, DateTime.t()
     field :last_run, {Entry.status(), reason :: term()}
+    field :restarts, non_neg_integer(), default: 0
+    field :closed?, boolean(), default: false
     field :reported, {Entry.outcome(), term()}
   end
 
@@ -58,9 +62,14 @@ defmodule Shifu.Kernel.State do
   end
 
   def record(%__MODULE__{} = state, entry) do
-    session = state.session |> Session.record(entry) |> Session.prune(entry)
+    session = state |> record_in_session(entry) |> Session.prune(entry)
     %{note(state, entry) | lines: Lines.add(state.lines, entry), session: session}
   end
+
+  @doc "The Session with that entry. The tools say which calls go on that were cut off."
+  @spec record_in_session(t(), Entry.t()) :: Session.t()
+  def record_in_session(%__MODULE__{session: session, config: config}, %Entry{} = entry),
+    do: Session.record(session, entry, &Config.again?(config, &1))
 
   @doc "Takes note of what an entry says of the line itself, which the Session doesn't keep."
   @spec note(t(), Entry.t()) :: t()
@@ -74,7 +83,22 @@ defmodule Shifu.Kernel.State do
         %__MODULE__{session: %{line: line}} = state,
         %Entry{type: :run_finished, line: line, data: data}
       ),
-      do: %{state | last_run: {data.status, data.reason}}
+      do: %{
+        state
+        | last_run: {data.status, data.reason},
+          restarts: if(data.status == :failed, do: state.restarts, else: 0)
+      }
+
+  def note(
+        %__MODULE__{session: %{line: line}} = state,
+        %Entry{type: :run_restarted, line: line, data: data}
+      ) do
+    count = if data.reason == :session_closed, do: 0, else: 1
+    %{state | restarts: state.restarts + count, closed?: false}
+  end
+
+  def note(%__MODULE__{session: %{line: line}} = state, %Entry{type: :session_closed, line: line}),
+      do: %{state | closed?: true}
 
   def note(
         %__MODULE__{session: %{line: line}} = state,

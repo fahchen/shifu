@@ -98,6 +98,7 @@ defmodule Shifu.Kernel.Thread do
   alias Shifu.Kernel.SessionSupervisor
   alias Shifu.Kernel.State
   alias Shifu.Kernel.Status
+  alias Shifu.Kernel.Storage
   alias Shifu.Plugin
   alias Shifu.Session
 
@@ -142,6 +143,7 @@ defmodule Shifu.Kernel.Thread do
     * `:line` - `"main"`, or the name of a fork
     * `:snapshot_every` - number of entries between two snapshots
     * `:max_proposals` - how many in a row, without a message in between
+    * `:max_run_restarts` - how often in a row a Run may be cut off by a crash
     * `:hibernate_after` - milliseconds without a message
 
   For the main line also
@@ -167,13 +169,23 @@ defmodule Shifu.Kernel.Thread do
 
   @impl GenServer
   def init(opts) do
+    # To write that it is closed, see `terminate/2`.
+    Process.flag(:trap_exit, true)
     session_id = Keyword.fetch!(opts, :id)
     # Until it is known which there are.
     {:ok, config} = Config.new([])
 
     name = opts[:line]
     state = State.new(config, session_id, %{})
-    fork_opts = Keyword.take(opts, [:tape, :snapshot_every, :max_proposals, :hibernate_after])
+
+    fork_opts =
+      Keyword.take(opts, [
+        :tape,
+        :snapshot_every,
+        :max_proposals,
+        :max_run_restarts,
+        :hibernate_after
+      ])
 
     runtime = %Runtime{
       line: name,
@@ -182,7 +194,8 @@ defmodule Shifu.Kernel.Thread do
       news: News.new(Keyword.fetch!(opts, :tape)),
       calls: %Calls{session_id: session_id, line: name, fork_opts: fork_opts, config: config},
       snapshot_every: Keyword.fetch!(opts, :snapshot_every),
-      max_proposals: Keyword.fetch!(opts, :max_proposals)
+      max_proposals: Keyword.fetch!(opts, :max_proposals),
+      max_run_restarts: Keyword.fetch!(opts, :max_run_restarts)
     }
 
     thread = %__MODULE__{
@@ -233,6 +246,13 @@ defmodule Shifu.Kernel.Thread do
 
   def handle_call({:on, line, request}, _from, thread),
     do: {:reply, Runtime.without_process(thread.runtime, line, request), thread}
+
+  # Of any line. That takes the whole Tape, so somebody else goes through it.
+  def handle_call({:call_state, id}, from, %{runtime: %{tape: tape, initial: initial}} = thread) do
+    fun = fn -> GenServer.reply(from, Storage.call_state(tape, initial, id)) end
+    {:ok, _pid} = Task.start(fn -> Crash.private(fun) end)
+    {:noreply, thread}
+  end
 
   # With `:now` it wants of the lines that aren't in `seen` only what comes from now on.
   def handle_call({:subscribe, pid, seen, others}, from, thread),
@@ -372,6 +392,10 @@ defmodule Shifu.Kernel.Thread do
   def handle_info({:rewind_failed, id, reason}, thread),
     do: {:noreply, message(thread, &ModelRewind.failed(&1, id, reason))}
 
+  # Of a task that reads something. Whatever it broke on, this process has no answer to it.
+  def handle_info({:EXIT, _pid, :normal}, thread), do: {:noreply, thread}
+  def handle_info({:EXIT, _pid, reason}, thread), do: {:stop, reason, thread}
+
   def handle_info(message, thread) do
     case LinePlugins.handle(thread.plugins, message) do
       :none -> {:noreply, asked(thread, message)}
@@ -392,6 +416,7 @@ defmodule Shifu.Kernel.Thread do
     |> follow_tape()
     |> ready()
     |> update(&Runtime.read_due/1)
+    |> restart_run()
     |> refuse_waiting()
     |> end_stopped()
     |> pick()
@@ -413,7 +438,16 @@ defmodule Shifu.Kernel.Thread do
     Enum.reduce(steps, thread, &if(still?(&2), do: &1.(&2), else: &2))
   end
 
-  defp still?(%{runtime: runtime}), do: runtime.group == nil and Runtime.current?(runtime)
+  defp still?(%{runtime: %{group: nil, run: run} = runtime}) when run != :broken,
+    do: Runtime.current?(runtime)
+
+  defp still?(_thread), do: false
+
+  # Nothing else goes on until the Run does.
+  defp restart_run(%{runtime: %{group: nil, run: :broken}} = thread),
+    do: update(thread, &Runtime.if_current(&1, fn runtime -> CallFlow.restart(runtime) end))
+
+  defp restart_run(thread), do: thread
 
   # Has the Run fail for which a plugin was given up. What it was about when that began may
   # be over. Without one, nothing else would have the plugins of a fork asked again.
@@ -593,7 +627,7 @@ defmodule Shifu.Kernel.Thread do
   # The last word is up to the Loop.
   defp conclusion({:completed, _reason}, assigns), do: {:ok, assigns[:conclusion]}
   defp conclusion({:cancelled, _reason}, _assigns), do: {:cancelled, nil}
-  defp conclusion({:failed, reason}, _assigns), do: {:error, reason}
+  defp conclusion({_failed_or_crashed, reason}, _assigns), do: {:error, reason}
 
   # Whatever has come meanwhile is refused, so it reports before that has its turn. If it isn't
   # written, `carry_on/1` tries again once the Tape works.
@@ -747,6 +781,12 @@ defmodule Shifu.Kernel.Thread do
     end
   end
 
+  defp info(
+         %{runtime: %{run: {pid, monitor}}} = thread,
+         {:DOWN, monitor, :process, pid, _reason}
+       ),
+       do: ask(thread, {:run, pid})
+
   # It may have been a follower.
   defp info(thread, {:DOWN, monitor, :process, pid, reason}) do
     thread = update(thread, &%{&1 | news: News.unsubscribe(&1.news, pid)})
@@ -765,6 +805,19 @@ defmodule Shifu.Kernel.Thread do
 
   defp broke(thread, {:fork, pid, reason}),
     do: thread |> message(&CallFlow.fork_gone(&1, pid, reason)) |> settle()
+
+  defp broke(thread, {:run, pid}),
+    do: thread |> message(&Runtime.run_broke(&1, pid)) |> settle()
+
+  # This process is the last one of the line to end. If the Session closes, that is written, so
+  # that nobody takes it for a crash. One that is given up isn't closed.
+  @impl GenServer
+  def terminate(:shutdown, %{given_up?: false, reported: nil} = thread) do
+    _closed = Runtime.close(thread.runtime)
+    :ok
+  end
+
+  def terminate(_reason, _thread), do: :ok
 
   # For the log, if this process breaks. The state holds the whole Session and the
   # options of the plugins. A message may be a result that no plugin has checked.
@@ -910,6 +963,12 @@ defmodule Shifu.Kernel.Thread do
       true -> at_rest(thread)
     end
   end
+
+  # The next one would most likely break as well, so that takes somebody who wants it.
+  defp look(
+         %{runtime: %{kernel: %{session: %{run: nil}, last_run: {:crashed, _reason}}}} = thread
+       ),
+       do: at_rest(update(thread, &Runtime.at_rest/1))
 
   # None of them would get another answer than the one that was given up.
   defp look(%{runtime: %{gave_up?: true}} = thread),

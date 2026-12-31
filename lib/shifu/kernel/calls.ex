@@ -91,6 +91,8 @@ defmodule Shifu.Kernel.Calls do
         put(calls, %OpenCall{id: id, status: :requested, request: session})
       end)
 
+    deferred = for %Entry{type: :call_deferred, data: %{call_id: id}} <- entries, do: id
+    calls = Enum.reduce(deferred, calls, &deferred(&2, &1))
     done = for %Entry{type: :call_finished, data: %{call_id: id}} <- entries, do: id
     close(calls, done)
   end
@@ -133,11 +135,12 @@ defmodule Shifu.Kernel.Calls do
   # Of tools
 
   @doc """
-  Has a call run by the plugin that brings its tool. It is `:unavailable` if the process of
-  that is gone, and nothing has happened then.
+  Has a call run by the plugin that brings its tool. It ends if `run` does, the process of the
+  Run that waits for it, if one does. It is `:unavailable` if the process of the plugin is
+  gone, and nothing has happened then.
   """
-  @spec run(t(), OpenCall.t(), Call.t()) :: {:ok, t()} | :unavailable
-  def run(%__MODULE__{config: config} = calls, %OpenCall{status: :requested} = open, call) do
+  @spec run(t(), OpenCall.t(), Call.t(), pid() | nil) :: {:ok, t()} | :unavailable
+  def run(%__MODULE__{config: config} = calls, %OpenCall{status: :requested} = open, call, run) do
     plugin = Map.fetch!(config.brought_by, call.tool)
 
     case Names.whereis({:plugin, line(calls), plugin}) do
@@ -146,8 +149,37 @@ defmodule Shifu.Kernel.Calls do
 
       pid ->
         tool = Map.fetch!(config.tools, call.tool)
-        :ok = Plugin.run(pid, ToolCall.job(tool, call.args, about(calls, open)))
-        {:ok, put(calls, %{open | status: :running, request: nil, plugin: {pid, plugin}})}
+        job = ToolCall.job(tool, call.args, about(calls, open), open.failures)
+        :ok = Plugin.run(pid, job, run)
+        request = if run != nil and Config.again?(config, call), do: open.request
+        open = %{open | status: :running, request: request, plugin: {pid, plugin}}
+        {:ok, put(calls, %{open | try: open.failures + 1})}
+    end
+  end
+
+  @doc "Takes note that a call moves to the background, so that it doesn't end with the Run."
+  @spec deferred(t(), Entry.call_id()) :: t()
+  def deferred(%__MODULE__{open: open} = calls, id) do
+    case open do
+      %{^id => %{status: :running, plugin: {pid, _plugin}} = call} ->
+        :ok = Plugin.disown(pid, id)
+        put(calls, %{call | request: nil})
+
+      _not_with_a_plugin ->
+        calls
+    end
+  end
+
+  @doc "Takes note that a call has ended because the process of the Run is gone."
+  @spec interrupted(t(), OpenCall.t(), non_neg_integer()) :: t()
+  def interrupted(%__MODULE__{} = calls, %OpenCall{} = open, failures),
+    do: put(calls, %{open | status: :interrupted, failures: failures})
+
+  @doc "Has the calls that were interrupted start again."
+  @spec again(t()) :: t()
+  def again(%__MODULE__{open: open} = calls) do
+    for {_id, %{status: :interrupted} = call} <- open, reduce: calls do
+      calls -> put(calls, %{call | status: :requested, plugin: nil})
     end
   end
 

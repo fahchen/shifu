@@ -116,14 +116,16 @@ defmodule Shifu.Kernel.Runtime do
         until the thread has seen to that
       * `asked` - the jobs that somebody waits for, in the order they came
       * `group` - the job that goes on, `nil` if none does
+      * `own_run` - the open Run, if this process has started it or had it go on. Any other
+        was cut off with a process before this one.
       * `run` - the process of the open Run and its monitor, `nil` until that has something to
-        do
+        do, `:broken` until the Run goes on without it
       * `wake` - a timer, until plugins are asked again because one wanted that
       * `idle` - why nothing was written the last time plugins were asked
       * `steps` - proposals since the last message
       * `idle?` - nothing was left to do the last time that was looked at, and no Run has
         started since
-      * `failed` - why the open Run is to end as failed. It isn't on the Tape: if this
+      * `failed` - how the open Run is to end if it can't go on, and why. It isn't on the Tape: if this
         process breaks before the Run has ended, the next one computes that again.
       * `advancing?` - an `:advance` is on its way
       * `told` - notices that are sent only once
@@ -156,6 +158,7 @@ defmodule Shifu.Kernel.Runtime do
     field :calls, Calls.t(), enforce: true
     field :snapshot_every, pos_integer(), enforce: true
     field :max_proposals, pos_integer() | :infinity, enforce: true
+    field :max_run_restarts, non_neg_integer(), enforce: true
     field :behind, {State.t(), [Entry.t()]}
     field :replays, non_neg_integer(), default: 0
     field :crash, PluginCrash.t()
@@ -163,12 +166,13 @@ defmodule Shifu.Kernel.Runtime do
     field :failing, {Plugin.id(), Entry.position() | nil}
     field :asked, :queue.queue(Job.t()), default: :queue.new()
     field :group, Groups.t()
-    field :run, {pid(), reference()}
+    field :own_run, Entry.position()
+    field :run, {pid(), reference()} | :broken
     field :wake, reference()
     field :snapshot_at, non_neg_integer(), default: 0
     field :idle, Group.idle(), default: @idle
     field :idle?, boolean(), default: true
-    field :failed, {:because, term()}
+    field :failed, {:failed | :crashed, reason :: term()}
     field :steps, non_neg_integer(), default: 0
     field :advancing?, boolean(), default: false
     field :told, MapSet.t(), default: MapSet.new()
@@ -646,10 +650,8 @@ defmodule Shifu.Kernel.Runtime do
   @spec session(t()) :: Session.t() | nil
   def session(%__MODULE__{kernel: nil}), do: nil
 
-  def session(%__MODULE__{kernel: %{session: session}, unsure: unsure}) do
-    Enum.reduce(on_path(unsure), session, fn entry, session ->
-      session |> Session.record(entry) |> Session.prune(entry)
-    end)
+  def session(%__MODULE__{kernel: kernel, unsure: unsure}) do
+    Enum.reduce(on_path(unsure), kernel, &State.record(&2, &1)).session
   end
 
   defp on_path(nil), do: []
@@ -709,14 +711,14 @@ defmodule Shifu.Kernel.Runtime do
   end
 
   @doc """
-  Has the open Run end as failed: what goes on in it is told to end at once, and
-  `finish_run/1` comes after that.
+  Has the open Run end as failed, or as crashed: what goes on in it is told to end at once,
+  and `finish_run/1` comes after that.
   """
-  @spec fail_run(t(), term()) :: t()
-  def fail_run(%__MODULE__{} = runtime, reason) do
+  @spec fail_run(t(), term(), :failed | :crashed) :: t()
+  def fail_run(%__MODULE__{} = runtime, reason, status \\ :failed) do
     foreground = covered(runtime.kernel.session, %{target: :run})
     calls = Enum.reduce(foreground, runtime.calls, &Calls.stop(&2, &1))
-    advance(mark_failed(%{runtime | failed: {:because, reason}, calls: calls}))
+    advance(mark_failed(%{runtime | failed: {status, reason}, calls: calls}))
   end
 
   # The Tape doesn't have it, so every state that comes from there lacks it.
@@ -729,13 +731,10 @@ defmodule Shifu.Kernel.Runtime do
     entry =
       case runtime.failed do
         nil -> Entry.run_finished(run.id, :cancelled, :stopped)
-        {:because, reason} -> Entry.run_finished(run.id, :failed, reason)
+        {status, reason} -> Entry.run_finished(run.id, status, reason)
       end
 
-    case Rules.check(session, entry) do
-      :ok -> runtime |> force([entry]) |> elem(1)
-      {:error, :busy} -> runtime
-    end
+    if Plugin.busy?(session), do: runtime, else: runtime |> force([entry]) |> elem(1)
   end
 
   @doc """
@@ -777,17 +776,54 @@ defmodule Shifu.Kernel.Runtime do
     entries = entries(group)
     last = number(runtime) + length(entries)
     runtime = heard(runtime, %{runtime.line => last}, entries)
-    runtime = Enum.reduce(entries, %{runtime | failures: 0}, &run_changed(&2, &1.type))
+    runtime = Enum.reduce(entries, %{runtime | failures: 0}, &run_changed(&2, &1))
     advance(take_over(runtime, group))
   end
 
-  defp run_changed(runtime, :run_started), do: %{runtime | idle?: false}
-  defp run_changed(runtime, :run_finished), do: %{end_run(runtime) | failed: nil}
-  defp run_changed(runtime, _type), do: runtime
+  defp run_changed(runtime, %{type: :run_started} = entry),
+    do: %{runtime | idle?: false, own_run: Entry.position(entry)}
+
+  defp run_changed(runtime, %{type: :run_restarted, data: %{run: run}}),
+    do: %{runtime | own_run: run, run: nil, calls: Calls.again(runtime.calls)}
+
+  defp run_changed(runtime, %{type: :run_finished}),
+    do: %{end_run(runtime) | failed: nil, own_run: nil}
+
+  defp run_changed(runtime, _entry), do: runtime
+
+  @doc """
+  The process of the open Run, which is started if there is none yet. Exits if its supervisor
+  isn't there.
+  """
+  @spec with_run(t()) :: {pid(), t()}
+  def with_run(%__MODULE__{run: {pid, _monitor}} = runtime), do: {pid, runtime}
+
+  def with_run(%__MODULE__{run: nil} = runtime) do
+    {:ok, pid} = Run.start(Names.via({:workers, line(runtime)}), self())
+    {pid, %{runtime | run: {pid, Process.monitor(pid)}}}
+  end
+
+  @doc """
+  Takes note that the process of the Run is gone. What it was at comes to nothing, and the
+  Run goes on once its calls have ended, see `Shifu.Kernel.CallFlow.restart/1`.
+  """
+  @spec run_broke(t(), pid()) :: t()
+  def run_broke(%__MODULE__{run: {pid, _monitor}} = runtime, pid) do
+    runtime =
+      case runtime.group do
+        %{by: {^pid, _ref}} = group -> Groups.drop(%{runtime | group: %{group | by: nil}})
+        _nothing_of_it -> runtime
+      end
+
+    advance(%{runtime | run: :broken})
+  end
+
+  def run_broke(%__MODULE__{} = runtime, _another), do: runtime
 
   @doc "Ends the process of the Run, which has nothing more to do."
   @spec end_run(t()) :: t()
-  def end_run(%__MODULE__{run: nil} = runtime), do: runtime
+  def end_run(%__MODULE__{run: none} = runtime) when none in [nil, :broken],
+    do: %{runtime | run: nil}
 
   def end_run(%__MODULE__{run: {pid, monitor}} = runtime) do
     Process.demonitor(monitor, [:flush])
@@ -907,6 +943,20 @@ defmodule Shifu.Kernel.Runtime do
 
   defp pause(count), do: @first_retry * Integer.pow(2, count - 1)
 
+  @doc """
+  Writes that the Session is closed, if something is left to do, with how what is cut off
+  has ended. Plugins aren't asked: they are gone by now. If it can't be written, what comes
+  next takes this for a crash.
+  """
+  @spec close(t()) :: t()
+  def close(%__MODULE__{kernel: %State{session: session}} = runtime) do
+    if current?(runtime) and Session.open?(session),
+      do: runtime |> force(CallFlow.cut_off(runtime) ++ [Entry.session_closed()]) |> elem(1),
+      else: runtime
+  end
+
+  def close(%__MODULE__{} = runtime), do: runtime
+
   # Whether there is a Run that can fail.
   defp fails?(%{kernel: %{session: %{run: %{stopping: false}}}}), do: true
   defp fails?(_runtime), do: false
@@ -1023,7 +1073,7 @@ defmodule Shifu.Kernel.Runtime do
 
   defp resends?(%{kernel: %{config: config, session: %{calls: calls}}}) do
     Enum.any?(calls, fn {_id, call} ->
-      call.outcome == nil and Config.resend?(config, call.tool)
+      call.outcome == nil and call.mode == :foreground and Config.again?(config, call)
     end)
   end
 

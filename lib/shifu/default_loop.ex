@@ -343,6 +343,8 @@ defmodule Shifu.DefaultLoop do
     session |> put_private(:taken, taken) |> put_private(:failed, nil)
   end
 
+  def apply_entry(session, %{type: :run_restarted} = entry), do: lost(session, entry)
+
   # Models expect a result for every tool they asked for, also for one that is not wanted
   # any more.
   def apply_entry(session, %{type: :run_finished, data: %{status: :completed}}), do: session
@@ -351,6 +353,7 @@ defmodule Shifu.DefaultLoop do
     failed = if data.status == :failed, do: {data.reason}
 
     session
+    |> lost(entry)
     |> cancel_todo(entry)
     |> forget(session.private.taken)
     |> put_private(:failed, failed)
@@ -461,6 +464,10 @@ defmodule Shifu.DefaultLoop do
       |> put_private(:summed_up, Entry.position(entry))
     end
   end
+
+  # What was cut off with the Run has no entry of its own.
+  defp lost(session, entry),
+    do: entry |> lost_calls(session) |> Enum.reduce(session, &apply_entry(&2, &1))
 
   @impl Shifu.Plugin
   def propose(%{run: nil, private: private}), do: if(private.news == [], do: :pass, else: :run)

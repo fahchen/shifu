@@ -6,13 +6,14 @@ defmodule Shifu.Kernel.OpenCall do
 
     * `:requested` - it is on the Tape, and has certainly not started
     * `:running` - the process of its plugin has it, or a fork
+    * `:interrupted` - the Run that waits for it broke, and it has ended with that
     * `:finished` - it has a result that is not on the Tape yet, for instance
       because something else is being written
 
   ## Fields
 
     * `request` - with `:requested`, the Session right after the request. After a restart
-      it is there once the plugins have caught up.
+      it is there once the plugins have caught up. It stays if the call may run again.
     * `result` - with `:finished`, the entry to write, and what comes along with it,
       or the rewind the tool asked for
     * `stop?` - whoever runs it was told to end it
@@ -21,6 +22,7 @@ defmodule Shifu.Kernel.OpenCall do
 
     * `plugin` - whose tool it is, and the process that has it, or had
     * `try` - the first one whose output still counts
+    * `failures` - how often it had failed before its plugin got it
 
   Of a fork:
 
@@ -38,12 +40,13 @@ defmodule Shifu.Kernel.OpenCall do
 
   typed_structor do
     field :id, Entry.call_id(), enforce: true
-    field :status, :requested | :running | :finished, enforce: true
+    field :status, :requested | :running | :interrupted | :finished, enforce: true
     field :request, Session.t()
     field :result, result()
     field :stop?, boolean(), default: false
     field :plugin, {pid(), Shifu.Plugin.id()}
     field :try, pos_integer(), default: 1
+    field :failures, non_neg_integer(), default: 0
     field :line, String.t()
     field :worker, {pid(), reference()}
     field :forks, pid()
@@ -55,6 +58,7 @@ defmodule Shifu.Kernel.OpenCall do
 
   @doc "Whether it was ended before it had a result."
   @spec cancelled?(t()) :: boolean()
+  def cancelled?(%__MODULE__{status: :interrupted}), do: true
   def cancelled?(%__MODULE__{result: {%Entry{data: %{outcome: :cancelled}}, _added}}), do: true
   def cancelled?(%__MODULE__{}), do: false
 end

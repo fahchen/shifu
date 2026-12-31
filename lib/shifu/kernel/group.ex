@@ -220,7 +220,9 @@ defmodule Shifu.Kernel.Group do
   defp owned(_entry, type, _plugin_id)
        when type in [
               :run_started,
+              :run_restarted,
               :run_finished,
+              :session_closed,
               :plugins_changed,
               :fork_started,
               :thread_rewound,

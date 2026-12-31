@@ -23,6 +23,9 @@ defmodule Shifu.Kernel.Plugin do
   waits for the answer: if that is gone, the callback is ended, and nobody hears of it. The
   line gets to know of each try that fails right away, not only of the last one.
 
+  A call that a Run waits for belongs to the process of that. If that is gone, the call is
+  ended, and the line hears that it was interrupted. Any other goes on.
+
   Only `init` belongs to nobody but the line, which has it asked and hears of the answer as
   of anything else. It has one try, because the line decides whether there is another.
 
@@ -102,6 +105,7 @@ defmodule Shifu.Kernel.Plugin do
   typed_structor do
     @typedoc """
       * `executions` - the calls and callbacks that go on, `init` among them
+      * `owners` - of the calls that end with somebody, a monitor of that process
       * `askers` - who waits for each callback, and a monitor of that process
       * `asked` - about those whose task is gone
       * `starting` - the task that starts processes, and the timer for all of it
@@ -114,6 +118,7 @@ defmodule Shifu.Kernel.Plugin do
     field :id, Plugin.id(), enforce: true
     field :owner, pid(), enforce: true
     field :executions, %{optional(id()) => Execution.t()}, default: %{}
+    field :owners, %{optional(Entry.call_id()) => reference()}, default: %{}
     field :askers, %{optional(callback()) => {GenServer.from(), reference()}}, default: %{}
     field :asked, Closing.t(), enforce: true
     field :starting, {Task.t(), reference() | nil}
@@ -143,9 +148,13 @@ defmodule Shifu.Kernel.Plugin do
   def set_up(pid, %PluginConfig{init_timeout: timeout}, children),
     do: GenServer.cast(pid, {:set_up, children, timeout})
 
-  @doc "Has it run a call of a tool of the plugin."
-  @spec run(pid(), Execution.job()) :: :ok
-  def run(pid, job), do: GenServer.cast(pid, {:run, job})
+  @doc "Has it run a call of a tool of the plugin, which ends if `owner` does."
+  @spec run(pid(), Execution.job(), owner :: pid() | nil) :: :ok
+  def run(pid, job, owner), do: GenServer.cast(pid, {:run, job, owner})
+
+  @doc "Has a call go on whoever it belonged to until now."
+  @spec disown(pid(), Entry.call_id()) :: :ok
+  def disown(pid, id), do: GenServer.cast(pid, {:disown, id})
 
   @doc """
   Has it run a callback, a `Shifu.Kernel.Callback.job/4`, and waits for the answer or the crash
@@ -195,7 +204,12 @@ defmodule Shifu.Kernel.Plugin do
       else: {:noreply, execute(state, init_job(state, plugin))}
   end
 
-  def handle_cast({:run, job}, state), do: {:noreply, execute(state, job)}
+  def handle_cast({:run, job, nil}, state), do: {:noreply, execute(state, job)}
+
+  def handle_cast({:run, job, owner}, state),
+    do: {:noreply, execute(put_in(state.owners[job.id], Process.monitor(owner)), job)}
+
+  def handle_cast({:disown, id}, state), do: {:noreply, disowned(state, id)}
 
   # Calls that wait go on waiting: their tools have said for how long.
   def handle_cast(:retry_now, state) do
@@ -285,6 +299,7 @@ defmodule Shifu.Kernel.Plugin do
   # Among others the exits of tasks that are linked.
   def handle_info(message, state) do
     with :none <- asker_gone(state, message),
+         :none <- owner_gone(state, message),
          :none <- execution_news(state, message),
          :none <- Closing.answer(state.asked, message) do
       {:noreply, state}
@@ -364,7 +379,7 @@ defmodule Shifu.Kernel.Plugin do
 
   defp went(state, id, {:done, outcome}) do
     tell(state, {:result, id, outcome})
-    over(state, id)
+    state |> disowned(id) |> over(id)
   end
 
   defp went(state, id, {:goes_on, execution}), do: put_in(state.executions[id], execution)
@@ -398,6 +413,20 @@ defmodule Shifu.Kernel.Plugin do
   end
 
   defp asker_gone(_state, _message), do: :none
+
+  defp owner_gone(state, {:DOWN, monitor, :process, _pid, _reason}) do
+    Enum.find_value(state.owners, :none, fn {id, owner} ->
+      if owner == monitor, do: went(state, id, Execution.interrupt(state.executions[id]))
+    end)
+  end
+
+  defp owner_gone(_state, _message), do: :none
+
+  defp disowned(state, id) do
+    {monitor, owners} = Map.pop(state.owners, id)
+    if monitor, do: Process.demonitor(monitor, [:flush])
+    %{state | owners: owners}
+  end
 
   defp end_callback(state, id) do
     :ok = Execution.kill(state.executions[id])

@@ -8,8 +8,9 @@ defmodule Shifu.Kernel.CallFlow do
       arrived by then keeps it from starting.
     * Its plugin runs it, and says how that ended once there is no other try. If the process
       of the plugin breaks, the call has failed.
-    * If nobody knows what became of it, that is its outcome, unless its tool has it run
-      again then.
+    * If the Run that waits for it is cut off, it ends. If its tool has another try left, or
+      doesn't count that, it runs again once the Run goes on. Otherwise nobody knows what
+      became of it, and that is its outcome.
     * A stop ends it. A result that was there first is written as it is.
     * A call that opens a fork is run by the fork. A restart doesn't lose it: the
       fork is on the Tape and goes on.
@@ -33,10 +34,24 @@ defmodule Shifu.Kernel.CallFlow do
   Takes up the calls that are open after the Tape was read.
 
   Those that this process knows of go on. Any other was requested by a process of the line
-  before this one, with which it has ended, and nobody can tell what it did. A fork is opened
-  again, and what its tool has sent again is.
+  before this one, with which it has ended. The same goes for the Run: that goes on, and the
+  Tape says that it was cut off, which is how most of its calls end. Those in the background
+  end for good, as nobody waits for them to run again. A fork is opened again.
   """
   @spec resume(Runtime.t()) :: Runtime.t()
+  def resume(%Runtime{own_run: own, kernel: %{session: %{run: %{id: id} = run}}} = runtime)
+      when id != own do
+    entries =
+      cond do
+        run.stopping -> give_up(runtime, :cancelled, :stopped)
+        exhausted?(runtime) -> give_up(runtime, :crashed, :max_run_restarts)
+        runtime.kernel.closed? -> [Entry.run_restarted(id, :session_closed)]
+        true -> [Entry.run_restarted(id, :thread_restarted)]
+      end
+
+    runtime |> force(entries) |> Runtime.if_current(&resume/1)
+  end
+
   def resume(%Runtime{} = runtime) do
     ids = open_ids(runtime)
     runtime = %{runtime | calls: Calls.keep(runtime.calls, ids)}
@@ -46,7 +61,10 @@ defmodule Shifu.Kernel.CallFlow do
       |> Enum.reject(&is_map_key(runtime.calls.open, &1))
       |> Enum.split_with(&again?(runtime, call(runtime, &1)))
 
-    put = &Calls.put(&2, %OpenCall{id: &1, status: :requested})
+    put = fn id, calls ->
+      failures = failures(runtime, call(runtime, id))
+      Calls.put(calls, %OpenCall{id: id, status: :requested, failures: failures})
+    end
 
     %{runtime | calls: Enum.reduce(again, runtime.calls, put)}
     |> lose(lost)
@@ -55,7 +73,69 @@ defmodule Shifu.Kernel.CallFlow do
 
   defp again?(_runtime, %{stopping: true}), do: false
   defp again?(_runtime, %{fork: true}), do: true
-  defp again?(%{calls: %{config: config}}, %{tool: tool}), do: Config.resend?(config, tool)
+  defp again?(_runtime, %{mode: :background}), do: false
+  defp again?(%{calls: %{config: config}}, call), do: Config.again?(config, call)
+
+  defp failures(_runtime, %{fork: true}), do: 0
+
+  defp failures(%{calls: %{config: config}}, %{tool: tool, interrupted: interrupted}),
+    do: if(Config.resend?(config, tool), do: 0, else: interrupted)
+
+  defp exhausted?(%{kernel: %{restarts: restarts}, max_run_restarts: max}), do: restarts >= max
+
+  # The Run ends for good. Its calls end with it, but for the forks, which would go on.
+  defp give_up(%{kernel: %{session: %{run: run, calls: calls}}}, status, reason) do
+    forks =
+      for {id, %{fork: true, mode: :foreground, outcome: nil}} <- Enum.sort(calls),
+          do: Entry.call_finished(id, :cancelled, nil)
+
+    forks ++ [Entry.run_finished(run.id, status, reason)]
+  end
+
+  @doc """
+  Has the Run go on whose process broke, once the calls that ended with that have. A Run that
+  is being stopped just ends, and so does one that has broken too often.
+
+  What had ended before, or has yet to start, wasn't cut off.
+  """
+  @spec restart(Runtime.t()) :: Runtime.t()
+  def restart(%Runtime{run: :broken, kernel: %{session: %{run: run}}} = runtime) do
+    open =
+      for {_id, %{worker: nil, line: nil} = open} <- Enum.sort(runtime.calls.open),
+          %{mode: :foreground, fork: false} <- [call(runtime, open.id)],
+          do: open
+
+    cond do
+      Enum.any?(open, &(&1.status == :running)) -> runtime
+      run == nil or run.stopping -> %{runtime | run: nil}
+      exhausted?(runtime) -> Runtime.fail_run(%{runtime | run: nil}, :max_run_restarts, :crashed)
+      true -> go_on(runtime, run, open)
+    end
+  end
+
+  defp go_on(runtime, run, open) do
+    {interrupted, kept} = Enum.split_with(open, &(&1.status == :interrupted))
+    lost = Enum.reject(interrupted, &tries_again?(runtime, &1))
+    unknown = for %{id: id} <- lost, do: Entry.call_finished(id, :unknown, :lost)
+    restarted = Entry.run_restarted(run.id, :run_crashed, for(%{id: id} <- kept, do: id))
+    force(runtime, unknown ++ [restarted])
+  end
+
+  # The process of the plugin knows of more failures than the Tape does.
+  defp tries_again?(%{calls: %{config: config}} = runtime, %{id: id, failures: failures}) do
+    %{tool: tool} = call = call(runtime, id)
+    failed = if Config.resend?(config, tool), do: 0, else: failures - 1
+    Config.again?(config, %{call | interrupted: max(call.interrupted, failed)})
+  end
+
+  @doc """
+  How the calls have ended that are cut off by closing the Session, and don't run again once
+  that is started again.
+  """
+  @spec cut_off(Runtime.t()) :: [Entry.t()]
+  def cut_off(%Runtime{} = runtime),
+    do:
+      for(id <- open_ids(runtime), not again?(runtime, call(runtime, id)), do: lost(runtime, id))
 
   @doc """
   Starts the calls that have been requested, but those that a stop covers by now. Stops if the
@@ -99,11 +179,17 @@ defmodule Shifu.Kernel.CallFlow do
   # The plugin of the tool may be gone since the call was requested.
   defp start(runtime, open, %{tool: tool} = call)
        when is_map_key(runtime.calls.config.tools, tool) do
-    case Calls.run(runtime.calls, open, call) do
+    {run, runtime} =
+      if call.mode == :foreground, do: Runtime.with_run(runtime), else: {nil, runtime}
+
+    case Calls.run(runtime.calls, open, call, run) do
       {:ok, calls} -> %{runtime | calls: calls}
       # One that needs no `init` on this line may not be there yet.
       :unavailable -> Runtime.try_again(runtime)
     end
+  catch
+    # Nor may the supervisor of the Run.
+    :exit, _reason -> Runtime.try_again(runtime)
   end
 
   defp start(runtime, %{id: id}, _call),
@@ -195,6 +281,18 @@ defmodule Shifu.Kernel.CallFlow do
   # It is written when its turn comes, see `next_result/1`.
   defp take_result(runtime, open, result), do: Runtime.advance(finished(runtime, open, result))
 
+  # It runs again once the Run goes on, if that isn't stopped.
+  defp finished(runtime, open, {:interrupted, failures, []}) do
+    case call(runtime, open.id) do
+      %{mode: :foreground} ->
+        %{runtime | calls: Calls.interrupted(runtime.calls, open, failures)}
+
+      # It has moved to the background right then.
+      _nobody_waits ->
+        finished(runtime, open, {:unknown, :lost, []})
+    end
+  end
+
   defp finished(runtime, open, {outcome, value, added}) do
     result = {Entry.call_finished(open.id, outcome, value), added}
     %{runtime | calls: Calls.finished(runtime.calls, open, result)}
@@ -260,16 +358,15 @@ defmodule Shifu.Kernel.CallFlow do
   defp denied(id, outcome, reason),
     do: Entry.call_finished(id, :result_denied, %{was: outcome, reason: reason})
 
-  # A stop only wanted that nothing goes on, and nothing does.
-  defp lose(runtime, ids) do
-    entries =
-      for id <- ids do
-        if call(runtime, id).stopping,
-          do: Entry.call_finished(id, :cancelled, nil),
-          else: Entry.call_finished(id, :unknown, :lost)
-      end
+  defp lose(runtime, ids), do: force(runtime, for(id <- ids, do: lost(runtime, id)))
 
-    force(runtime, entries)
+  # A stop only wanted that nothing goes on, and nothing does.
+  defp lost(runtime, id) do
+    case call(runtime, id) do
+      %{stopping: true} -> Entry.call_finished(id, :cancelled, nil)
+      %{mode: :background} -> Entry.call_finished(id, :unknown, :restarted)
+      _foreground -> Entry.call_finished(id, :unknown, :lost)
+    end
   end
 
   defp force(runtime, []), do: runtime

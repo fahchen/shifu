@@ -16,6 +16,7 @@ defmodule Shifu.Kernel.Config do
   alias Shifu.Kernel.Schema
   alias Shifu.Plugin
   alias Shifu.PluginCrash
+  alias Shifu.Session.Call
   alias Shifu.Tool
 
   typed_structor do
@@ -113,7 +114,20 @@ defmodule Shifu.Kernel.Config do
 
   defp count?(number), do: is_integer(number) and number >= 0
 
-  @doc "Whether a call of the tool with that name runs again if it was cut off."
+  @doc """
+  Whether a call that is cut off now runs again. For most tools that is a failure, so they
+  need to have another try left.
+  """
+  @spec again?(t(), Call.t()) :: boolean()
+  def again?(%__MODULE__{tools: tools}, %Call{tool: name, interrupted: interrupted}) do
+    case tools do
+      %{^name => {%Tool{resend: true}, _input, _output}} -> true
+      %{^name => {%Tool{max_retries: max}, _input, _output}} -> max > interrupted
+      _gone -> false
+    end
+  end
+
+  @doc "Whether being cut off is no failure of a call of the tool with that name."
   @spec resend?(t(), String.t()) :: boolean()
   def resend?(%__MODULE__{tools: tools}, name),
     do: match?(%{^name => {%Tool{resend: true}, _input, _output}}, tools)

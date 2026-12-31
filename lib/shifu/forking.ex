@@ -57,6 +57,9 @@ defmodule Shifu.Forking do
     |> place(entry)
   end
 
+  def apply_entry(session, %{type: type} = entry) when type in [:run_restarted, :run_finished],
+    do: entry |> lost_calls(session) |> Enum.reduce(session, &apply_entry(&2, &1)) |> place(entry)
+
   def apply_entry(session, entry), do: place(session, entry)
 
   @impl Shifu.Plugin

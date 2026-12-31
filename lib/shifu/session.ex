@@ -82,11 +82,48 @@ defmodule Shifu.Session do
 
   One of its own line must have the number right after the Session's. It is not checked
   against the rules for writing: that happens before an entry gets this far.
+
+  If a Run was cut off, its calls end there, or go on if `again?` says so of one. That is up
+  to its tool, which the Session doesn't know.
   """
-  @spec record(t(), Entry.t()) :: t()
-  def record(%__MODULE__{} = session, %Entry{} = entry) do
+  @spec record(t(), Entry.t(), (Call.t() -> boolean())) :: t()
+  def record(%__MODULE__{} = session, %Entry{} = entry, again? \\ fn _call -> false end) do
     session = session |> skip(entry) |> go_on(entry)
-    update(session, Entry.position(entry), entry.type, entry.data)
+    at = Entry.position(entry)
+
+    if entry.type == :run_restarted,
+      do: cut_off(session, at, entry.data, again?),
+      else: update(session, at, entry.type, entry.data)
+  end
+
+  # What was closed on purpose didn't fail.
+  defp cut_off(session, at, %{kept: kept, reason: reason}, again?) do
+    count = if reason == :session_closed, do: 0, else: 1
+
+    cut_off = fn call ->
+      if again?.(call) and not call.stopping,
+        do: %{call | interrupted: call.interrupted + count},
+        else: lost(call, at)
+    end
+
+    each_open(session, fn
+      _id, %{fork: true} = call -> call
+      id, call -> if id in kept, do: call, else: cut_off.(call)
+    end)
+  end
+
+  defp lost(call, at),
+    do: %{call | outcome: if(call.stopping, do: :cancelled, else: :unknown), lost_at: at}
+
+  # Those that the Run waits for.
+  defp each_open(session, fun) do
+    calls =
+      Map.new(session.calls, fn
+        {id, %{mode: :foreground, outcome: nil} = call} -> {id, fun.(id, call)}
+        other -> other
+      end)
+
+    %{session | calls: calls}
   end
 
   defp go_on(%{path: [{line, first, last} | earlier]} = session, %{line: line, number: number})
@@ -138,8 +175,8 @@ defmodule Shifu.Session do
   def stop_run(%__MODULE__{run: nil} = session), do: session
 
   def stop_run(%__MODULE__{} = session) do
-    calls = Map.new(session.calls, fn {id, call} -> {id, stop_foreground(call)} end)
-    %{session | run: %{session.run | stopping: true}, calls: calls}
+    session = each_open(session, fn _id, call -> %{call | stopping: true} end)
+    %{session | run: %{session.run | stopping: true}}
   end
 
   @doc "Whether a Run or a call is open."
@@ -224,7 +261,8 @@ defmodule Shifu.Session do
   defp update(session, at, :run_started, data),
     do: %{session | run: %Run{id: at, kind: data.kind}}
 
-  defp update(session, _at, :run_finished, _data), do: %{session | run: nil}
+  defp update(session, at, :run_finished, _data),
+    do: %{each_open(session, fn _id, call -> lost(call, at) end) | run: nil}
 
   defp update(session, at, :call_requested, data) do
     call = %Call{
@@ -258,7 +296,8 @@ defmodule Shifu.Session do
               :custom_recorded,
               :fork_started,
               :thread_rewound,
-              :fork_reported
+              :fork_reported,
+              :session_closed
             ],
        do: session
 
@@ -267,11 +306,6 @@ defmodule Shifu.Session do
 
   defp update(session, _at, :assigns_changed, data),
     do: %{session | assigns: Map.merge(session.assigns, data.assigns)}
-
-  defp stop_foreground(%Call{mode: :foreground, outcome: nil} = call),
-    do: %{call | stopping: true}
-
-  defp stop_foreground(call), do: call
 
   defp update_call(session, call_id, fun),
     do: %{session | calls: Map.update!(session.calls, call_id, fun)}

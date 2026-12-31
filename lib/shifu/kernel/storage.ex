@@ -239,6 +239,44 @@ defmodule Shifu.Kernel.Storage do
     end
   end
 
+  @doc """
+  How a call is that has any line: `:running`, also if it has yet to start, or its outcome.
+  `:none` if there is no such call.
+
+  One that was cut off may have no entry for that, so this goes through the whole Tape.
+  """
+  @spec call_state(Tape.t(), State.t(), Entry.call_id()) ::
+          {:ok, :running | {Entry.outcome(), term()} | :none} | {:error, term()}
+  def call_state(%Tape{} = tape, %State{} = initial, {line, _number} = id) do
+    initial = put_in(initial.session.line, line)
+
+    with {:ok, state, steps, _last} <- from_start(tape, initial, nil),
+         do: {:ok, Enum.reduce(steps, {:none, state}, &follow(&1, &2, id)) |> elem(0)}
+  end
+
+  defp follow({:off, entry} = step, {found, state}, id),
+    do: {found(entry, nil, found, id), State.record(state, step)}
+
+  defp follow(entry, {found, state}, id) do
+    session = State.record_in_session(state, entry)
+    {found(entry, session.calls[id], found, id), State.record(state, entry)}
+  end
+
+  defp found(%{type: :call_finished, data: %{call_id: id} = data}, _call, _found, id),
+    do: {data.outcome, data.value}
+
+  defp found(%{type: :call_requested} = entry, _call, found, id),
+    do: if(Entry.position(entry) == id, do: :running, else: found)
+
+  defp found(entry, %{outcome: outcome, lost_at: at}, :running, _id) when at != nil,
+    do:
+      if(Entry.position(entry) == at,
+        do: {outcome, if(outcome == :unknown, do: :lost)},
+        else: :running
+      )
+
+  defp found(_entry, _call, found, _id), do: found
+
   @doc "What a line has after the entries in `last`."
   @spec after_last(Tape.t(), Entry.line(), Tape.seen()) :: {:ok, [Entry.t()]} | {:error, term()}
   def after_last(%Tape{} = tape, line, last) do
