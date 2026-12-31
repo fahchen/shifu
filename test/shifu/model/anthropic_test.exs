@@ -282,11 +282,13 @@ defmodule Shifu.Model.AnthropicTest do
   end
 
   test "rejects tool blocks with malformed inputs and token limited answers" do
-    for block <- [
-          %{"type" => "tool_use", "id" => "toolu_1", "name" => "lookup", "input" => "bad"},
-          %{"type" => "tool_use", "id" => "toolu_1", "name" => "", "input" => %{}}
+    for {name, input, why} <- [
+          {"lookup", "bad", "arguments are not a JSON object"},
+          {"", %{}, "missing tool id or name"}
         ] do
-      assert {:error, {:invalid_tool_call, _name, _detail}} =
+      block = %{"type" => "tool_use", "id" => "toolu_1", "name" => name, "input" => input}
+
+      assert {:error, {:invalid_tool_call, _name, ^why}} =
                answer_to([
                  message_start(),
                  %{"type" => "content_block_start", "index" => 0, "content_block" => block},
@@ -476,11 +478,8 @@ defmodule Shifu.Model.AnthropicTest do
       message_stop()
     ]
 
-    assert {:error, {:invalid_tool_call, "lookup", detail}} =
-             answer_to(events, api_key: fn -> @key end)
-
-    refute detail =~ @key
-    assert detail =~ "[secret]"
+    assert answer_to(events, api_key: fn -> @key end) ==
+             {:error, {:invalid_tool_call, "lookup", "arguments are not a JSON object"}}
   end
 
   test "rejects tool blocks without unique native ids" do

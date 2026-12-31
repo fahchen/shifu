@@ -147,15 +147,16 @@ defmodule Shifu.Model.OpenAI.Answer do
   defp tools([], done), do: {:ok, Enum.reverse(done)}
 
   defp tools([tool | more], done) do
-    arguments = IO.iodata_to_binary(tool.arguments)
-
-    case arguments(arguments) do
+    case arguments(IO.iodata_to_binary(tool.arguments)) do
       {:ok, %{} = args} when is_binary(tool.name) ->
         finished = put_extra(%{name: tool.name, args: args}, tool.extra)
         tools(more, [put_id(finished, tool.id, done) | done])
 
+      {:ok, %{}} ->
+        {:error, {:invalid_tool_call, nil, "missing tool name"}}
+
       _unusable ->
-        {:error, {:invalid_tool_call, tool.name, arguments}}
+        {:error, {:invalid_tool_call, tool.name, "arguments are not a JSON object"}}
     end
   end
 

@@ -62,7 +62,8 @@ defmodule Shifu.Model.OpenAI do
     * `:not_a_stream` - there was an answer, but no events. The `:base_url` may be
       wrong.
     * `{:unfinished_answer, finish_reason}` and `{:invalid_tool_call, name,
-      arguments}` - the model didn't finish, or wrote something that isn't JSON
+      why}` - the model didn't finish, or asked for a tool in a way that can't be used. What
+      it wrote as arguments isn't told, because errors hold no values
     * `:invalid_api_key` - the function returned nothing that can be a key
 
   An error that the same request would get again comes as `{:no_retry, error}`: a wrong
@@ -210,10 +211,8 @@ defmodule Shifu.Model.OpenAI do
 
   defp result({:ok, %{error: error}}, _secrets), do: {:error, error}
 
-  defp hidden({:error, {:invalid_tool_call, name, arguments}}, secrets),
-    do:
-      {:error,
-       {:invalid_tool_call, Request.hide(name, secrets), Request.hide(arguments, secrets)}}
+  defp hidden({:error, {:invalid_tool_call, name, why}}, secrets),
+    do: {:error, {:invalid_tool_call, Request.hide(name, secrets), why}}
 
   defp hidden(result, _secrets), do: result
 end

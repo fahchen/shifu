@@ -30,7 +30,6 @@ defmodule Shifu.Model.Anthropic do
 
   @behaviour Shifu.Model.Provider
 
-  alias Shifu.Model.Conversation
   alias Shifu.Model.HTTP
   alias Shifu.Model.Native
   alias Shifu.Model.Request
@@ -282,8 +281,7 @@ defmodule Shifu.Model.Anthropic do
 
       not is_map(args) ->
         {:error,
-         {:invalid_tool_call, Request.hide(name, secrets),
-          Request.hide(Conversation.text(args), secrets)}}
+         {:invalid_tool_call, Request.hide(name, secrets), "arguments are not a JSON object"}}
 
       true ->
         tools(
@@ -316,7 +314,8 @@ defmodule Shifu.Model.Anthropic do
 
       _invalid_json ->
         {:error,
-         {:invalid_tool_call, Request.hide(block["name"], secrets), Request.hide(json, secrets)}}
+         {:invalid_tool_call, Request.hide(block["name"], secrets),
+          "arguments are not a JSON object"}}
     end
   end
 

@@ -271,7 +271,7 @@ defmodule Shifu.Model.OpenAI.Responses do
         {:halt,
          {:error,
           {:invalid_tool_call, Request.hide(item["name"], secrets),
-           Request.hide(item["arguments"], secrets)}}}
+           "arguments are not a JSON object"}}}
     end
   end
 
