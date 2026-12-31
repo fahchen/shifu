@@ -564,10 +564,6 @@ defmodule Shifu.PluginChangeFaultTest do
       test "the list is one that was asked for, round #{round}", context do
         seed = :erlang.phash2({ExUnit.configuration()[:seed], unquote(round)})
         :rand.seed(:exsss, seed)
-        # A failure has to be reproducible also if it ends the test run.
-        # credo:disable-for-next-line Credo.Check.Refactor.IoPuts
-        IO.puts("changes under kills, round #{unquote(round)}: seed #{seed}")
-
         session = running(context, [Counter])
         :ok = send_and_wait(session, "m1", "hi")
         killer = spawn_link(fn -> kill_at_random(context, 5) end)

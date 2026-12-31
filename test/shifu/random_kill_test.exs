@@ -47,10 +47,6 @@ defmodule Shifu.RandomKillTest do
     test "nothing is lost or done twice, round #{round}", context do
       seed = :erlang.phash2({ExUnit.configuration()[:seed], unquote(round)})
       :rand.seed(:exsss, seed)
-      # A failure has to be reproducible also if it ends the test run.
-      # credo:disable-for-next-line Credo.Check.Refactor.IoPuts
-      IO.puts("random kills, round #{unquote(round)}: seed #{seed}")
-
       runs = start_supervised!({Agent, fn -> [] end})
 
       run = fn args, context ->
@@ -82,9 +78,6 @@ defmodule Shifu.RandomKillTest do
     test "forks lose nothing and do nothing twice, round #{round}", context do
       seed = :erlang.phash2({ExUnit.configuration()[:seed], :forks, unquote(round)})
       :rand.seed(:exsss, seed)
-      # A failure has to be reproducible also if it ends the test run.
-      # credo:disable-for-next-line Credo.Check.Refactor.IoPuts
-      IO.puts("random kills with forks, round #{unquote(round)}: seed #{seed}")
 
       session =
         start(context,
