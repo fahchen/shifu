@@ -10,7 +10,7 @@
 Run 拿到一条，和这条线现在的 Session
   → 检查，变成一组 Entry
   → 每条依次过一遍插件，每一步都由那个插件的 Plugin 开 Task 来跑：
-       prepare_entry    所有插件按顺序改写，或附加 custom 和 assigned。
+       prepare_entry    所有插件按顺序改写，或附加 custom_recorded 和 assigns_changed。
                         附加的也从第一个插件开始走一遍
        revise_entry     写了它的插件倒着再改一次，不能附加
        检查参数          内核对照工具的 schema 检查一次
@@ -26,7 +26,7 @@ Run 拿到一条，和这条线现在的 Session
 - **没有前台 Run 时也能写。** 后台的结局由 background Run 走同样的几步。`append` 和 `assign` 不属于哪个 Run，`Thread` 开一个 Task 来走。`Thread` 自己不跑插件的代码。（提案）
 - **先写意图，再启动。** 调用先写进 Tape，再交给 `Plugin`。（已定，[TDR-0010](../tdr/calls/TDR-0010-ask-before-writing-the-intent.md)）
 - **停止不走这条路。** 不问插件，见[停止](calls.md#停止)。（已定）
-- **内核自己写的，只走 `apply_entry`。** 停止、`run_started`、`run_finished`、`forked`、`rewound`、`fork_reported`、`fork_finished` 和 `configured`。（已定）`closed` 连 `apply_entry` 也不走，因为写它时插件已经停了；下次重放时插件看得到它。（提案）
+- **内核自己写的，只走 `apply_entry`。** 停止、`run_started`、`run_restarted`、`run_finished`、`fork_started`、`thread_rewound`、`fork_reported`、`fork_closed` 和 `plugins_changed`。（已定）`session_closed` 连 `apply_entry` 也不走，因为写它时插件已经停了；下次重放时插件看得到它。（提案）
 
 `Thread` 一次只处理一条消息，只在写 Tape 时停着等。Run 在跑、插件在答时，它照样回应 `status` 和停止。
 
@@ -52,7 +52,7 @@ Run 拿到一条，和这条线现在的 Session
 
 - **没有结局的前台调用，不写结局。** `Thread` 启动时，之前在跑的都没了，算 `unknown`，由内核在 Session 里算出来，见[没有结局的](calls.md#没有结局的)。（提案）
 - **内容要写全。** fork 的结论和交代的话是内容，不是结局，所以还没写的照样写，见 [fork](forks.md#带回结论)。（已定）
-- **写了开 fork 的调用、还没有 `forked`，** 就现在开。它什么都还没做，不会做两遍。（提案）
+- **写了开 fork 的调用、还没有 `fork_started`，** 就现在开。它什么都还没做，不会做两遍。（提案）
 - **重放由一个 Task 做，** 按顺序跑完所有插件的 `apply_entry`，不为每条 Entry 每个插件各开一个。不然一条长的 Tape 要复制几十万次 Session。（提案）
 - **还没写进 Tape 的都没了。** 排队的输入由发送的人重发，见[排队](runs.md#排队)。插件定的等待时间重新问。
 

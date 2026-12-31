@@ -29,7 +29,7 @@
 | 编号 | 写入 | 这里崩溃，恢复后 |
 | --- | --- | --- |
 | 5 | `call_finished` 4，要求发布 | deploy 肯定没启动过。再提议一次，又被拦住，接着等批准 |
-| 6 | `custom` `approved`，应用用 `append` 写的，注明来源是 5 的第 1 个工具和当时的参数 | 来源没变，批准仍然有效，启动 deploy |
+| 6 | `custom_recorded` `approved`，应用用 `append` 写的，注明来源是 5 的第 1 个工具和当时的参数 | 来源没变，批准仍然有效，启动 deploy |
 | 7 | `call_requested` deploy | 可能启动过，算 `unknown`。下一个 Run 里模型先看发布了没有 |
 
 等的时候用户又说了一句话，它就排队，等 deploy 有了结局再进下一个 Run。用户等不及，应用就停止这个 Run。
@@ -38,9 +38,9 @@
 
 | 编号 | 写入 | |
 | --- | --- | --- |
-| 6 | `closed` | 有没结束的 Run，所以记一笔 |
-| 7 | `run_restarted`，`:closed` | 不算崩溃，一天发几次都行 |
-| 8 | `custom` `approved` | 接着等到了批准，启动 deploy |
+| 6 | `session_closed` | 有没结束的 Run，所以记一笔 |
+| 7 | `run_restarted`，`:session_closed` | 不算崩溃，一天发几次都行 |
+| 8 | `custom_recorded` `approved` | 接着等到了批准，启动 deploy |
 
 ## 停止时有两个工具在跑
 

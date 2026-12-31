@@ -56,7 +56,7 @@ HTTP 用 Req。自带三个 Provider：`Shifu.Model.OpenAI` 接 OpenAI Chat Comp
 
 ## 失败和重试
 
-- **次数写在 `Shifu.Model` 的选项里，** `max_retries: 3`、`retry_delay: 2_000`、`max_retry_delay: 60_000`，由它的 `Plugin` 去做，和别的工具一样。（已定，[TDR-0049](../tdr/calls/TDR-0049-retry-by-kind.md)）这三个默认值是（提案）：先等 2 秒，每连续失败一次翻一倍，最多 60 秒。
+- **次数写在 `Shifu.Model` 的选项里，** `max_retries: 3`、`retry_delay: 2_000`、`max_retry_delay: 60_000`，由它的 `Plugin` 去做，和别的工具一样。（已定，[TDR-0049](../tdr/calls/TDR-0049-retry-by-kind.md)）默认失败后再试 3 次，加上第一次一共 4 次，分别等 2、4、8 秒。（已定）次数调大以后，每次最多等 60 秒。（提案）
 - **Req 自己的重试关掉了，** 不然片段会重复。（已定）
 - **由 Provider 说明重试有没有用。** 只有它知道错误是什么意思。原因写成 `{:no_retry, 原因}`，表示同样的请求还会失败；写成 `{:retry_after, 毫秒, 原因}`，表示服务要求先等，超过 `max_retry_delay` 就不再试。别的原因照常重试。（已定）三种协议用同一套规则：
   - **不重试：** 300 到 499 的状态码，密钥不能用，额度用完（也用 429，但等多久都没用），以及回答到一半时服务说请求本身有错。

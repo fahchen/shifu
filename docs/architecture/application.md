@@ -41,8 +41,8 @@ Shifu.monitor_session(id)                    # 整个 Session 停下时收到 :D
 
 下面的功能都不在 Shifu 里，用来检验基础能力够不够：
 
-- **暂停。** 应用用 `append` 写一条 `custom`，插件对新的调用返回 `{:hold, :paused}`。已有意图的照常跑完。见 [`Pause`](../../examples/plugins/pause.ex)。
-- **审批。** 插件返回 `{:hold, :needs_approval}`，应用从 `status` 看到它在等，批准后用 `append` 写一条 `custom`，注明来源和当时的参数。检查时参数已经改完，所以用户批准的就是最后写入的。参数变了，就要重新批准。见 [`Approval`](../../examples/plugins/approval.ex)。
+- **暂停。** 应用用 `append` 写一条 `custom_recorded`，插件对新的调用返回 `{:hold, :paused}`。已有意图的照常跑完。见 [`Pause`](../../examples/plugins/pause.ex)。
+- **审批。** 插件返回 `{:hold, :needs_approval}`，应用从 `status` 看到它在等，批准后用 `append` 写一条 `custom_recorded`，注明来源和当时的参数。检查时参数已经改完，所以用户批准的就是最后写入的。参数变了，就要重新批准。见 [`Approval`](../../examples/plugins/approval.ex)。
 - **权限。** `check_entry` 直接返回 `{:deny, reason}`。
 - **插队。** 先停止当前的 Run，再推新的输入。（已定）
 - **让用户能反悔。** 先不推，自己留着，等当前的 Run 结束再推，因为[排着的不能撤回](runs.md#排队)。（已定）

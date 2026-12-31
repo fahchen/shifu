@@ -3,7 +3,7 @@ id: TDR-0032
 title: fork 和主线写在同一份 Tape 上，用线区分，只带回结论
 status: accepted
 date: 2026-12-27
-summary: 每条 Entry 注明在哪条线上，forked 写明从哪里分出来。fork 空闲时，结论就是开它的那个调用的结局，过程留在 Tape 上，不进主线的对话。
+summary: 每条 Entry 注明在哪条线上，fork_started 写明从哪里分出来。fork 空闲时，结论就是开它的那个调用的结局，过程留在 Tape 上，不进主线的对话。
 ---
 
 ## Context

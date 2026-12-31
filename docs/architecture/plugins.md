@@ -27,7 +27,7 @@
             | {:wait, reason :: term()}
             | {:wait, reason :: term(), after: integer()}
 
-# 写入前，先改：可以改内容，也可以在后面附加 custom 和 assigned
+# 写入前，先改：可以改内容，也可以在后面附加 custom_recorded 和 assigns_changed
 @callback prepare_entry(Session.t(), Entry.t()) ::
             Entry.t()
             | {Entry.t(), added :: [Entry.t()]}
@@ -98,16 +98,16 @@ Tape 上有意图就代表已经放行，没有意图就肯定没启动过。等
 
 ### 能改什么
 
-- **只能改内容。** 参数、输入的内容、结果的内容、`custom` 的数据、`assigned` 的值和附加信息可以改，一个调用是不是一启动就在后台也可以。工具的名字、类型、来源、各种 ID、名称和结局不能改，改了算插件出错。两遍都一样。（已定）
+- **只能改内容。** 参数、输入的内容、结果的内容、`custom_recorded` 的数据、`assigns_changed` 的值和附加信息可以改，一个调用是不是一启动就在后台也可以。工具的名字、类型、来源、各种 ID、名称和结局不能改，改了算插件出错。两遍都一样。（已定）
 - **第二遍只改，不附加。** `revise_entry` 只返回改好的 Entry，返回 `{entry, []}` 也算出错。没有按成败触发的条件。（已定）
 - **每次要给出一样的内容。** 被拦住的调用会反复提议、反复改写。每次都不一样的话，批准永远对不上，用户会一直被问。不会执行没批准的内容。
 - **模型写错了工具的名字，改它的回答。** 插件在 `prepare_entry` 里把回答里的 `Edit` 换成 `edit_file`，之后的调用、结果和对话就都是同一个名字。只改调用的话，模型认不出结果，会一直再要。
 
 ### 附加
 
-- **怎么写。** 不附加就返回那条 Entry，附加就返回 `{entry, [附加的]}`。附加的只能是 `custom` 或 `assigned`，和原来那条同一组写入，紧跟在它后面。返回 `nil`、`[]` 或列表都算插件出错，要拦就用 `check_entry`。插件启动工具只能走 `propose`。（已定）
+- **怎么写。** 不附加就返回那条 Entry，附加就返回 `{entry, [附加的]}`。附加的只能是 `custom_recorded` 或 `assigns_changed`，和原来那条同一组写入，紧跟在它后面。返回 `nil`、`[]` 或列表都算插件出错，要拦就用 `check_entry`。插件启动工具只能走 `propose`。（已定）
 - **附加的走一遍全部插件。** 从第一个插件开始，两遍修改和 `check_entry` 都问，包括附加它的那个。这样凡是写进 Tape 的，都经过了全部插件。（已定）
-- **附加的还能再附加。** 一条 Entry 最多引出 100 条，超过就算插件出错，按崩溃处理。算在加上最后一条的那个插件头上。（已定）工具带来的 `assigned` 不算在内。（已定）
+- **附加的还能再附加。** 一条 Entry 最多引出 100 条，超过就算插件出错，按崩溃处理。算在加上最后一条的那个插件头上。（已定）工具带来的 `assigns_changed` 不算在内。（已定）
 - **拒绝附加的那条，就等于拒绝原来那条。** 它们是一组。附加在新调用上的那条被要求等，这个调用也一起等。（已定）
 - **原来那条被拒绝时，附加的不写。** 里面可能正好有被拒绝的内容。拒绝本身和原因在 Tape 上。记审计的插件要自己从 `denied` 里看。（已定）
 - **顺序。** 每条都紧跟在它附加到的那条后面。输入带来 `a` 和 `b`，`a` 又带来 `c`，写进去就是输入、`a`、`c`、`b`。后台工具的 `call_deferred` 仍紧跟在调用后面，排在附加的前面。（已定）一条改完两遍，才轮到附加在它后面的。（已定）
@@ -124,20 +124,21 @@ Tape 上有意图就代表已经放行，没有意图就肯定没启动过。等
 | 应用推来的调用 | 不写入，把原因回给应用，由它再推 | 不写，把原因回给应用 |
 | 输入、应用的 Entry | 不允许 | 不写，把原因回给发送方 |
 | 转到后台 | 不允许 | 不写，调用留在前台 |
+| 转到前台 | 不允许 | 不写，调用留在后台（提案） |
 | 调用结果 | 不允许 | 结局写成 `result_denied` |
 | 结局是 `unknown` 的结果 | 不允许 | 仍记 `unknown`，内容换成 `{:denied, reason}` |
 | 其他提议 | 不允许 | 这组提议都不写，接着问下一个插件 |
 
 - **`cancelled` 由内核直接写，不问插件。**（已定）被打断的 `unknown` 也一样，不管是当场写的，还是[算出来的](calls.md#没有结局的)。插件在 `apply_entry` 里处理 `run_restarted` 和 `run_finished` 时，从 `session.calls` 看到。（提案）
-- **漏掉的情况会放行。** 插件写了 `prepare_entry`、`revise_entry`、`check_entry` 或 `apply_entry`，`use Shifu.Plugin` 就给它自动补上最后一条兜底的子句，分别是原样返回、放行和不改状态。所以插件只写自己关心的，别人附加的也不会让它崩溃。（已定）做安全检查的插件要自己写全，包括 `assigned`。
+- **漏掉的情况会放行。** 插件写了 `prepare_entry`、`revise_entry`、`check_entry` 或 `apply_entry`，`use Shifu.Plugin` 就给它自动补上最后一条兜底的子句，分别是原样返回、放行和不改状态。所以插件只写自己关心的，别人附加的也不会让它崩溃。（已定）做安全检查的插件要自己写全，包括 `assigns_changed`。
 - **只管写进 Tape 的内容。** 工具用 `emit` 发的流式输出直接发给应用，日志里的异常说明也不经过它。被拒绝的调用，如果是模型或插件要的，它的参数仍在 Tape 上，要求它的那条模型回答也在。所以要去掉参数里的密钥，得在两遍修改里改掉模型的回答和参数，不能只靠拒绝。
-- **去密钥的插件两遍都写。** `prepare_entry` 先清一遍，后面的插件就看不到密钥。`revise_entry` 最后再清一遍，包括别的插件改进去的。`assigned` 里也可能有密钥，每种 Entry 的 `meta` 里也是，一样要清。用户或应用的停止不问插件，所以它的 `meta` 清不到，不要把密钥放进去。第二遍不能附加，所以那时才清掉的不会留下记录。
+- **去密钥的插件两遍都写。** `prepare_entry` 先清一遍，后面的插件就看不到密钥。`revise_entry` 最后再清一遍，包括别的插件改进去的。`assigns_changed` 里也可能有密钥，每种 Entry 的 `meta` 里也是，一样要清。用户或应用的停止不问插件，所以它的 `meta` 清不到，不要把密钥放进去。第二遍不能附加，所以那时才清掉的不会留下记录。
 
 ## 在 Task 里跑
 
 插件可能出错，不能当成纯函数。每问一次回调，就是一次[执行](processes.md#谁做什么)：由这个插件的 `Plugin` 开一个 `Task` 去跑，管时限和重试。每个回调默认最多 5 秒，可以按插件改，超时就算坏了。（已定，[TDR-0045](../tdr/plugins/TDR-0045-the-plugin-runs-every-execution.md)）
 
-- **`apply_entry` 只能用传进来的 Session 和 Entry。** 重放时会再算一遍，所以不发消息，不取时间和随机数。其他回调可以查外面，但可能被多问一次，要长期留下的结论写成一条 `custom`。`propose` 只看 Session。（已定）
+- **`apply_entry` 只能用传进来的 Session 和 Entry。** 重放时会再算一遍，所以不发消息，不取时间和随机数。其他回调可以查外面，但可能被多问一次，要长期留下的结论写成一条 `custom_recorded`。`propose` 只看 Session。（已定）
 - **`init` 也在 Task 里跑。** `init_timeout` 默认是 30_000 毫秒，可在插件配置里改。启动 Session 的进程等结果，慢了只拖住它。（已定）
 - **回调留下链接的进程。** 回调返回时还在，就结束它并警告，回答照用，不算插件坏了。（已定）
 - **回调不能调用自己的 Session。** 马上报错，因为 Session 正在等这个回调。（已定）
@@ -232,11 +233,11 @@ plugins: [{MyApp.Approval, on_crash: :skip}]   # 以应用写的为准
 | 插件 | 做什么 | 用到什么 |
 | --- | --- | --- |
 | [`Files`](../../examples/plugins/files.ex) | 新建和修改文件，不许动 `.env` | 自带两个工具，用 `check_entry` 把关 |
-| [`Redactor`](../../examples/plugins/redactor.ex) | 把密钥换成 `***`，每种 Entry 的 `meta` 也清 | 两遍修改，附加一条 `custom` 记数 |
+| [`Redactor`](../../examples/plugins/redactor.ex) | 把密钥换成 `***`，每种 Entry 的 `meta` 也清 | 两遍修改，附加一条 `custom_recorded` 记数 |
 | [`Memory`](../../examples/plugins/memory.ex) | 把知道的关于用户的事加到输入后面 | `prepare_entry` 改输入。带进来的密钥由排在前面的 `Redactor` 清掉 |
 | [`Guard`](../../examples/plugins/guard.ex) | 结果里有密钥就拒绝整个结果 | `result_denied` |
 | [`AutoLint`](../../examples/plugins/auto_lint.ex) | 改完代码自动跑 lint | 排在 Loop 前面，在同一个 Run 里提议，状态放 `assigns` |
-| [`Approval`](../../examples/plugins/approval.ex) | 批准之后才发布 | `{:hold, reason}`，只认应用写的 `custom` |
+| [`Approval`](../../examples/plugins/approval.ex) | 批准之后才发布 | `{:hold, reason}`，只认应用写的 `custom_recorded` |
 | [`Backup`](../../examples/plugins/backup.ex) | 先备份，再改文件 | 从模型的回答里看到它要改什么 |
 | [`BackgroundTests`](../../examples/plugins/background_tests.ex) | 改完在后台跑测试，又改了就停掉旧的 | `background: true`，提议停一个调用 |
 | [`SlackBridge`](../../examples/plugins/slack_bridge.ex) | 把频道接到 Session，主线上的回答发回去 | `children` 监听，发送写成调用 |
@@ -244,7 +245,7 @@ plugins: [{MyApp.Approval, on_crash: :skip}]   # 以应用写的为准
 | [`KeepUnclear`](../../examples/plugins/keep_unclear.ex) | 结果不明时先等用户说话 | 没有 Run 时，在 Loop 前面返回 `{:wait, reason}` |
 | [`Budget`](../../examples/plugins/budget.ex) | 限制请求模型的次数 | 对 `model` 调用返回“等” |
 | [`Compaction`](../../examples/plugins/compaction.ex) | 对话太长时，让模型把旧消息写成摘要 | 附加一条 `compacted`，由默认 Loop 替换消息 |
-| [`Pause`](../../examples/plugins/pause.ex) | 暂停和继续 | 应用写 `custom`，插件拦新的调用 |
+| [`Pause`](../../examples/plugins/pause.ex) | 暂停和继续 | 应用写 `custom_recorded`，插件拦新的调用 |
 
 插件之间有三种办法配合：
 

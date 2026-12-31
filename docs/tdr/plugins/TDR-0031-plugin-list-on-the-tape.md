@@ -3,7 +3,7 @@ id: TDR-0031
 title: 插件列表写进 Tape，运行时能加、改、去掉
 status: accepted
 date: 2026-12-27
-summary: 每条线用哪些插件、什么选项、什么顺序，写成一条 configured，每次写整份。不写 plugins 也能重开。给 fork 用的名字只是简写，存的是列表。代价是选项里不能有匿名函数，也不能有密钥的值。
+summary: 每条线用哪些插件、什么选项、什么顺序，写成一条 plugins_changed，每次写整份。不写 plugins 也能重开。给 fork 用的名字只是简写，存的是列表。代价是选项里不能有匿名函数，也不能有密钥的值。
 ---
 
 ## Context

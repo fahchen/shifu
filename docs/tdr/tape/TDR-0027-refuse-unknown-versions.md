@@ -3,7 +3,7 @@ id: TDR-0027
 title: 读到不认识的 Entry 版本就报错，不做转换
 status: accepted
 date: 2026-12-26
-summary: 内核自己的 Entry 只认当前的版本，读到别的就报错，整份 Tape 都不用。写之前也查。custom 的版本归写它的人管。发布之前改格式，不写转换。
+summary: 内核自己的 Entry 只认当前的版本，读到别的就报错，整份 Tape 都不用。写之前也查。custom_recorded 的版本归写它的人管。发布之前改格式，不写转换。
 ---
 
 ## Context
@@ -24,7 +24,7 @@ summary: 内核自己的 Entry 只认当前的版本，读到别的就报错，�
 
 - `Shifu.Tape.read/2` 返回 `{:error, {:unknown_version, position, version}}`。
 - 写之前也查：插件给出别的版本，算不合规则；应用用 `Shifu.append` 发来的，直接抛异常。不然写进去就再也读不出来。
-- `custom` 的 `version` 归写它的人管，内核不看。
+- `custom_recorded` 的 `version` 归写它的人管，内核不看。
 
 ## Consequences
 

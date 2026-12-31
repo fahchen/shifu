@@ -8,27 +8,29 @@ Tape 只记录发生过的事实，没有消费进度，也没有 Ack。（已�
 
 ## Entry 有哪些
 
+名字只有一种格式，“什么 + 发生了什么”：一个名词，加一个过去分词，比如 `run_started`。以后加新的也这样起。（已定）在代码里做一条 Entry 的函数和它同名，比如 `Shifu.Entry.custom_recorded/3`。（提案）
+
 | Entry | 记录什么 | 谁写 |
 | --- | --- | --- |
 | `input_received` | 输入 ID、来源、内容 | 应用推来，或插件提议 |
 | `run_started` | `kind`，之前是不是空闲，见 [Run](runs.md#开始和结束) | 只有内核 |
-| `run_restarted` | 哪个 Run 在重启后接着跑，`reason` | 只有内核 |
+| `run_restarted` | 哪个 Run 在崩溃或重开以后接着跑，`reason` | 只有内核 |
 | `run_finished` | 哪个 Run，`status`，`reason` | 只有内核 |
 | `call_requested` | 工具的名字、参数、来源，是不是一启动就在后台 | 插件提议，或应用推来 |
 | `call_deferred` | 调用 ID。从这里起属于 background Run，原来的 Run 不再等它 | 插件提议，应用发来，或工具或调用写了 `background: true` 时由内核写 |
 | `call_awaited` | 调用 ID。从这里起属于前台的 Run，由它等着 | 应用发来 |
 | `call_finished` | 调用 ID、结局、内容，见[每个调用只有一个结局](calls.md#每个调用只有一个结局) | 内核 |
 | `stop_requested` | 停当前 Run 还是只停一个调用。应用发来的带停止 ID | 应用发来，或插件提议。插件只能提议停一个调用 |
-| `assigned` | 谁写的、`assigns` 里的新值，见[改 `assigns`](state.md#改-assigns) | 工具随结果带来，插件提议或附加，或应用发来 |
-| `custom` | 谁写的、名称、数据 | 插件提议或附加，或应用发来 |
-| `configured` | 整份[插件列表](plugin-list.md) | 只有内核 |
-| `forked` | 新的线从哪个位置分出来，总是这条线的第 1 条 | 只有内核 |
-| `rewound` | 这条线改从哪个位置接着写 | 只有内核 |
+| `assigns_changed` | 谁写的、`assigns` 里的新值，见[改 `assigns`](state.md#改-assigns) | 工具随结果带来，插件提议或附加，或应用发来 |
+| `custom_recorded` | 谁写的、名称、数据 | 插件提议或附加，或应用发来 |
+| `plugins_changed` | 整份[插件列表](plugin-list.md) | 只有内核 |
+| `fork_started` | 新的线从哪个位置分出来，总是这条线的第 1 条 | 只有内核 |
+| `thread_rewound` | 这条线改从哪个位置接着写 | 只有内核 |
 | `fork_reported` | fork 空闲了：结局、最后的话，断掉的后台调用。写在 fork 的线上；没有调用在等它时，开它的那条线上也写一条 | 只有内核 |
-| `fork_finished` | 这个 fork 不要了，以后不能再接着做，和原因 | 只有内核 |
-| `closed` | 正常关闭，那时还有没做完的，见[关闭](processes.md#关闭) | 只有内核 |
+| `fork_closed` | 这个 fork 不要了，以后不能再接着做，和原因 | 只有内核 |
+| `session_closed` | 正常关闭，那时还有没做完的，见[关闭](processes.md#关闭) | 只有内核 |
 
-`run_started` 和 `run_restarted` 已定。`call_awaited`、`forked`、`rewound`、`fork_reported`、`fork_finished` 和 `closed` 这几个类型和名字是（提案）。
+这些类型和名字都已定。
 
 ## 结构
 
@@ -65,9 +67,9 @@ Tape 只记录发生过的事实，没有消费进度，也没有 Ack。（已�
 - **调用的 `source`。** 谁要求了这个调用。`{{"main", 5}, 1}` 是主线第 5 条，模型回答里的第 1 个工具。插件自己提议的，由内核填：没有别名就是模块名，比如 `Files`，有别名就是 `{Files, :docs}`。应用推来的是 `{:app, id}`，插件不能冒用。（已定，[TDR-0028](../tdr/plugins/TDR-0028-plugin-and-alias.md)）另一个调用在里面发起的是 `{:call, 位置}`。（提案）
 - **输入的 `source`。** 从哪里来的，比如 `"user"`、`"sensor"`。插件提议的输入没写时，是插件的名字。（提案）
 - **`background`。** `call_requested` 才有，这个调用是不是一启动就在后台。没写的由内核按工具的默认补上，所以 Tape 上总是 `true` 或 `false`。是 `true` 时后面紧跟一条 `call_deferred`，重放只看那一条。（已定，[TDR-0030](../tdr/calls/TDR-0030-background-of-a-single-call.md)）
-- **`by` 和 `beside`。** `custom` 和 `assigned` 才有。`by` 是谁写的，`beside` 是它附加在哪条后面，单独写的是 `nil`。都由内核填，所以插件不能冒充应用。（已定）
+- **`by` 和 `beside`。** `custom_recorded` 和 `assigns_changed` 才有。`by` 是谁写的，`beside` 是它附加在哪条后面，单独写的是 `nil`。都由内核填，所以插件不能冒充应用。（已定）
 - **`meta`。** 附加信息，每种 Entry 都有，比如输入来自哪个频道、谁按的停止。内核只保存，不解释。转到后台时带的附加信息会合并进来。（已定）
-- **`version`。** `data` 的格式版本。`custom` 的归写它的人管，内核不看。其余的归内核管，都是 1。读到不认识的版本、类型或形状就报错，`{:error, {:unknown_version, position, version}}`，整份 Tape 都不用，也不往后写。写之前也查，所以写进去的都读得出来。不做转换。（已定，[TDR-0027](../tdr/tape/TDR-0027-refuse-unknown-versions.md)）
+- **`version`。** `data` 的格式版本。`custom_recorded` 的归写它的人管，内核不看。其余的归内核管，都是 1。读到不认识的版本、类型或形状就报错，`{:error, {:unknown_version, position, version}}`，整份 Tape 都不用，也不往后写。写之前也查，所以写进去的都读得出来。不做转换。（已定，[TDR-0027](../tdr/tape/TDR-0027-refuse-unknown-versions.md)）
 - **只放普通数据。** 内容可以是任何 Elixir 值，存进去和读出来一样，但不能有 pid、引用和函数。（已定）
 
 还没写入的不会被当成事实：（已定）
@@ -86,7 +88,7 @@ Tape 只记录发生过的事实，没有消费进度，也没有 Ack。（已�
 线     编号  内容
 main   12    开一个 fork
 main   13    结局：好的
-12     1     forked，从 {"main", 12} 接着写
+12     1     fork_started，从 {"main", 12} 接着写
 12     2     ……
 main   14    你：换个方案
 12     9     空闲了，结论：用 B 方案
@@ -96,7 +98,7 @@ main   15    收到结论
 - **编号从 1 开始，每条线各编各的。** 每条线只有自己的 `Thread` 在写，不用互相等。（已定）
 - **不同的线之间没有严格的先后。** 只能看 `written_at`，只影响显示。（已定）
 - **用过的编号不再用。** rewind 之后接着往上数。（已定）
-- **路径。** 从一条线的最后一条往回走：普通的 Entry 接在上一条后面，`forked` 和 `rewound` 接在它们指的位置后面。一条线的 Session 从它的路径算出来，路径以外的不算。（已定）
+- **路径。** 从一条线的最后一条往回走：普通的 Entry 接在上一条后面，`fork_started` 和 `thread_rewound` 接在它们指的位置后面。一条线的 Session 从它的路径算出来，路径以外的不算。（已定）
 - **恢复时一次读出整份，** 按线分开重放。（已定）
 
 ## 写入前的检查
@@ -107,13 +109,13 @@ main   15    收到结论
 - 有 Run 时不能再写 `run_started`。`run_restarted` 和 `run_finished` 要对上开着的那个 Run。写 `run_finished` 时，它的前台调用都要有了结局，或已经[算出来](calls.md#没有结局的)。
 - `call_requested` 只能写在前台的 Run 里，或由后台调用从里面发起。
 - 停止之后，这个 Run 不能再有新的调用，也不能再把调用转到后台。
-- 同一个输入 ID、停止 ID、调用 ID 只写一次，应用发来的 `custom` 和 `assigned` 也一样。
+- 同一个输入 ID、停止 ID、调用 ID 只写一次，应用发来的 `custom_recorded` 和 `assigns_changed` 也一样。
 
 ## 去重
 
-应用发来的输入、停止、调用、`custom` 和 `assigned` 都带 ID。`push` 推的可以不写，由 Shifu 生成，这样的不能重发。（已定）别的必须写。没收到 `:ok`，就用同一个 ID 再发，不会写两次。收过的 ID 全部留着，不丢旧的，所以多久以后重发都认得出。（已定，[TDR-0006](../tdr/tape/TDR-0006-application-ids-for-deduplication.md)）
+应用发来的输入、停止、调用、`custom_recorded` 和 `assigns_changed` 都带 ID。`push` 推的可以不写，由 Shifu 生成，这样的不能重发。（已定）别的必须写。没收到 `:ok`，就用同一个 ID 再发，不会写两次。收过的 ID 全部留着，不丢旧的，所以多久以后重发都认得出。（已定，[TDR-0006](../tdr/tape/TDR-0006-application-ids-for-deduplication.md)）
 
-- **各有各的 ID。** 输入、停止、调用互不相干，`custom` 和 `assigned` 共用一组。模型和工具的结果不算在内。
+- **各有各的 ID。** 输入、停止、调用互不相干，`custom_recorded` 和 `assigns_changed` 共用一组。模型和工具的结果不算在内。
 - **每条线各记各的。** 包括 rewind 丢开的那些。推给另一条线的，用同一个 ID 也算新的。（提案）
 - **同一个 ID 发了不同的内容，** 第二份不写，应用收到的仍是 `:ok`。
 

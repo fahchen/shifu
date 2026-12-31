@@ -50,7 +50,7 @@ summary: 一份 Tape 里有几条线，每条线的 Entry 从 1 开始自己编�
 
 ## Consequences
 
-- 从头读一份 Tape，要按线读，再按 `forked` 和 `rewound` 接起来。
+- 从头读一份 Tape，要按线读，再按 `fork_started` 和 `thread_rewound` 接起来。
 - 订阅时要按线记住看到哪里。
 - 存储适配器要能按线追加和读取，并且自己带时限。
 - 用过的编号不会再用，rewind 之后也接着往下排，所以幂等键不会重复。

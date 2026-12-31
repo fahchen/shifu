@@ -30,12 +30,12 @@ summary: fork 的设计和行为都和主线一样。它空闲时，把最后的
 都选 1，2026-12-31 确定。
 
 - fork 一空闲，开它的那条线就要知道，在它的下一个 Run 里看到。
-- 空闲的 fork 留着，直到开它的那条线说不要了，或 Session 关闭。
+- 空闲的 fork 留着，直到开它的那条线说不要了。Session 关闭时它的进程也停，重开以后还能接着做。
+- 每次空闲写一条 `fork_reported`，不要了写一条 `fork_closed`。
 
 见[接着做](../../architecture/forks.md#接着做)。
 
 ## Consequences
 
 - fork 会空闲很多次。一个调用只能有一个结局，所以每次让它接着做，都是一次新的调用（提案）。
-- 每次空闲写一条 `fork_reported`，不要了才写 `fork_finished`（提案）。
 - 空闲的 fork 不算在跑，不挡 rewind 和改插件（提案）。

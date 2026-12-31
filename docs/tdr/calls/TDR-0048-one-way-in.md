@@ -57,7 +57,7 @@ summary: Shifu.push 收用户的话、应用要跑的工具和传感器的数据
 
 都选 1，2026-12-31 确定。
 
-- 每条 `input_received` 都会让下一个 Run 开始。只想记录的用 `custom`。
+- 每条 `input_received` 都会让下一个 Run 开始。只想记录的用 `custom_recorded`。
 - 排着的由下一个 Run 自己拿走，按来的先后，和模型没看过的工具结局一起给模型。
 - `id` 可以不写，见 [TDR-0006](../tape/TDR-0006-application-ids-for-deduplication.md)。
 - `push` 先返回“已排队”。写进 Tape 后，发送的进程再收到一个结果：写进去了、被拒绝或出错。写进 Tape 才算收到，不变。

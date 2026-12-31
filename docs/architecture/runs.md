@@ -90,9 +90,9 @@ main 23  run_finished   run: {"main", 19}, status: :completed
 3. 已经有结局的调用不重跑。没有结局的，见[没有结局的](calls.md#没有结局的)。
 4. 照[里面怎样走](#里面怎样走)从现在的状态继续：该请求模型就请求，模型要了还没创建的工具接着创建，等批准的接着等。
 
-- **`run_restarted` 用来数次数。**（已定）`reason` 是 `:run_crashed`，只有 Run 的进程没了；`:thread_restarted`，`Thread` 或节点崩溃了；或 `:closed`，[正常关闭](processes.md#关闭)以后重开。（提案）
+- **`run_restarted` 用来数次数。**（已定）`reason` 是 `:run_crashed`，只有 Run 的进程没了；`:thread_restarted`，`Thread` 或节点崩溃了；或 `:session_closed`，[正常关闭](processes.md#关闭)以后重开。（提案）
 - **正常关闭不算一次。** 比如发新版本。Run 照样接着跑，等批准的接着等。（已定）
-- **连续崩溃有上限，默认 5 次。** 数的是上一次清零以后，这条线上有几条 `run_restarted`，不数 `:closed` 的。有一个 Run `:completed` 或 `:crashed` 就清零，中间某个工具成功了不清零。（已定）`:cancelled` 也清零，因为用户点停止不是失败；`:failed` 不清零。（提案）选项叫 `max_run_restarts`。（提案）
+- **连续崩溃有上限，默认 5 次。** 数的是上一次清零以后，这条线上有几条 `run_restarted`，不数 `:session_closed` 的。有一个 Run `:completed` 或 `:crashed` 就清零，中间某个工具成功了不清零。（已定）`:cancelled` 也清零，因为用户点停止不是失败；`:failed` 不清零。（提案）选项叫 `max_run_restarts`。（提案）
 - **马上重启，不等。** 和 OTP 一样。（已定）所以外面的服务断一秒，5 次也可能用完。
 - **超过上限，** 写 `run_finished`，`status` 是 `:crashed`，订阅的人收到它和空闲的通知。Session 不关，也不自动开新的 Run。有了新的输入就开，从 0 数起。（已定）
 - **请求模型已经记下失败的，** 不再请求，这个 Run 记 `:failed`。因为它的次数已经由 `Shifu.Model` 用完了。（提案）
@@ -153,7 +153,7 @@ background  deploy 完成，写下结局
 
 - **`source`。** 来源是一个 atom，`:call` 除外，写进 Tape 时是字符串。模型看得到来源，比如“来自 sensor：温度 62 度”，`"user"` 的照原样。（提案）
 - **由插件控制。** 和别的 Entry 一样走现有的回调：`prepare_entry` 把 `content` 改成给模型看的文字，`check_entry` 拒绝不要的。没有专门的回调。（已定）
-- **每条 `input_received` 都会让下一个 Run 开始。** 只想记录、不想请求模型的，用 `custom`。（已定）
+- **每条 `input_received` 都会让下一个 Run 开始。** 只想记录、不想请求模型的，用 `custom_recorded`。（已定）
 - **`id` 可以不写，** Shifu 自动生成一个。会重发的应用要自己带，每次用同一个。不然 Shifu 分不出是重发，同一句话会做两遍，见[去重](tape.md#去重)。（已定）
 - **选项。** `meta`、`line`，`{:call, …}` 另有 `background`。（提案）
 
@@ -229,6 +229,6 @@ deploy 完成                → Run 2 结束
 Run 3 开始                 → 模型拿到 deploy 的结果和用户的话，回答“部署好了”
 ```
 
-- **有前台 Run 在跑，** 就交给那个 Run。（已定）写一条 `call_awaited`。（提案）
+- **有前台 Run 在跑，** 就交给那个 Run，写一条 `call_awaited`。（已定）
 - **又转回后台，** 交回 background Run。前台的 Run 没有别的要等，就结束，排队的马上开始下一个。（已定）
 - **在前台时，它跟着那个 Run。** 那个 Run 停止或崩溃，它也停掉。（已定）所以转到前台有风险：部署在后台跑了 7 分钟，转过来只是想等它，等它的 Run 一崩溃，部署就断在一半，留在后台就没事。

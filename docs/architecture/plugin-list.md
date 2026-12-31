@@ -4,7 +4,7 @@
 
 ## 存在 Tape 上
 
-一种 Entry，`configured`，每次写整份：插件列表、工具重名时用谁的（`:tools` 选项），和给 fork 用的、起过名字的列表（`:forks` 选项）。（已定，[TDR-0031](../tdr/plugins/TDR-0031-plugin-list-on-the-tape.md)）
+一种 Entry，`plugins_changed`，每次写整份：插件列表、工具重名时用谁的（`:tools` 选项），和给 fork 用的、起过名字的列表（`:forks` 选项）。（已定，[TDR-0031](../tdr/plugins/TDR-0031-plugin-list-on-the-tape.md)）
 
 ```elixir
 # 第一次启动，写进 Tape
@@ -19,7 +19,7 @@ Shifu.start_session(
 Shifu.start_session(id: "s_1", tape: tape)
 ```
 
-- **重开时又写了 `plugins`。** 和上次启动时写的一样，就用 Tape 上的，运行时改过的都还在。不一样，说明应用改了配置，就换成新写的，再记一条 `configured`。（已定）
+- **重开时又写了 `plugins`。** 和上次启动时写的一样，就用 Tape 上的，运行时改过的都还在。不一样，说明应用改了配置，就换成新写的，再记一条 `plugins_changed`。（已定）
 - **只有内核写它，不问别的插件。** 插件在 `apply_entry` 里看得到，插件提议它会被当成坏了的提议。主线的第 1 条就是它。（已定）
 - **写着什么。** `plugins` 是按顺序的 `{模块, 选项}`，还有 `tools`、`forks`，和 `given`：应用最近一次给的这三样。`given` 单独存，因为列表在运行时会变，要靠它看出应用有没有改配置。
 - **空的 Tape 不写 `plugins`，** 就是没有插件。rewind 到空白，路径上没有列表，就用现在的，并写进新的路径。（已定）
@@ -46,7 +46,7 @@ Shifu.start_session(id: "s_1", tape: tape)
 
 1. 开新插件的 `Plugin`，问它的 `init`，做启动时的那些检查：重复、重名的工具、缺了的 `required_tools`。不对就报错，什么都不变。
 2. 用新的列表，从头重放这条线，得到新的状态。和现在改了配置再重启一样。
-3. 在两组写入之间写 `configured`，从下一组起用新的。
+3. 在两组写入之间写 `plugins_changed`，从下一组起用新的。
 4. 启动它自带的进程，停掉去掉的那些 `Plugin`。新的进程起来之前，这条线不提议，也不启动工具。
 
 - **返回什么。** `:ok` 表示新列表已经在 Tape 上。重复、重名的工具、缺 `required_tools`、`init` 出错等，和启动时的原因一样，什么都不变。`{:no_reply, reason}` 表示不知道写没写。
@@ -56,7 +56,7 @@ Shifu.start_session(id: "s_1", tape: tape)
 - **改选项时。** 子进程的定义没变的接着跑。变了的先停旧的，停完再启动新的，不等它的工具。新的 `child_spec` 写坏了，`update_plugin` 仍然回 `:ok`，旧的已经停了，这个插件记 `:stopped`。（已定）
 - **`Shifu.Secrets`。** 改选项时，存着读过的值的进程不动。还有值要遮时，去掉它或关掉 `redact` 返回 `{:error, :busy}`，空闲以后再试。
 - **插件在 Tape 上的内容处坏掉时，** 改不了列表，返回它的 `Shifu.PluginCrash`。关掉 Session，带新的 `plugins` 打开。
-- **去掉的插件，状态也没了。** 它写成 `assigned` 的值还在，那是 Tape 上的。
+- **去掉的插件，状态也没了。** 它写成 `assigns_changed` 的值还在，那是 Tape 上的。
 - **只能由应用改。** 模型没有这样的工具。
 
 ## 每条线各有一份

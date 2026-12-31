@@ -58,7 +58,7 @@ Session 从这条线的路径算出来，rewind 以后 `assigns`、`private`、`
 
 ## 改 `assigns`
 
-新的值写成一条 `assigned`，和别的 Entry 一样走一遍全部插件，由内核放进 `assigns`，不用自己写 `apply_entry`。（已定）写法见 [#14](https://github.com/fahchen/shifu/pull/14)：
+新的值写成一条 `assigns_changed`，和别的 Entry 一样走一遍全部插件，由内核放进 `assigns`，不用自己写 `apply_entry`。（已定）写法见 [#14](https://github.com/fahchen/shifu/pull/14)：
 
 ```elixir
 # 工具，和结果一起。:error 和 :unknown 也能带
@@ -70,15 +70,15 @@ Session 从这条线的路径算出来，rewind 以后 `assigns`、`private`、`
 
 # 应用。要防重复，或一次改几个，就用 append
 Shifu.assign(session, :mode, :plan)
-Shifu.append(session, "a_1", Shifu.Entry.assigned(%{mode: :plan, title: "Fix login"}))
+Shifu.append(session, "a_1", Shifu.Entry.assigns_changed(%{mode: :plan, title: "Fix login"}))
 ```
 
-`assigned` 的内容是 `%{entry_id, by, assigns, beside, meta}`：（已定）
+`assigns_changed` 的内容是 `%{entry_id, by, assigns, beside, meta}`：（已定）
 
 - **只改写了的键。** 其余不变，没有删除，写 `nil` 就行。谁都能改任何键，后写的生效。
 - **`by`。** 是 `:app`、插件，或工具的名字（字符串）。插件写成模块名，有别名就写成 `{模块名, 别名}`。
 - **内核先放好值，再问 `apply_entry`。** 插件在那里改同一个键，以插件的为准。那里要用 `assign(session, key, value)`，`assign(key, value)` 只是做一条 Entry。
 - **工具带的值和结果一起写，或都不写。** 插件拒绝结果，值也不写。插件拒绝值，结果也记 `result_denied`，因为它们是一组。没有结果就被停止、崩溃、超时，或结果不符合 `output_schema`，值都不写。
 - **不开始新的 Run，也不排队。** 但会再问一次插件。
-- **每次写整个新的值。** 会一直变长的列表，每项写一条 `custom`，再用 `apply_entry` 收集更省。实测 1,000 项的列表，前者在 Tape 上约 2 MB，后者 0.17 MB。
+- **每次写整个新的值。** 会一直变长的列表，每项写一条 `custom_recorded`，再用 `apply_entry` 收集更省。实测 1,000 项的列表，前者在 Tape 上约 2 MB，后者 0.17 MB。
 - **计数放在 `apply_entry` 里。** 工具看到的是启动那一刻的 Session，两个工具同时读出一个数再加一，会少一次。
