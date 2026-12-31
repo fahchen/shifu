@@ -228,6 +228,31 @@ defmodule Shifu.PushTest do
              outcomes(context)
   end
 
+  test "what is in the background is stopped, too, if who asked for it runs again", context do
+    test = self()
+
+    outer = fn _args, context ->
+      send(test, {:outer, self()})
+      Shifu.Tool.call(context, "a", %{})
+    end
+
+    tools = %{"outer" => [run: outer, max_retries: 1], "a" => blocks(test)}
+    session = start(context, toolbox: tools)
+    :ok = push_and_wait(session, {:call, "outer", %{}}, id: "c1")
+    assert_receive {:runs, inner, pid}
+    :ok = Shifu.background(session, inner)
+    monitor = Process.monitor(pid)
+    {run, _monitor} = :sys.get_state(thread(context)).runtime.run
+    Process.exit(run, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^pid, :killed}
+    assert_receive {:runs, another, pid} when another != inner
+    send(pid, {:ok, 1})
+    await(fn -> Shifu.status(session).run == nil end)
+
+    assert [{^inner, :cancelled, nil}, {^another, :ok, 1}, {_outer, :ok, {:ok, 1}}] =
+             outcomes(context)
+  end
+
   test "a call only moves with all it has asked for from inside", context do
     outer = fn _args, context -> {:ok, inspect(Shifu.Tool.call(context, "a", %{}))} end
     tools = %{"outer" => [run: outer], "a" => blocks(self())}

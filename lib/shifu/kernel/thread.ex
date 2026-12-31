@@ -327,8 +327,10 @@ defmodule Shifu.Kernel.Thread do
 
   # How calls have ended. That is noted at once, whatever goes on.
 
-  def handle_cast({:plugin, _pid, _plugin, {:result, id, outcome}}, thread),
-    do: {:noreply, thread |> message(&CallFlow.result(&1, id, outcome)) |> settle()}
+  def handle_cast({:plugin, _pid, _plugin, {:result, id, outcome}}, thread) do
+    thread = message(thread, &CallFlow.result(&1, id, outcome))
+    {:noreply, thread |> end_in_background(id, outcome) |> settle()}
+  end
 
   def handle_cast({:fork, pid, outcome}, thread),
     do: {:noreply, thread |> message(&CallFlow.reported(&1, pid, outcome)) |> settle()}
@@ -713,6 +715,16 @@ defmodule Shifu.Kernel.Thread do
     session = Runtime.session(thread.runtime)
     stop_all(thread, Session.inside(session, id))
   end
+
+  # The Run broke. What was in its foreground has ended with it, and the rest would go on
+  # beside what the call asks for once it runs again.
+  defp end_in_background(thread, id, {:interrupted, _failures, []}) do
+    session = Runtime.session(thread.runtime)
+    inside = Session.inside(session, id)
+    stop_all(thread, Enum.filter(inside, &(session.calls[&1].mode == :background)))
+  end
+
+  defp end_in_background(thread, _id, _outcome), do: thread
 
   # A stop doesn't wait for a job.
   defp stop_now(thread, entry, ref),
