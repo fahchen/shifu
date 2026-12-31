@@ -54,11 +54,11 @@ defmodule Shifu.DefaultLoop do
   `answer_schema/0`. An answer that doesn't fit counts as a failed request. So does one
   with strings as keys, which the schema allows and the loop can't read.
 
-  How often a request is tried is up to the tool: `Shifu.Model` does that by itself, and one
-  of your own can have `:max_retries` and `:resend`, see `Shifu.Tool`. The loop hears only of
-  the outcome. If that is a failure, it doesn't ask again. The Run stays open, a new input
-  waits as well, and the status says `wait: :model_failed` until the application writes
-  `retry_model/0` or stops the Run. A fork ends with that failure.
+  How often a request is tried is up to the tool, see `Shifu.Model`, and "Trying again" in
+  `Shifu.Tool` for one of your own. The loop hears only of the outcome. If that is a
+  failure, it doesn't ask again. The Run stays open, a new input waits as well, and the
+  status says `wait: :model_failed` until the application writes `retry_model/0` or stops
+  the Run. A fork ends with that failure.
 
   A request that is stopped is cancelled. If the answer was there first, it stays in
   the conversation, but the tools it asks for don't start.

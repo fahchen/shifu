@@ -163,7 +163,8 @@ defmodule Shifu do
   The calling process closes it, and waits until its processes have ended: the calls
   first, then the processes of plugins, then the rest. There is no time limit, and it
   holds up no other Session. A call that is cut off this way is `:unknown` with
-  `:lost` once the Session is started again.
+  `:lost` once the Session is started again, unless its tool has `:resend`, as the one of
+  `Shifu.Model` does: then it runs again.
   """
   @spec close_session(String.t()) :: :ok | {:error, :not_found}
   def close_session(id), do: SessionSupervisor.close(id)
@@ -570,9 +571,10 @@ defmodule Shifu do
   Stops the open Run, or one call.
 
   Answers once the stop is on the Tape. From then on no new call starts, and the
-  processes of the ones it covers are killed. One that has its result by then
-  keeps it. No plugin can prevent a stop. Stopping the Run leaves calls in the
-  background alone. An input after the stop starts the next Run.
+  processes of the ones it covers have been told to end, which they do at once. One that
+  waits to be tried again is over. One that has its result by then keeps it. No plugin can
+  prevent a stop. Stopping the Run leaves calls in the background alone. An input after the
+  stop starts the next Run.
 
   With an error the stop isn't on the Tape yet, or nobody can tell. The processes are
   killed all the same, and it is written once the storage works again. Only a Session
@@ -638,7 +640,8 @@ defmodule Shifu do
     * `behind` - how many entries the plugins have not seen yet, for instance after
       a restart. Their `assigns` are older by that.
     * `run` - the open Run, or `nil`
-    * `calls` - what is not finished, in the background too
+    * `calls` - what is not finished, in the background too, also a call that waits to be
+      tried again
     * `held` - calls that plugins propose and another plugin holds, with the reason. One
       of `call/4` isn't in there, whoever sent it has the reason.
     * `wait` - what the plugins wait for
@@ -731,6 +734,9 @@ defmodule Shifu do
       tool wanted in `assigns` is dropped.
     * `{:output, call_id, chunk}` - what a tool streams while it runs. None comes
       after the entry with the outcome.
+    * `{:retrying, call_id, reason}` - a try of this call has failed, and there is another
+      one after a while, see `:max_retries` of `Shifu.Tool`. What it has streamed so far
+      doesn't count any more. No plugin has checked the reason, so it may hold a secret.
     * `{:plugin_processes_started, plugin}` - all of them run
     * `{:plugin_processes_failed, plugin, reason}` - one of them didn't start, or not in
       time, or has a wrong child spec, so none runs

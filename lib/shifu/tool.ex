@@ -54,17 +54,18 @@ defmodule Shifu.Tool do
 
   ## Running
 
-  `run` is a plain function, or `:fork`, see below. The Session runs it in a process of its own and looks
-  after that: it writes how the call ended, also if the function breaks or takes too
-  long, and kills the process if the call is stopped. See `t:Shifu.Entry.outcome/0`.
+  `run` is a plain function, or `:fork`, see below. The Session runs it in a process of
+  its own and looks after that: it writes how the call ended, also if the function breaks
+  or takes too long, and kills the process if the call is stopped. See
+  `t:Shifu.Entry.outcome/0`.
 
-  The process belongs to the plugin that brings the tool. If the process of that plugin
-  breaks, the calls of its tools end with it, as `{:error, {:plugin_crashed, plugin}}`.
+  If what Shifu runs the plugin of the tool with breaks, see `Shifu.Plugin`, its calls end
+  with that, as `{:error, {:plugin_crashed, plugin}}`.
 
-  It doesn't outlive its node either, nor a crash of its line. Then nobody knows what the
-  call did, and it is `:unknown` with `:lost`, unless the tool has `:resend`: then it runs
-  again. What takes longer than that goes on elsewhere: `run` starts it and returns how to
-  find it, and the news come in as an input or a custom entry.
+  A call doesn't outlive its node, nor a crash of its line. Then nobody knows what it did,
+  and it is `:unknown` with `:lost`, unless the tool has `:resend`: then it runs again. What
+  takes longer than that goes on elsewhere: `run` starts it and returns how to find it, and
+  the news come in as an input or a custom entry.
 
   ## Trying again
 

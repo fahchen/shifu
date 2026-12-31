@@ -36,7 +36,7 @@ defmodule Stress.Faults do
              :plugin,
              :plugin_children,
              :child,
-             :tool_runners,
+             :workers,
              :call
            ]
 
@@ -112,22 +112,18 @@ defmodule Stress.Faults do
 
   defp find(:child, line), do: Names.whereis({:child, line, Enum.random([:a, :b, :c])})
 
-  defp find(:call, {id, line}), do: random(calls(id, line))
-  defp find(:call, id), do: random(calls(id, "main"))
-
   # A task that asks plugins about entries, or for `init`.
-  defp find(:entry_pipeline, id) do
-    with supervisor when supervisor != nil <- Names.whereis({:entry_pipelines, id}),
-         do: random(Task.Supervisor.children(supervisor))
-  catch
-    :exit, _gone -> nil
-  end
+  defp find(:entry_pipeline, line), do: task(:entry_pipelines, line)
+  # One that runs a tool.
+  defp find(:call, line), do: task(:workers, line)
 
   defp find(kind, id), do: Names.whereis({kind, id})
 
-  defp calls(id, line) do
-    match = [{{{:call, id, {line, :_}}, :"$1", :_}, [], [:"$1"]}]
-    Registry.select(Shifu.Registry, match)
+  defp task(part, line) do
+    with supervisor when supervisor != nil <- Names.whereis({part, line}),
+         do: random(Task.Supervisor.children(supervisor))
+  catch
+    :exit, _gone -> nil
   end
 
   defp random([]), do: nil

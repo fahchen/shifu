@@ -99,8 +99,9 @@ defmodule Shifu.Entry do
   | --- | --- | --- |
   | `:error` | `{:exit, text}` | the function or its process broke |
   | `:error` | `:timeout` | it took too long and was killed |
+  | `:error` | `{:plugin_crashed, plugin}` | the process of the plugin that brings the tool broke, and the call ended with it |
   | `:error` | `{:invalid_output, errors, returned}` | it returned something its schema doesn't allow |
-  | `:unknown` | `:lost` | the process is gone, and nobody saw how it ended |
+  | `:unknown` | `:lost` | it was cut off by a crash or a restart, and nobody saw how it ended |
   | `:unknown` | `{:denied, reason}` | a plugin denied what the tool says about it |
   | `:unknown` | `{:plugin_crashed, plugin}` | a plugin broke on that, then the call was stopped |
   | `:cancelled` | `nil` | it was stopped |

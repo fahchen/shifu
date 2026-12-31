@@ -132,11 +132,12 @@ defmodule Shifu.Plugin do
   until it works again. So a plugin that breaks on every `delete_files` is given up,
   also while everything else works.
 
-  Shifu has a process for each plugin, which runs `c:init/2` and starts the processes in
-  `:children`. If that one breaks, it is started again after the same pauses, with what
-  `init` brought before, and the processes start again with it. The Session does nothing
-  meanwhile, and the application gets `{:plugin_crashed, crash}` with `nil` as the
-  callback. The sixth time in a row the plugin is given up as after `init`, see there.
+  Shifu has a process for each plugin, which runs `c:init/2` and the tools it brings, and
+  starts the processes in `:children`. If that one breaks, the calls of those tools end as
+  an error. It is started again after the same pauses, with what `init` brought before, and
+  the processes start again with it. The Session does nothing meanwhile, and the
+  application gets `{:plugin_crashed, crash}` with `nil` as the callback. The sixth time in
+  a row the plugin is given up as after `init`, see there.
 
   `c:apply_entry/2` must depend on nothing but its arguments: the state is
   computed again from the Tape after a restart, and also for entries that may
