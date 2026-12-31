@@ -674,7 +674,7 @@ defmodule Shifu.StartAndCloseTest do
     end
 
     # A Session with a process that waits for the test each time it starts.
-    defp held_up(context, script \\ []) do
+    defp held_up(context, script) do
       plugins = [{First, script}, {Starting, fun: Starting.waits(self())}]
       {:ok, session} = Shifu.start_session(options(context, plugins))
       assert_receive {:starting, child}
@@ -935,7 +935,8 @@ defmodule Shifu.StartAndCloseTest do
     end
 
     test "the Tape, while a plugin starts again: it is read without it", context do
-      session = held_up(context)
+      # The Run is still open when the stop comes.
+      session = held_up(context, propose: &Shifu.StaysOpen.propose/1)
       :ok = send_and_wait(session, "m1", "hi")
       Process.exit(plugin(context, Starting), :kill)
       assert_receive {:starting, child}, 300

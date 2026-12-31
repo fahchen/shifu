@@ -72,7 +72,7 @@ defmodule Shifu.GroupsInSessionTest do
   defp set(switch, on?), do: Agent.update(switch, fn _before -> on? end)
 
   defp crash_notice do
-    assert_receive {:shifu, _id, {:notice, {:plugin_crashed, %PluginCrash{} = crash}}}, 300
+    assert_receive {:shifu, _id, {:notice, {:plugin_crashed, %PluginCrash{} = crash}}}
     crash
   end
 
@@ -356,6 +356,7 @@ defmodule Shifu.GroupsInSessionTest do
       groups = Names.whereis({:workers, context.id})
       1 = :erlang.trace(groups, true, [:procs])
       :ok = send_and_wait(session, "m2", "hi")
+      _state = rest(context)
       _delivered = :erlang.trace_delivered(groups)
       assert_receive {:trace_delivered, ^groups, _ref}
       # What takes three without plugins, too.
