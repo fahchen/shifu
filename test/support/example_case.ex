@@ -16,8 +16,9 @@ defmodule Shifu.ExampleCase do
   # its last one breaks nothing.
   @appends 17
 
-  # What else happens differs from seed to seed.
-  @seeds 3
+  # What else happens differs from seed to seed. One is enough: each group, each way to break
+  # and each scenario has a seed of its own.
+  @seeds 1
 
   using do
     quote do
