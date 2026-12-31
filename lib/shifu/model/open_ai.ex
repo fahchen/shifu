@@ -101,12 +101,9 @@ defmodule Shifu.Model.OpenAI do
       url
       |> HTTP.post(headers, body, opts.req_options, state, &read(&1, &2, emit, secrets))
       |> result(secrets)
-      |> from(opts.base_url)
+      |> Request.from(opts.base_url)
     end
   end
-
-  defp from({:ok, answer}, url), do: {:ok, Native.from(answer, url)}
-  defp from(error, _url), do: error
 
   # Request
 
