@@ -453,7 +453,7 @@ defmodule Shifu.SecretsTest do
         on_exit(fn -> Shifu.close_session(context.id) end)
 
         log =
-          capture_log(fn ->
+          capture_log([colors: [enabled: false]], fn ->
             session = session(context, [secrets: %{"a" => {Vault, vault}}], [Shifu.secret("a")])
             open_issue(session)
             assert_receive {:fetched, [error: {:secret_unavailable, "a"}]}
