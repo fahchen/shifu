@@ -6,11 +6,11 @@ defmodule Shifu.Kernel.Snapshot do
   plugins in the same order, with the same aliases and options and compiled from the same
   code. Otherwise the Session is computed from the start of the Tape.
 
-  It also only counts for a line whose path it is on: what its line had applied up to
-  its position has to be what that path has up to there. `Shifu.Kernel.Storage`
-  checks that.
+  It is always of the main line. It also counts for a fork, or for the main line after a
+  rewind, if it is on the path: what the main line had applied up to there has to be what
+  that path has up to there. `Shifu.Kernel.Storage` checks that.
 
-  An adapter may read `position`, the last one the snapshot covers, to find one that
+  An adapter may read `number`, the last one the snapshot covers, to find one that
   is early enough. The rest is for the kernel.
 
   Code a plugin calls in other modules isn't covered. Change an option of the
@@ -24,7 +24,7 @@ defmodule Shifu.Kernel.Snapshot do
   alias Shifu.Session
 
   # Goes up with every change to the Session or to the rules for its fields.
-  @format 5
+  @format 6
 
   @doc "Packs the state, unless a plugin is skipped and its part is out of date."
   @spec pack(State.t()) :: {:ok, term()} | :error
@@ -35,7 +35,7 @@ defmodule Shifu.Kernel.Snapshot do
       {:ok,
        %{
          format: @format,
-         position: state.session.position,
+         number: state.session.number,
          plugins: fingerprint(state.config),
          session: without_tools(state),
          lines: state.lines
@@ -45,15 +45,15 @@ defmodule Shifu.Kernel.Snapshot do
   defp without_tools(state), do: %{state.session | tools: %{}}
 
   @doc """
-  The state with the Session of a snapshot, if it still counts. It is still the
-  Session of the line that the snapshot was made on.
+  The state with the Session of a snapshot, if it still counts. For a fork, what is of
+  the main line alone is left out of that.
   """
   @spec unpack(State.t(), term()) :: {:ok, State.t()} | :error
   def unpack(%State{} = state, %{format: @format, plugins: plugins} = snapshot) do
     %{session: %Session{} = session, lines: %Lines{} = lines} = snapshot
 
     if plugins == fingerprint(state.config) and session.id == state.session.id do
-      session = %{session | tools: state.session.tools}
+      session = of_line(%{session | tools: state.session.tools}, state.session.line)
       {:ok, %{state | session: session, lines: lines}}
     else
       :error
@@ -61,6 +61,9 @@ defmodule Shifu.Kernel.Snapshot do
   end
 
   def unpack(%State{}, _other), do: :error
+
+  defp of_line(%Session{line: line} = session, line), do: session
+  defp of_line(session, line), do: %{session | line: line, number: 0, ids: %{}}
 
   @doc """
   The Session and the lines of a snapshot of the Session with that ID, for what comes

@@ -36,16 +36,19 @@ defmodule Shifu.Examples.ForkPrinter do
   def run(id, returned? \\ false) do
     receive do
       {:shifu, ^id, {:entry, entry}} ->
-        line = entry.line || "main"
-
         # Show the persisted entries to the person running the example.
         # credo:disable-for-next-line Credo.Check.Warning.IoInspect
-        IO.inspect(entry.data, label: "#{entry.position} #{line} #{entry.type}")
+        IO.inspect(entry.data, label: "#{entry.line} #{entry.number} #{entry.type}")
 
         case entry do
-          %{type: :run_finished, line: nil} when returned? -> :ok
-          %{type: :call_finished, line: nil, data: %{value: "Done: " <> _rest}} -> run(id, true)
-          _other -> run(id, returned?)
+          %{type: :run_finished, line: "main"} when returned? ->
+            :ok
+
+          %{type: :call_finished, line: "main", data: %{value: "Done: " <> _rest}} ->
+            run(id, true)
+
+          _other ->
+            run(id, returned?)
         end
     after
       5_000 -> raise "Session did not finish"

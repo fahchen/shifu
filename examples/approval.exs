@@ -68,7 +68,7 @@ decision = Map.take(data, [:source, :args])
 # Show why the deploy waits and how the application authorizes it.
 # credo:disable-for-next-line Credo.Check.Warning.IoInspect
 IO.inspect(decision, label: "Deploy held for approval. Approving")
-:ok = Shifu.append(session, "approve", Entry.custom("approved", decision))
+:ok = Shifu.append(session, "approve", Entry.custom_recorded("approved", decision))
 
 :ok = PrintTape.run(id)
 :ok = Shifu.close_session(id)

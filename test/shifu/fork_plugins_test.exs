@@ -122,7 +122,7 @@ defmodule Shifu.ForkPluginsTest do
   defp ids(data), do: Enum.map(data.plugins, &elem(&1, 0))
 
   defp configured(context, line),
-    do: for(%{type: :configured, data: data} <- line(context, line), do: data)
+    do: for(%{type: :plugins_changed, data: data} <- line(context, line), do: data)
 
   defp runtime(context, line),
     do: :sys.get_state(Names.whereis({:branch, Names.line(context.id, line)})).runtime
@@ -142,8 +142,9 @@ defmodule Shifu.ForkPluginsTest do
       source = {:app, id}
 
       with %{number: number} <- Enum.find(entries, &match?(%{data: %{source: ^source}}, &1)),
+           call = {line, number},
            %{data: %{value: value}} <-
-             Enum.find(entries, &match?(%{data: %{call_id: ^number, value: _value}}, &1)),
+             Enum.find(entries, &match?(%{data: %{call_id: ^call, value: _value}}, &1)),
            do: value
     end)
   end
@@ -174,6 +175,7 @@ defmodule Shifu.ForkPluginsTest do
   test "a fork with a list that can't be is refused, and nothing is written", context do
     session = open(context)
     :ok = send_and_wait(session, "m1", "hi")
+    await(fn -> Shifu.status(session).run == nil end)
     rest(context)
     before = tape(context)
 
@@ -196,12 +198,12 @@ defmodule Shifu.ForkPluginsTest do
   test "a change of the plugins on one line leaves the other as it was", context do
     session = open(context)
     {_tool, _held, first} = running(context, session, "a")
-    main = runtime(context, nil).kernel.config.plugins
+    main = runtime(context, "main").kernel.config.plugins
 
     assert Shifu.add_plugin(session, Notes, line: first) == :ok
-    :ok = Shifu.append(session, "n1", Shifu.Entry.custom("note", 1), line: first)
-    assert runtime(context, nil).kernel.config.plugins == main
-    assert private(context, nil, Notes) == nil
+    :ok = Shifu.append(session, "n1", Shifu.Entry.custom_recorded("note", 1), line: first)
+    assert runtime(context, "main").kernel.config.plugins == main
+    assert private(context, "main", Notes) == nil
     assert private(context, first, Notes) != nil
 
     assert Shifu.add_plugin(session, {Tagged, as: :main, key: :main, tag: 1}) == :ok
@@ -217,34 +219,34 @@ defmodule Shifu.ForkPluginsTest do
     monitor = Process.monitor(own)
     assert Shifu.remove_plugin(session, {Tagged, :own}, line: first) == :ok
     assert_receive {:DOWN, ^monitor, :process, ^own, _reason}
-    assert processes(context, nil, {Tagged, :main}) != nil
+    assert processes(context, "main", {Tagged, :main}) != nil
   end
 
   test "only a plugin that is another one gets processes of its own", context do
     one = {Tagged, as: :one, key: :one, tag: "main"}
     two = {Tagged, as: :two, key: :two, tag: "shared"}
     session = open(context, plugins: [one, two])
-    await(fn -> processes(context, nil, {Tagged, :two}) end)
+    await(fn -> processes(context, "main", {Tagged, :two}) end)
 
     own = list(context, [{Tagged, as: :one, key: :one, tag: "fork"}, two])
     {_tool, held, first} = running(context, session, "a", plugins: own)
     mine = await(fn -> processes(context, first, {Tagged, :one}) end)
 
-    assert mine != processes(context, nil, {Tagged, :one})
+    assert mine != processes(context, "main", {Tagged, :one})
     assert processes(context, first, {Tagged, :two}) == nil
 
     # Each finds its own, and the shared one where it has none.
     assert tag(context, session, first, :one, "t1") == "fork"
-    assert tag(context, session, nil, :one, "t2") == "main"
+    assert tag(context, session, "main", :one, "t2") == "main"
     assert tag(context, session, first, :two, "t3") == "shared"
     assert held.thread != session
-    assert Shifu.status(held.thread).position > 0
+    assert {"main", _number} = Shifu.status(held.thread).position
 
     # What it shares stays as long as it is there, what it doesn't can change.
     assert Shifu.update_plugin(session, {Tagged, :two}, key: :two, tag: "new") == {:error, :busy}
     assert Shifu.remove_plugin(session, {Tagged, :two}) == {:error, :busy}
     assert Shifu.update_plugin(session, {Tagged, :one}, key: :one, tag: "newer") == :ok
-    assert await(fn -> tag(context, session, nil, :one, "t4") == "newer" end)
+    assert await(fn -> tag(context, session, "main", :one, "t4") == "newer" end)
     assert tag(context, session, first, :one, "t5") == "fork"
 
     # Nor once the fork has one of its own.
@@ -291,12 +293,13 @@ defmodule Shifu.ForkPluginsTest do
        context do
     session = open(context)
     :ok = send_and_wait(session, "m1", "hi")
+    await(fn -> Shifu.status(session).run == nil end)
     rest(context)
 
     {_tool, _held, first} = running(context, session, "a", plugins: list(context, [Notes]))
 
     assert await(fn -> private(context, first, Notes) == %{seen: ["wait a", "hi"]} end)
-    assert private(context, nil, Notes) == nil
+    assert private(context, "main", Notes) == nil
   end
 
   test "a fork goes on with its own list after a restart", context do
@@ -309,16 +312,31 @@ defmodule Shifu.ForkPluginsTest do
     assert_receive {:waiting, "a", _tool, held}
     assert held.line == first
     assert tag(context, session, first, :own, "t1") == "kept"
-    assert processes(context, nil, {Tagged, :own}) == nil
+    assert processes(context, "main", {Tagged, :own}) == nil
   end
 
   test "a fork with plugins that don't work ends with that", context do
     {:ok, answers} = GenServer.start_link(Answers, self())
     session = open(context)
-    GenServer.cast(answers, :fail)
+    GenServer.cast(answers, :wait)
 
     :ok =
       Shifu.fork(session, "x", id: "a", plugins: list(context, [{Asking, ask: answers}]))
+
+    assert_receive {:init, from}
+    manager = Names.whereis({:plugin_manager, Names.line(context.id, name(context, "a"))})
+    test = self()
+
+    # The fork is ended once the main line has that, so until then its manager goes on.
+    FaultyTape.break(context.faults, :append, fn _id, "main", _expected, _entries, _opts ->
+      send(test, {:writing, self()})
+      receive(do: (:go_on -> :ok))
+    end)
+
+    GenServer.reply(from, :fail)
+    assert_receive {:writing, writer}
+    assert %{line: "2", retrying?: false} = :sys.get_state(manager)
+    send(writer, :go_on)
 
     assert {:error, %Shifu.PluginCrash{}} = await(fn -> outcome(context, "a") end)
   end
@@ -465,6 +483,7 @@ defmodule Shifu.ForkPluginsTest do
     assert_receive {:asked, "http://one.test" <> _path, again}
     assert inspect(again) =~ "thought"
     assert inspect(again) =~ "signed by the first"
+    await(fn -> Shifu.status(session).run == nil end)
     rest(context)
 
     :ok = Shifu.fork(session, "go on", id: "a", plugins: Held.name(model.("http://two.test")))
@@ -566,7 +585,7 @@ defmodule Shifu.ForkPluginsTest do
     end
 
     assert await(fn -> results.(first) == ["[secret:token]"] end)
-    assert await(fn -> results.(nil) == ["[secret:token]"] end)
+    assert await(fn -> results.("main") == ["[secret:token]"] end)
     assert Enum.any?(line(context, first), &match?(%{data: %{tool: "read_secret"}}, &1))
     on_tape = inspect(tape(context), limit: :infinity, printable_limit: :infinity)
     refute on_tape =~ @token

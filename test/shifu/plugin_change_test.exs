@@ -5,6 +5,7 @@ defmodule Shifu.PluginChangeTest do
 
   import Shifu.Listed
 
+  alias Shifu.Entry
   alias Shifu.FaultyTape
   alias Shifu.Held
   alias Shifu.Listed.Counter
@@ -99,7 +100,7 @@ defmodule Shifu.PluginChangeTest do
       session = running(context, [])
       _state = rest(context)
 
-      FaultyTape.break(context.faults, :append, fn _id, _at, _entries, _opts ->
+      FaultyTape.break(context.faults, :append, fn _id, _line, _expected, _entries, _opts ->
         send(test, {:writing, self()})
         receive(do: (:go_on -> :ok))
       end)
@@ -234,7 +235,7 @@ defmodule Shifu.PluginChangeTest do
       session = running(context, [toolbox(%{"a" => [run: &__MODULE__.echo/2]})])
       _state = rest(context)
 
-      FaultyTape.break(context.faults, :append, fn _id, _at, _entries, _opts ->
+      FaultyTape.break(context.faults, :append, fn _id, _line, _expected, _entries, _opts ->
         send(test, {:writing, self()})
         receive(do: (:go_on -> :ok))
       end)
@@ -274,7 +275,7 @@ defmodule Shifu.PluginChangeTest do
       end
 
       proposes = fn state ->
-        send(test, {:proposes, state.position})
+        send(test, {:proposes, state.number})
         :pass
       end
 
@@ -289,13 +290,13 @@ defmodule Shifu.PluginChangeTest do
       :ok = Shifu.call(session, "b", %{}, id: "2")
       _state = rest(context)
       flush()
-      assert :ok = Shifu.stop(session, "s1", List.last(entries(context)).position)
+      assert :ok = Shifu.stop(session, "s1", Entry.position(List.last(entries(context))))
       refute_received {:running, _id, _tool}
-      refute_received {:proposes, _position}
+      refute_received {:proposes, _number}
 
       send(starting, :go_on)
       assert_receive {:running, _id, tool}
-      assert_receive {:proposes, _position}
+      assert_receive {:proposes, _number}
       send(tool, {:return, 1})
       await(fn -> match?(%{plugins: %{Brings => :running}}, Shifu.status(session)) end)
     end
@@ -303,7 +304,7 @@ defmodule Shifu.PluginChangeTest do
 
   defp flush do
     receive do
-      {:proposes, _position} -> flush()
+      {:proposes, _number} -> flush()
     after
       0 -> :ok
     end

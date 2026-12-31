@@ -25,7 +25,7 @@ defmodule Shifu.SendInputTest do
   defp hang_append(context) do
     test = self()
 
-    FaultyTape.break(context.faults, :append, fn _id, _at, _entries, _opts ->
+    FaultyTape.break(context.faults, :append, fn _id, _line, _expected, _entries, _opts ->
       send(test, {:held, self()})
 
       receive do

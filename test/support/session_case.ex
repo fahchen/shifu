@@ -8,6 +8,7 @@ defmodule Shifu.SessionCase do
   alias Shifu.DefaultLoop
   alias Shifu.FaultyTape
   alias Shifu.Held
+  alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
   alias Shifu.Tape
   alias Shifu.Toolbox
@@ -54,8 +55,8 @@ defmodule Shifu.SessionCase do
   defp listed?(context) do
     {module, opts} = context.storage
     under = if opts[:server], do: Tape.Memory, else: Keyword.get(opts, :adapter, module)
-    {:ok, entries} = under.read(context.id, 1, opts)
-    Enum.any?(entries, &(&1.type == :configured))
+    {:ok, lines} = under.read(context.id, %{}, opts)
+    lines |> Map.get("main", []) |> Enum.any?(&(&1.type == :plugins_changed))
   end
 
   defp options(context, opts) do
@@ -223,16 +224,21 @@ defmodule Shifu.SessionCase do
   end
 
   @doc """
-  What is on the Tape, without the lists of plugins. `Shifu.PluginListTest` is about
-  those.
+  What is on the Tape, all lines in one order, without the lists of plugins.
+  `Shifu.PluginListTest` is about those.
 
-  The positions of the entries are those on the Tape. A list takes one of its own, so
-  the first of these is at 2 on a new Tape.
+  The numbers of the entries are those on the Tape. A list takes one of its own, so
+  the first of these is `{"main", 2}` on a new Tape.
   """
   @spec entries(map()) :: [Shifu.Entry.t()]
-  def entries(context) do
-    {:ok, entries} = Tape.Memory.read(context.id, 1, elem(context.storage, 1))
-    Enum.reject(entries, &(&1.type == :configured))
+  def entries(context), do: Enum.reject(all_entries(context), &(&1.type == :plugins_changed))
+
+  @doc "The same with the lists of plugins."
+  @spec all_entries(map()) :: [Shifu.Entry.t()]
+  def all_entries(context) do
+    {:ok, lines} = Tape.Memory.read(context.id, %{}, elem(context.storage, 1))
+    {:ok, entries} = Lines.merge(%Lines{}, lines)
+    entries
   end
 
   @doc "The types of those entries."

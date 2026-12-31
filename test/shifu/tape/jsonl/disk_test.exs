@@ -35,6 +35,14 @@ defmodule Shifu.Tape.Jsonl.DiskTest do
 
     assert Disk.create(path, "content") == {:error, :enoent}
     assert Disk.sync_directory(path) == {:error, :enoent}
-    refute Disk.directory?(path)
+    assert Disk.make_directory(path) == {:error, :enoent}
+    assert Disk.parent(path) == {:error, :enoent}
+  end
+
+  test "creates a directory once", %{path: path, tmp_dir: dir} do
+    assert Disk.make_directory(path) == :ok
+    assert Disk.make_directory(path) == :ok
+    assert File.ls!(dir) == ["file"]
+    assert Disk.parent(Path.join(path, "file")) == :ok
   end
 end

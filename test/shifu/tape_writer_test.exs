@@ -8,7 +8,6 @@ defmodule Shifu.TapeWriterTest do
   alias Shifu.Caller
   alias Shifu.Entry
   alias Shifu.FaultyTape
-  alias Shifu.Kernel.Limits
   alias Shifu.Kernel.Names
   alias Shifu.Starting
   alias Shifu.Tape
@@ -20,75 +19,41 @@ defmodule Shifu.TapeWriterTest do
     alias Shifu.Tape.Memory
 
     @impl Shifu.Tape
-    def append(id, expected, entries, opts) do
+    def append(id, line, expected, entries, opts) do
       Agent.update(opts[:log], &[:in | &1])
       # Long enough for another one to come in, if anything let it.
       Process.sleep(2)
-      result = Memory.append(id, expected, entries, opts)
+      result = Memory.append(id, line, expected, entries, opts)
       Agent.update(opts[:log], &[:out | &1])
       result
     end
 
     @impl Shifu.Tape
-    defdelegate read(id, from, opts), to: Memory
+    defdelegate read(id, seen, opts), to: Memory
     @impl Shifu.Tape
-    defdelegate save_snapshot(id, snapshot, opts), to: Memory
+    defdelegate save_snapshot(id, line, snapshot, opts), to: Memory
     @impl Shifu.Tape
-    defdelegate load_snapshot(id, opts), to: Memory
+    defdelegate load_snapshot(id, line, at_most, opts), to: Memory
   end
 
-  # A Tape that is read one entry at a time, slowly.
-  defmodule Slow do
-    @behaviour Shifu.Tape
-
-    alias Shifu.Tape.Memory
-
-    @impl Shifu.Tape
-    def read_part(id, from, opts) do
-      Process.sleep(opts[:delay])
-
-      case Memory.read(id, from, opts) do
-        {:ok, [first, _next | _later]} -> {:ok, [first], :more}
-        {:ok, last} -> {:ok, last, :done}
-      end
-    end
-
-    @impl Shifu.Tape
-    defdelegate append(id, expected, entries, opts), to: Memory
-    @impl Shifu.Tape
-    def read(_id, _from, _opts), do: raise("read in parts instead")
-    @impl Shifu.Tape
-    defdelegate save_snapshot(id, snapshot, opts), to: Memory
-    @impl Shifu.Tape
-    defdelegate load_snapshot(id, opts), to: Memory
+  defmodule Guard do
+    use Shifu.Scripted, only: [:check_entry]
   end
 
-  # A plugin that never comes back from checking the second input.
-  defmodule Stuck do
-    @behaviour Shifu.Plugin
+  # The next call of the callback waits until the test says what becomes of it.
+  defp hang(context, callback \\ :append),
+    do: FaultyTape.break(context.faults, callback, {:instead, held(callback, self())})
 
-    @impl Shifu.Plugin
-    def check_entry(_session, %{data: %{input_id: "m2"}}), do: receive(do: (:never -> :ok))
-    def check_entry(_session, _entry), do: :ok
-  end
+  defp held(:append, test), do: &held(test, :append, [&1, &2, &3, &4, &5])
+  defp held(:read, test), do: &held(test, :read, [&1, &2, &3])
+  defp held(:save_snapshot, test), do: &held(test, :save_snapshot, [&1, &2, &3, &4])
 
-  # The next append waits until the test says what becomes of it.
-  defp hang(context) do
-    test = self()
-    FaultyTape.break(context.faults, :append, fn _id, _at, _entries, _opts -> held(test) end)
-  end
-
-  # The next snapshot never gets done.
-  defp hang_snapshot(context) do
-    test = self()
-    FaultyTape.break(context.faults, :save_snapshot, fn _id, _snapshot, _opts -> held(test) end)
-  end
-
-  defp held(test) do
+  defp held(test, callback, args) do
     send(test, {:held, self()})
 
     receive do
-      :go_on -> :ok
+      :go_on -> apply(Tape.Memory, callback, args)
+      :time_out -> {:error, :timeout}
       :fail -> raise "the Tape is down"
     end
   end
@@ -99,7 +64,7 @@ defmodule Shifu.TapeWriterTest do
   end
 
   defp writer(context), do: Names.whereis({:tape_writer, context.id})
-  defp note(id), do: Entry.custom("note", id)
+  defp note(id), do: Entry.custom_recorded("note", id)
 
   defp put_off(context), do: :queue.len(:sys.get_state(branch(context)).put_off)
   defp stops(context), do: length(:sys.get_state(branch(context)).runtime.stops)
@@ -107,11 +72,14 @@ defmodule Shifu.TapeWriterTest do
   defp new_writer(context, old),
     do: await(fn -> writer(context) not in [nil, old] && writer(context) end, 2_000)
 
+  defp new_agent(context, old),
+    do: await(fn -> pid(context) not in [nil, old] && pid(context) end, 2_000)
+
   defp ready(context),
     do: await(fn -> match?(%{state: :ready}, Shifu.status(Shifu.thread(context.id))) end, 2_000)
 
   # Starts a Session with a tool that runs until the test ends it.
-  defp running(context, opts \\ []) do
+  defp running(context) do
     test = self()
 
     run = fn _args, _context ->
@@ -120,7 +88,7 @@ defmodule Shifu.TapeWriterTest do
     end
 
     plugins = [{Caller, calls: [{"a", %{}, []}]}]
-    session = start(context, [plugins: plugins, toolbox: %{"a" => [run: run]}] ++ opts)
+    session = start(context, plugins: plugins, toolbox: %{"a" => [run: run]})
     :ok = send_and_wait(session, "m1", "go")
     assert_receive {:running, tool}, 2_000
     {session, tool}
@@ -128,7 +96,7 @@ defmodule Shifu.TapeWriterTest do
 
   describe "a storage that hangs" do
     test "leaves status and stop to work, and the tools end at once", context do
-      {session, tool} = running(context, storage_timeout: :infinity)
+      {session, tool} = running(context)
       monitor = Process.monitor(tool)
       hang(context)
       append = Task.async(fn -> Shifu.append(session, "a1", note(1)) end)
@@ -146,46 +114,49 @@ defmodule Shifu.TapeWriterTest do
       assert Task.await(stop) == :ok
       await(fn -> List.last(types(context)) == :run_finished end)
 
-      assert [_input, _call, %{type: :custom}, %{type: :stop_requested}, finished, _end] =
+      assert [_input, _call, %{type: :custom_recorded}, %{type: :stop_requested}, finished, _end] =
                entries(context)
 
       assert %{outcome: :cancelled, value: nil} = finished.data
     end
 
-    test "for too long has the writer replaced, and the sender try again", context do
-      session = start(context, storage_timeout: 100)
-      agent_pid = pid(context)
-      writer = writer(context)
-      hang(context)
+    test "until the time of the adapter is over is an error, and the sender tries again",
+         context do
+      %{storage: {FaultyTape, opts}} = context
+      context = %{context | storage: {FaultyTape, [timeout: 50] ++ opts}}
+      session = start(context)
+      {agent, writer} = {pid(context), writer(context)}
+      _state = rest(context)
 
-      assert send_and_wait(session, "m1", "hi") == {:error, :storage_timeout}
-      new_writer(context, writer)
-      assert pid(context) == agent_pid
+      :ok = :sys.suspend(opts[:server])
+      assert send_and_wait(session, "m1", "hi") == {:error, :timeout}
+      :ok = :sys.resume(opts[:server])
 
       ready(context)
       assert send_and_wait(session, "m1", "hi") == :ok
+      # Also if the storage has got to the first one after all.
       assert [%{data: %{input_id: "m1"}}] = entries(context)
+      assert {pid(context), writer(context)} == {agent, writer}
     end
 
     test "may write after all, and nothing is written twice", context do
-      session = start(context, storage_timeout: 100)
+      session = start(context)
       test = self()
-      {_adapter, opts} = context.storage
 
-      # The write goes on somewhere else, past the end of the writer.
-      late = fn id, expected, entries, _opts ->
-        {other, monitor} =
-          spawn_monitor(fn ->
-            receive(do: (:go_on -> :ok = Tape.Memory.append(id, expected, entries, opts)))
+      # The write goes on somewhere else, past the time of the adapter.
+      late = fn id, line, expected, entries, opts ->
+        other =
+          spawn(fn ->
+            receive(do: (:go_on -> :ok = Tape.Memory.append(id, line, expected, entries, opts)))
           end)
 
-        send(test, {:late, other, monitor})
-        receive(do: (:never -> :ok))
+        send(test, {:late, other})
+        {:error, :timeout}
       end
 
-      FaultyTape.break(context.faults, :append, late)
-      assert send_and_wait(session, "m1", "hi") == {:error, :storage_timeout}
-      assert_receive {:late, other, _monitor}
+      FaultyTape.break(context.faults, :append, {:instead, late})
+      assert send_and_wait(session, "m1", "hi") == {:error, :timeout}
+      assert_receive {:late, other}
       ready(context)
 
       reference = Process.monitor(other)
@@ -198,93 +169,67 @@ defmodule Shifu.TapeWriterTest do
       assert send_and_wait(session, "m1", "hi") == :ok
       assert send_and_wait(session, "m2", "hi") == :ok
 
-      assert [%{position: 2, data: %{input_id: "m1"}}, %{position: 3}] = entries(context)
+      assert [%{number: 2, data: %{input_id: "m1"}}, %{number: 3}] = entries(context)
       before = Shifu.status(session)
       crash(context)
       ready(context)
       assert Shifu.status(session) == before
     end
 
-    test "has a time limit also for an agent that started again", context do
-      session = start(context, storage_timeout: 100)
-      writer = writer(context)
+    test "holds up an agent that started again only as long", context do
+      session = start(context)
+      {agent, writer} = {pid(context), writer(context)}
       hang(context)
-      spawn(fn -> send_and_wait(session, "m1", "hi") end)
-      held()
-      crash(context)
+      sender = Task.async(fn -> send_and_wait(session, "m1", "hi") end)
+      ^writer = held()
+      Process.exit(agent, :kill)
+      assert {:error, _reason} = Task.await(sender)
 
-      new_writer(context, writer)
+      new_agent(context, agent)
+      assert %{state: :rebuilding} = Shifu.status(session)
+      send(writer, :time_out)
       ready(context)
       assert send_and_wait(session, "m1", "hi") == :ok
+      assert writer(context) == writer
     end
 
-    test "on a snapshot holds up nobody, until it is over", context do
-      session = start(context, storage_timeout: 200, snapshot_every: 1)
-      writer = writer(context)
-      hang_snapshot(context)
+    for how <- [:go_on, :time_out, :fail] do
+      test "on a snapshot holds up only what is to be written, until: #{how}", context do
+        session = start(context, snapshot_every: 1)
+        _state = rest(context)
+        hang(context, :save_snapshot)
 
-      assert send_and_wait(session, "m1", "hi") == :ok
-      assert %{state: :ready, position: 2} = Shifu.status(session)
-      new_writer(context, writer)
-      ready(context)
-      assert send_and_wait(session, "m2", "hi") == :ok
+        assert send_and_wait(session, "m1", "hi") == :ok
+        writer = held()
+        assert %{state: :ready, position: {"main", 2}} = Shifu.status(session)
+
+        input = Task.async(fn -> send_and_wait(session, "m2", "hi") end)
+        await(fn -> :sys.get_state(pid(context)).busy != nil end)
+        send(writer, unquote(how))
+        assert Task.await(input) == :ok
+        assert %{position: {"main", 3}} = Shifu.status(session)
+      end
     end
 
-    test "on a snapshot, with a group behind it, fails that group", context do
-      session = start(context, storage_timeout: 200, snapshot_every: 1)
-      hang_snapshot(context)
-
-      assert send_and_wait(session, "m1", "hi") == :ok
-      assert send_and_wait(session, "m2", "hi") == {:error, :storage_timeout}
-      ready(context)
-      assert send_and_wait(session, "m2", "hi") == :ok
-    end
-
-    test "on a snapshot ends the round that goes on", context do
-      session =
-        start(context,
-          plugins: [Stuck],
-          storage_timeout: 200,
-          snapshot_every: 1
-        )
-
-      hang_snapshot(context)
-      assert send_and_wait(session, "m1", "hi") == :ok
-      assert send_and_wait(session, "m2", "hi") == {:error, :rebuilding}
-    end
-
-    @tag timeout: 60_000
-    test "for a long while doesn't end the Session", context do
-      session = start(context, storage_timeout: 100)
+    test "again and again doesn't end the Session", context do
+      session = start(context)
       monitor = Process.monitor(Names.whereis({:session, context.id}))
-      test = self()
+      writer = writer(context)
 
-      stuck = fn ->
-        send(test, {:kill, System.monotonic_time(:millisecond)})
-        receive(do: (:never -> :ok))
+      out_of_time = fn callback, fun ->
+        FaultyTape.break(context.faults, callback, {:instead, fun})
       end
 
-      # One write, and then three times reading the Tape: more kills than the
-      # supervisor takes if they come close to each other.
-      FaultyTape.break(context.faults, :append, fn _id, _at, _entries, _opts -> stuck.() end)
+      out_of_time.(:append, fn _id, _line, _last, _entries, _opts -> {:error, :timeout} end)
 
-      for _time <- 1..3,
-          do: FaultyTape.break(context.faults, :load_snapshot, fn _id, _opts -> stuck.() end)
+      for _time <- 1..5 do
+        out_of_time.(:load_snapshot, fn _id, _line, _at_most, _opts -> {:error, :timeout} end)
+        out_of_time.(:read, fn _id, _seen, _opts -> {:error, :timeout} end)
+      end
 
-      assert send_and_wait(session, "m1", "hi") == {:error, :storage_timeout}
-      assert_receive {:kill, _first}
-      assert_receive {:kill, second}, 2_000
-
-      # A rebuild that is asked for during the pause waits as well.
-      await(fn -> Limits.pause(:sys.get_state(pid(context)).limits) > 0 end)
-      send(branch(context), :rebuild)
-
-      assert_receive {:kill, third}, 10_000
-      assert_receive {:kill, fourth}, 10_000
-      assert third - second >= 3_000
-      assert fourth - third >= 3_000
-
+      assert send_and_wait(session, "m1", "hi") == {:error, :timeout}
       await(fn -> send_and_wait(session, "m1", "hi") == :ok end, 2_000)
+      assert writer(context) == writer
       refute_received {:DOWN, ^monitor, :process, _pid, _reason}
     end
   end
@@ -306,15 +251,13 @@ defmodule Shifu.TapeWriterTest do
     assert_receive {:starting, child}
     await(fn -> :sys.get_state(branch(context)).runtime.kernel end)
 
-    test = self()
-
-    FaultyTape.break(context.faults, :read, fn _id, _from, _opts -> held(test) end)
+    hang(context, :read)
     subscribed = Task.async(fn -> Shifu.subscribe(session) end)
     reader = held()
     # One that has to wait for the plugins, and one that doesn't, behind it.
     input = Task.async(fn -> send_and_wait(session, "m2", "hi") end)
     await(fn -> put_off(context) == 1 end)
-    another = Task.async(fn -> Shifu.subscribe(session, 3) end)
+    another = Task.async(fn -> Shifu.subscribe(session, %{"main" => 2}) end)
     await(fn -> :queue.len(:sys.get_state(pid(context)).jobs) == 1 end)
     send(reader, :go_on)
 
@@ -328,12 +271,11 @@ defmodule Shifu.TapeWriterTest do
   describe "a stop while the Tape is being read" do
     setup context do
       {_session, tool} = running(context)
-      test = self()
-      FaultyTape.break(context.faults, :read, fn _id, _from, _opts -> held(test) end)
+      hang(context, :read)
       Process.exit(pid(context), :kill)
       reader = held()
       monitor = Process.monitor(tool)
-      stop = Task.async(fn -> Shifu.stop(Shifu.thread(context.id), "s1", 3) end)
+      stop = Task.async(fn -> Shifu.stop(Shifu.thread(context.id), "s1", {"main", 3}) end)
       assert_receive {:DOWN, ^monitor, :process, ^tool, :killed}, 2_000
       assert Task.yield(stop, 20) == nil
       %{reader: reader, stop: stop}
@@ -364,7 +306,7 @@ defmodule Shifu.TapeWriterTest do
 
       input = Task.async(fn -> send_and_wait(session, "m2", "more") end)
       await(fn -> put_off(context) == 1 end)
-      call = Task.async(fn -> Shifu.stop(session, "s1", 3) end)
+      call = Task.async(fn -> Shifu.stop(session, "s1", {"main", 3}) end)
       await(fn -> stops(context) == 1 end)
       run = Task.async(fn -> Shifu.stop(session, "s2", :run) end)
       await(fn -> stops(context) == 2 end)
@@ -375,11 +317,10 @@ defmodule Shifu.TapeWriterTest do
       end)
 
       # Neither has to wait for anything, and no call with that ID is open.
-      missing = Task.async(fn -> Shifu.stop(session, "s3", 100) end)
+      missing = Task.async(fn -> Shifu.stop(session, "s3", {"main", 100}) end)
       await(fn -> stops(context) == 3 end)
       # What a round would wait for is put off as well.
       send(branch(context), :resume_round)
-      send(pid(context), {:timeout, make_ref(), Limits})
 
       send(writer, :go_on)
       assert Task.await_many([append, call, run, again, input]) == [:ok, :ok, :ok, :ok, :ok]
@@ -430,21 +371,6 @@ defmodule Shifu.TapeWriterTest do
     end
   end
 
-  test "a long Tape is read in parts, each with the whole time", context do
-    {_adapter, opts} = context.storage
-    storage = {Slow, [delay: 40] ++ opts}
-    session = start(%{context | storage: storage}, storage_timeout: 250)
-    for id <- 1..10, do: :ok = send_and_wait(session, id, "hi")
-    crash(context)
-    writer = writer(context)
-    ready(context)
-    assert %{position: 11} = Shifu.status(session)
-
-    assert Shifu.subscribe(session) == :ok
-    for position <- 1..10, do: assert_received({:shifu, _id, {:entry, %{position: ^position}}})
-    assert writer(context) == writer
-  end
-
   test "a writer that is killed leaves the tools to run", context do
     {session, tool} = running(context)
     agent_pid = pid(context)
@@ -461,11 +387,38 @@ defmodule Shifu.TapeWriterTest do
     assert [_input, _call, %{data: %{outcome: :ok}}, _end] = entries(context)
   end
 
+  test "a writer that is killed during a snapshot leaves the round that goes on", context do
+    test = self()
+
+    check = fn
+      _session, %{data: %{input_id: "m2"}} ->
+        send(test, {:checking, self()})
+        receive(do: (:go_on -> :ok))
+
+      _session, _entry ->
+        :ok
+    end
+
+    session = start(context, plugins: [{Guard, check_entry: check}], snapshot_every: 1)
+    _state = rest(context)
+    hang(context, :save_snapshot)
+    assert send_and_wait(session, "m1", "hi") == :ok
+    writer = held()
+    input = Task.async(fn -> send_and_wait(session, "m2", "hi") end)
+    assert_receive {:checking, round}, 2_000
+
+    Process.exit(writer, :kill)
+    new_writer(context, writer)
+    send(round, :go_on)
+    assert Task.await(input) == :ok
+    assert [%{number: 2}, %{number: 3}] = entries(context)
+  end
+
   test "a call that is lost is written again if that fails", context do
     {_session, _tool} = running(context)
     :ok = Shifu.close_session(context.id)
     # The new list of plugins comes first.
-    FaultyTape.break(context.faults, :append, fn _id, _at, _entries, _opts -> :ok end)
+    FaultyTape.break(context.faults, :append, fn _id, _line, _at, _entries, _opts -> :ok end)
     FaultyTape.break(context.faults, :append, :error)
     start(context)
 
@@ -489,14 +442,5 @@ defmodule Shifu.TapeWriterTest do
 
     assert log =~ "Shifu.Kernel.TapeWriter"
     refute log =~ "whisper"
-  end
-
-  test "the time limit has to be a number of milliseconds or :infinity", context do
-    for wrong <- [0, -1, "1000", nil] do
-      options = [id: context.id, tape: context.storage, storage_timeout: wrong]
-
-      assert Shifu.start_session(options) ==
-               {:error, {:invalid_option, {:storage_timeout, wrong}}}
-    end
   end
 end

@@ -19,23 +19,21 @@ defmodule Shifu.ForkFailureTest do
     @behaviour Shifu.Tape
 
     @impl Shifu.Tape
-    def append(id, expected, entries, opts) do
-      lines = for %{line: line} <- entries, do: if(line, do: :fork, else: :main)
-
-      if Enum.any?(lines, &cut?(opts, &1)),
+    def append(id, line, expected, entries, opts) do
+      if cut?(opts, if(line == "main", do: :main, else: :fork)),
         do: {:error, :broken},
-        else: Tape.Memory.append(id, expected, entries, opts)
+        else: Tape.Memory.append(id, line, expected, entries, opts)
     end
 
     @impl Shifu.Tape
-    def read(id, from, opts),
-      do: if(cut?(opts, :reads), do: {:error, :broken}, else: Tape.Memory.read(id, from, opts))
+    def read(id, seen, opts),
+      do: if(cut?(opts, :reads), do: {:error, :broken}, else: Tape.Memory.read(id, seen, opts))
 
     @impl Shifu.Tape
-    def save_snapshot(id, snapshot, opts), do: Tape.Memory.save_snapshot(id, snapshot, opts)
+    defdelegate save_snapshot(id, line, snapshot, opts), to: Tape.Memory
 
     @impl Shifu.Tape
-    def load_snapshot(id, opts), do: Tape.Memory.load_snapshot(id, opts)
+    defdelegate load_snapshot(id, line, at_most, opts), to: Tape.Memory
 
     defp cut?(opts, part), do: Agent.get(Keyword.fetch!(opts, :cut), &(part in &1))
   end
@@ -57,7 +55,7 @@ defmodule Shifu.ForkFailureTest do
     def apply_entry(session, _entry), do: session
 
     @impl Shifu.Plugin
-    def propose(%{line: line, private: %{todo: true, test: test}}) when line != nil do
+    def propose(%{line: line, private: %{todo: true, test: test}}) when line != "main" do
       send(Shifu.Held.pid(test), {:proposing, self()})
       receive(do: (:go_on -> {:ok, [call("held", %{})]}))
     end
@@ -79,7 +77,7 @@ defmodule Shifu.ForkFailureTest do
     cut(context, [:reads | parts])
 
     assert {:error, _reason} =
-             Shifu.append(session, make_ref(), Entry.custom("note", nil), opts)
+             Shifu.append(session, make_ref(), Entry.custom_recorded("note", nil), opts)
   end
 
   defp ends(model), do: assert_receive({:DOWN, _monitor, :process, ^model, _reason}, 2_000)
@@ -89,7 +87,7 @@ defmodule Shifu.ForkFailureTest do
 
   # A fork whose model waits until the test says what to answer.
   defp running(context, session, id, opts \\ []) do
-    :ok = Shifu.fork(session, "wait #{id}", [id: id, from: 0] ++ opts)
+    :ok = Shifu.fork(session, "wait #{id}", [id: id, from: {"main", 0}] ++ opts)
     assert_receive {:waiting, ^id, model, _context}, 2_000
     {model, name(context, id)}
   end
@@ -163,7 +161,7 @@ defmodule Shifu.ForkFailureTest do
   test "a stop in a fork ends its calls and forks while the storage is down", context do
     session = open(context)
     {model, line} = running(context, session, "a")
-    :ok = Shifu.fork(session, "wait b", id: "b", from: 0, line: line, background: false)
+    :ok = Shifu.fork(session, "wait b", id: "b", from: {"main", 0}, line: line, background: false)
     assert_receive {:waiting, "b", below, _context}, 2_000
     # The call of the fork is written, and the fork below it has its word.
     Enum.each([model, below], &Process.monitor/1)
@@ -183,7 +181,7 @@ defmodule Shifu.ForkFailureTest do
     plugins = [{Unfinished, test: self()} | Forked.plugins()]
     session = start(context, plugins: plugins, toolbox: toolbox)
     :ok = send_and_wait(session, "m1", "work")
-    rest(context)
+    await(fn -> Shifu.status(session).run == nil end)
 
     :ok = Shifu.fork(session, "go on", id: "a")
     assert_receive {:proposing, round}, 2_000
@@ -193,7 +191,7 @@ defmodule Shifu.ForkFailureTest do
 
     assert await(fn -> outcome(context, "a") end) == {:cancelled, nil}
     entries = line(context, name(context, "a"))
-    asked = for %{type: :call_requested, number: number} <- entries, do: number
+    asked = for %{type: :call_requested} = entry <- entries, do: Entry.position(entry)
     ended = for %{type: :call_finished, data: data} <- entries, do: data.call_id
     assert [_one] = asked
     assert asked -- ended == []

@@ -63,7 +63,7 @@ defmodule Shifu.ReadmeTest do
     assert %{"messages" => [_input, _answer, result]} = JSON.decode!(second.body)
     assert [_first, _second] = JSON.decode!(result["content"])
 
-    assert File.exists?(Path.join(binding[:dir], "s_1.jsonl"))
+    assert File.exists?(Path.join(binding[:dir], "s_1/main.jsonl"))
 
     # The options for a service with a key are fine, too.
     {[{Shifu.Secrets, _secrets}, {Shifu.Model, opts}], _binding} = Code.eval_string(key)

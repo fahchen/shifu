@@ -71,7 +71,7 @@ defmodule Shifu.ExampleCase do
     [{Flaky, faults: faults, timeout: 20}]
   end
 
-  defp show(entry), do: "#{entry.position} #{entry.type} #{inspect(entry.data)}"
+  defp show(entry), do: "#{entry.number} #{entry.type} #{inspect(entry.data)}"
 
   defp name(spec), do: with({plugin, _opts} <- spec, do: plugin)
 

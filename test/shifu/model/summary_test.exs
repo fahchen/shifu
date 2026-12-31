@@ -19,7 +19,7 @@ defmodule Shifu.Model.SummaryTest do
 
     # Up to the first answer, so the second and the third stay.
     [_one, two, _three] = for %{type: :input_received} = entry <- entries(context), do: entry
-    :ok = Shifu.append(session, "s1", DefaultLoop.compacted(two.position - 1, "so far"))
+    :ok = Shifu.append(session, "s1", DefaultLoop.compacted({"main", two.number - 1}, "so far"))
     for text <- ["four", "five"], do: say(context, session, text)
 
     assert [_four, {200, sent}] = asked()

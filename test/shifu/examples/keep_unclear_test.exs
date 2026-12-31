@@ -33,12 +33,12 @@ defmodule Shifu.Examples.KeepUnclearTest do
       )
 
     :ok = send_and_wait(session, "m1", "pay the bill")
-    await(fn -> match?(%{wait: {:unknown_outcome, [5]}}, Shifu.status(session)) end)
+    await(fn -> match?(%{wait: {:unknown_outcome, [{"main", 5}]}}, Shifu.status(session)) end)
     assert Shifu.status(session).run != nil
 
     # Also after a restart: it comes from the Tape.
     crash(context)
-    await(fn -> match?(%{wait: {:unknown_outcome, [5]}}, Shifu.status(session)) end)
+    await(fn -> match?(%{wait: {:unknown_outcome, [{"main", 5}]}}, Shifu.status(session)) end)
 
     :ok = send_and_wait(session, "m2", "It was paid, go on.")
     await(fn -> List.last(types(context)) == :run_finished end)

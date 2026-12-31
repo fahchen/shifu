@@ -6,7 +6,7 @@ defmodule Shifu.Kernel.ModelRewind do
   The result of such a call waits until the other calls of the Run have ended.
   Then the line is looked at where it goes back to, and the manager of plugins gets
   the plugins there ready, as for `Shifu.rewind/3`. One group is written: the
-  outcome of the call, on the part that is left, `:branched`, the calls open at
+  outcome of the call, on the part that is left, `:thread_rewound`, the calls open at
   that point as cancelled, and the text as an input. The Run goes on.
 
   Unlike a stop, this is something plugins have a say in. They are asked about the
@@ -37,11 +37,11 @@ defmodule Shifu.Kernel.ModelRewind do
   @asked [:prepare_entry, :revise_entry, :check_entry, :apply_entry]
 
   @typedoc "Where to go back to, and what to say there."
-  @type wanted :: {:rewind, non_neg_integer() | :last_input, String.t()}
+  @type wanted :: {:rewind, Entry.from() | :last_input, String.t()}
 
   @doc "Whether an input is the text a rewind has left."
   @spec input?(term()) :: boolean()
-  def input?({:rewind, _branch, _call_id}), do: true
+  def input?({:rewind, _call_id}), do: true
   def input?(_input_id), do: false
 
   @doc "Whether an entry is an input that no rewind has left."
@@ -89,7 +89,7 @@ defmodule Shifu.Kernel.ModelRewind do
        else: runtime
   end
 
-  # What doesn't end by itself before the Run goes on, a branch, and the first of
+  # What doesn't end by itself before the Run goes on, a fork, and the first of
   # several rewinds goes before the others.
   defp busy?(runtime, id, others) do
     Enum.any?(others, fn {other, open} ->
@@ -107,7 +107,7 @@ defmodule Shifu.Kernel.ModelRewind do
   Writes the group, once the plugins that come back are ready. See
   `Shifu.Kernel.Runtime.change/3`.
 
-  A branch doesn't change the plugins, which are those of the main line, so its
+  A fork doesn't change the plugins, which are those of the main line, so its
   rewind is written without asking for any: `:kept`.
   """
   @spec write(Runtime.t(), Runtime.from(), Setup.t() | :kept) :: Runtime.t()
@@ -125,7 +125,7 @@ defmodule Shifu.Kernel.ModelRewind do
     end)
   end
 
-  # A branch has asked nobody, so there is no change to note this on.
+  # A fork has asked nobody, so there is no change to note this on.
   defp answer(runtime, from, reason) do
     :ok = Runtime.reply(runtime, from, {:error, reason})
     runtime
@@ -176,10 +176,9 @@ defmodule Shifu.Kernel.ModelRewind do
   defp look_at(runtime, id, position, text, then) do
     Runtime.target(runtime, position, fn
       {:ok, target}, runtime ->
-        branched = Entry.branched(target.from, nil, %{rewound_to: target.from})
-        input_id = {:rewind, runtime.kernel.session.line, id}
-        input = Entry.input_received(input_id, text, %{rewound_to: target.from})
-        rewind = Map.merge(target, %{entry: branched, proof: input, line: self()})
+        rewound = Entry.thread_rewound(target.from, nil)
+        input = Entry.input_received({:rewind, id}, text, %{rewound_to: target.from})
+        rewind = Map.merge(target, %{entry: rewound, proof: input, line: self()})
         then.(%{runtime | asking: {{{:call, id}, rewind}, target.list}})
 
       {:error, reason}, runtime ->
@@ -196,7 +195,7 @@ defmodule Shifu.Kernel.ModelRewind do
          # A plugin may deny the result.
          true <- Enum.any?(left.entries, &match?(%{data: %{call_id: ^id, outcome: :ok}}, &1)),
          {:ok, said} <- Gate.put(left, rewind.proof) do
-      entries = assemble(state, left, said, rewind, list)
+      entries = assemble(left, said, rewind, list)
       {{:group, entries}, Draft.drop(said, state)}
     else
       false -> instead(draft, outcome)
@@ -215,32 +214,18 @@ defmodule Shifu.Kernel.ModelRewind do
 
   # What plugins add to the text says which entry it stands beside, and that entry
   # moves back by what comes between.
-  defp assemble(state, left, said, rewind, list) do
+  defp assemble(left, said, rewind, list) do
     before = Draft.entries(left)
-    cancelled = for call <- rewind.calls, do: Entry.call_finished(call, :cancelled, :branched)
-    configured = if rewind.list == list, do: [], else: [Entry.configured(list)]
-    between = Enum.concat([[rewind.entry], cancelled, configured])
+    cancelled = for call <- rewind.calls, do: Entry.call_finished(call, :cancelled, :rewound)
+    changed = if rewind.list == list, do: [], else: [Entry.plugins_changed(list)]
+    between = Enum.concat([[rewind.entry], cancelled, changed])
 
-    moved = next_number(state, before ++ between) - next_number(state, before)
-    text = said |> Draft.entries() |> Enum.drop(length(before)) |> Enum.map(&shift(&1, moved))
-
-    Enum.concat([before, between, text])
+    said = said |> Draft.entries() |> Enum.drop(length(before))
+    Enum.concat([before, between, Enum.map(said, &shift(&1, length(between)))])
   end
 
-  # The number that the entry after these gets.
-  defp next_number(%State{lines: lines, session: %{line: branch}}, entries) do
-    lines =
-      entries
-      |> Enum.with_index(lines.position + 1)
-      |> Enum.reduce(lines, fn {entry, position}, lines ->
-        lines |> Lines.add(%{entry | position: position, line: branch}) |> elem(1)
-      end)
-
-    Lines.next_number(lines, branch)
-  end
-
-  defp shift(%{data: %{beside: beside}} = entry, by) when is_integer(beside),
-    do: put_in(entry.data.beside, beside + by)
+  defp shift(%{data: %{beside: {line, number}}} = entry, by),
+    do: put_in(entry.data.beside, {line, number + by})
 
   defp shift(entry, _by), do: entry
 
@@ -256,14 +241,15 @@ defmodule Shifu.Kernel.ModelRewind do
     end
   end
 
-  # Only back along the path: what the line has left is not for the model. A branch
+  # Only back along the path: what the line has left is not for the model. A fork
   # keeps what it was told, so it doesn't go back before that.
   defp on_path?(_runtime, :last_input), do: true
 
-  defp on_path?(%{kernel: %{lines: lines, session: session}}, position) do
-    tip = Lines.tip(lines, session.line)
-    told = Map.get(session.ids, {:input_received, {:shifu_fork, session.line}}, 0)
-    position >= told and Lines.last_on_path(lines, tip, position) == position
+  defp on_path?(%{kernel: %{lines: lines, session: session}}, to) do
+    told = session.ids[{:input_received, {:shifu_fork, session.line}}]
+
+    Lines.on_path?(lines, Lines.tip(lines, session.line), to) and
+      (told == nil or not Session.later?(session, told, to))
   end
 
   defp wants?(runtime, id),

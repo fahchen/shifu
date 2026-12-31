@@ -164,7 +164,7 @@ defmodule Shifu.Secrets do
          session,
          %{type: :call_requested, data: %{tool: "read_secret"}} = entry
        ),
-       do: Map.put(reads, entry.number, Scope.read(session.calls, entry.data.args[:for]))
+       do: Map.put(reads, Entry.position(entry), Scope.read(session.calls, entry.data.args[:for]))
 
   defp reads_after(reads, _session, entry), do: Scope.written(reads, entry)
 
@@ -176,7 +176,7 @@ defmodule Shifu.Secrets do
   defp clean(%{private: %{reads: reads}} = session, entry) when map_size(reads) > 0 do
     keeper = session.id |> Shifu.thread(session.line) |> keeper()
 
-    case kept(keeper, session.line, Map.keys(reads)) do
+    case kept(keeper, Map.keys(reads)) do
       [] -> entry
       secrets -> %{entry | data: clean_data(entry, secrets)}
     end
@@ -195,14 +195,14 @@ defmodule Shifu.Secrets do
   defp contents(%{type: :call_requested}), do: [:args, :meta]
   defp contents(%{type: :input_received}), do: [:content, :meta]
   defp contents(%{type: :call_finished}), do: [:value, :meta]
-  defp contents(%{type: :custom}), do: [:data, :meta]
-  defp contents(%{type: :assigned}), do: [:assigns, :meta]
+  defp contents(%{type: :custom_recorded}), do: [:data, :meta]
+  defp contents(%{type: :assigns_changed}), do: [:assigns, :meta]
   defp contents(_entry), do: [:meta]
 
   # Without the process nobody knows what to take out, so this exits, and nothing is
-  # written. Each line has its own: the numbers of two of them may be the same.
-  defp kept(keeper, line, ids),
-    do: for({name, value} <- Keeper.values(keeper, ids, line), do: {name, value.()})
+  # written.
+  defp kept(keeper, which),
+    do: for({name, value} <- Keeper.values(keeper, which), do: {name, value.()})
 
   @doc """
   `term` without the secrets that are kept right now, for what doesn't go through the
@@ -215,7 +215,7 @@ defmodule Shifu.Secrets do
   """
   @spec redact(Context.t(), term()) :: term()
   def redact(%Context{thread: thread, line: line}, term),
-    do: Redaction.redact(term, kept(keeper(thread), line, :all))
+    do: Redaction.redact(term, kept(keeper(thread), {:all, line}))
 
   @doc """
   What to add to the environment of a command, so that it doesn't get the variables
@@ -253,7 +253,7 @@ defmodule Shifu.Secrets do
   def fetch_or_absent(%Context{thread: thread, line: line, call_id: call_id}, %Ref{} = ref),
     do: fetch(thread, line, call_id, ref)
 
-  def fetch_or_absent(thread, %Ref{} = ref), do: fetch(thread, nil, nil, ref)
+  def fetch_or_absent(thread, %Ref{} = ref), do: fetch(thread, "main", nil, ref)
 
   # The read is a call of the line that asks for it.
   defp fetch(thread, line, holder, %Ref{kind: kind, name: name}) do
@@ -380,7 +380,7 @@ defmodule Shifu.Secrets do
   # Before the value goes to whoever asked, so it is taken out from the start.
   defp to_keep({:ok, value}, name, context, holder) do
     warn_short(name, value.())
-    kept = %{id: context.call_id, line: context.line, name: name, value: value}
+    kept = %{id: context.call_id, name: name, value: value}
     Map.merge(kept, Scope.read(context.session.calls, holder))
   end
 

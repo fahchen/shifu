@@ -47,19 +47,13 @@ defmodule Shifu.Kernel.Draft do
 
   @doc "The position the next entry gets."
   @spec next_position(t()) :: Entry.position()
-  def next_position(%__MODULE__{state: state}), do: state.session.position + 1
-
-  @doc "The number the next entry of the line gets."
-  @spec next_number(t()) :: Entry.line_number()
-  def next_number(%__MODULE__{state: state}),
-    do: Lines.next_number(state.lines, state.session.line)
+  def next_position(%__MODULE__{state: %{session: %{line: line, number: number}}}),
+    do: {line, number + 1}
 
   @doc "Adds an entry to the group, unless a plugin crashes on it, see `apply_entry/2`."
   @spec put(t(), Entry.t()) :: {:ok, t()} | {:crash, PluginCrash.t(), t()}
-  def put(%__MODULE__{} = draft, %Entry{} = entry) do
-    entry = %{entry | line: draft.state.session.line}
-    apply_entry(draft, Entry.put_position(entry, next_position(draft), draft.written_at))
-  end
+  def put(%__MODULE__{} = draft, %Entry{} = entry),
+    do: apply_entry(draft, Entry.put_position(entry, next_position(draft), draft.written_at))
 
   @doc """
   Applies entries that are on the Tape already, one after the other.
@@ -76,13 +70,12 @@ defmodule Shifu.Kernel.Draft do
 
   @doc """
   Applies an entry that has its position. One that is not on the path of the line
-  changes nothing of the Session but its position and its IDs, and only plugins that
-  see the whole Tape are shown it.
+  changes nothing of the Session, but for the number and the IDs if the line has left
+  it, and only plugins that see the whole Tape are shown it.
   """
   @spec apply_entry(t(), State.step()) :: {:ok, t()} | {:crash, PluginCrash.t(), t()}
   def apply_entry(%__MODULE__{} = draft, {:off, entry}) do
-    {entry, draft} = number(draft, entry)
-    draft = update_session(draft, &Session.skip(&1, entry))
+    draft = draft |> add(entry) |> update_session(&Session.skip(&1, entry))
     whole = draft.state.config.whole_tape
 
     plugins =
@@ -94,7 +87,7 @@ defmodule Shifu.Kernel.Draft do
   end
 
   def apply_entry(%__MODULE__{} = draft, %Entry{} = entry) do
-    {entry, draft} = number(draft, entry)
+    draft = add(draft, entry)
     draft = %{draft | state: State.note(draft.state, entry)}
     draft = update_session(draft, &Session.record(&1, entry))
 
@@ -102,10 +95,8 @@ defmodule Shifu.Kernel.Draft do
          do: {:ok, finish(draft, entry)}
   end
 
-  defp number(%{state: state} = draft, entry) do
-    {entry, lines} = Lines.add(state.lines, entry)
-    {entry, %{draft | state: %{state | lines: lines}}}
-  end
+  defp add(%{state: state} = draft, entry),
+    do: %{draft | state: %{state | lines: Lines.add(state.lines, entry)}}
 
   @doc """
   Drops the group and goes back to `state`.
@@ -138,8 +129,8 @@ defmodule Shifu.Kernel.Draft do
     %{draft | entries: [entry | draft.entries], requests: requests(draft, entry)}
   end
 
-  defp requests(draft, %Entry{type: :call_requested, number: id}),
-    do: Map.put(draft.requests, id, draft.state.session)
+  defp requests(draft, %Entry{type: :call_requested} = entry),
+    do: Map.put(draft.requests, Entry.position(entry), draft.state.session)
 
   defp requests(draft, %Entry{type: :call_finished, data: data}),
     do: Map.delete(draft.requests, data.call_id)

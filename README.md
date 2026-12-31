@@ -97,7 +97,7 @@ Shifu gave up on the model, `flush()` shows why.
 plugin brings along. Until they have started, `Shifu.status/1` says `:starting`, and
 what you send waits.
 
-Everything that happened is in `tapes/s_1.jsonl`. So the Session can be closed, or its
+Everything that happened is in `tapes/s_1/main.jsonl`. So the Session can be closed, or its
 node can go down, and the same `Shifu.start_session/1` goes on where it was.
 
 The plugins, their options and their order are on the Tape as well, so

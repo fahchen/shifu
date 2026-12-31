@@ -41,15 +41,15 @@ defmodule Shifu.Kernel.BranchesTest do
     args = if opts[:timeout], do: Map.put(args, :timeout, opts[:timeout]), else: args
     background = Keyword.get(opts, :background, true)
     entry = Entry.fork_requested(args, source: {:app, id}, background: background)
-    on(session, opts[:line], {:start, entry})
+    on(session, Keyword.get(opts, :line, "main"), {:start, entry})
   end
 
-  defp on(session, nil, request), do: GenServer.call(Shifu.thread(session), request)
+  defp on(session, "main", request), do: GenServer.call(Shifu.thread(session), request)
 
   defp on(session, line, request),
     do: GenServer.call(Shifu.thread(session), {:on, line, request})
 
-  defp stop(session, stop_id, target, line \\ nil),
+  defp stop(session, stop_id, target, line \\ "main"),
     do: on(session, line, {:stop, Entry.stop_requested(target, stop_id)})
 
   defp input(session, line, id, content),
@@ -78,8 +78,8 @@ defmodule Shifu.Kernel.BranchesTest do
   # Kills the agent instead of writing how the call of a fork ended on the main
   # line, once. Every other group goes through.
   defp break_conclusion(faults, test) do
-    FaultyTape.break(faults, :append, fn _id, _at, entries, _opts ->
-      if Enum.any?(entries, &match?(%{type: :call_finished, line: nil}, &1)) do
+    FaultyTape.break(faults, :append, fn _id, _line, _at, entries, _opts ->
+      if Enum.any?(entries, &match?(%{type: :call_finished, line: "main"}, &1)) do
         send(test, :writing)
         Shifu.SessionCase.die(:agent)
         raise "the storage failed"
@@ -112,12 +112,12 @@ defmodule Shifu.Kernel.BranchesTest do
       :branches
     ]
 
-    assert ids(process(context, :branch_supervisor, nil)) == line
+    assert ids(process(context, :branch_supervisor, "main")) == line
 
     second = name(context, "f2")
     assert ids(process(context, :branch_supervisor, first)) == line
 
-    assert Enum.sort(branches_of(context, nil)) ==
+    assert Enum.sort(branches_of(context, "main")) ==
              Enum.sort([
                process(context, :branch_supervisor, first),
                process(context, :branch_supervisor, second)
@@ -148,12 +148,12 @@ defmodule Shifu.Kernel.BranchesTest do
     slow = Task.async(fn -> input(session, first, "slow", "slow") end)
     assert_receive {:asking, ^first, pipeline}
     assert input(session, second, "quick", "hi") == :ok
-    assert input(session, nil, "main", "hi") == :ok
+    assert input(session, "main", "main", "hi") == :ok
     send(pipeline, :go_on)
     assert Task.await(slow) == :ok
   end
 
-  test "200 groups on each of two forks keep the positions and numbers", context do
+  test "200 groups on each of two forks keep the numbers of each line", context do
     session = open(context)
     :ok = fork(session, "f1", "wait a")
     :ok = fork(session, "f2", "wait b")
@@ -165,18 +165,14 @@ defmodule Shifu.Kernel.BranchesTest do
     |> Enum.map(fn line ->
       Task.async(fn ->
         for n <- 1..200,
-            do: :ok = on(session, line, {:take, Entry.assigned(%{line => n})})
+            do: :ok = on(session, line, {:take, Entry.assigns_changed(%{line => n})})
       end)
     end)
     |> Task.await_many(30_000)
 
-    tape = tape(context)
-    assert Enum.map(tape, & &1.position) == Enum.to_list(1..length(tape))
-
-    for line <- [nil | names] do
-      entries = line(context, line)
-      [first | _later] = numbers = Enum.map(entries, & &1.number)
-      assert numbers == Enum.to_list(first..(first + length(numbers) - 1))
+    for line <- ["main" | names] do
+      numbers = context |> line(line) |> Enum.map(& &1.number)
+      assert numbers == Enum.to_list(1..length(numbers))
     end
 
     before = Enum.map(names, &on(session, &1, :status))
@@ -251,7 +247,7 @@ defmodule Shifu.Kernel.BranchesTest do
     assert_receive {:DOWN, ^over, :process, ^supervisor, _reason}
     assert_receive {:DOWN, ^monitor, :process, ^inner, _reason}
     assert {:error, {:exit, _text}} = run_of(context, "f1")
-    assert input(session, nil, "m1", "hi") == :ok
+    assert input(session, "main", "m1", "hi") == :ok
   end
 
   test "an agent that is killed leaves the tools of the forks to run", context do
@@ -281,10 +277,7 @@ defmodule Shifu.Kernel.BranchesTest do
     over = Process.monitor(supervisor)
     gone = Process.monitor(tool)
 
-    [call] =
-      for %{type: :call_requested, data: %{source: {:app, "f1"}}} = e <- tape(context), do: e
-
-    :ok = stop(session, "s1", call.number)
+    :ok = stop(session, "s1", call(context, "f1"))
 
     assert_receive {:DOWN, ^over, :process, ^supervisor, _reason}
     assert_receive {:DOWN, ^gone, :process, ^tool, _reason}
@@ -292,12 +285,13 @@ defmodule Shifu.Kernel.BranchesTest do
 
     types = Enum.map(line(context, first), & &1.type)
     assert :stop_requested in types
-    assert List.last(types) == :run_finished
+    assert Enum.take(types, -2) == [:run_finished, :fork_reported]
 
-    finished = for %{type: :run_finished} = e <- line(context, first), do: e.position
-    ended = for %{type: :call_finished, line: nil} = e <- tape(context), do: e.position
-    assert Enum.max(finished) < Enum.max(ended)
-    assert branches_of(context, nil) == []
+    # The line of the fork is over before its call is.
+    tape = tape(context)
+    reported = Enum.find_index(tape, &match?(%{type: :fork_reported, line: ^first}, &1))
+    assert reported < Enum.find_index(tape, &match?(%{type: :call_finished, line: "main"}, &1))
+    assert branches_of(context, "main") == []
   end
 
   test "a fork that doesn't answer is ended, while status and forks go on", context do
@@ -310,12 +304,9 @@ defmodule Shifu.Kernel.BranchesTest do
     branch = process(context, :branch, first)
     :ok = :sys.suspend(branch)
 
-    [call] =
-      for %{type: :call_requested, data: %{source: {:app, "f1"}}} = e <- tape(context), do: e
+    :ok = stop(session, "s1", call(context, "f1"))
 
-    :ok = stop(session, "s1", call.number)
-
-    assert %{state: :ready} = on(session, nil, :status)
+    assert %{state: :ready} = on(session, "main", :status)
     :ok = fork(session, "f2", "wait b")
     waiting("b")
     assert_receive {:DOWN, ^over, :process, ^supervisor, _reason}, 8_000
@@ -341,13 +332,10 @@ defmodule Shifu.Kernel.BranchesTest do
     assert {:ok, _value} = run_of(context, "f1")
     assert_receive {:DOWN, ^over, :process, ^supervisor, _reason}
 
-    [call] =
-      for %{type: :call_requested, data: %{source: {:app, "f1"}}} = e <- tape(context), do: e
-
     assert [_one] =
              for(
-               %{type: :call_finished, line: nil, data: %{call_id: id}} = e <- tape(context),
-               id == call.number,
+               %{type: :call_finished, line: "main", data: %{call_id: id}} = e <- tape(context),
+               id == call(context, "f1"),
                do: e
              )
   end
@@ -361,7 +349,7 @@ defmodule Shifu.Kernel.BranchesTest do
     first = name(context, "f1")
     inner = Process.monitor(tool)
     branch = Process.monitor(process(context, :branch_supervisor, first))
-    main = Process.monitor(process(context, :branch, nil))
+    main = Process.monitor(process(context, :branch, "main"))
 
     :ok = Shifu.close_session(context.id)
 
@@ -388,12 +376,13 @@ defmodule Shifu.Kernel.BranchesTest do
            )
   end
 
-  defp number(context, id) do
+  # The position of the call that opened a fork.
+  defp call(context, id) do
     [call] =
       for %{type: :call_requested, data: %{source: {:app, ^id}}} = entry <- tape(context),
-          do: entry
+          do: Entry.position(entry)
 
-    call.number
+    call
   end
 
   defp status(session, line), do: on(session, line, :status)
@@ -410,7 +399,7 @@ defmodule Shifu.Kernel.BranchesTest do
   # Holds up the text that a fork is told until the test says so.
   defp slow(test) do
     check = fn session, entry ->
-      if session.line != nil and entry.type == :input_received and
+      if session.line != "main" and entry.type == :input_received and
            not is_binary(entry.data.input_id) do
         send(test, {:asking, self()})
 
@@ -477,14 +466,14 @@ defmodule Shifu.Kernel.BranchesTest do
     Process.exit(other, :kill)
     await(fn -> process(context, :branch, second) not in [nil, other] end)
 
-    :ok = stop(session, "s1", number(context, "f1"))
+    :ok = stop(session, "s1", call(context, "f1"))
     assert Task.await(asked, 8_000) == {:rejected, :fork_finished}
     assert run_of(context, "f1") == {:cancelled, nil}
   end
 
   test "a notice of a fork says which one it is of", context do
     change = fn state, entry ->
-      if state.line != nil and entry.type == :assigned,
+      if state.line != "main" and entry.type == :assigns_changed,
         do: %{state | run: nil},
         else: state
     end
@@ -495,7 +484,7 @@ defmodule Shifu.Kernel.BranchesTest do
     :ok = fork(session, "f1", "wait a")
     waiting("a")
     first = name(context, "f1")
-    :ok = on(session, first, {:take, Entry.assigned(%{a: 1})})
+    :ok = on(session, first, {:take, Entry.assigns_changed(%{a: 1})})
 
     assert_receive {:shifu, _id, {:fork, ^first, {:ignored_change, Looping, [:run]}}}
   end
@@ -512,7 +501,7 @@ defmodule Shifu.Kernel.BranchesTest do
 
   test "the Loop says what a fork concludes with", context do
     propose = fn state ->
-      if state.line != nil and state.run != nil,
+      if state.line != "main" and state.run != nil,
         do: {:ok, [Entry.run_finished(:model_failed, %{error: :down})]},
         else: :pass
     end
@@ -572,7 +561,7 @@ defmodule Shifu.Kernel.BranchesTest do
     session = open(context, plugins: [slow(context.owner)])
     :ok = fork(session, "f1", "wait a")
     assert_receive {:asking, pipeline}
-    :ok = stop(session, "s1", number(context, "f1"))
+    :ok = stop(session, "s1", call(context, "f1"))
     send(pipeline, {:answer, {:deny, :late}})
 
     assert run_of(context, "f1") == {:cancelled, nil}
@@ -581,7 +570,7 @@ defmodule Shifu.Kernel.BranchesTest do
   test "a fork that is stopped before it opened its line never does", context do
     session = open(context)
     :ok = fork(session, "f1", "wait a")
-    :ok = stop(session, "s1", number(context, "f1"))
+    :ok = stop(session, "s1", call(context, "f1"))
 
     assert run_of(context, "f1") == {:cancelled, nil}
   end
@@ -591,7 +580,7 @@ defmodule Shifu.Kernel.BranchesTest do
     :ok = fork(session, "f1", "wait a")
     {tool, _context} = waiting("a")
     first = name(context, "f1")
-    main = process(context, :branch, nil)
+    main = process(context, :branch, "main")
     :ok = :sys.suspend(main)
     send(tool, {:say, "found"})
     await(fn -> :sys.get_state(process(context, :branch, first)).reported end)
@@ -607,19 +596,20 @@ defmodule Shifu.Kernel.BranchesTest do
     waiting("a")
     first = name(context, "f1")
 
-    assert on(session, first, {:rewind, Entry.branched(1, "r1")}) == {:error, :busy}
+    assert on(session, first, {:rewind, Entry.thread_rewound({"main", 1}, "r1")}) ==
+             {:error, :busy}
   end
 
   test "a plugin can't open a fork", context do
     propose = fn state ->
-      if state.run != nil and state.line == nil,
+      if state.run != nil and state.line == "main",
         do: {:ok, [Entry.fork_requested(%{text: "hi", from: nil}, [])]},
         else: :pass
     end
 
     session = start(context, plugins: [{Looping, propose: propose}], toolbox: context.toolbox)
     :ok = Shifu.subscribe(session)
-    :ok = input(session, nil, "m1", "hi")
+    :ok = input(session, "main", "m1", "hi")
     rest(context)
 
     refute Enum.any?(tape(context), &(&1.type == :call_requested))
@@ -627,14 +617,14 @@ defmodule Shifu.Kernel.BranchesTest do
 
   test "a fork goes on from before the list changed, with the list of now", context do
     session = open(context)
-    :ok = input(session, nil, "m1", "hi")
+    :ok = input(session, "main", "m1", "hi")
     before = Shifu.status(session).position
     :ok = Shifu.add_plugin(session, {Looping, []})
 
     :ok = fork(session, "f1", "wait a", from: before)
     waiting("a")
 
-    assert Enum.any?(line(context, name(context, "f1")), &(&1.type == :configured))
+    assert Enum.any?(line(context, name(context, "f1")), &(&1.type == :plugins_changed))
   end
 
   test "a fork keeps its list when the application has another one", context do
@@ -649,8 +639,8 @@ defmodule Shifu.Kernel.BranchesTest do
     send(tool, {:say, "from a"})
 
     assert run_of(context, "f1") == {:ok, "from a"}
-    refute Enum.any?(line(context, first), &(&1.type == :configured))
-    assert Shifu.status(session).position > 0
+    refute Enum.any?(line(context, first), &(&1.type == :plugins_changed))
+    assert %{position: {"main", _number}} = Shifu.status(session)
   end
 
   test "a stop that a fork didn't get to before a restart cancels its call", context do
@@ -658,7 +648,7 @@ defmodule Shifu.Kernel.BranchesTest do
     :ok = fork(session, "f1", "wait a")
     waiting("a")
     :ok = :sys.suspend(process(context, :branch, name(context, "f1")))
-    :ok = stop(session, "s1", number(context, "f1"))
+    :ok = stop(session, "s1", call(context, "f1"))
     :ok = Shifu.close_session(context.id)
 
     _session = open(context)
@@ -668,21 +658,21 @@ defmodule Shifu.Kernel.BranchesTest do
 
   test "a fork that can't read the Tape to open its line tries again", context do
     session = open(context)
-    :ok = :sys.suspend(process(context, :branches, nil))
+    :ok = :sys.suspend(process(context, :branches, "main"))
     asked = Task.async(fn -> fork(session, "f1", "wait a") end)
     assert Task.await(asked) == :ok
     # The first read is the one of the new line, the next that of what it forks from.
     faults = context.faults
     after_load = fn -> FaultyTape.break(faults, :read, :error) end
     FaultyTape.break(faults, :read, {:after, after_load})
-    :ok = :sys.resume(process(context, :branches, nil))
+    :ok = :sys.resume(process(context, :branches, "main"))
 
     waiting("a")
   end
 
   test "a fork waits while the Forks of its line are gone", context do
     session = open(context)
-    supervisor = process(context, :branch_supervisor, nil)
+    supervisor = process(context, :branch_supervisor, "main")
     :ok = Supervisor.terminate_child(supervisor, :branches)
     :ok = fork(session, "f1", "wait a")
     refute_received {:waiting, "a", _pid, _context}
@@ -701,15 +691,15 @@ defmodule Shifu.Kernel.BranchesTest do
     rest(context)
 
     # An entry of the main line that nobody has been told of.
-    tape = tape(context)
-    entry = %{Entry.assigned(%{missed: true}) | position: length(tape) + 1, number: 999}
-    entry = %{entry | written_at: DateTime.utc_now()}
-    :ok = Tape.append(context.tape, length(tape), [entry])
+    last = length(line(context, "main"))
+    missed = Entry.assigns_changed(%{missed: true})
+    entry = Entry.put_position(missed, {"main", last + 1}, DateTime.utc_now())
+    :ok = Tape.append(context.tape, "main", last, [entry])
     :sys.replace_state(pid(context), &%{&1 | index: nil})
 
-    _refused = on(session, first, {:take, Entry.assigned(%{a: 1})})
+    _refused = on(session, first, {:take, Entry.assigns_changed(%{a: 1})})
     # One of them may still be reading.
-    await(fn -> on(session, second, {:take, Entry.assigned(%{b: 1})}) == :ok end)
+    await(fn -> on(session, second, {:take, Entry.assigns_changed(%{b: 1})}) == :ok end)
     await(fn -> match?(%{assigns: %{b: 1}}, status(session, second)) end)
   end
 
@@ -726,7 +716,7 @@ defmodule Shifu.Kernel.BranchesTest do
 
   test "a time limit for a call that is over says nothing", context do
     session = open(context)
-    send(process(context, :branch, nil), {:close_timeout, self()})
+    send(process(context, :branch, "main"), {:close_timeout, self()})
 
     assert %{state: :ready} = Shifu.status(session)
   end
@@ -766,7 +756,7 @@ defmodule Shifu.Kernel.BranchesTest do
     opts = [
       id: context.id,
       line: "77",
-      fork: %{parent: context.id, call: 77, args: args},
+      fork: %{parent: context.id, call: {"main", 77}, args: args},
       given: fn -> %{} end,
       snapshot_every: 100,
       max_proposals: 100
@@ -827,11 +817,12 @@ defmodule Shifu.Kernel.BranchesTest do
   end
 
   test "a fork that is gone when it is taken back is started again", context do
-    call = %OpenCall{id: 1, status: :running, worker: {context.owner, make_ref()}, line: "1"}
-    calls = %Calls{session_id: context.id, tools: %{}, open: %{1 => call}}
+    id = {"main", 1}
+    call = %OpenCall{id: id, status: :running, worker: {context.owner, make_ref()}, line: "1"}
+    calls = %Calls{session_id: context.id, line: "main", tools: %{}, open: %{id => call}}
     runtime = struct(Runtime, calls: calls)
 
     assert %{status: :requested, worker: nil} =
-             CallFlow.down(runtime, context.owner, :noproc).calls.open[1]
+             CallFlow.down(runtime, context.owner, :noproc).calls.open[id]
   end
 end

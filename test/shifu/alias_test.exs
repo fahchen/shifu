@@ -22,7 +22,7 @@ defmodule Shifu.AliasTest do
         else: :pass
     end
 
-    def apply_entry(%{plugin: me} = session, %{type: :custom, data: %{by: me}}),
+    def apply_entry(%{plugin: me} = session, %{type: :custom_recorded, data: %{by: me}}),
       do: put_private(session, :notes, session.private.notes + 1)
 
     def apply_entry(%{plugin: me} = session, %{type: :call_requested, data: %{source: me}}),
@@ -34,7 +34,8 @@ defmodule Shifu.AliasTest do
   def lint(_args, _context), do: {:ok, :fine}
 
   defp who(context) do
-    for %{type: type, data: data} <- entries(context), type in [:custom, :call_requested] do
+    for %{type: type, data: data} <- entries(context),
+        type in [:custom_recorded, :call_requested] do
       case data do
         %{by: by, data: text} -> {:note, by, text}
         %{source: source, args: %{for: text}} -> {:call, source, text}
@@ -66,17 +67,22 @@ defmodule Shifu.AliasTest do
     assert who(context) == expected ++ expected
   end
 
-  test "a Tape from before there were aliases is one of plugins without", context do
-    old = [
+  test "what a plugin wrote without an alias isn't of one that has an alias", context do
+    written = [
       Entry.input_received("m1", "hi"),
-      put_in(Entry.custom("note", "code").data.by, Notes),
+      put_in(Entry.custom_recorded("note", "code").data.by, Notes),
       Entry.call_requested("lint", %{for: "code"}, source: Notes),
-      Entry.call_finished(3, :ok, :fine),
+      Entry.call_finished({"main", 3}, :ok, :fine),
       Entry.run_finished(:done)
     ]
 
-    old = for {entry, at} <- Enum.with_index(old, 1), do: put_position(entry, at)
-    :ok = Tape.append(context.tape, 0, old)
+    at = ~U[2026-12-23 12:30:00Z]
+
+    written =
+      for {entry, number} <- Enum.with_index(written, 1),
+          do: Entry.put_position(entry, {"main", number}, at)
+
+    :ok = Tape.append(context.tape, "main", 0, written)
 
     # The one with an alias has written none of it, so it has nothing to do.
     session =
@@ -86,7 +92,7 @@ defmodule Shifu.AliasTest do
       )
 
     assert Shifu.assign(session, :mode, :plan) == :ok
-    await(fn -> match?(%{behind: 0, position: 7}, Shifu.status(session)) end)
+    await(fn -> match?(%{behind: 0, position: {"main", 7}}, Shifu.status(session)) end)
     assert who(context) == [{:note, Notes, "code"}, {:call, Notes, "code"}]
     assert send_and_wait(session, "m2", "hi") == :ok
     await(fn -> length(entries(context)) == 13 end)
@@ -110,7 +116,4 @@ defmodule Shifu.AliasTest do
     assert [_input, %{data: %{source: {DefaultLoop, :main}}} | _rest] = entries(context)
     assert %{messages: [_question, %{content: %{text: "hello"}}]} = Shifu.status(session).assigns
   end
-
-  defp put_position(entry, position),
-    do: Entry.put_position(entry, position, ~U[2026-12-23 12:30:00Z])
 end

@@ -1,6 +1,6 @@
 defmodule Shifu.Kernel.PluginList do
   @moduledoc """
-  The list of plugins as it is written to the Tape, in a `:configured` entry.
+  The list of plugins as it is written to the Tape, in a `:plugins_changed` entry.
 
     * `plugins` - all of them as `{module, options}`, in order
     * `tools` - which plugin a tool is from if several bring it
@@ -78,30 +78,21 @@ defmodule Shifu.Kernel.PluginList do
 
   @doc """
   The list a Session is to have, given what the application gives now and what is on
-  the Tape, which ends at `position`.
+  the Tape.
   """
-  @spec decide(given() | nil, t() | nil, non_neg_integer()) ::
+  @spec decide(given() | nil, t() | nil, empty? :: boolean()) ::
           {:ok, t()} | {:error, :no_plugin_list}
-  def decide(nil, nil, 0),
+  def decide(nil, nil, true),
     do: {:ok, %{plugins: [], tools: %{}, forks: %{}, given: nil}}
 
-  def decide(nil, nil, _position), do: {:error, :no_plugin_list}
-  def decide(nil, on_tape, _position), do: {:ok, on_tape}
-  def decide(given, %{given: given} = on_tape, _position), do: {:ok, on_tape}
-  def decide(given, _on_tape, _position), do: {:ok, Map.put(given, :given, given)}
+  def decide(nil, nil, _empty?), do: {:error, :no_plugin_list}
+  def decide(nil, on_tape, _empty?), do: {:ok, on_tape}
+  def decide(given, %{given: given} = on_tape, _empty?), do: {:ok, on_tape}
+  def decide(given, _on_tape, _empty?), do: {:ok, Map.put(given, :given, given)}
 
-  @doc """
-  The plugins of a list. One that was written while `:on_crash` could be `:stop` has it
-  as `:fail_run`: what such a plugin guards doesn't go on without it either.
-  """
+  @doc "The plugins of a list."
   @spec plugins(t()) :: [spec()]
-  def plugins(%{plugins: plugins}) do
-    for {module, opts} <- plugins do
-      if opts[:on_crash] == :stop,
-        do: {module, Keyword.put(opts, :on_crash, :fail_run)},
-        else: {module, opts}
-    end
-  end
+  def plugins(%{plugins: plugins}), do: plugins
 
   @doc """
   The list after a change. Whether it works is for whoever asks the plugins to find

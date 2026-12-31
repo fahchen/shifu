@@ -70,13 +70,11 @@ defmodule Shifu.Examples.ResearchPrinter do
   def run(id) do
     receive do
       {:shifu, ^id, {:entry, entry}} ->
-        line = entry.line || "main"
-
         # Show the persisted entries to the person running the example.
         # credo:disable-for-next-line Credo.Check.Warning.IoInspect
-        IO.inspect(entry.data, label: "#{entry.position} #{line} #{entry.type}")
+        IO.inspect(entry.data, label: "#{entry.line} #{entry.number} #{entry.type}")
 
-        if entry.type == :run_finished and entry.line == nil, do: :ok, else: run(id)
+        if entry.type == :run_finished and entry.line == "main", do: :ok, else: run(id)
     after
       5_000 -> raise "Session did not finish"
     end

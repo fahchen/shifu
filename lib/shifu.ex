@@ -36,13 +36,18 @@ defmodule Shifu do
   its answer is `:ok`: keep it until then.
   """
 
+  import Shifu.Entry, only: [is_from: 1]
+
   alias Shifu.Entry
   alias Shifu.Kernel.Crash
   alias Shifu.Kernel.EntryPipeline
   alias Shifu.Kernel.LineName
+  alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.SessionSupervisor
   alias Shifu.Secrets.Ref
+
+  @main Lines.main()
 
   @typedoc """
   Which Session: its ID, which `start_session/1` returns. It stays good while the
@@ -71,7 +76,6 @@ defmodule Shifu do
           | {:forks, %{optional(String.t()) => [plugins: [Shifu.Plugin.spec()]]}}
           | {:snapshot_every, pos_integer()}
           | {:max_proposals, pos_integer() | :infinity}
-          | {:storage_timeout, timeout()}
 
   @doc """
   Starts a Session, or continues the one that is on the Tape.
@@ -94,17 +98,10 @@ defmodule Shifu do
       happens, 100 by default. After that the plugins aren't asked any more until the
       next message, and subscribers get a notice: usually a plugin forgot when to stop.
       With `:infinity` such a plugin fills the Tape, until somebody notices.
-    * `:storage_timeout` - milliseconds the storage has for one append, read or
-      snapshot, 5_000 by default, `:infinity` for no limit. A read in parts has that for
-      each part, see `c:Shifu.Tape.read_part/3`. When it is over, the process that reads
-      and writes is killed and started again, and the Session is computed again from
-      the Tape. Don't make it too short: each time counts as a restart, and after more
-      than 3 of them in 5 seconds the Session is given up. So after two kills close to
-      each other there is a pause of 3 seconds before the next try.
 
   ## The list of plugins
 
-  `:plugins`, `:tools` and `:forks` are on the Tape, in a `:configured` entry, which
+  `:plugins`, `:tools` and `:forks` are on the Tape, in a `:plugins_changed` entry, which
   is the first one of a new Tape. `add_plugin/3`, `update_plugin/3` and
   `remove_plugin/2` change the list while the Session runs.
 
@@ -127,8 +124,8 @@ defmodule Shifu do
   says `:starting`: no plugin is asked, no tool starts, and what is sent waits. A stop
   and `status/1` don't.
 
-  The Tape is read for this. If it can't be, this is `{:error, reason}`, after
-  `:storage_timeout` at the latest, and there is no Session.
+  The Tape is read for this. If it can't be, this is `{:error, reason}`, and there is no
+  Session. How long the storage may take is up to its adapter, see `Shifu.Tape`.
 
   If a Session of the same ID is just being closed, this waits until it is gone.
 
@@ -207,8 +204,8 @@ defmodule Shifu do
   `Shifu.Plugin.name/2` finds the processes of that line with it. A callback of a plugin
   has both in its session: `thread(session.id, session.line)`.
   """
-  @spec thread(String.t(), String.t() | nil) :: thread()
-  def thread(id, line \\ nil), do: LineName.thread(id, line)
+  @spec thread(String.t(), Entry.line()) :: thread()
+  def thread(id, line \\ "main"), do: LineName.thread(id, line)
 
   @doc """
   Adds a plugin to a Session that runs, at the end of the list or before another one.
@@ -239,10 +236,10 @@ defmodule Shifu do
   A model has no tool for this. Only the application can do it.
   """
   @spec add_plugin(session(), Shifu.Plugin.spec(), [
-          {:before, Shifu.Plugin.id()} | {:line, String.t() | nil}
+          {:before, Shifu.Plugin.id()} | {:line, Entry.line()}
         ]) :: reply()
   def add_plugin(session, plugin, opts \\ []) do
-    opts = Keyword.validate!(opts, before: nil, line: nil)
+    opts = Keyword.validate!(opts, before: nil, line: @main)
     configure(session, {:add, plugin, opts[:before]}, line: opts[:line])
   end
 
@@ -257,7 +254,7 @@ defmodule Shifu do
   Changing the options of `Shifu.Secrets` keeps what the Run has read. It is
   `{:error, :busy}` while that is so and the change would turn `:redact` off.
   """
-  @spec update_plugin(session(), Shifu.Plugin.id(), keyword(), line: String.t() | nil) :: reply()
+  @spec update_plugin(session(), Shifu.Plugin.id(), keyword(), line: Entry.line()) :: reply()
   def update_plugin(session, plugin, plugin_opts, opts \\ []) when is_list(plugin_opts),
     do: configure(session, {:update, plugin, plugin_opts}, opts)
 
@@ -274,7 +271,7 @@ defmodule Shifu do
   nothing would take it out of what is written. That is `{:error, :busy}`, try again
   later.
   """
-  @spec remove_plugin(session(), Shifu.Plugin.id(), line: String.t() | nil) :: reply()
+  @spec remove_plugin(session(), Shifu.Plugin.id(), line: Entry.line()) :: reply()
   def remove_plugin(session, plugin, opts \\ []), do: configure(session, {:remove, plugin}, opts)
 
   # `init` of a plugin may take its time, which has limits of its own.
@@ -282,31 +279,35 @@ defmodule Shifu do
     do: call(session, on(opts, {:configure, change}), :infinity)
 
   @doc """
-  Goes back to an earlier `position` of the Tape: the line goes on from there, with
+  Goes back to an earlier position of the Tape: the line goes on from there, with
   the conversation, every plugin's state, the `assigns` and the list of plugins as
-  they were then. `0` is a blank start. Nothing is taken off the Tape, a `:branched`
-  entry says where the line goes on. What has happened outside, such as a changed
+  they were then. Nothing is taken off the Tape, a `:thread_rewound` entry says where
+  the line goes on.
+
+      :ok = Shifu.rewind(session, "r_1", {"main", 12})
+
+  `{"main", 0}` is a blank start. What has happened outside, such as a changed
   file or a sent message, stays.
 
   `:ok` once it is written. Sent again with the same `id`, which may be any term but
   `nil`, it is `:ok` and nothing more is written.
 
     * `{:error, :busy}` - a Run or a call is open. Stop it first.
-    * `{:error, {:no_such_position, position}}` - the Tape never was there. A
-      position is one of the Tape so far, on the path of the line or on one that it
-      had before.
+    * `{:error, {:no_such_position, position}}` - the line never was there. A position
+      is one on the path of the line or on one that it had before, or the last one of
+      a fork that has ended.
     * `{:error, reason}` - a plugin that comes back with the list couldn't start, or
       the Session can't write for now
 
-  Calls that were open at that position are written as `:cancelled` with `:branched`
+  Calls that were open at that position are written as `:cancelled` with `:rewound`
   as their value, and the Run of then is finished. Nothing is run again, and the IDs
   of what the application has sent stay taken.
 
   Entries of plugins with `whole_tape: true` don't go back, see `Shifu.Plugin`.
   """
-  @spec rewind(session(), term(), non_neg_integer(), line: String.t()) :: :ok | {:error, term()}
-  def rewind(session, id, position, opts \\ []) when id != nil and is_integer(position),
-    do: call(session, on(opts, {:rewind, Entry.branched(position, id)}), :infinity)
+  @spec rewind(session(), term(), Entry.from(), line: Entry.line()) :: :ok | {:error, term()}
+  def rewind(session, id, position, opts \\ []) when id != nil and is_from(position),
+    do: call(session, on(opts, {:rewind, Entry.thread_rewound(position, id)}), :infinity)
 
   @doc """
   Sends an input. It opens a Run if there is none.
@@ -321,7 +322,7 @@ defmodule Shifu do
       Shifu.send_input(session, "m1", "deploy it", %{channel: "C1", user: "U7"})
   """
   @spec send_input(session(), input_id :: term(), content :: term(), meta :: map(),
-          line: String.t()
+          line: Entry.line()
         ) :: {:ok, ref()}
   def send_input(session, input_id, content, meta \\ %{}, opts \\ []) do
     refuse_inside_a_callback()
@@ -378,17 +379,17 @@ defmodule Shifu do
   @doc """
   Writes a custom entry, for the plugins to act on, or values for `assigns`.
 
-      Shifu.append(session, "a_1", Shifu.Entry.custom("approved", %{source: {3, 1}}))
+      Shifu.append(session, "a_1", Shifu.Entry.custom_recorded("approved", decision))
 
   As with `send_input/3`, a second entry with the same ID is `:ok` and isn't written,
   whatever is in it.
 
   A custom entry may have any `:version`. Values for `assigns` have the one that
-  `Shifu.Entry.assigned/2` gives them, and another one raises.
+  `Shifu.Entry.assigns_changed/2` gives them, and another one raises.
   """
-  @spec append(session(), entry_id :: term(), Entry.t(), line: String.t()) :: reply()
+  @spec append(session(), entry_id :: term(), Entry.t(), line: Entry.line()) :: reply()
   def append(session, entry_id, %Entry{type: type} = entry, opts \\ [])
-      when type in [:custom, :assigned] do
+      when type in [:custom_recorded, :assigns_changed] do
     if not Entry.known_version?(entry) do
       raise ArgumentError, "an entry of the type #{inspect(type)} can't have another version"
     end
@@ -407,11 +408,11 @@ defmodule Shifu do
   Sent twice, it is written twice. To avoid that, or to set several values at once,
   use `append/3`:
 
-      Shifu.append(session, "a_2", Shifu.Entry.assigned(%{mode: :plan, title: "Fix it"}))
+      Shifu.append(session, "a_2", Shifu.Entry.assigns_changed(%{mode: :plan, title: "Fix it"}))
   """
-  @spec assign(session(), term(), term(), line: String.t()) :: reply()
+  @spec assign(session(), term(), term(), line: Entry.line()) :: reply()
   def assign(session, key, value, opts \\ []),
-    do: call(session, on(opts, {:take, Entry.assigned(%{key => value})}))
+    do: call(session, on(opts, {:take, Entry.assigns_changed(%{key => value})}))
 
   @doc """
   Starts a tool. It goes the way of any other call: plugins are asked, and it is on
@@ -455,17 +456,17 @@ defmodule Shifu do
   to approve the call above for `Shifu.Examples.Approval`:
 
       decision = %{source: {:app, "d_1"}, args: %{"env" => "prod"}}
-      :ok = Shifu.append(session, "a_1", Shifu.Entry.custom("approved", decision))
+      :ok = Shifu.append(session, "a_1", Shifu.Entry.custom_recorded("approved", decision))
       :ok = Shifu.call(session, "deploy", %{env: "prod"}, id: "d_1")
   """
   @spec call(session(), tool :: String.t(), args :: term(), [
           {:id, term()}
           | {:meta, map()}
           | {:background, boolean() | nil}
-          | {:line, String.t() | nil}
+          | {:line, Entry.line()}
         ]) :: reply()
   def call(session, tool, args, opts) when is_binary(tool) do
-    opts = Keyword.validate!(opts, id: nil, meta: %{}, background: nil, line: nil)
+    opts = Keyword.validate!(opts, id: nil, meta: %{}, background: nil, line: @main)
     %{id: id, meta: %{} = meta, background: background, line: line} = Map.new(opts)
     if id == nil, do: raise(ArgumentError, "a call needs an :id, to be sent again safely")
 
@@ -495,9 +496,9 @@ defmodule Shifu do
   ## Options
 
     * `:id` - as that of `call/4`. Required.
-    * `:from` - the position of the Tape that the fork goes on from. It has to be one
-      of the line that is forked. 0 is a blank start, and without it the fork goes on
-      from the end.
+    * `:from` - the position that the fork goes on from. It has to be on the path of the
+      line that is forked. `{"main", 0}` is a blank start, and without it the fork goes
+      on from the end.
     * `:line` - the line to fork, the main line without it
     * `:background` - `false` to have the Run wait for the fork. `true` by default.
     * `:timeout` - milliseconds after which the fork is stopped, and the call ends as
@@ -516,12 +517,12 @@ defmodule Shifu do
   its processes. Any other gets processes of its own, see `Shifu.Plugin.name/2`.
 
   It answers as `call/4` does, and `{:error, {:no_such_position, from}}` for a
-  `:from` that the line has never been at.
+  `:from` that isn't on the path of the line.
   """
   @spec fork(session(), text :: term(), [
           {:id, term()}
-          | {:from, non_neg_integer() | nil}
-          | {:line, String.t() | nil}
+          | {:from, Entry.from() | nil}
+          | {:line, Entry.line()}
           | {:background, boolean()}
           | {:timeout, pos_integer() | nil}
           | {:meta, map()}
@@ -530,7 +531,7 @@ defmodule Shifu do
         ]) :: reply()
   def fork(session, text, opts) do
     defaults =
-      [id: nil, from: nil, line: nil, background: true, timeout: nil, meta: %{}] ++
+      [id: nil, from: nil, line: @main, background: true, timeout: nil, meta: %{}] ++
         [config: nil, plugins: nil]
 
     opts = opts |> Keyword.validate!(defaults) |> Map.new()
@@ -553,7 +554,7 @@ defmodule Shifu do
        do: raise(ArgumentError, "a fork takes :config or :plugins, not both")
 
   defp check_fork!(%{from: from, timeout: timeout, background: background, meta: meta}) do
-    if not (is_nil(from) or (is_integer(from) and from >= 0)),
+    if not (is_nil(from) or is_from(from)),
       do: raise(ArgumentError, ":from has to be a position, got: #{inspect(from)}")
 
     if not (is_nil(timeout) or (is_integer(timeout) and timeout > 0)),
@@ -582,7 +583,7 @@ defmodule Shifu do
 
   `meta` is written with the stop, for instance who pressed the button.
   """
-  @spec stop(session(), stop_id :: term(), Entry.target(), meta :: map(), line: String.t()) ::
+  @spec stop(session(), stop_id :: term(), Entry.target(), meta :: map(), line: Entry.line()) ::
           reply()
   def stop(session, stop_id, target, meta \\ %{}, opts \\ []),
     do: call(session, on(opts, {:stop, Entry.stop_requested(target, stop_id, meta)}))
@@ -594,7 +595,7 @@ defmodule Shifu do
   The metadata is merged with that of the call. One that belongs there from the start
   has `background: true`, see `call/4` and `Shifu.Tool`.
   """
-  @spec background(session(), Entry.call_id(), map(), line: String.t()) :: reply()
+  @spec background(session(), Entry.call_id(), map(), line: Entry.line()) :: reply()
   def background(session, call_id, meta \\ %{}, opts \\ []) when is_map(meta),
     do: call(session, on(opts, {:background, call_id, meta}))
 
@@ -610,7 +611,7 @@ defmodule Shifu do
       there when it is `:ready`.
     * `plugins` - how the processes of each are doing: `:no_processes`, `:starting`,
       `:running` or `:stopped`
-    * `position` - of the last entry
+    * `position` - of the last entry of the line
     * `behind` - how many entries the plugins have not seen yet, for instance after
       a restart. Their `assigns` are older by that.
     * `run` - the open Run, or `nil`
@@ -626,10 +627,10 @@ defmodule Shifu do
 
   With `line: name` it is that of one fork, or `{:rejected, :fork_finished}`.
   """
-  @spec status(session(), line: String.t()) :: map() | {:error, term()} | {:rejected, term()}
+  @spec status(session(), line: Entry.line()) :: map() | {:error, term()} | {:rejected, term()}
   def status(session, opts \\ []) do
-    case Keyword.validate!(opts, line: nil)[:line] do
-      nil -> with_forks(session, call(session, :status))
+    case Keyword.validate!(opts, line: @main)[:line] do
+      @main -> with_forks(session, call(session, :status))
       line -> call(session, {:on, line, :status})
     end
   end
@@ -667,13 +668,17 @@ defmodule Shifu do
   @doc """
   Sends what happens in the Session to the calling process.
 
-    * `{:shifu, id, {:entry, entry}}` for each entry from position `from` on, once
-      and in order
+    * `{:shifu, id, {:entry, entry}}` for each entry, once. Those of one line come in
+      order, and there is no order between two lines.
     * `{:shifu, id, {:notice, notice}}` for what is not on the Tape. A notice that
       is missed is gone, `status/1` shows what still matters.
 
+  `seen` says up to which number of each line the caller has the entries, such as
+  `%{"main" => 12, "21" => 3}`, so that it goes on from there. It gets all of any other
+  line.
+
   The process that sends all this forgets its subscribers when it restarts. Monitor
-  it, and subscribe again from the position after the last entry you got:
+  it, and subscribe again with the numbers of the last entries you got:
 
       session |> Shifu.thread() |> GenServer.whereis() |> Process.monitor()
 
@@ -709,14 +714,15 @@ defmodule Shifu do
     * `{:too_many_steps, number}` - plugins keep proposing entries without
       anything else happening. They are asked again after the next message.
   """
-  @spec subscribe(session(), Entry.position()) :: :ok | {:error, term()}
-  def subscribe(session, from \\ 1) when is_integer(from) and from > 0,
-    do: call(session, {:subscribe, self(), from})
+  @spec subscribe(session(), %{optional(Entry.line()) => non_neg_integer()}) ::
+          :ok | {:error, term()}
+  def subscribe(session, seen \\ %{}) when is_map(seen),
+    do: call(session, {:subscribe, self(), seen, :start})
 
   # The request as one for the line of `:line`.
   defp on(opts, request) do
-    case Keyword.validate!(opts, line: nil)[:line] do
-      nil -> request
+    case Keyword.validate!(opts, line: @main)[:line] do
+      @main -> request
       line -> {:on, line, request}
     end
   end
@@ -729,7 +735,7 @@ defmodule Shifu do
     :exit, reason -> {:error, {:no_reply, reason}}
   end
 
-  defp server(id) when is_binary(id), do: LineName.thread(id, nil)
+  defp server(id) when is_binary(id), do: LineName.thread(id, @main)
   defp server(thread), do: thread
 
   defp refuse_inside_a_callback do

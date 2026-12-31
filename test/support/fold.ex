@@ -35,8 +35,7 @@ defmodule Shifu.Fold do
   @spec apply_entries(Session.t(), [Plugin.spec()], [Entry.t()], DateTime.t()) :: Session.t()
   def apply_entries(session, plugins, entries, at \\ @at) do
     Enum.reduce(entries, session, fn entry, session ->
-      entry = Entry.put_position(entry, session.position + 1, at)
-      entry = %{entry | number: entry.position}
+      entry = Entry.put_position(entry, {session.line, session.number + 1}, at)
 
       plugins
       |> Enum.filter(&(&1 |> parts() |> elem(0) |> has?(:apply_entry)))

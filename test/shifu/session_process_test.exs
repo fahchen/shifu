@@ -91,7 +91,7 @@ defmodule Shifu.SessionProcessTest do
       Supervisor.stop(tree, :shutdown)
       assert_receive {:DOWN, ^monitor, :process, ^tree, :shutdown}
 
-      await(fn -> match?(%{state: :ready, position: 2}, Shifu.status(session)) end)
+      await(fn -> match?(%{state: :ready, position: {"main", 2}}, Shifu.status(session)) end)
       assert Names.whereis({:session, context.id}) not in [nil, tree]
       assert send_and_wait(session, "m2", "hi") == :ok
     end
@@ -103,7 +103,8 @@ defmodule Shifu.SessionProcessTest do
 
       assert {:error, {:no_reply, _reason}} = send_and_wait(session, "m2", "hi")
 
-      assert %{state: :ready, position: 2, run: %{started_at: 2}} = Shifu.status(start(context))
+      assert %{state: :ready, position: {"main", 2}} = status = Shifu.status(start(context))
+      assert %{started_at: {"main", 2}} = status.run
     end
   end
 
@@ -115,9 +116,9 @@ defmodule Shifu.SessionProcessTest do
       assert send_and_wait(session, "m1", "hi") == :ok
       assert Shifu.append(session, "m1", custom("paused", nil)) == :ok
 
-      assert {:ok, [_list, input, custom]} = Tape.read(context.tape)
-      assert %Entry{position: 2, data: %{input_id: "m1", content: "hi"}} = input
-      assert %Entry{position: 3, data: %{entry_id: "m1", by: :app, name: "paused"}} = custom
+      assert {:ok, %{"main" => [_list, input, custom]}} = Tape.read(context.tape)
+      assert %Entry{number: 2, data: %{input_id: "m1", content: "hi"}} = input
+      assert %Entry{number: 3, data: %{entry_id: "m1", by: :app, name: "paused"}} = custom
     end
 
     test "tells the sender why a plugin refused", context do
@@ -171,7 +172,7 @@ defmodule Shifu.SessionProcessTest do
 
       assert log =~ "Shifu.Kernel.Branch.request/3"
       assert log =~ "Last message"
-      assert log =~ "position: 2"
+      assert log =~ "number: 2"
       refute log =~ "whisper"
     end
 
@@ -198,7 +199,7 @@ defmodule Shifu.SessionProcessTest do
     test "can be looked for without them, also while the Tape can't be read", context do
       session = start(context, plugins: [{First, key: "secret option"}])
       _state = rest(context)
-      assert inspect(:sys.get_status(pid(context))) =~ "position: 1"
+      assert inspect(:sys.get_status(pid(context))) =~ ~s(last: %{"main" => 1})
 
       for _try <- 1..20, do: FaultyTape.break(context.faults, :read, :error)
       FaultyTape.break(context.faults, :append, :error)
@@ -206,7 +207,7 @@ defmodule Shifu.SessionProcessTest do
       await(fn -> match?(%{state: :rebuilding}, Shifu.status(session)) end)
 
       status = inspect(:sys.get_status(pid(context)), limit: :infinity)
-      assert status =~ "position: :rebuilding"
+      assert status =~ "last: :rebuilding"
       refute status =~ "secret"
     end
   end
@@ -218,8 +219,8 @@ defmodule Shifu.SessionProcessTest do
       assert send_and_wait(session, "m1", "hi") == :ok
 
       id = context.id
-      assert_receive {:shifu, ^id, {:entry, %Entry{position: 2, type: :input_received}}}
-      assert_receive {:shifu, ^id, {:entry, %Entry{position: 3, type: :run_finished}}}
+      assert_receive {:shifu, ^id, {:entry, %Entry{number: 2, type: :input_received}}}
+      assert_receive {:shifu, ^id, {:entry, %Entry{number: 3, type: :run_finished}}}
       assert %{run: nil, wait: nil, held: []} = Shifu.status(session)
     end
 
@@ -247,8 +248,8 @@ defmodule Shifu.SessionProcessTest do
       test = self()
 
       step = fn state ->
-        send(test, {:asked, state.position})
-        if state.position == 1, do: {:wait, :backoff, after: 20}, else: {:wait, :never}
+        send(test, {:asked, state.number})
+        if state.number == 1, do: {:wait, :backoff, after: 20}, else: {:wait, :never}
       end
 
       session = start(context, plugins: [{First, propose: step}])
@@ -269,7 +270,7 @@ defmodule Shifu.SessionProcessTest do
       endless = [propose: fn _session -> {:ok, [custom("again", nil)]} end]
       session = start(context, plugins: [{First, endless}])
       await(fn -> match?(%{wait: {:too_many_steps, 100}}, Shifu.status(session)) end)
-      assert %{position: 101} = Shifu.status(session)
+      assert %{position: {"main", 101}} = Shifu.status(session)
       assert Shifu.subscribe(session) == :ok
       id = context.id
 
@@ -283,7 +284,7 @@ defmodule Shifu.SessionProcessTest do
 
     test "is asked as often as the application allows", context do
       count = fn state ->
-        if state.position < 251, do: {:ok, [custom("more", 1)]}, else: :pass
+        if state.number < 251, do: {:ok, [custom("more", 1)]}, else: :pass
       end
 
       for {max, written, wait} <- [
@@ -298,7 +299,7 @@ defmodule Shifu.SessionProcessTest do
 
         await(fn ->
           status = Shifu.status(session)
-          status.position == written and status.wait == wait
+          status.position == {"main", written} and status.wait == wait
         end)
       end
     end
@@ -311,7 +312,12 @@ defmodule Shifu.SessionProcessTest do
 
       session = start(context, plugins: [{First, propose: endless}], max_proposals: :infinity)
       :ok = send_and_wait(session, "m1", "hi")
-      await(fn -> Shifu.status(session).position > 150 end)
+
+      await(fn ->
+        {"main", number} = Shifu.status(session).position
+        number > 150
+      end)
+
       assert Shifu.stop(session, "s1", :run) == :ok
       await(fn -> List.last(types(context)) == :run_finished end)
     end
@@ -362,7 +368,7 @@ defmodule Shifu.SessionProcessTest do
     # Plugins see what the kernel wrote in the round after that.
     _state = rest(context)
     # The list of plugins has no metadata.
-    assert Shifu.status(session).assigns == Map.new([{:configured, %{}} | metas])
+    assert Shifu.status(session).assigns == Map.new([{:plugins_changed, %{}} | metas])
   end
 
   test "a stop ends the Run, and does no harm twice", context do
@@ -376,29 +382,29 @@ defmodule Shifu.SessionProcessTest do
   end
 
   describe "a subscriber" do
-    test "gets every entry once, from the position it asks for", context do
+    test "gets every entry once, after those it has", context do
       session = start(context)
       for id <- 1..3, do: assert(send_and_wait(session, id, "hi") == :ok)
 
-      assert Shifu.subscribe(session, 3) == :ok
+      assert Shifu.subscribe(session, %{"main" => 2}) == :ok
       assert send_and_wait(session, 4, "hi") == :ok
 
-      positions =
+      numbers =
         for _time <- 1..3 do
           assert_receive {:shifu, _id, {:entry, entry}}
-          entry.position
+          entry.number
         end
 
-      assert positions == [3, 4, 5]
+      assert numbers == [3, 4, 5]
       refute_received {:shifu, _id, {:entry, _entry}}
     end
 
     test "can ask for entries that are not there yet", context do
       session = start(context)
-      assert Shifu.subscribe(session, 4) == :ok
+      assert Shifu.subscribe(session, %{"main" => 3}) == :ok
       for id <- 1..3, do: assert(send_and_wait(session, id, "hi") == :ok)
 
-      assert_receive {:shifu, _id, {:entry, %Entry{position: 4}}}
+      assert_receive {:shifu, _id, {:entry, %Entry{number: 4}}}
       refute_received {:shifu, _id, {:entry, _entry}}
     end
 
@@ -408,10 +414,10 @@ defmodule Shifu.SessionProcessTest do
       assert Task.await(task) == :ok
 
       await(fn ->
-        %Shifu.Kernel.Agent{subscribers: %Subscribers{next: next}} =
+        %Shifu.Kernel.Agent{subscribers: %Subscribers{seen: seen}} =
           :sys.get_state(pid(context))
 
-        next == %{}
+        seen == %{}
       end)
     end
 
@@ -435,13 +441,13 @@ defmodule Shifu.SessionProcessTest do
 
     test "is told once if a plugin changes what is the kernel's, and it has no effect", context do
       meddle = fn state, entry ->
-        if entry.position < 4,
+        if entry.number < 4,
           do: %{state | run: :mine},
           else: %{state | calls: %{}, run: nil}
       end
 
-      add = fn state, _entry -> %{state | assigns: %{added: state.position}, tools: nil} end
-      fine = fn state, entry -> put_in(state.private[:last], entry.position) end
+      add = fn state, _entry -> %{state | assigns: %{added: state.number}, tools: nil} end
+      fine = fn state, entry -> put_in(state.private[:last], entry.number) end
 
       plugins = [
         {First, apply_entry: meddle},
@@ -453,7 +459,7 @@ defmodule Shifu.SessionProcessTest do
       assert Shifu.subscribe(session) == :ok
 
       for id <- 1..4, do: assert(send_and_wait(session, id, "hi") == :ok)
-      assert %{run: %{started_at: 2}, assigns: %{added: 5}} = Shifu.status(session)
+      assert %{run: %{started_at: {"main", 2}}, assigns: %{added: 5}} = Shifu.status(session)
 
       assert_receive {:shifu, _id, {:notice, {:ignored_change, First, [:run]}}}
       assert_receive {:shifu, _id, {:notice, {:ignored_change, Second, [:tools]}}}
@@ -474,7 +480,7 @@ defmodule Shifu.SessionProcessTest do
     test "is told which of several with the same module broke", context do
       # The first input breaks the one, and leaves the other alone.
       break = fn state, entry ->
-        if entry.type == :configured, do: state, else: raise("oops")
+        if entry.type == :plugins_changed, do: state, else: raise("oops")
       end
 
       count = fn state, _entry -> update_in(state.private[:count], &((&1 || 0) + 1)) end
@@ -506,7 +512,7 @@ defmodule Shifu.SessionProcessTest do
     end
 
     test "is told of a proposal that isn't allowed, and the log says less", context do
-      wrong = Entry.call_deferred(7, %{note: "hunter2"})
+      wrong = Entry.call_deferred({"main", 7}, %{note: "hunter2"})
 
       log =
         capture_log(fn ->
@@ -538,29 +544,29 @@ defmodule Shifu.SessionProcessTest do
         assert send_and_wait(session, id, "hi") == :ok
       end
 
-      assert {:ok, [_list | entries]} = Tape.read(context.tape)
+      assert {:ok, %{"main" => [_list | entries]}} = Tape.read(context.tape)
       assert Enum.map(entries, & &1.data.input_id) == [1, 2, 3]
     end
 
     test "that somebody else writes to is read again", context do
       session = start(context)
 
-      other = Entry.put_position(custom("other", nil), 2, DateTime.utc_now())
+      other = Entry.put_position(custom("other", nil), {"main", 2}, DateTime.utc_now())
 
-      write = fn _id, _expected, _entries, opts ->
-        FaultyTape.append(context.id, 1, [other], opts)
+      write = fn id, line, expected, _entries, opts ->
+        FaultyTape.append(id, line, expected, [other], opts)
       end
 
       FaultyTape.break(context.faults, :append, write)
       assert send_and_wait(session, "m1", "hi") == {:error, :conflict}
       await(fn -> Shifu.status(session).state == :ready end)
       assert send_and_wait(session, "m1", "hi") == :ok
-      assert types(context) == [:custom, :input_received]
+      assert types(context) == [:custom_recorded, :input_received]
     end
 
     test "that is down for a while doesn't end the Session", context do
       # The first read is for the list of plugins, without which there is no start.
-      FaultyTape.break(context.faults, :read, fn _id, _from, _opts -> :ok end)
+      FaultyTape.break(context.faults, :read, fn _id, _seen, _opts -> :ok end)
       for _time <- 1..4, do: FaultyTape.break(context.faults, :read, :error)
 
       session = start(context)
@@ -573,16 +579,16 @@ defmodule Shifu.SessionProcessTest do
 
       await(fn -> send_and_wait(session, "m1", "hi") == :ok end)
       assert pid(context) == pid
-      assert_receive {:shifu, _id, {:entry, %Entry{position: 2}}}
+      assert_receive {:shifu, _id, {:entry, %Entry{number: 2}}}
     end
 
     test "with an entry of a newer Shifu isn't used, and nothing is written", context do
       {_adapter, opts} = context.storage
       input = Entry.input_received("m1", "hi")
-      newer = Entry.put_position(%{input | version: 2}, 1, DateTime.utc_now())
+      newer = Entry.put_position(%{input | version: 2}, {"main", 1}, DateTime.utc_now())
       # Past the check in Shifu.Tape, as the newer one would. It is there once the list
       # of plugins has been read: on a Tape that has it already, nothing starts.
-      write = fn -> :ok = Tape.Memory.append(context.id, 0, [newer], opts) end
+      write = fn -> :ok = Tape.Memory.append(context.id, "main", 0, [newer], opts) end
       FaultyTape.break(context.faults, :read, {:after, write})
 
       log =
@@ -593,26 +599,30 @@ defmodule Shifu.SessionProcessTest do
         end)
 
       assert log =~ "can't read the Tape"
-      assert log =~ "{:unknown_version, 1, 2}"
+      assert log =~ ~s({:unknown_version, {"main", 1}, 2})
       assert entries(context) == [newer]
     end
 
     test "that loses the answer still gets the entry to the subscribers", context do
       session = start(context)
       assert Shifu.subscribe(session) == :ok
-      assert_receive {:shifu, _id, {:entry, %Entry{type: :configured}}}
+      assert_receive {:shifu, _id, {:entry, %Entry{type: :plugins_changed}}}
       FaultyTape.break(context.faults, :append, :lost_answer)
-      FaultyTape.break(context.faults, :read, fn _id, _from, _opts -> :ok end)
+      FaultyTape.break(context.faults, :read, fn _id, _seen, _opts -> :ok end)
       FaultyTape.break(context.faults, :read, :error)
 
       assert {:error, {:exit, :timeout}} = send_and_wait(session, "m1", "hi")
-      assert_receive {:shifu, _id, {:entry, %Entry{position: 2}}}
+      assert_receive {:shifu, _id, {:entry, %Entry{number: 2}}}
       refute_receive {:shifu, _id, {:entry, _entry}}, 20
     end
 
     test "that fails on what a plugin proposes gets it again", context do
       session = start(context, plugins: [Finisher])
-      FaultyTape.break(context.faults, :append, fn _id, _position, _entries, _opts -> :ok end)
+
+      FaultyTape.break(context.faults, :append, fn _id, _line, _expected, _entries, _opts ->
+        :ok
+      end)
+
       FaultyTape.break(context.faults, :append, :error)
 
       assert send_and_wait(session, "m1", "hi") == :ok
@@ -623,21 +633,21 @@ defmodule Shifu.SessionProcessTest do
       session = start(context, snapshot_every: 3)
 
       assert send_and_wait(session, 1, "hi") == :ok
-      assert Tape.load_snapshot(context.tape) == {:ok, nil}
+      assert Tape.load_snapshot(context.tape, "main") == {:ok, nil}
       assert send_and_wait(session, 2, "hi") == :ok
       # A snapshot is saved without the sender waiting for it.
       _state = rest(context)
-      assert {:ok, %{session: %{position: 3}}} = Tape.load_snapshot(context.tape)
+      assert {:ok, %{number: 3, session: %{number: 3}}} = Tape.load_snapshot(context.tape, "main")
 
       FaultyTape.break(context.faults, :save_snapshot, :error)
       assert send_and_wait(session, 3, "hi") == :ok
       assert send_and_wait(session, 4, "hi") == :ok
       assert send_and_wait(session, 5, "hi") == :ok
       _state = rest(context)
-      assert {:ok, %{session: %{position: 3}}} = Tape.load_snapshot(context.tape)
+      assert {:ok, %{number: 3, session: %{number: 3}}} = Tape.load_snapshot(context.tape, "main")
 
       crash(context)
-      assert %{position: 6} = Shifu.status(session)
+      assert %{position: {"main", 6}} = Shifu.status(session)
     end
   end
 
@@ -651,9 +661,9 @@ defmodule Shifu.SessionProcessTest do
 
       session = start(context, plugins: [{First, count}, Finisher])
 
-      for {entry, position} <- [{"m1", 3}, {"m2", 5}] do
-        assert send_and_wait(session, entry, "hi") == :ok
-        await(fn -> Shifu.status(session).position == position end)
+      for {id, number} <- [{"m1", 3}, {"m2", 5}] do
+        assert send_and_wait(session, id, "hi") == :ok
+        await(fn -> Shifu.status(session).position == {"main", number} end)
         before = Shifu.status(session)
         crash(context)
         await(fn -> Shifu.status(session) == before end)
@@ -663,8 +673,8 @@ defmodule Shifu.SessionProcessTest do
     test "in between is made up for", context do
       session = start(context, plugins: [Finisher])
       # The input is written, but the agent is gone before it goes on.
-      FaultyTape.break(context.faults, :append, fn id, expected, entries, opts ->
-        FaultyTape.append(id, expected, entries, opts)
+      FaultyTape.break(context.faults, :append, fn id, line, expected, entries, opts ->
+        FaultyTape.append(id, line, expected, entries, opts)
         die(:agent)
         exit(:gone)
       end)
@@ -688,14 +698,18 @@ defmodule Shifu.SessionProcessTest do
         tape: context.tape,
         snapshot_every: 100,
         max_proposals: 100,
-        storage_timeout: 5_000
+        request_timeout: 5_000
       ]
 
       start_supervised!({Task.Supervisor, name: Names.via({:entry_pipelines, context.id})})
       start_supervised!({DynamicSupervisor, name: Names.via({:tool_runners, context.id})})
       start_supervised!({Shifu.Kernel.Agent, [hibernate_after: 50] ++ options})
       start_supervised!({Shifu.Kernel.TapeWriter, options})
-      branch = [hibernate_after: 50, config: fn -> config end] ++ Keyword.delete(options, :config)
+
+      branch =
+        [hibernate_after: 50, line: "main", config: fn -> config end] ++
+          Keyword.delete(options, :config)
+
       pid = start_supervised!({Shifu.Kernel.Branch, branch})
       session = context.id
       # What the manager of plugins would tell it.
@@ -711,7 +725,7 @@ defmodule Shifu.SessionProcessTest do
 
       # It gets no message, so nothing else would have it collect its garbage.
       await(fn -> memory.() < Enum.max(busy) / 2 end)
-      assert %{position: 200} = Shifu.status(session)
+      assert %{position: {"main", 200}} = Shifu.status(session)
     end
   end
 
@@ -775,9 +789,9 @@ defmodule Shifu.SessionProcessTest do
 
   test "values for assigns in another version don't get to the Session", context do
     session = start(context)
-    newer = %{Entry.assigned(mode: :plan) | version: 2}
+    newer = %{Entry.assigns_changed(mode: :plan) | version: 2}
 
-    assert_raise ArgumentError, ~r/:assigned can't have another version/, fn ->
+    assert_raise ArgumentError, ~r/:assigns_changed can't have another version/, fn ->
       Shifu.append(session, "a1", newer)
     end
 

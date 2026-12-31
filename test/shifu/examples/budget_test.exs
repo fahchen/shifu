@@ -79,7 +79,8 @@ defmodule Shifu.Examples.BudgetTest do
     end)
   end
 
-  defp allow(session, id), do: Shifu.append(session, id, Entry.custom("budget_reset", nil))
+  defp allow(session, id),
+    do: Shifu.append(session, id, Entry.custom_recorded("budget_reset", nil))
 
   test "a model that insists on what is denied is stopped at the limit", context do
     session = start_with(context, "nothing")
@@ -101,6 +102,26 @@ defmodule Shifu.Examples.BudgetTest do
     :ok = send_and_wait(session, "m1", "go")
     over_budget(session)
     assert asked(context) == 3
+  end
+
+  test "a request that a fork has left counts once, until it is known how it ended" do
+    %{private: private} = Budget.init(:none, max: 2)
+    session = %{Shifu.Session.new("s_1") | private: private}
+
+    asked = [
+      {Entry.call_requested("model", %{}), {"main", 4}},
+      {Entry.call_finished({"main", 4}, :cancelled, :forked), {"3", 2}}
+    ]
+
+    used = fn later ->
+      Enum.reduce(Enum.concat(asked, later), session, fn {entry, position}, session ->
+        Budget.apply_entry(session, Entry.put_position(entry, position, DateTime.utc_now()))
+      end).private.used
+    end
+
+    assert used.([]) == 1
+    assert used.([{Entry.call_finished({"main", 4}, :ok, "hi"), {"main", 5}}]) == 1
+    assert used.([{Entry.call_finished({"main", 4}, :denied, :no), {"main", 5}}]) == 0
   end
 
   test "a request is still held after another input and after a restart", context do
@@ -165,7 +186,7 @@ defmodule Shifu.Examples.BudgetTest do
       await(fn ->
         entries = entries(context)
         asked = entries |> Enum.filter(&(&1.data[:tool] == "run_tests")) |> List.last()
-        Enum.any?(entries, &(&1.type == :run_finished and &1.position > asked.position))
+        Enum.any?(entries, &(&1.type == :run_finished and &1.number > asked.number))
       end)
 
       {:error, "red"}

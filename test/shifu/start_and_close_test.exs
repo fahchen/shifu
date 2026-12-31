@@ -192,9 +192,9 @@ defmodule Shifu.StartAndCloseTest do
       test = self()
 
       # The first read is for the list of plugins, which start_session does wait for.
-      FaultyTape.break(context.faults, :load_snapshot, fn _id, _opts -> :ok end)
+      FaultyTape.break(context.faults, :load_snapshot, fn _id, _line, _at_most, _opts -> :ok end)
 
-      FaultyTape.break(context.faults, :load_snapshot, fn _id, _opts ->
+      FaultyTape.break(context.faults, :load_snapshot, fn _id, _line, _at_most, _opts ->
         send(test, {:reading, self()})
         receive(do: (:go_on -> :ok))
       end)
@@ -263,7 +263,7 @@ defmodule Shifu.StartAndCloseTest do
       test = self()
 
       propose = fn state ->
-        send(test, {:asked, state.position})
+        send(test, {:asked, state.number})
         :pass
       end
 
@@ -283,13 +283,13 @@ defmodule Shifu.StartAndCloseTest do
 
       call = Task.async(fn -> Shifu.call(session, "wait", %{}, id: "c1") end)
       await(fn -> put_off(session) == 1 end)
-      refute_received {:asked, _position}
+      refute_received {:asked, _number}
       refute_received :ran
 
       send(child, :go_on)
       assert Task.await(call) == :ok
       assert_receive :ran
-      assert_receive {:asked, _position}
+      assert_receive {:asked, _number}
     end
 
     test "what is sent waits, and is written in that order", context do
@@ -387,7 +387,7 @@ defmodule Shifu.StartAndCloseTest do
     end
 
     defp once(entry) do
-      fn session -> if session.position == 1, do: {:ok, [entry]}, else: :pass end
+      fn session -> if session.number == 1, do: {:ok, [entry]}, else: :pass end
     end
 
     defp child(context, plugin) do
@@ -595,7 +595,7 @@ defmodule Shifu.StartAndCloseTest do
 
       crash(context)
       assert child(context, Starting) == child
-      assert Names.whereis({:call, context.id, 2}) == runner
+      assert Names.whereis({:call, context.id, {"main", 2}}) == runner
       send(runner, :go_on)
 
       await(fn -> length(entries(context)) == 2 end)
@@ -829,7 +829,7 @@ defmodule Shifu.StartAndCloseTest do
 
       propose = fn state ->
         calls = [call.("finishes"), call.("breaks"), call.("late")]
-        if state.position == 1, do: {:ok, calls}, else: :pass
+        if state.number == 1, do: {:ok, calls}, else: :pass
       end
 
       test = self()
@@ -942,7 +942,7 @@ defmodule Shifu.StartAndCloseTest do
 
     # A fault that stays until `up` is set.
     defp down(faults, up) do
-      fn _id, _from, _opts ->
+      fn _id, _seen, _opts ->
         if :atomics.get(up, 1) == 0 do
           FaultyTape.break(faults, :read, down(faults, up))
           raise "the Tape is down"
@@ -976,7 +976,7 @@ defmodule Shifu.StartAndCloseTest do
       assert_receive {:DOWN, ^monitor, :process, ^supervisor, :shutdown}
 
       start_again(context, [])
-      assert %{position: 2} = Shifu.status(session)
+      assert %{position: {"main", 2}} = Shifu.status(session)
       assert [%Entry{type: :input_received}] = entries(context)
     end
   end

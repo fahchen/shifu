@@ -56,8 +56,8 @@ defmodule Stress.StartClose do
   end
 
   defp tape(storage, id) do
-    {:ok, entries} = Shifu.Tape.Memory.read(id, 1, server: storage)
-    entries
+    {:ok, tape} = Shifu.Tape.Memory.read(id, %{}, server: storage)
+    tape
   end
 
   defp start_options(storage, id),
@@ -122,9 +122,14 @@ defmodule Stress.StartClose do
         :ok
 
       {:DOWN, ^monitor, :process, ^pid, reason} ->
-        Stress.fail(options, "a caller of #{id} broke: #{inspect(reason)}", tape(storage, id))
+        Stress.fail(
+          options,
+          "a caller of #{id} broke: #{inspect(reason)}",
+          Stress.in_order(tape(storage, id))
+        )
     after
-      10_000 -> Stress.fail(options, "a call of #{id} never returns", tape(storage, id))
+      10_000 ->
+        Stress.fail(options, "a call of #{id} never returns", Stress.in_order(tape(storage, id)))
     end
   end
 
@@ -167,12 +172,12 @@ defmodule Stress.StartClose do
     cond do
       not explained?(history) ->
         problem = "no order explains the answers of #{id}:\n" <> show(history)
-        Stress.fail(options, problem, tape(storage, id))
+        Stress.fail(options, problem, Stress.in_order(tape(storage, id)))
 
       Stress.await(&Stress.nothing_left?/0) != true ->
         left = Registry.select(Shifu.Registry, [{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}])
         problem = "processes are left after #{id}: #{inspect(left)}\n" <> show(history)
-        Stress.fail(options, problem, tape(storage, id))
+        Stress.fail(options, problem, Stress.in_order(tape(storage, id)))
 
       true ->
         :ok

@@ -16,7 +16,10 @@ defmodule Shifu.Examples.Approval do
   # Only the application may decide. Who wrote an entry is filled in by the
   # kernel, so no plugin can pretend to be the application.
   @impl Shifu.Plugin
-  def apply_entry(session, %{type: :custom, data: %{by: :app, name: name, data: decision}})
+  def apply_entry(session, %{
+        type: :custom_recorded,
+        data: %{by: :app, name: name, data: decision}
+      })
       when name in ["approved", "denied"] do
     decisions = Map.put(session.private.decisions, decision.source, {name, decision.args})
     put_private(session, :decisions, decisions)

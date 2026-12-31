@@ -175,7 +175,7 @@ defmodule Shifu.Kernel.Round do
       else: {:error, :malformed}
   end
 
-  # A plugin has no way to open a branch.
+  # A plugin has no way to open a fork.
   defp owned(%{data: %{fork: _fork}}, :call_requested, _plugin_id),
     do: {:error, :only_the_kernel}
 
@@ -186,8 +186,9 @@ defmodule Shifu.Kernel.Round do
   defp owned(%{data: %{source: {:app, _id}}}, :call_requested, _plugin_id),
     do: {:error, :not_the_application}
 
-  defp owned(%{data: data} = entry, type, plugin_id) when type in [:custom, :assigned],
-    do: {:ok, %{entry | data: %{data | by: plugin_id, beside: nil, entry_id: nil}}}
+  defp owned(%{data: data} = entry, type, plugin_id)
+       when type in [:custom_recorded, :assigns_changed],
+       do: {:ok, %{entry | data: %{data | by: plugin_id, beside: nil, entry_id: nil}}}
 
   defp owned(%{data: data} = entry, :input_received, _plugin_id),
     do: {:ok, %{entry | data: %{data | input_id: nil}}}
@@ -199,13 +200,15 @@ defmodule Shifu.Kernel.Round do
 
   defp owned(_entry, :call_finished, _plugin_id), do: {:error, :not_a_plugins_result}
 
-  defp owned(_entry, type, _plugin_id) when type in [:configured, :branched],
-    do: {:error, :only_the_kernel}
+  defp owned(_entry, type, _plugin_id)
+       when type in [:plugins_changed, :fork_started, :thread_rewound, :fork_reported],
+       do: {:error, :only_the_kernel}
 
   defp owned(entry, _type, _plugin_id), do: {:ok, entry}
 
-  defp from_app(%Entry{type: type, data: data} = entry) when type in [:custom, :assigned],
-    do: %{entry | data: %{data | by: :app, beside: nil}}
+  defp from_app(%Entry{type: type, data: data} = entry)
+       when type in [:custom_recorded, :assigns_changed],
+       do: %{entry | data: %{data | by: :app, beside: nil}}
 
   defp from_app(entry), do: entry
 end

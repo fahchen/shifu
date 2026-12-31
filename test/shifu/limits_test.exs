@@ -295,9 +295,9 @@ defmodule Shifu.LimitsTest do
 
     test "fails the Run also after a restart in between", context do
       at = DateTime.utc_now()
-      input = Entry.put_position(Entry.input_received("m1", "hi"), 1, at)
-      stop = Entry.put_position(Entry.stop_failed(Guard), 2, at)
-      :ok = Tape.append(context.tape, 0, [input, stop])
+      input = Entry.put_position(Entry.input_received("m1", "hi"), {"main", 1}, at)
+      stop = Entry.put_position(Entry.stop_failed(Guard), {"main", 2}, at)
+      :ok = Tape.append(context.tape, "main", 0, [input, stop])
       start(context)
       await(fn -> ended(context) != [] end)
 
@@ -431,8 +431,28 @@ defmodule Shifu.LimitsTest do
       await(fn -> send_and_wait(session, "m2", "hi") == :ok end)
     end
 
+    test "hasn't worked in between if it takes as long as it may for one request", context do
+      {FaultyTape, opts} = context.storage
+      session = start(%{context | storage: {FaultyTape, [timeout: 10_000] ++ opts}})
+
+      FaultyTape.break(context.faults, :append, :error)
+      assert {:error, :broken} = send_and_wait(session, "m1", "hi")
+      _state = rest(context)
+      FaultyTape.break(context.faults, :append, :error)
+
+      # More than 15 seconds, but not more than that and what the adapter may take.
+      :sys.replace_state(pid(context), fn %{down: {since, last}} = agent ->
+        %{agent | down: {since - 21_000, last - 21_000}}
+      end)
+
+      await(fn -> send_and_wait(session, "m1", "hi") == {:error, :broken} end)
+      {since, last} = :sys.get_state(pid(context)).down
+      assert last - since >= 21_000
+    end
+
     test "is noticed also if it may take as long as it wants", context do
-      session = start(context, storage_timeout: :infinity)
+      {FaultyTape, opts} = context.storage
+      session = start(%{context | storage: {FaultyTape, [timeout: :infinity] ++ opts}})
 
       for _time <- 1..2 do
         FaultyTape.break(context.faults, :append, :error)

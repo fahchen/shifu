@@ -45,11 +45,11 @@ defmodule Shifu.Kernel.Gate do
   """
   @spec put(Draft.t(), Entry.t(), [Entry.t()]) :: result()
   def put(%Draft{state: state} = draft, %Entry{} = entry, added \\ []) do
-    entry = complete(state, %{entry | position: nil, written_at: nil})
+    entry = complete(state, unwritten(entry))
 
     with :ok <- registered(state, entry),
          {:ok, [prepared | rest] = group} <-
-           prepare(state, entry, added, Draft.next_number(draft)),
+           prepare(state, entry, added, Draft.next_position(draft)),
          :ok <- valid_args(state, prepared),
          :ok <- check(state, group) do
       put_all(draft, [prepared | background(draft, prepared) ++ rest])
@@ -60,7 +60,7 @@ defmodule Shifu.Kernel.Gate do
     end
   end
 
-  # A call that opens a branch is of the kernel, not of a tool.
+  # A call that opens a fork is of the kernel, not of a tool.
   defp registered(_state, %Entry{data: %{fork: true}}), do: :ok
 
   defp registered(state, %Entry{type: :call_requested, data: %{tool: tool}} = entry) do
@@ -70,19 +70,19 @@ defmodule Shifu.Kernel.Gate do
   defp registered(_state, _entry), do: :ok
 
   # What is added comes right after the entry it was added to, before what is left.
-  @spec prepare(State.t(), Entry.t(), [Entry.t()], Entry.line_number()) ::
+  @spec prepare(State.t(), Entry.t(), [Entry.t()], Entry.position()) ::
           {:ok, prepared()} | {:crash, PluginCrash.t()}
-  defp prepare(state, entry, added, number),
-    do: prepare_all(state, [{entry, added}], number, 0, [])
+  defp prepare(state, entry, added, position),
+    do: prepare_all(state, [{entry, added}], position, 0, [])
 
-  defp prepare_all(_state, [], _number, _count, done), do: {:ok, Enum.reverse(done)}
+  defp prepare_all(_state, [], _position, _count, done), do: {:ok, Enum.reverse(done)}
 
-  defp prepare_all(state, [{entry, added} | left], number, count, done) do
+  defp prepare_all(state, [{entry, added} | left], {line, number} = position, count, done) do
     with {:ok, entry, added, count} <- prepare_one(state, entry, added, count),
          {:ok, entry} <- revise(state, entry) do
-      added = Enum.map(added, &{put_in(&1.data.beside, number), []})
-      number = number + if(background?(entry), do: 2, else: 1)
-      prepare_all(state, added ++ left, number, count, [entry | done])
+      added = Enum.map(added, &{put_in(&1.data.beside, position), []})
+      next = {line, number + if(background?(entry), do: 2, else: 1)}
+      prepare_all(state, added ++ left, next, count, [entry | done])
     end
   end
 
@@ -139,14 +139,17 @@ defmodule Shifu.Kernel.Gate do
 
   # The ID is for what the application sends.
   defp own(%Entry{data: data} = entry, plugin_id) do
-    %{entry | position: nil, written_at: nil, data: %{data | by: plugin_id, entry_id: nil}}
+    %{unwritten(entry) | data: %{data | by: plugin_id, entry_id: nil}}
   end
+
+  # Where and when an entry is written is not for a plugin to say.
+  defp unwritten(entry), do: %{entry | line: nil, number: nil, written_at: nil}
 
   defp same?(entry, original),
     do: Rules.well_formed?(entry) and Rules.same_identity?(entry, original)
 
   defp may_be_added?(entry),
-    do: Rules.well_formed?(entry) and entry.type in [:custom, :assigned]
+    do: Rules.well_formed?(entry) and entry.type in [:custom_recorded, :assigns_changed]
 
   # Before the next plugin looks for a key, and may not find it. Whether a call is in the
   # background is up to the call, and only if it says nothing up to the tool.
@@ -248,7 +251,7 @@ defmodule Shifu.Kernel.Gate do
 
   defp background(draft, entry) do
     if background?(entry),
-      do: [Entry.call_deferred(Draft.next_number(draft))],
+      do: [Entry.call_deferred(Draft.next_position(draft))],
       else: []
   end
 
@@ -261,7 +264,7 @@ defmodule Shifu.Kernel.Gate do
 
   # What was added doesn't come along: it may hold what was denied.
   defp deny(draft, %Entry{type: :call_requested} = entry, reason) do
-    id = Draft.next_number(draft)
+    id = Draft.next_position(draft)
     put_all(draft, [entry, Entry.call_finished(id, :denied, reason)])
   end
 

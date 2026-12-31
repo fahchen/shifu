@@ -17,16 +17,20 @@ defmodule Shifu.Kernel.LineName do
   not be taken for the line's own.
   """
 
+  alias Shifu.Entry
+  alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
 
+  @main Lines.main()
+
   @doc "The name of the agent of a Session, as a line of it sees it."
-  @spec thread(String.t(), String.t() | nil) :: GenServer.name()
-  def thread(session_id, nil), do: Names.via({:agent, session_id})
+  @spec thread(String.t(), Entry.line()) :: GenServer.name()
+  def thread(session_id, @main), do: Names.via({:agent, session_id})
   def thread(session_id, line), do: {:via, __MODULE__, {:thread, {session_id, line}}}
 
   @doc "The name of the agent, under which names are those of the line alone."
-  @spec own(String.t(), String.t() | nil) :: GenServer.name()
-  def own(session_id, nil), do: thread(session_id, nil)
+  @spec own(String.t(), Entry.line()) :: GenServer.name()
+  def own(session_id, @main), do: thread(session_id, @main)
   def own(session_id, line), do: {:via, __MODULE__, {:own, {session_id, line}}}
 
   # What `:via` asks of a module.
@@ -40,7 +44,7 @@ defmodule Shifu.Kernel.LineName do
     case registered({:child, line, key}) do
       :undefined ->
         if shared?(line, key),
-          do: whereis_name({:child, Names.line(session_id, parent(name)), key}),
+          do: whereis_name({:child, Names.line(session_id, Lines.parent(name)), key}),
           else: :undefined
 
       pid ->
@@ -80,14 +84,6 @@ defmodule Shifu.Kernel.LineName do
     case Names.lookup({:plugin_manager, line}) do
       {_pid, %MapSet{} = own} -> not MapSet.member?(own, key)
       _not_known -> false
-    end
-  end
-
-  # "21/25" was opened from "21", and that from the main line.
-  defp parent(name) do
-    case name |> String.split("/") |> Enum.drop(-1) do
-      [] -> nil
-      names -> Enum.join(names, "/")
     end
   end
 end

@@ -46,15 +46,15 @@ defmodule Shifu.Listed do
   @doc "The lists of plugins on the Tape, without options."
   @spec lists(map()) :: [[module() | {module(), atom()}]]
   def lists(context) do
-    Enum.map(configured(context), fn data -> Enum.map(data.plugins, &id/1) end)
+    Enum.map(changes(context), fn data -> Enum.map(data.plugins, &id/1) end)
   end
 
   defp id({module, opts}), do: if(opts[:as], do: {module, opts[:as]}, else: module)
 
-  @doc "The data of each `:configured` entry."
-  @spec configured(map()) :: [map()]
-  def configured(context) do
-    {:ok, entries} = Tape.read(context.tape)
-    for %{type: :configured, data: data} <- entries, do: data
+  @doc "The data of each `:plugins_changed` entry of the main line."
+  @spec changes(map()) :: [map()]
+  def changes(context) do
+    {:ok, lines} = Tape.read(context.tape)
+    for %{type: :plugins_changed, data: data} <- Map.get(lines, "main", []), do: data
   end
 end

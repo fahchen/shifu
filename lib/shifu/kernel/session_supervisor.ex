@@ -21,6 +21,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
   alias Shifu.Kernel.Agent
   alias Shifu.Kernel.BranchSupervisor
+  alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginList
   alias Shifu.Kernel.TapeWriter
@@ -28,8 +29,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
   @defaults [
     snapshot_every: 100,
-    max_proposals: 100,
-    storage_timeout: 5_000
+    max_proposals: 100
   ]
   @required [:id, :tape]
   # Without a default, because it matters whether they are given.
@@ -51,16 +51,12 @@ defmodule Shifu.Kernel.SessionSupervisor do
     _tape = Keyword.fetch!(opts, :tape)
 
     with :ok <- max_proposals(opts[:max_proposals]),
-         :ok <- storage_timeout(opts[:storage_timeout]),
          {:ok, given} <- PluginList.given(opts),
          do: {:ok, {:prepared, given, Keyword.drop(opts, @list)}}
   end
 
   defp max_proposals(max) when max == :infinity or (is_integer(max) and max > 0), do: :ok
   defp max_proposals(other), do: {:error, {:invalid_option, {:max_proposals, other}}}
-
-  defp storage_timeout(ms) when ms == :infinity or (is_integer(ms) and ms > 0), do: :ok
-  defp storage_timeout(other), do: {:error, {:invalid_option, {:storage_timeout, other}}}
 
   @doc """
   Starts a Session under `Shifu.Sessions`, and waits until its plugins have said what
@@ -159,19 +155,21 @@ defmodule Shifu.Kernel.SessionSupervisor do
   @impl Supervisor
   def init({:prepared, given, opts}) do
     id = opts[:id]
+    tape = Tape.new(id, opts[:tape])
 
     agent = [
       id: id,
-      storage_timeout: opts[:storage_timeout],
+      request_timeout: Keyword.get(tape.opts, :timeout, 5_000),
       waiter: opts[:waiter],
       hibernate_after: @hibernate_after
     ]
 
-    writer = [id: id, tape: Tape.new(id, opts[:tape]), hibernate_after: @hibernate_after]
+    writer = [id: id, tape: tape, hibernate_after: @hibernate_after]
 
     # A function, so that no log of a supervisor shows the options of the plugins.
     branch = [
       id: id,
+      line: Lines.main(),
       given: fn -> given end,
       snapshot_every: opts[:snapshot_every],
       max_proposals: opts[:max_proposals],

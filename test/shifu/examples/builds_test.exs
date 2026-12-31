@@ -40,7 +40,8 @@ defmodule Shifu.Examples.BuildsTest do
 
   defp outcome(context, tool) do
     ids =
-      for %{type: :call_requested, data: %{tool: ^tool}} = e <- entries(context), do: e.position
+      for %{type: :call_requested, data: %{tool: ^tool}} = e <- entries(context),
+          do: Entry.position(e)
 
     for %{type: :call_finished, data: %{call_id: id} = data} <- entries(context),
         id in ids,
@@ -99,7 +100,7 @@ defmodule Shifu.Examples.BuildsTest do
     # Told twice, written once.
     Process.exit(watcher(context), :kill)
     crash(context)
-    :ok = Shifu.append(context.session, "a1", Entry.custom("later", nil))
+    :ok = Shifu.append(context.session, "a1", Entry.custom_recorded("later", nil))
     assert results(context) == ["Build 1 is over: green"]
   end
 
@@ -114,7 +115,7 @@ defmodule Shifu.Examples.BuildsTest do
   end
 
   test "one whose node went down before it was written is found again", context do
-    gone? = fn -> Names.whereis({:call, context.id, 4}) == nil end
+    gone? = fn -> Names.whereis({:call, context.id, {"main", 4}}) == nil end
 
     node = fn ->
       Process.exit(Names.whereis({:session, context.id}), :kill)
@@ -150,6 +151,29 @@ defmodule Shifu.Examples.BuildsTest do
     send(context.service, :go_on)
     await(fn -> BuildService.builds(context.service) == [{"main", "stopped"}] end)
     assert results(context) == []
+  end
+
+  test "one that a fork has left while it started goes on", context do
+    test = self()
+
+    :ok =
+      BuildService.after_start(context.service, fn ->
+        send(test, :started)
+        receive(do: (:go_on -> {:ok, 1}))
+      end)
+
+    :ok = send_and_wait(context.session, "m1", "build main")
+    assert_receive :started
+    :ok = Shifu.fork(context.session, "hello", id: "f1")
+    # The fork cancels the call, which is open where it goes on from.
+    await(fn -> {:cancelled, :forked} in outcome(context, "start_build") end)
+
+    # Had the watcher asked what to do with the build, it would wait for the answer.
+    send(context.service, :go_on)
+    await(fn -> {:ok, %{build: 1}} in outcome(context, "start_build") end)
+    assert BuildService.builds(context.service) == [{"main", nil}]
+    :ok = BuildService.finish(context.service, 1, "green")
+    await(fn -> results(context) == ["Build 1 is over: green"] end)
   end
 
   test "one that couldn't be started is left to the model", context do

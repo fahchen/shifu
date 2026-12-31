@@ -49,8 +49,7 @@ defmodule Stress.Faults do
         ops: 40,
         kill_every: 700,
         pause: 40,
-        hang: 2_000,
-        storage_timeout: 5_000
+        hang: 2_000
       )
 
     Workload.run(options, &spec(options, &1), &play/1)
@@ -113,14 +112,8 @@ defmodule Stress.Faults do
 
   defp find(:child, line), do: Names.whereis({:child, line, Enum.random([:a, :b, :c])})
 
-  defp find(:call, line) do
-    calls =
-      for {{:call, ^line, _call}, pid} <-
-            Registry.select(Shifu.Registry, [{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}]),
-          do: pid
-
-    random(calls)
-  end
+  defp find(:call, {id, line}), do: random(calls(id, line))
+  defp find(:call, id), do: random(calls(id, "main"))
 
   # A task that asks plugins about entries, or for `init`.
   defp find(:entry_pipeline, id) do
@@ -131,6 +124,11 @@ defmodule Stress.Faults do
   end
 
   defp find(kind, id), do: Names.whereis({kind, id})
+
+  defp calls(id, line) do
+    match = [{{{:call, id, {line, :_}}, :"$1", :_}, [], [:"$1"]}]
+    Registry.select(Shifu.Registry, match)
+  end
 
   defp random([]), do: nil
   defp random(list), do: Enum.random(list)

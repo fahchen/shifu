@@ -9,15 +9,17 @@ defmodule Shifu.Session do
   ## Fields
 
     * `id`
-    * `line` - the line this is the Session of, `nil` for the main one. It is
+    * `line` - the line this is the Session of, `"main"` or the name of a fork. It is
       computed from the entries on the path of that line.
-    * `position` - of the last entry of the Tape that was looked at, 0 for an empty
-      one. Those of other lines and of parts that a rewind has left count here too.
+    * `number` - of the last entry of that line, 0 if it has none. Those of a part that a
+      rewind has left count here too.
+    * `path` - the entries that led here, as stretches `{line, first, last}` of numbers,
+      the newest first. `later?/3` goes by it.
     * `run` - the open `Shifu.Session.Run`, or `nil`
-    * `calls` - by call ID, which is a number in the line, every `Shifu.Session.Call` that is not finished and
-      the finished ones of the open Run
-    * `ids` - which IDs sent by the application are on the Tape, and at what position.
-      All lines share them, and a rewind doesn't give them back.
+    * `calls` - by call ID, which is a position, every `Shifu.Session.Call` that is not
+      finished and the finished ones of the open Run
+    * `ids` - which IDs the application has sent to this line, and at what position they
+      are. A rewind doesn't give them back.
     * `tools` - what a model may ask for, by name: the `description`,
       `input_schema` and `output_schema` of every tool that isn't internal. Not on
       the Tape, it comes from the plugins.
@@ -26,7 +28,7 @@ defmodule Shifu.Session do
     * `assigns` - state that is shared by the application, the plugins and the tools
     * `private` - state of each plugin, by `t:Shifu.Plugin.id/0`. A plugin only sees its
       own.
-    * `configured` - the data of the last `:configured` entry, without its metadata.
+    * `configured` - the data of the last `:plugins_changed` entry, without its metadata.
       `nil` if there is none, and in what plugins and tools get to see, which holds the
       options of no other plugin.
     * `plugin` - the plugin that is looking at the Session, as the Tape names it, see
@@ -40,7 +42,7 @@ defmodule Shifu.Session do
   call can still be looked up while they handle its result:
 
     1. `record/2` updates the fields the kernel owns, and puts the values of an
-       `:assigned` entry into `assigns`
+       `:assigns_changed` entry into `assigns`
     2. each plugin updates `assigns` and its own `private`, between `view/2`
        and `merge/3`
     3. `prune/2` drops the calls nobody needs any more
@@ -56,8 +58,9 @@ defmodule Shifu.Session do
   typed_structor do
     field :id, String.t(), enforce: true
     field :run, Run.t()
-    field :line, Entry.line()
-    field :position, non_neg_integer(), default: 0
+    field :line, Entry.line(), default: "main"
+    field :number, non_neg_integer(), default: 0
+    field :path, [{Entry.line(), Entry.line_number(), Entry.line_number()}], default: []
     field :calls, %{optional(Entry.call_id()) => Call.t()}, default: %{}
     field :ids, %{optional({Entry.type(), term()}) => Entry.position()}, default: %{}
     field :tools, %{optional(String.t()) => tool()}, default: %{}
@@ -74,30 +77,58 @@ defmodule Shifu.Session do
   def new(id) when is_binary(id), do: %__MODULE__{id: id}
 
   @doc """
-  Updates the Session with the next entry, as far as that is up to the kernel.
+  Updates the Session with the next entry on its path, as far as that is up to the
+  kernel.
 
-  The entry must have the position right after the Session's. It is not checked
-  against the rules for writing: that happens before an entry gets this far. An
-  entry that the kernel hasn't numbered has the number of its position.
+  One of its own line must have the number right after the Session's. It is not checked
+  against the rules for writing: that happens before an entry gets this far.
   """
   @spec record(t(), Entry.t()) :: t()
   def record(%__MODULE__{} = session, %Entry{} = entry) do
-    session = skip(session, entry)
-    update(session, entry.number || entry.position, entry.type, entry.data)
+    session = session |> skip(entry) |> go_on(entry)
+    update(session, Entry.position(entry), entry.type, entry.data)
   end
 
+  defp go_on(%{path: [{line, first, last} | earlier]} = session, %{line: line, number: number})
+       when number == last + 1,
+       do: %{session | path: [{line, first, number} | earlier]}
+
+  defp go_on(session, %{line: line, number: number}),
+    do: %{session | path: [{line, number, number} | session.path]}
+
   @doc """
-  Passes over the next entry, which is not on the path of the line. Its ID counts all
-  the same.
+  Passes over an entry that is not on the path of the line. The ID of one that the line
+  has left counts all the same.
   """
   @spec skip(t(), Entry.t()) :: t()
-  def skip(%__MODULE__{position: last} = session, %Entry{position: position} = entry) do
-    if position != last + 1 do
+  def skip(%__MODULE__{line: line, number: last} = session, %Entry{line: line} = entry) do
+    if entry.number != last + 1 do
       raise ArgumentError,
-            "expected the entry at position #{last + 1}, got: #{inspect(position)}"
+            "expected the entry #{last + 1} of the line #{inspect(line)}, " <>
+              "got: #{inspect(entry.number)}"
     end
 
-    remember_id(%{session | position: position}, entry)
+    remember_id(%{session | number: entry.number}, entry)
+  end
+
+  def skip(%__MODULE__{} = session, %Entry{}), do: session
+
+  @doc """
+  Whether a position comes after another one on the path of the Session.
+
+  Numbers alone only tell that within one line, and a path may go through several. What
+  isn't on the path comes before all that is, and so does `{"main", 0}`.
+  """
+  @spec later?(t(), Entry.from(), Entry.from()) :: boolean()
+  def later?(%__MODULE__{path: path}, one, other), do: place(path, one) > place(path, other)
+
+  defp place(path, {line, number}) do
+    off? = fn {of, first, last} -> of != line or number < first or number > last end
+
+    case Enum.drop_while(path, off?) do
+      [] -> {0, 0}
+      stretches -> {length(stretches), number}
+    end
   end
 
   @doc """
@@ -162,26 +193,26 @@ defmodule Shifu.Session do
   @spec id_key(Entry.t()) :: {Entry.type(), term()} | nil
   def id_key(%Entry{data: %{input_id: id}}) when id != nil, do: {:input_received, id}
   def id_key(%Entry{data: %{stop_id: id}}) when id != nil, do: {:stop_requested, id}
-  def id_key(%Entry{data: %{entry_id: id}}) when id != nil, do: {:custom, id}
-  def id_key(%Entry{data: %{branch_id: id}}) when id != nil, do: {:branched, id}
+  def id_key(%Entry{data: %{entry_id: id}}) when id != nil, do: {:custom_recorded, id}
+  def id_key(%Entry{data: %{rewind_id: id}}) when id != nil, do: {:thread_rewound, id}
   def id_key(%Entry{data: %{source: {:app, id}}}), do: {:call_requested, id}
   def id_key(%Entry{}), do: nil
 
   defp remember_id(session, entry) do
     case id_key(entry) do
       nil -> session
-      key -> %{session | ids: Map.put_new(session.ids, key, entry.position)}
+      key -> %{session | ids: Map.put_new(session.ids, key, Entry.position(entry))}
     end
   end
 
   # The first input after a stop starts again.
-  defp update(%{run: %Run{} = run} = session, number, :input_received, _data)
-       when is_integer(run.stopped_at) and run.stopped_at > run.started_at,
-       do: %{session | run: %{run | started_at: number}}
+  defp update(%{run: run} = session, at, :input_received, _data) do
+    if run != nil and stopped?(session),
+      do: %{session | run: %{run | started_at: at}},
+      else: open_run(session, at)
+  end
 
-  defp update(session, number, :input_received, _data), do: open_run(session, number)
-
-  defp update(session, number, :call_requested, data) do
+  defp update(session, at, :call_requested, data) do
     call = %Call{
       tool: data.tool,
       args: data.args,
@@ -190,55 +221,62 @@ defmodule Shifu.Session do
       fork: data[:fork] == true
     }
 
-    session = open_run(session, number)
-    %{session | calls: Map.put(session.calls, number, call)}
+    session = open_run(session, at)
+    %{session | calls: Map.put(session.calls, at, call)}
   end
 
-  defp update(session, _number, :call_deferred, data) do
+  defp update(session, _at, :call_deferred, data) do
     update_call(session, data.call_id, fn call ->
       %{call | mode: :background, meta: Map.merge(call.meta, data.meta)}
     end)
   end
 
-  defp update(session, _number, :call_finished, data),
+  defp update(session, _at, :call_finished, data),
     do: update_call(session, data.call_id, &%{&1 | outcome: data.outcome})
 
   # That of a rewind, which leaves nothing running: it covers the calls in the
   # background, too.
-  defp update(session, number, :stop_requested, %{all: true}) do
+  defp update(session, at, :stop_requested, %{all: true}) do
     calls = Map.new(session.calls, fn {id, call} -> {id, stop_open(call)} end)
-    run = session.run && %{session.run | stopped_at: number}
+    run = session.run && %{session.run | stopped_at: at}
     %{session | run: run, calls: calls}
   end
 
-  defp update(%{run: nil} = session, _number, :stop_requested, %{target: :run}), do: session
+  defp update(%{run: nil} = session, _at, :stop_requested, %{target: :run}), do: session
 
-  defp update(session, number, :stop_requested, %{target: :run} = data) do
+  defp update(session, at, :stop_requested, %{target: :run} = data) do
     calls = Map.new(session.calls, fn {id, call} -> {id, stop_foreground(call)} end)
     failed = data[:failed] || session.run.failed
-    %{session | run: %{session.run | stopped_at: number, failed: failed}, calls: calls}
+    %{session | run: %{session.run | stopped_at: at, failed: failed}, calls: calls}
   end
 
-  defp update(session, _number, :stop_requested, %{target: call_id}),
+  defp update(session, _at, :stop_requested, %{target: call_id}),
     do: update_call(session, call_id, &%{&1 | stopping: true})
 
-  defp update(%{run: %Run{} = run} = session, _number, :run_finished, _data)
-       when is_integer(run.stopped_at) and run.started_at > run.stopped_at,
-       do: %{session | run: %Run{started_at: run.started_at}}
+  defp update(%{run: run} = session, _at, :run_finished, _data) do
+    if run.stopped_at != nil and not stopped?(session),
+      do: %{session | run: %Run{started_at: run.started_at}},
+      else: %{session | run: nil}
+  end
 
-  defp update(session, _number, :run_finished, _data), do: %{session | run: nil}
-  defp update(session, _number, type, _data) when type in [:custom, :branched], do: session
+  defp update(session, _at, type, _data)
+       when type in [:custom_recorded, :fork_started, :thread_rewound, :fork_reported],
+       do: session
 
-  defp update(session, _number, :configured, data),
+  defp update(session, _at, :plugins_changed, data),
     do: %{session | configured: Map.delete(data, :meta)}
 
-  defp update(session, _number, :assigned, data),
+  defp update(session, _at, :assigns_changed, data),
     do: %{session | assigns: Map.merge(session.assigns, data.assigns)}
 
-  defp open_run(%{run: nil} = session, number),
-    do: %{session | run: %Run{started_at: number}}
+  # Whether nothing has come since the stop.
+  defp stopped?(%{run: %{started_at: started, stopped_at: stopped}} = session),
+    do: stopped != nil and later?(session, stopped, started)
 
-  defp open_run(session, _number), do: session
+  defp open_run(%{run: nil} = session, at),
+    do: %{session | run: %Run{started_at: at}}
+
+  defp open_run(session, _at), do: session
 
   defp stop_foreground(%Call{mode: :foreground} = call), do: stop_open(call)
   defp stop_foreground(call), do: call

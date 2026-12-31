@@ -9,6 +9,7 @@ defmodule Shifu.RealModelTest do
   use Shifu.SessionCase, async: true
 
   alias Shifu.DefaultLoop
+  alias Shifu.Entry
   alias Shifu.Model.Anthropic
   alias Shifu.Model.OpenAI
 
@@ -156,7 +157,7 @@ defmodule Shifu.RealModelTest do
 
       {:shifu, _id, {:entry, %{type: :call_requested, data: %{tool: "model"}} = entry}} ->
         # Only the pieces of the last answer count.
-        follow(%{run | pieces: [], requests: [entry.position | run.requests]})
+        follow(%{run | pieces: [], requests: [Entry.position(entry) | run.requests]})
 
       {:shifu, _id, {:entry, %{type: :call_requested, data: %{tool: tool}}}} ->
         follow(%{run | tools: [tool | run.tools]})

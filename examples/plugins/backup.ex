@@ -44,7 +44,7 @@ defmodule Shifu.Examples.Backup do
   end
 
   def apply_entry(%{plugin: me} = session, %{type: :call_requested, data: %{source: me}} = entry),
-    do: put_private(session, :backup, {:running, entry.number})
+    do: put_private(session, :backup, {:running, Shifu.Entry.position(entry)})
 
   # One that hasn't started is not needed any more.
   def apply_entry(session, %{type: :stop_requested, data: %{target: :run}}) do

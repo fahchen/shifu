@@ -2,71 +2,82 @@ defmodule Shifu.Entry do
   @moduledoc """
   One record of a Tape.
 
-  The same struct is used before and after writing. `position` is `nil` until
-  the kernel has written the entry, so only an entry with a position is a fact.
-  `nil` sorts after every number in Elixir: never compare a position that may
-  still be `nil`.
+  The same struct is used before and after writing. `number` is `nil` until the kernel
+  has written the entry, so only an entry with a number is a fact. `nil` sorts after
+  every number in Elixir: never compare a number that may still be `nil`.
 
   ## Fields
 
-    * `position` - place on the Tape, from 1. Filled in by the kernel.
-    * `number` - place in its line, from 1. The kernel fills it in when it writes or
-      reads the entry, it isn't on the Tape.
-    * `line` - the line it is on, `nil` for the main line, else its name, such as
-      `"21"` or `"21/25"`.
+    * `line` - the line it is on: `"main"`, or the name of a fork, such as `"21"` or
+      `"21/3"`. Filled in by the kernel.
+    * `number` - place in its line, from 1. Filled in by the kernel.
     * `written_at` - when it was written. Filled in by the kernel.
-    * `type` - one of the ten types below.
-    * `version` - format of `data`. For `:custom` it belongs to whoever writes
+    * `type` - one of the types below
+    * `version` - format of `data`. For `:custom_recorded` it belongs to whoever writes
       the entry, and the kernel takes any. For the other types it belongs to the
-      kernel, which knows one for each, see `known_version?/1`.
+      kernel, and is 1, see `known_version?/1`.
     * `data` - the content, a map. Its keys are fixed for each type, see below. A
-      `:custom` entry has a `data` of its own in there, which may be anything.
+      `:custom_recorded` entry has a `data` of its own in there, which may be anything.
 
   ## Types
 
   | type | data |
   | --- | --- |
   | `:input_received` | `input_id`, `content` |
-  | `:call_requested` | `tool`, `args`, `background`, `source`, and `fork` if it opens a branch |
+  | `:call_requested` | `tool`, `args`, `background`, `source`, and `fork` if it opens a fork |
   | `:call_deferred` | `call_id` |
   | `:call_finished` | `call_id`, `outcome`, `value` |
   | `:stop_requested` | `stop_id`, `target` |
   | `:run_finished` | `reason` |
-  | `:assigned` | `entry_id`, `by`, `assigns`, `beside` |
-  | `:custom` | `entry_id`, `by`, `name`, `data`, `beside` |
-  | `:configured` | `plugins`, `tools`, `forks`, `given` |
-  | `:branched` | `from`, `branch_id` |
+  | `:assigns_changed` | `entry_id`, `by`, `assigns`, `beside` |
+  | `:custom_recorded` | `entry_id`, `by`, `name`, `data`, `beside` |
+  | `:plugins_changed` | `plugins`, `tools`, `forks`, `given` |
+  | `:fork_started` | `from` |
+  | `:thread_rewound` | `from`, `rewind_id` |
+  | `:fork_reported` | `fork`, `outcome`, `value` |
 
-  `:branched` says where its line goes on from: `from` is a position of the Tape, or 0
-  for an empty start. The entries of a line are those on its path, which is found by
-  going back from its last entry. `branch_id` is what the application sends a rewind
-  under, `nil` otherwise. Only the kernel writes it, and no plugin is asked about it.
+  The name of a type is a noun and what happened to it, and the function that builds
+  such an entry has the same name.
 
-  ## Positions and numbers
+  `:plugins_changed` says which plugins a Session has, see `Shifu.add_plugin/3`.
+  `plugins` are all of them as `{module, options}`, in order. `tools` and `forks` are
+  the options of that name of `Shifu.start_session/1`. `given` is what the application
+  has given the last time it gave `:plugins`, as a map with these three keys, or `nil`
+  if it never did.
 
-  The Tape has one order, `position`, which all lines share. Appending, subscribing and
-  snapshots go by it. Each line also counts its own `number`, and whatever points
-  from one entry or the Session to another, such as `call_id`, `source` and
-  `run.started_at`, is such a number. Without a `:branched` entry both are the same.
-  A plugin that keeps a note of an entry keeps its `number`.
+  `:fork_started` is the first entry of each fork, and `:thread_rewound` is written by a
+  rewind. `from` is the position that the line goes on from. The entries of a line are
+  those on its path, which is found by going back from its last entry. `rewind_id` is
+  what the application sends a rewind under, `nil` otherwise.
 
-  `:configured` says which plugins a Session has, see `Shifu.add_plugin/3`. Only the
-  kernel writes it, and no plugin is asked about it. `plugins` are all of them as
-  `{module, options}`, in order. `tools` and `forks` are the options of that name of
-  `Shifu.start_session/1`. `given` is what the application has given the last time it
-  gave `:plugins`, as a map with these three keys, or `nil` if it never did.
+  `:fork_reported` is what the fork of that name has concluded with. The outcome of the
+  call that opened it is written after that, on the line of the call.
 
-  Each of them has `meta` as well, a map for what isn't part of the content, such as
+  Only the kernel writes these four, and no plugin is asked about them.
+
+  Each entry has `meta` as well, a map for what isn't part of the content, such as
   the channel an input comes from. The kernel stores it and never interprets it, and
   plugins may change it. What the kernel writes by itself has an empty one.
 
-  A call is identified by the number of its `:call_requested` entry.
+  ## Positions
+
+  Each line counts its own entries. `line` and `number` together are the position of an
+  entry, `{"main", 6}`, see `position/1`. Whatever points to an entry is a position:
+  a call is identified by that of its `:call_requested` entry, and `source`, `beside`
+  and `from` hold them too. `{"main", 0}` is an empty start.
+
+  Within one line, a higher number is later. Between two lines there is no order, unless
+  one goes on from the other: see `Shifu.Session.later?/3`.
+
+  ## IDs and sources
 
   The IDs an application sends (`input_id`, `stop_id`, `entry_id`) let it send
   the same thing again without writing it twice. They are `nil` on entries that
   a plugin proposes, which are never sent again.
 
-  The ID of a call that the application starts is in its `source`, `{:app, id}`.
+  The ID of a call that the application starts is in its `source`, `{:app, id}`. That of
+  a tool that a model asked for is `{position, index}`: the entry with the answer, and
+  which of its tools it is, from 1.
 
   `source`, `by` and `beside` say where an entry comes from. The kernel fills
   in `by`, `beside` and the `source` a plugin leaves out, so a plugin can't
@@ -77,7 +88,7 @@ defmodule Shifu.Entry do
   `background` says whether a call is in the background from the start. Before it is
   written it may be `nil`, for whatever the tool says. The kernel fills that in, so on
   the Tape it is `true` or `false`, and with `true` a `:call_deferred` entry comes right
-  after it. Calls that were written before there was this key don't have it.
+  after it.
 
   ## Values the kernel writes
 
@@ -108,43 +119,43 @@ defmodule Shifu.Entry do
     :call_finished,
     :stop_requested,
     :run_finished,
-    :assigned,
-    :custom,
-    :configured,
-    :branched
+    :assigns_changed,
+    :custom_recorded,
+    :plugins_changed,
+    :fork_started,
+    :thread_rewound,
+    :fork_reported
   ]
 
   @outcomes [:ok, :error, :denied, :result_denied, :cancelled, :unknown]
 
-  # The format of `data` for every type but `:custom`. The format of
+  # The format of `data` for every type but `:custom_recorded`. The format of
   # `Shifu.Kernel.Snapshot` goes up with it: entries before one aren't read again.
   @version 1
-  # A version of its own for the types that came later, so that a Shifu that doesn't
-  # know them refuses the Tape instead of breaking on it.
-  @later_types [:configured, :branched]
-  @later_version 2
 
   typed_structor do
-    field :position, position()
-    field :number, line_number()
     field :line, line()
+    field :number, line_number()
     field :written_at, DateTime.t()
     field :type, type(), enforce: true
     field :version, pos_integer(), default: @version
     field :data, map(), default: %{}
   end
 
-  @typedoc "A place on the Tape."
-  @type position :: pos_integer()
+  @typedoc "The name of a line: `\"main\"`, or that of a fork."
+  @type line :: String.t()
 
   @typedoc "A place in a line."
   @type line_number :: pos_integer()
 
-  @typedoc "The name of a line, `nil` for the main one."
-  @type line :: String.t() | nil
+  @typedoc "A place on the Tape."
+  @type position :: {line(), line_number()}
 
-  @typedoc "The number of the call's `:call_requested` entry."
-  @type call_id :: line_number()
+  @typedoc "Where a line goes on from: a position, or `{\"main\", 0}` for an empty start."
+  @type from :: {line(), non_neg_integer()}
+
+  @typedoc "The position of the call's `:call_requested` entry."
+  @type call_id :: position()
 
   @type type ::
           :input_received
@@ -153,10 +164,12 @@ defmodule Shifu.Entry do
           | :call_finished
           | :stop_requested
           | :run_finished
-          | :assigned
-          | :custom
-          | :configured
-          | :branched
+          | :assigns_changed
+          | :custom_recorded
+          | :plugins_changed
+          | :fork_started
+          | :thread_rewound
+          | :fork_reported
 
   @typedoc """
   How a call ended.
@@ -173,6 +186,24 @@ defmodule Shifu.Entry do
 
   @typedoc "What a stop applies to: the open Run, or one call."
   @type target :: :run | call_id()
+
+  @doc "Whether a term is a position, for guards."
+  defguard is_position(term)
+           when is_tuple(term) and tuple_size(term) == 2 and is_binary(elem(term, 0)) and
+                  is_integer(elem(term, 1)) and elem(term, 1) > 0
+
+  @doc "Whether a term is a position or `{\"main\", 0}`, a blank start, for guards."
+  defguard is_from(term) when is_position(term) or term == {"main", 0}
+
+  @doc """
+  Where an entry is on the Tape. Only one that is written has a position.
+
+      iex> Shifu.Entry.position(%{Shifu.Entry.input_received("m1", "hi") | line: "main", number: 3})
+      {"main", 3}
+  """
+  @spec position(t()) :: position()
+  def position(%__MODULE__{line: line, number: number}) when is_integer(number),
+    do: {line, number}
 
   @doc "All entry types."
   @spec types() :: [type()]
@@ -194,13 +225,13 @@ defmodule Shifu.Entry do
 
   Every other option ends up in `meta`.
 
-      iex> entry = Shifu.Entry.call_requested("lint", %{path: "lib"}, source: {3, 1}, wake: false)
+      iex> entry = Shifu.Entry.call_requested("lint", %{path: "lib"}, source: {{"main", 3}, 1}, wake: false)
       iex> entry.data
       %{
         tool: "lint",
         args: %{path: "lib"},
         background: nil,
-        source: {3, 1},
+        source: {{"main", 3}, 1},
         meta: %{wake: false}
       }
   """
@@ -234,7 +265,7 @@ defmodule Shifu.Entry do
   @doc "A request to stop the open Run or one call."
   @spec stop_requested(target(), term(), map()) :: t()
   def stop_requested(target, stop_id \\ nil, meta \\ %{})
-      when (target == :run or (is_integer(target) and target > 0)) and is_map(meta),
+      when (target == :run or is_position(target)) and is_map(meta),
       do: new(:stop_requested, %{stop_id: stop_id, target: target, meta: meta})
 
   @doc "The end of a Run."
@@ -252,12 +283,12 @@ defmodule Shifu.Entry do
     * `:entry_id` - the ID the application sends it under
     * `:meta` - see above
 
-      iex> Shifu.Entry.assigned(%{title: "Fix the build", mode: :plan}).data.assigns
+      iex> Shifu.Entry.assigns_changed(%{title: "Fix the build", mode: :plan}).data.assigns
       %{title: "Fix the build", mode: :plan}
   """
-  @spec assigned(Enumerable.t(), keyword()) :: t()
-  def assigned(assigns, opts \\ []) do
-    new(:assigned, %{
+  @spec assigns_changed(Enumerable.t(), keyword()) :: t()
+  def assigns_changed(assigns, opts \\ []) do
+    new(:assigns_changed, %{
       entry_id: opts[:entry_id],
       by: nil,
       assigns: Map.new(assigns),
@@ -275,10 +306,10 @@ defmodule Shifu.Entry do
     * `:version` - format of `data`, 1 by default
     * `:meta` - see above
   """
-  @spec custom(String.t(), term(), keyword()) :: t()
-  def custom(name, data, opts \\ []) when is_binary(name) do
+  @spec custom_recorded(String.t(), term(), keyword()) :: t()
+  def custom_recorded(name, data, opts \\ []) when is_binary(name) do
     entry =
-      new(:custom, %{
+      new(:custom_recorded, %{
         entry_id: opts[:entry_id],
         by: nil,
         name: name,
@@ -292,12 +323,11 @@ defmodule Shifu.Entry do
 
   @doc false
   # The list of plugins, which only the kernel writes.
-  @spec configured(Shifu.Kernel.PluginList.t()) :: t()
-  def configured(list),
-    do: %{new(:configured, Map.put(list, :meta, %{})) | version: @later_version}
+  @spec plugins_changed(Shifu.Kernel.PluginList.t()) :: t()
+  def plugins_changed(list), do: new(:plugins_changed, Map.put(list, :meta, %{}))
 
   @doc false
-  # A call that opens a branch, which only the kernel writes. `:fork` in its data tells
+  # A call that opens a fork, which only the kernel writes. `:fork` in its data tells
   # it from a call of a tool that happens to be called "fork".
   @spec fork_requested(map(), keyword()) :: t()
   def fork_requested(args, opts) do
@@ -322,17 +352,24 @@ defmodule Shifu.Entry do
   end
 
   @doc false
-  # Where a line goes on from, which only the kernel writes.
-  @spec branched(non_neg_integer(), term(), map()) :: t()
-  def branched(from, branch_id, meta \\ %{}) do
-    data = %{from: from, branch_id: branch_id, meta: meta}
-    %{new(:branched, data) | version: @later_version}
-  end
+  # Where a fork goes on from. Like the next two, only the kernel writes it.
+  @spec fork_started(from()) :: t()
+  def fork_started(from), do: new(:fork_started, %{from: from, meta: %{}})
+
+  @doc false
+  @spec thread_rewound(from(), term(), map()) :: t()
+  def thread_rewound(from, rewind_id, meta \\ %{}),
+    do: new(:thread_rewound, %{from: from, rewind_id: rewind_id, meta: meta})
+
+  @doc false
+  @spec fork_reported(line(), outcome(), term()) :: t()
+  def fork_reported(fork, outcome, value),
+    do: new(:fork_reported, %{fork: fork, outcome: outcome, value: value, meta: %{}})
 
   @doc """
   Whether `data` has a format that this version of Shifu knows.
 
-  The kernel can't tell for a `:custom` entry, whose format belongs to whoever writes
+  The kernel can't tell for a `:custom_recorded` entry, whose format belongs to whoever writes
   it. So that is always `true`.
 
       iex> entry = Shifu.Entry.input_received("m1", "hi")
@@ -342,22 +379,18 @@ defmodule Shifu.Entry do
       false
   """
   @spec known_version?(t()) :: boolean()
-  def known_version?(%__MODULE__{type: :custom}), do: true
-
-  def known_version?(%__MODULE__{type: type, version: version}) when type in @later_types,
-    do: version == @later_version
-
+  def known_version?(%__MODULE__{type: :custom_recorded}), do: true
   def known_version?(%__MODULE__{version: version}), do: version == @version
 
   @doc """
   The entry as it is written at `position`.
 
-  Whatever a plugin put into `position` or `written_at` is replaced.
+  Whatever a plugin put into `line`, `number` or `written_at` is replaced.
   """
   @spec put_position(t(), position(), DateTime.t()) :: t()
-  def put_position(%__MODULE__{} = entry, position, %DateTime{} = written_at)
-      when is_integer(position) and position > 0,
-      do: %{entry | position: position, written_at: written_at}
+  def put_position(%__MODULE__{} = entry, {line, number} = position, %DateTime{} = written_at)
+      when is_position(position),
+      do: %{entry | line: line, number: number, written_at: written_at}
 
   defp new(type, data), do: %__MODULE__{type: type, data: data}
 end

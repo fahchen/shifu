@@ -118,9 +118,8 @@ defmodule Shifu.SecretsTest do
   defp open_issue(session, id \\ "c1", opts \\ []),
     do: :ok = Shifu.call(session, "open_issue", %{}, [id: id] ++ opts)
 
-  defp finished(position) do
-    assert_receive {:shifu, _id,
-                    {:entry, %{type: :call_finished, data: %{call_id: ^position} = d}}},
+  defp finished(call) do
+    assert_receive {:shifu, _id, {:entry, %{type: :call_finished, data: %{call_id: ^call} = d}}},
                    10_000
 
     d
@@ -135,13 +134,13 @@ defmodule Shifu.SecretsTest do
 
   # Without the lists of plugins, see `entries/1`.
   defp on_tape(context) do
-    {:ok, entries} = Tape.read(context.tape)
-    Enum.reject(entries, &(&1.type == :configured))
+    {:ok, %{"main" => entries}} = Tape.read(context.tape)
+    Enum.reject(entries, &(&1.type == :plugins_changed))
   end
 
   defp raw(context) do
-    [file] = File.ls!(context.tmp_dir)
-    File.read!(Path.join(context.tmp_dir, file))
+    [file] = Path.wildcard(Path.join(context.tmp_dir, "*/*.jsonl"))
+    File.read!(file)
   end
 
   defp refute_on_tape(context, value) do
@@ -154,7 +153,7 @@ defmodule Shifu.SecretsTest do
       secrets = [secrets: %{"github" => {:env, @env}}]
 
       assert run(context, secrets, [Shifu.secret("github")]) == [{:ok, @token}]
-      assert %{outcome: :ok} = finished(2)
+      assert %{outcome: :ok} = finished({"main", 2})
       refute_on_tape(context, @token)
       assert raw(context) =~ "[secret:github]"
       assert [_request, _read, %{data: %{value: "[secret:github]"}} | _rest] = on_tape(context)
@@ -165,7 +164,7 @@ defmodule Shifu.SecretsTest do
       opts = [variables: %{"model" => {Vault, vault}}]
 
       assert run(context, opts, [Shifu.variable("model")]) == [{:ok, "small"}]
-      assert %{outcome: :ok} = finished(2)
+      assert %{outcome: :ok} = finished({"main", 2})
       change(vault, gives("large"))
 
       assert [_request, _read, %{data: %{outcome: :ok, value: "small"}} | _rest] =
@@ -174,16 +173,18 @@ defmodule Shifu.SecretsTest do
 
     test "is on the Tape between the request and the outcome of the call that reads", context do
       run(context, [secrets: %{"github" => {:env, @env}}], [Shifu.secret("github")])
-      finished(2)
+      finished({"main", 2})
 
       assert [
                %Entry{type: :call_requested, data: %{tool: "open_issue"}},
-               %Entry{type: :call_requested, position: 3, data: read},
-               %Entry{type: :call_finished, data: %{call_id: 3, outcome: :ok}},
-               %Entry{type: :call_finished, data: %{call_id: 2, outcome: :ok}}
+               %Entry{type: :call_requested, line: "main", number: 3, data: read},
+               %Entry{type: :call_finished, data: %{call_id: {"main", 3}, outcome: :ok}},
+               %Entry{type: :call_finished, data: %{call_id: {"main", 2}, outcome: :ok}}
              ] = on_tape(context)
 
-      assert %{tool: "read_secret", args: %{name: "github", for: 2}, background: false} = read
+      assert %{tool: "read_secret", args: %{name: "github", for: {"main", 2}}, background: false} =
+               read
+
       assert read.meta == %{message: false}
     end
 
@@ -312,7 +313,7 @@ defmodule Shifu.SecretsTest do
       open_issue(session)
 
       assert_receive {:fetched, [error: {:secret_unavailable, "slow"}]}, 30_000
-      assert %{outcome: :error, value: :unavailable} = finished(3)
+      assert %{outcome: :error, value: :unavailable} = finished({"main", 3})
     end
 
     test "options that are wrong are refused without their values", context do
@@ -372,7 +373,7 @@ defmodule Shifu.SecretsTest do
                error: {:variable_not_found, "empty"}
              ]
 
-      finished(2)
+      finished({"main", 2})
       outcomes = for %{type: :call_finished, data: data} <- on_tape(context), do: data.value
 
       assert Enum.drop(outcomes, -1) == [
@@ -431,7 +432,7 @@ defmodule Shifu.SecretsTest do
         capture_log(fn ->
           open_issue(session)
           assert_receive {:fetched, [error: {:secret_unavailable, "a"}]}
-          finished(2)
+          finished({"main", 2})
         end)
 
       assert log =~ ~s(the source of the secret "a" broke: Missing.token/0 is undefined)
@@ -454,7 +455,7 @@ defmodule Shifu.SecretsTest do
             session = session(context, [secrets: %{"a" => {Vault, vault}}], [Shifu.secret("a")])
             open_issue(session)
             assert_receive {:fetched, [error: {:secret_unavailable, "a"}]}
-            finished(2)
+            finished({"main", 2})
           end)
 
         assert log =~ ~s(the source of the secret "a" broke: #{Enum.at(kinds, number)}\n)
@@ -470,7 +471,7 @@ defmodule Shifu.SecretsTest do
       session = session(context, [secrets: %{"a" => {Vault, vault(linked)}}], [Shifu.secret("a")])
       open_issue(session)
       assert_receive {:fetched, [error: {:secret_unavailable, "a"}]}
-      finished(2)
+      finished({"main", 2})
       {:ok, entries} = Tape.read(context.tape)
       refute inspect(entries) =~ leak
     end
@@ -489,7 +490,7 @@ defmodule Shifu.SecretsTest do
 
       assert_receive {:fetched, answers}, 1_000
       assert answers == [error: {:rejected, "not you"}, error: {:held, "ask first"}]
-      finished(2)
+      finished({"main", 2})
       assert length(on_tape(context)) == 2
     end
 
@@ -506,7 +507,7 @@ defmodule Shifu.SecretsTest do
 
       assert Task.await(task) == {:error, :cancelled}
       assert_receive {:DOWN, ^monitor, :process, _pid, _reason}
-      assert %{outcome: :cancelled} = finished(2)
+      assert %{outcome: :cancelled} = finished({"main", 2})
     end
 
     test "and so does a stop while a tool reads", context do
@@ -519,8 +520,8 @@ defmodule Shifu.SecretsTest do
 
       :ok = Shifu.stop(session, "s1", :run)
 
-      assert %{outcome: :cancelled} = finished(2)
-      assert %{outcome: :cancelled} = finished(3)
+      assert %{outcome: :cancelled} = finished({"main", 2})
+      assert %{outcome: :cancelled} = finished({"main", 3})
       assert_receive {:DOWN, ^monitor, :process, _pid, _reason}
       refute_received {:fetched, _answers}
     end
@@ -587,9 +588,11 @@ defmodule Shifu.SecretsTest do
       open_issue(session)
       assert_receive {:asked, asking}
 
-      :ok = Shifu.background(session, 2)
+      :ok = Shifu.background(session, {"main", 2})
 
-      assert_receive {:shifu, _id, {:entry, %{type: :call_deferred, data: %{call_id: 3}}}}
+      assert_receive {:shifu, _id,
+                      {:entry, %{type: :call_deferred, data: %{call_id: {"main", 3}}}}}
+
       send(asking, {:answer, {:ok, "made-up-slow"}})
       assert_receive {:fetched, [ok: "made-up-slow"]}
     end
@@ -629,7 +632,7 @@ defmodule Shifu.SecretsTest do
       assert_receive {:asked, asking}
       :erlang.trace(task.pid, true, [:receive])
 
-      Shifu.FaultyTape.break(context.faults, :read, fn _id, _from, _opts ->
+      Shifu.FaultyTape.break(context.faults, :read, fn _id, _seen, _opts ->
         send(test, {:reading, self()})
 
         receive do
@@ -732,7 +735,7 @@ defmodule Shifu.SecretsTest do
 
       :ok = Shifu.call(session, "read_secret", %{name: "a"}, id: "r1")
 
-      assert %{outcome: :ok, value: "[secret:a]"} = finished(2)
+      assert %{outcome: :ok, value: "[secret:a]"} = finished({"main", 2})
       refute_on_tape(context, @token)
     end
   end

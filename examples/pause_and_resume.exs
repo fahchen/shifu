@@ -39,7 +39,7 @@ id = "pause-demo"
   )
 
 :ok = Shifu.subscribe(session)
-:ok = Shifu.append(session, "pause", Entry.custom("paused", nil))
+:ok = Shifu.append(session, "pause", Entry.custom_recorded("paused", nil))
 {:ok, ref} = Shifu.send_input(session, "hello", "Say hello")
 :ok = Shifu.await_reply(ref)
 
@@ -53,7 +53,7 @@ unless held, do: raise("Expected the model call to be paused")
 # The runnable example reports the pause to the person running it.
 # credo:disable-for-next-line Credo.Check.Refactor.IoPuts
 IO.puts("Model call paused. Resuming now.")
-:ok = Shifu.append(session, "resume", Entry.custom("resumed", nil))
+:ok = Shifu.append(session, "resume", Entry.custom_recorded("resumed", nil))
 
 :ok = PrintTape.run(id)
 :ok = Shifu.close_session(id)

@@ -45,7 +45,7 @@ defmodule Shifu.Examples.RedactorTest do
 
     :ok = send_and_wait(session, "m1", "go")
     await(fn -> List.last(types(context)) == :run_finished end)
-    refute inspect(Enum.reject(entries(context), &(&1.position == 6))) =~ "a secret"
+    refute inspect(Enum.reject(entries(context), &(&1.number == 6))) =~ "a secret"
     Enum.at(entries(context), 4)
   end
 
@@ -53,7 +53,10 @@ defmodule Shifu.Examples.RedactorTest do
     assert read(context, [@redactor]).data.value ==
              "a *** and a ***"
 
-    assert %Entry{type: :custom, data: %{name: "redacted", beside: 6, data: %{count: 2}}} =
+    assert %Entry{
+             type: :custom_recorded,
+             data: %{name: "redacted", beside: {"main", 6}, data: %{count: 2}}
+           } =
              Enum.at(entries(context), 5)
   end
 
@@ -65,7 +68,7 @@ defmodule Shifu.Examples.RedactorTest do
   test "one without secrets stays as it is" do
     %{private: private} = Redactor.init(Shifu.thread("s_1"), elem(@redactor, 1))
     session = %{Shifu.Session.new("s_1") | private: private}
-    entry = Entry.call_finished(1, :ok, "nothing to hide")
+    entry = Entry.call_finished({"main", 1}, :ok, "nothing to hide")
     assert Redactor.prepare_entry(session, entry) == entry
   end
 
@@ -75,8 +78,11 @@ defmodule Shifu.Examples.RedactorTest do
 
     # The copy is of what was written.
     assert [
-             %{position: 7, data: %{name: "redacted", beside: 6, by: Redactor}},
-             %{position: 8, data: %{name: "quoted", beside: 6, data: {:ok, ["a *** and a ***"]}}},
+             %{number: 7, data: %{name: "redacted", beside: {"main", 6}, by: Redactor}},
+             %{
+               number: 8,
+               data: %{name: "quoted", beside: {"main", 6}, data: {:ok, ["a *** and a ***"]}}
+             },
              %{type: :call_requested}
            ] = context |> entries() |> Enum.slice(5, 3)
   end
@@ -85,9 +91,12 @@ defmodule Shifu.Examples.RedactorTest do
     read(context, [Quote, @redactor])
 
     assert [
-             %{position: 7, data: %{name: "quoted", beside: 6, data: {:ok, ["a *** and a ***"]}}},
-             %{position: 8, data: %{name: "redacted", beside: 7, data: %{count: 2}}},
-             %{position: 9, data: %{name: "redacted", beside: 6, data: %{count: 2}}},
+             %{
+               number: 7,
+               data: %{name: "quoted", beside: {"main", 6}, data: {:ok, ["a *** and a ***"]}}
+             },
+             %{number: 8, data: %{name: "redacted", beside: {"main", 7}, data: %{count: 2}}},
+             %{number: 9, data: %{name: "redacted", beside: {"main", 6}, data: %{count: 2}}},
              %{type: :call_requested}
            ] = context |> entries() |> Enum.slice(5, 4)
   end
@@ -129,7 +138,7 @@ defmodule Shifu.Examples.RedactorTest do
     }
 
     assert {%{data: %{value: clean}}, [%{data: %{data: %{count: 2}}}]} =
-             Redactor.prepare_entry(session, Entry.call_finished(1, :ok, value))
+             Redactor.prepare_entry(session, Entry.call_finished({"main", 1}, :ok, value))
 
     assert clean == %{value | text: "***", tools: [%{name: "a", args: %{"key" => "my ***"}}]}
   end
@@ -154,7 +163,7 @@ defmodule Shifu.Examples.RedactorTest do
 
     @impl Shifu.Plugin
     def propose(session) do
-      case session.position do
+      case session.number do
         # The input and the note about it
         3 -> {:ok, [call("search", %{}, Map.to_list(@meta))]}
         7 -> {:ok, [run_finished(:done, @meta)]}
@@ -173,15 +182,15 @@ defmodule Shifu.Examples.RedactorTest do
 
     :ok = send_and_wait(session, "m1", "hi", Search.meta())
     await(fn -> length(entries(context)) == 4 end)
-    :ok = Shifu.background(session, 4, Search.meta())
+    :ok = Shifu.background(session, {"main", 4}, Search.meta())
     await(fn -> :run_finished in types(context) end)
-    :ok = Shifu.append(session, "c1", Entry.custom("note", nil, meta: Search.meta()))
+    :ok = Shifu.append(session, "c1", Entry.custom_recorded("note", nil, meta: Search.meta()))
 
     written = for %{data: %{by: Redactor}} = entry <- entries(context), do: entry
     others = entries(context) -- written
 
     assert Enum.map(others, & &1.type) ==
-             [:input_received, :call_requested, :call_deferred, :run_finished, :custom]
+             [:input_received, :call_requested, :call_deferred, :run_finished, :custom_recorded]
 
     for entry <- others, do: assert(entry.data.meta == %{channel: "C1", from: %{token: "***"}})
     assert Enum.map(written, & &1.data.data) == List.duplicate(%{count: 1}, 5)
@@ -189,9 +198,9 @@ defmodule Shifu.Examples.RedactorTest do
 
   test "nor is a secret in a snapshot", context do
     read(context, [@redactor], snapshot_every: 1)
-    {:ok, snapshot} = Shifu.Tape.load_snapshot(context.tape)
-    assert %{session: %{position: position}} = snapshot
-    assert position > 5
+    {:ok, snapshot} = Shifu.Tape.load_snapshot(context.tape, "main")
+    assert %{number: number} = snapshot
+    assert number > 5
 
     stored = :erlang.term_to_binary(snapshot)
     assert stored =~ "***"

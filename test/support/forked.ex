@@ -34,11 +34,11 @@ defmodule Shifu.Forked do
   @spec plugins() :: [Shifu.Plugin.spec()]
   def plugins, do: [DefaultLoop]
 
-  @doc "All of the Tape, numbered."
+  @doc "All of the Tape, in one order."
   @spec tape(map()) :: [Entry.t()]
   def tape(context) do
-    {:ok, entries} = Tape.Memory.read(context.id, 1, elem(context.storage, 1))
-    {entries, _lines} = Lines.fill(%Lines{}, entries)
+    {:ok, lines} = Tape.Memory.read(context.id, %{}, elem(context.storage, 1))
+    {:ok, entries} = Lines.merge(%Lines{}, lines)
     entries
   end
 
@@ -51,7 +51,7 @@ defmodule Shifu.Forked do
   def name(context, id) do
     Enum.find_value(tape(context), fn
       %{type: :call_requested, data: %{source: {:app, ^id}}} = entry ->
-        Lines.child(entry.line, entry.number)
+        entry |> Entry.position() |> Lines.child()
 
       _other ->
         nil
@@ -68,8 +68,9 @@ defmodule Shifu.Forked do
     end
   end
 
-  defp ended(%{type: :call_finished, data: data} = entry, name) do
-    if Lines.child(entry.line, data.call_id) == name, do: {data.outcome, data.value}
+  # The fork itself cancels the call, too, if it goes on from where that is open.
+  defp ended(%{type: :call_finished, line: line, data: %{call_id: {line, _number}} = data}, name) do
+    if Lines.child(data.call_id) == name, do: {data.outcome, data.value}
   end
 
   defp ended(_other, _name), do: nil

@@ -3,19 +3,17 @@ defmodule Shifu.Kernel.TapeWriter do
   The process that reads and writes the Tape of a Session. Nothing else calls
   `Shifu.Kernel.Storage`.
 
-  Storage may hang, and then only this process does. The agent and the branch ask
-  with a message and go on, see `Shifu.Kernel.Requests`. Before this process starts
-  on a request, and before each further part of a read, it tells the agent, and
-  again when it is done: the time limit runs from there, so what waited in line
-  doesn't count. Only the agent ends this process for it, see `Shifu.Kernel.Limits`.
+  Storage may take its time, and then only this process waits. The agent and the lines
+  ask with a message and go on, see `Shifu.Kernel.Requests`. How long it may take is up
+  to the adapter, see `Shifu.Tape`.
 
-  It takes one request at a time. Whether it is busy stands beside its name, so an
-  agent that started again knows that there is something to wait for.
+  It takes one request at a time.
   """
 
   use GenServer
   use TypedStructor
 
+  alias Shifu.Entry
   alias Shifu.Kernel.Crash
   alias Shifu.Kernel.Index
   alias Shifu.Kernel.Names
@@ -31,11 +29,11 @@ defmodule Shifu.Kernel.TapeWriter do
   @type request ::
           {:load, State.t()}
           | {:index, State.t()}
-          | {:configured, Shifu.Entry.line()}
-          | {:target, State.t(), non_neg_integer()}
-          | {:inputs, Shifu.Entry.line(), Shifu.Entry.call_id()}
-          | {:append, non_neg_integer(), [Shifu.Entry.t(), ...]}
-          | {:read, Shifu.Entry.position()}
+          | {:plugin_list, Entry.line()}
+          | {:target, State.t(), Entry.from()}
+          | {:inputs, Entry.call_id()}
+          | {:append, Entry.line(), non_neg_integer(), [Entry.t(), ...]}
+          | {:read, Tape.seen()}
           | {:save_snapshot, State.t()}
 
   @doc """
@@ -49,7 +47,7 @@ defmodule Shifu.Kernel.TapeWriter do
   def start_link(opts) do
     session_id = Keyword.fetch!(opts, :id)
     idle = Keyword.take(opts, [:hibernate_after])
-    name = Names.via({:tape_writer, session_id}, :idle)
+    name = Names.via({:tape_writer, session_id})
     GenServer.start_link(__MODULE__, opts, [name: name] ++ idle)
   end
 
@@ -58,17 +56,10 @@ defmodule Shifu.Kernel.TapeWriter do
     do: {:ok, %__MODULE__{session_id: opts[:id], tape: Keyword.fetch!(opts, :tape)}}
 
   @impl GenServer
-  def handle_call(request, _from, writer) do
-    at_work = fn -> tell(writer, :at_work) end
-    mark(writer, :busy)
-    at_work.()
-    answer = Crash.private(fn -> perform(request, writer.tape, at_work) end)
-    mark(writer, :idle)
-    tell(writer, :idle)
-    {:reply, answer, writer}
-  end
+  def handle_call(request, _from, writer),
+    do: {:reply, Crash.private(fn -> perform(request, writer.tape) end), writer}
 
-  # An adapter that ran into a timeout and got its answer after that.
+  # What an adapter has left behind.
   @impl GenServer
   def handle_info(_late, writer), do: {:noreply, writer}
 
@@ -83,46 +74,30 @@ defmodule Shifu.Kernel.TapeWriter do
     end)
   end
 
-  defp perform({:load, initial}, tape, at_work), do: Storage.load(tape, initial, at_work)
+  defp perform({:load, initial}, tape), do: Storage.load(tape, initial)
+  defp perform({:plugin_list, line}, tape), do: Storage.plugin_list(tape, line)
 
-  defp perform({:configured, branch}, tape, at_work),
-    do: Storage.configured(tape, at_work, branch)
-
-  defp perform({:index, initial}, tape, at_work) do
-    with {:ok, state, steps} <- Storage.load(tape, initial, at_work),
-         do: {:ok, Index.of(Enum.reduce(steps, state, &State.record(&2, &1)))}
+  defp perform({:index, initial}, tape) do
+    with {:ok, state, steps, _last} <- Storage.load(tape, initial),
+         do: {:ok, steps |> Enum.reduce(state, &State.record(&2, &1)) |> Index.of()}
   end
 
-  defp perform({:inputs, branch, call_id}, tape, at_work),
-    do: Storage.inputs(tape, branch, call_id, at_work)
+  defp perform({:inputs, call_id}, tape), do: Storage.inputs(tape, call_id)
 
-  # What a rewind to `position` needs to know of the line there.
-  defp perform({:target, initial, position}, tape, at_work) do
-    with {:ok, state, steps} <- Storage.load(tape, initial, at_work, position) do
+  # What a rewind to a position, or a fork from there, needs to know of the line there.
+  defp perform({:target, initial, from}, tape) do
+    with {:ok, state, steps, _last} <- Storage.load(tape, initial, from) do
       %{session: session} = Enum.reduce(steps, state, &State.record(&2, &1))
       calls = for {id, %{outcome: nil}} <- session.calls, do: id
 
       target = %{run?: session.run != nil, calls: Enum.sort(calls), list: session.configured}
-      {:ok, Map.put(target, :from, position)}
+      {:ok, Map.put(target, :from, from)}
     end
   end
 
-  defp perform({:append, expected, entries}, tape, _at_work),
-    do: Storage.append(tape, expected, entries)
+  defp perform({:append, line, expected, entries}, tape),
+    do: Storage.append(tape, line, expected, entries)
 
-  defp perform({:read, from}, tape, at_work), do: Storage.read(tape, from, at_work)
-  defp perform({:save_snapshot, state}, tape, _at_work), do: Storage.save_snapshot(tape, state)
-
-  # An agent that starts later finds the mark.
-  defp tell(writer, what) do
-    with agent when agent != nil <- Names.whereis({:agent, writer.session_id}),
-         do: send(agent, {__MODULE__, what, self()})
-  end
-
-  defp mark(writer, mark) do
-    {_new, _old} =
-      Registry.update_value(Shifu.Registry, {:tape_writer, writer.session_id}, fn _was -> mark end)
-
-    :ok
-  end
+  defp perform({:read, seen}, tape), do: Storage.read(tape, seen)
+  defp perform({:save_snapshot, state}, tape), do: Storage.save_snapshot(tape, state)
 end

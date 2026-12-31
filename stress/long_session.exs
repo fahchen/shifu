@@ -1,7 +1,7 @@
 # One long Session with rewinds and forks: it is opened again, and rewound.
 #
 #     mix run stress/long_session.exs [--entries 100000] [--rewinds 10]
-#       [--forks 10] [--tape jsonl|memory] [--storage-timeout 5000] [--duration 1800] [--seed N]
+#       [--forks 10] [--tape jsonl|memory] [--duration 1800] [--seed N]
 #       [--stall 60] [--limit S] [--log]
 #
 # It passes if the Session can be written, opened and rewound with the state a
@@ -69,7 +69,6 @@ defmodule Stress.LongSession do
         rewinds: 10,
         forks: 10,
         tape: "jsonl",
-        storage_timeout: 5_000,
         duration: 1_800
       )
 
@@ -90,26 +89,29 @@ defmodule Stress.LongSession do
   defp spec(%{tape: "memory"}, _dir), do: {Shifu.Tape.Memory, server: Stress.Tapes}
 
   defp tape(spec) do
-    {:ok, entries} = @id |> Shifu.Tape.new(spec) |> Shifu.Tape.read()
-    entries
+    {:ok, tape} = @id |> Shifu.Tape.new(spec) |> Shifu.Tape.read()
+    tape
   end
+
+  defp entries(spec), do: Stress.in_order(tape(spec))
 
   defp play(options, dir) do
     if options.tape == "memory",
       do: {:ok, _pid} = Shifu.Tape.Memory.start_link(name: Stress.Tapes)
 
     spec = spec(options, dir)
-    start = [id: @id, tape: spec, plugins: [Count], storage_timeout: options.storage_timeout]
+    start = [id: @id, tape: spec, plugins: [Count]]
 
     base = memory()
     {session, _took} = open(start)
 
     {points, took} = measure(fn -> write(options, session, spec) end)
-    Stress.say("written: #{Shifu.status(session).position} entries in #{took}")
+    Stress.say("written: #{length(entries(spec))} entries in #{took}")
 
     if options.tape == "jsonl" do
-      size = File.stat!(Path.join(dir, "#{@id}.jsonl")).size
-      Stress.say("file: #{div(size, 1_000_000)} MB")
+      files = Path.wildcard(Path.join([dir, @id, "*.jsonl"]))
+      size = files |> Enum.map(&File.stat!(&1).size) |> Enum.sum()
+      Stress.say("#{length(files)} files: #{div(size, 1_000_000)} MB")
     end
 
     before = Shifu.status(session)
@@ -167,8 +169,8 @@ defmodule Stress.LongSession do
     end
   end
 
-  # Inputs until the Tape is long enough, with a rewind now and then. Returns where
-  # it was at rest, with the count of then, for the positions still on the last line.
+  # Inputs until the main line is long enough, with a rewind now and then. Returns where
+  # it was at rest, with the count of then, for the positions still on the last path.
   defp write(options, session, spec) do
     every = div(options.entries, options.rewinds + 1)
     write(options, session, spec, {1, [], every, every, 1, 0})
@@ -177,25 +179,25 @@ defmodule Stress.LongSession do
   defp write(options, session, spec, {n, points, every, next, rewinds, forks}) do
     Watchdog.waiting("input #{n} to be written and its Run to end")
     :ok = Stress.send_and_wait(session, "i#{n}", n)
-    position = rest(session, n, Stress.now() + @patience)
+    {"main", number} = position = rest(session, n, Stress.now() + @patience)
     Watchdog.progress()
     points = [{position, n} | points]
     # Spread over the length, each between two rewinds.
-    forks = if forks < due(options, position), do: fork(session, n, forks + 1), else: forks
+    forks = if forks < due(options, number), do: fork(session, n, forks + 1), else: forks
 
     cond do
-      position >= options.entries ->
+      number >= options.entries ->
         Stress.say("forks: #{forks}")
         if forks != options.forks, do: fail(options, spec, "#{forks} forks, not all")
         points
 
-      position >= next and rewinds <= options.rewinds ->
+      number >= next and rewinds <= options.rewinds ->
         # Somewhere up to 200 rounds back.
         left = Enum.drop(points, :rand.uniform(min(length(points), 200)) - 1)
         {target, count} = hd(left)
 
         took = go_back(options, spec, session, {"w#{rewinds}", target, count})
-        Stress.say("rewind #{rewinds} at #{position} back to #{target}: #{took}")
+        Stress.say("rewind #{rewinds} at #{number} back to #{inspect(target)}: #{took}")
         write(options, session, spec, {n + 1, left, every, next + every, rewinds + 1, forks})
 
       true ->
@@ -203,15 +205,15 @@ defmodule Stress.LongSession do
     end
   end
 
-  # How many forks there have to be once the Tape is that long.
-  defp due(options, position) do
-    min(options.forks, div(position * (options.forks + 1), options.entries))
+  # How many forks there have to be once the main line is that long.
+  defp due(options, number) do
+    min(options.forks, div(number * (options.forks + 1), options.entries))
   end
 
   # Every other one is blank, the others have the conversation so far.
   defp fork(session, n, k) do
     Watchdog.waiting("fork #{k} to end")
-    from = if rem(k, 2) == 0, do: [from: 0], else: []
+    from = if rem(k, 2) == 0, do: [from: {"main", 0}], else: []
     {answer, took} = measure(fn -> fork_and_rest(session, n, [id: "b#{k}"] ++ from) end)
     :ok = answer
     Stress.say("fork #{k}: #{took}")
@@ -246,40 +248,37 @@ defmodule Stress.LongSession do
   end
 
   defp rewind(options, spec, session, {target, count}) do
-    took = go_back(options, spec, session, {"after #{target}", target, count})
-    Stress.say("rewind to #{target}: #{took}")
-    check(options, spec, session, count, "after the rewind to #{target}")
+    took = go_back(options, spec, session, {"after #{count}", target, count})
+    Stress.say("rewind to #{inspect(target)}: #{took}")
+    check(options, spec, session, count, "after the rewind to #{inspect(target)}")
   end
 
   defp go_back(options, spec, session, {id, target, count}) do
-    Watchdog.waiting("the rewind to #{target}")
+    Watchdog.waiting("the rewind to #{inspect(target)}")
     {answer, took} = measure(fn -> Shifu.rewind(session, id, target) end)
-    if answer != :ok, do: fail(options, spec, "rewind to #{target}: #{inspect(answer)}")
+    if answer != :ok, do: fail(options, spec, "rewind to #{inspect(target)}: #{inspect(answer)}")
     ready(session)
     Watchdog.progress()
 
     case Shifu.status(session) do
       %{assigns: %{count: ^count}, run: nil} -> took
-      status -> fail(options, spec, "after a rewind to #{target}: #{inspect(status)}")
+      status -> fail(options, spec, "after a rewind to #{inspect(target)}: #{inspect(status)}")
     end
   end
 
   defp check(options, spec, session, count, at) do
     Watchdog.waiting("the check #{at}")
-    entries = tape(spec)
-    tree = Check.tree(entries)
-    replay = Check.replay(tree, Check.tip(tree, nil))
+    tape = tape(spec)
+    tree = Check.tree(tape)
+    tip = Check.tip(tree, "main")
     status = Shifu.status(session)
-
-    problem =
-      Check.problem(entries) ||
-        differs(status, {Check.tip(tree, nil), length(entries)}, replay, count)
+    problem = Check.problem(tape) || differs(status, tip, Check.replay(tree, tip), count)
 
     if problem, do: fail(options, spec, "#{at}: #{problem}")
     Watchdog.progress()
   end
 
-  defp differs(status, {tip, last}, replay, count) do
+  defp differs(status, tip, replay, count) do
     cond do
       replay.assigns != status.assigns or status.assigns.count != count ->
         "assigns #{inspect(status.assigns)}, a replay gives #{inspect(replay.assigns)}"
@@ -287,7 +286,7 @@ defmodule Stress.LongSession do
       replay.open != [] or replay.run? or status.run != nil ->
         "something is open"
 
-      status.position < tip or status.position > last ->
+      status.position != tip ->
         "status is not at the end"
 
       true ->
@@ -297,7 +296,7 @@ defmodule Stress.LongSession do
 
   # The whole Tape goes to a file of its own, its end to the output.
   defp fail(options, spec, problem) do
-    entries = tape(spec)
+    entries = entries(spec)
     path = Path.join(System.tmp_dir!(), "shifu-stress-#{options.seed}.tape")
     File.write!(path, Enum.map(entries, &[Stress.line(&1), ?\n]))
     Stress.fail(options, "#{problem}\nthe whole Tape is in #{path}", Enum.take(entries, -100))

@@ -43,7 +43,7 @@ defmodule Shifu.Examples.SlackBridge do
 
     session
     |> put_private(:queue, rest)
-    |> put_private(:sending, {entry.number, text, tries + 1})
+    |> put_private(:sending, {Shifu.Entry.position(entry), text, tries + 1})
   end
 
   # What isn't posted by now is not posted any more.
@@ -59,7 +59,7 @@ defmodule Shifu.Examples.SlackBridge do
 
       # The answer of a fork is for the line that opened it.
       _other ->
-        if session.line == nil and answer?(call, data),
+        if session.line == "main" and answer?(call, data),
           do: enqueue(session, data.value.text),
           else: session
     end

@@ -79,14 +79,15 @@ defmodule Shifu.Tape.Jsonl.FormatTest do
   test "each entry is a line that any JSON parser reads", %{first: first, second: second} do
     [header | lines] = Format.header() |> add([first, second]) |> lines()
 
-    assert header == %{"format" => "shifu.tape", "version" => 1}
+    assert header == %{"format" => "shifu.tape", "version" => 2}
 
     assert [
-             %{"position" => 1, "type" => "custom", "data" => %{"name" => "note", "data" => "a"}} =
-               line,
-             %{"position" => 2, "commit" => %{"from" => 1, "offset" => 36}},
-             %{"position" => 3, "commit" => %{"from" => 3}}
+             %{"line" => "main", "number" => 1, "type" => "custom_recorded"} = line,
+             %{"number" => 2, "commit" => %{"from" => 1, "offset" => 36}},
+             %{"number" => 3, "commit" => %{"from" => 3}}
            ] = lines
+
+    assert %{"name" => "note", "data" => "a"} = line["data"]
 
     assert line["written_at"] == "2026-12-23T12:30:00Z"
     refute is_map_key(line, "commit")
@@ -95,13 +96,13 @@ defmodule Shifu.Tape.Jsonl.FormatTest do
   test "a line starts with what one looks for" do
     entry =
       Entry.put_position(
-        Entry.call_finished(1, :ok, %{"count" => 2}),
-        7,
+        Entry.call_finished({"21", 1}, :ok, %{"count" => 2}),
+        {"21", 7},
         ~U[2026-12-25 13:30:00.12Z]
       )
 
-    assert ~s({"position":7,"type":"call_finished","written_at":"2026-12-25T13:30:00.12Z","version":1,) <>
-             ~s("data":{"call_id":1,"meta":{},"outcome":"ok","value":{"count":2}},"term":") <>
+    assert ~s({"line":"21","number":7,"type":"call_finished","written_at":"2026-12-25T13:30:00.12Z","version":1,) <>
+             ~S("data":{"call_id":"{\"21\", 1}","meta":{},"outcome":"ok","value":{"count":2}},"term":") <>
              _rest =
              Format.encode([entry], 36)
   end
@@ -146,7 +147,7 @@ defmodule Shifu.Tape.Jsonl.FormatTest do
   test "random entries come back as they were" do
     for seed <- 1..300 do
       :rand.seed(:exsss, seed)
-      group = for position <- 1..:rand.uniform(4), do: entry(position, random(4))
+      group = for number <- 1..:rand.uniform(4), do: entry(number, random(4))
       file = add(Format.header(), [group])
 
       assert length(lines(file)) == length(group) + 1
@@ -158,7 +159,7 @@ defmodule Shifu.Tape.Jsonl.FormatTest do
     %{first: first, second: second, third: third} = context
     file = add(Format.header(), [first, second, third])
     line = file |> String.split("\n") |> Enum.at(3)
-    %{"position" => 3, "term" => term} = JSON.decode!(line)
+    %{"number" => 3, "term" => term} = JSON.decode!(line)
 
     for edited <- [
           # What people see, though reading doesn't use it.
@@ -171,7 +172,7 @@ defmodule Shifu.Tape.Jsonl.FormatTest do
     end
   end
 
-  test "a snapshot is a line that takes no position", context do
+  test "a snapshot is a line that takes no number", context do
     %{first: first, second: second} = context
     before = add(Format.header(), [first])
     line = Format.encode_snapshot(%{sum: {1, 2}}, 2, 36, byte_size(before))
@@ -217,28 +218,14 @@ defmodule Shifu.Tape.Jsonl.FormatTest do
     assert groups(before <> "gone\n" <> snapshot) == {:error, {:corrupt, 3}}
   end
 
-  test "an entry from before a change of its struct gets the defaults of now" do
-    old = 1 |> entry("a") |> Map.delete(:version) |> Map.put(:gone, true)
-
-    assert entries(add(Format.header(), [[old]])) == [entry(1, "a")]
-  end
-
-  test "metadata added to entry data stays absent in entries already on a Tape" do
-    old = Entry.call_finished(1, :ok, nil)
-    old = %{old | data: Map.delete(old.data, :meta)}
-    old = Entry.put_position(old, 1, ~U[2026-12-25 13:30:00Z])
-
-    assert [read] = entries(add(Format.header(), [[old]]))
-    assert read.data == old.data
-    refute Map.has_key?(read.data, :meta)
-  end
-
   test "a file with another header isn't read" do
     assert Format.check_header(Format.header() <> "more") == :ok
     assert Format.check_header("") == {:error, :unknown_format}
 
-    assert Format.check_header(~s({"format":"shifu.tape","version":2}\n)) ==
-             {:error, :unknown_format}
+    for version <- [1, 3] do
+      header = ~s({"format":"shifu.tape","version":#{version}}\n)
+      assert Format.check_header(header) == {:error, :unknown_format}
+    end
   end
 
   test "groups come back in order", %{first: first, second: second} do

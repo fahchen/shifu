@@ -33,16 +33,19 @@ defmodule Shifu.Kernel.Branch do
   `Shifu.Kernel.BranchSupervisor`, which answers only if it isn't closing. Until
   then, and if it is, nothing is written about them.
 
-  ## Branches
+  ## Forks
 
-  A branch is held by a process of this kind too, started for the call that opens it.
-  It first writes its own `:branched` group, and then what it is told, as an input.
+  A fork is held by a process of this kind too, started for the call that opens it.
+  It first writes its own `:fork_started` group, and then what it is told, as an input.
   After that it works as the main line does, with a list of plugins of its own, see
   `Shifu.Kernel.PluginManager`.
 
-  Once it has no Run and no open call, it reports how that ended to the line that
-  opened it, the way a worker reports the result of a tool. It is ended once that is
-  written. Asked to end before, it stops what it has open and reports then.
+  Once it has no Run and no open call, it writes what it has concluded with as
+  `:fork_reported`, and takes nothing more. Then it reports that to the line that opened
+  it, the way a worker reports the result of a tool, and that line writes it, too. If
+  something breaks in between, the first one is on the Tape: a process that finds it there
+  only reports. The fork is ended once the other line has it. Asked to end before, it
+  stops what it has open and reports then.
 
   ## The agent
 
@@ -111,8 +114,8 @@ defmodule Shifu.Kernel.Branch do
       * `changes` - who waits for a change the manager hasn't handed over yet
       * `draining` - the tools of each plugin that is gone, whose processes stay while
         one of these runs
-      * `fork` - of a branch, the line it is opened for and the arguments of the call
-      * `closing` - what a branch that is to end reports once it has
+      * `fork` - the line that a fork is opened for and the arguments of the call
+      * `closing` - what a fork that is to end reports once it has
       * `reported` - what it has reported
       * `deadline` - the timer of its time limit, once that is known
     """
@@ -136,18 +139,19 @@ defmodule Shifu.Kernel.Branch do
     field :deadline, reference()
   end
 
-  @typedoc "What a branch reports."
+  @typedoc "What a fork reports."
   @type outcome :: {:ok | :error | :cancelled, term()}
 
   @doc """
   Starts the process.
 
     * `:id` - of the Session
+    * `:line` - `"main"`, or the name of a fork
     * `:snapshot_every` - number of entries between two snapshots
     * `:max_proposals` - how many in a row, without a message in between
     * `:hibernate_after` - milliseconds without a message
 
-  For a fork also `:line`, its name, and `:fork`.
+  For a fork also `:fork`.
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) do
@@ -157,7 +161,7 @@ defmodule Shifu.Kernel.Branch do
     GenServer.start_link(
       __MODULE__,
       opts,
-      [name: Names.via({:branch, Names.line(session_id, opts[:line])})] ++ idle
+      [name: Names.via({:branch, Names.line(session_id, Keyword.fetch!(opts, :line))})] ++ idle
     )
   end
 
@@ -208,7 +212,7 @@ defmodule Shifu.Kernel.Branch do
     {:noreply, branch}
   end
 
-  # A branch that ends takes nothing more.
+  # A fork that ends takes nothing more.
   def handle_cast({:request, ref, _request}, %{closing: closing, reported: reported} = branch)
       when closing != nil or reported != nil do
     Runtime.reply(branch.runtime, ref, {:rejected, :fork_finished})
@@ -224,7 +228,7 @@ defmodule Shifu.Kernel.Branch do
       else: {:noreply, stop_now(branch, entry, ref)}
   end
 
-  # The line that opened this branch, or its time limit, wants it to end.
+  # The line that opened this fork, or its time limit, wants it to end.
   def handle_cast({:close, outcome}, branch), do: {:noreply, close(branch, outcome)}
 
   def handle_cast(:report, %{reported: nil} = branch), do: {:noreply, branch}
@@ -313,7 +317,7 @@ defmodule Shifu.Kernel.Branch do
   def handle_cast({:setup, _manager, {:ok, setup}, _again?}, branch),
     do: {:noreply, set_up(branch, setup)}
 
-  # A branch whose plugins can't be had before it is opened ends with that.
+  # A fork whose plugins can't be had before it is opened ends with that.
   def handle_cast({:setup, _manager, {:error, reason}, _again?}, %{fork: %{}} = branch),
     do: {:noreply, report(branch, {:error, reason})}
 
@@ -388,16 +392,12 @@ defmodule Shifu.Kernel.Branch do
     case Requests.answer(branch.runtime.requests, message) do
       {:ok, label, answer, requests} ->
         branch = put_in(branch.runtime.requests, requests)
-        {:noreply, answered(branch, label, timed_out(answer))}
+        {:noreply, answered(branch, label, answer)}
 
       :none ->
         {:noreply, asked(branch, message)}
     end
   end
-
-  # Only the agent kills the writer, and it does that when its time is over.
-  defp timed_out({:error, :killed}), do: {:error, :storage_timeout}
-  defp timed_out(answer), do: answer
 
   # Goes on with what waited for the answer. A group that was computed from too
   # little of the Tape has the message behind it handled again.
@@ -443,7 +443,7 @@ defmodule Shifu.Kernel.Branch do
 
   defp follow_tape(branch), do: branch
 
-  # A branch changes no plugins, so there is nobody to ask.
+  # A fork changes no plugins, so there is nobody to ask.
   defp ask_to_rewind(
          %{fork: %{}, runtime: %{asking: {{{:call, _id}, _rewind} = from, _list}}} = branch
        ) do
@@ -476,7 +476,7 @@ defmodule Shifu.Kernel.Branch do
       else: drop(branch, change)
   end
 
-  # A branch that isn't opened yet has no list on the Tape.
+  # A fork that isn't opened yet has no list on the Tape.
   defp conclude(%{answered?: true, runtime: %{list: {data, base}, kernel: kernel}} = branch)
        when branch.fork == nil or kernel.forked_at != nil do
     case kernel.session.configured do
@@ -570,12 +570,13 @@ defmodule Shifu.Kernel.Branch do
     %{branch | draining: Map.new(left)}
   end
 
-  # What a branch does of its own accord: open its line, take what it is told, and
+  # What a fork does of its own accord: open its line, take what it is told, and
   # report once it is done.
   defp carry_on(%{fork: %{}, reported: nil, runtime: %{starting?: false}} = branch) do
     %{runtime: %{kernel: %{forked_at: forked_at}} = runtime} = branch
 
     cond do
+      runtime.kernel.reported != nil -> report(branch, runtime.kernel.reported)
       # Something is on its way, or waits for a plugin to work again.
       runtime.advancing? or runtime.later != nil -> branch
       forked_at == nil -> open(branch)
@@ -588,14 +589,10 @@ defmodule Shifu.Kernel.Branch do
 
   defp open(%{closing: nil} = branch) do
     %{from: from} = branch.fork.args.()
-    message(%{branch | current: nil}, &Runtime.open_line(&1, from, parent(branch.fork)))
+    message(%{branch | current: nil}, &Runtime.open_line(&1, from))
   end
 
   defp open(branch), do: report(branch, branch.closing)
-
-  # The name of the line that is forked.
-  defp parent(%{parent: {_session_id, name}}), do: name
-  defp parent(%{parent: _the_main_line}), do: nil
 
   defp tell(%{closing: nil, runtime: %{refused: nil}} = branch) do
     %{text: text} = branch.fork.args.()
@@ -606,7 +603,7 @@ defmodule Shifu.Kernel.Branch do
     end)
   end
 
-  # A plugin may have called something before the branch was told, which it ends first.
+  # A plugin may have called something before the fork was told, which it ends first.
   defp tell(%{closing: nil} = branch),
     do: end_if_done(%{branch | closing: branch.runtime.refused})
 
@@ -623,7 +620,7 @@ defmodule Shifu.Kernel.Branch do
 
   defp told_id(branch), do: {:shifu_fork, branch.runtime.line}
 
-  # Whether it is a branch that doesn't have what it is told yet.
+  # Whether it is a fork that doesn't have what it is told yet.
   defp untold?(%{fork: %{}, runtime: %{kernel: %{session: session}}} = branch),
     do: not told?(branch, session)
 
@@ -661,24 +658,27 @@ defmodule Shifu.Kernel.Branch do
       session.run != nil or open != [] or waiting?(branch) ->
         branch
 
-      branch.closing != nil ->
-        report(branch, branch.closing)
-
-      # What it was told opened a Run, so this is how one after that ended.
+      # What it was told opened a Run, so without that this is how one after it ended.
       true ->
-        report(branch, conclusion(branch.runtime.kernel.ended))
+        write_report(branch, branch.closing || conclusion(branch.runtime.kernel.ended))
     end
   end
 
-  # Whether something is still to be handled. Before a branch has its word, what the
+  # Whether something is still to be handled. Before a fork has its word, what the
   # application sends waits for that.
   defp waiting?(branch),
     do: Enum.any?(:queue.to_list(branch.put_off), &(not waits?(branch, &1)))
 
   # What the Loop says of the Run that ended last.
-  defp conclusion({_at, _reason, %{error: reason}}), do: {:error, reason}
-  defp conclusion({_at, :stopped, _meta}), do: {:cancelled, nil}
-  defp conclusion({_at, _reason, meta}), do: {:ok, meta[:conclusion]}
+  defp conclusion({_reason, %{error: reason}}), do: {:error, reason}
+  defp conclusion({:stopped, _meta}), do: {:cancelled, nil}
+  defp conclusion({_reason, meta}), do: {:ok, meta[:conclusion]}
+
+  # Once it is written, `carry_on/1` finds it.
+  defp write_report(branch, {outcome, value}) do
+    entry = Entry.fork_reported(branch.runtime.line, outcome, value)
+    message(%{branch | current: nil}, &Runtime.force(&1, [entry], fn {_reply, rt} -> rt end))
+  end
 
   defp report(branch, {kind, value} = outcome) do
     line = Runtime.line(branch.runtime)
@@ -785,7 +785,8 @@ defmodule Shifu.Kernel.Branch do
   defp outline(runtime) do
     %{
       session_id: Runtime.session_id(runtime),
-      position: if(runtime.kernel, do: runtime.kernel.session.position, else: :rebuilding),
+      line: runtime.line,
+      number: if(runtime.kernel, do: runtime.kernel.session.number, else: :rebuilding),
       open_calls: Map.keys(runtime.calls.open),
       asking_plugins?: runtime.round != nil
     }
@@ -810,7 +811,7 @@ defmodule Shifu.Kernel.Branch do
     end
   end
 
-  # While the Session isn't ready, what may ask a plugin. In a branch that has yet
+  # While the Session isn't ready, what may ask a plugin. In a fork that has yet
   # to take what it is told, what the application sends.
   defp waits?(%{runtime: %{starting?: true}} = branch, message),
     do: needs_plugins?(branch, message) or waits_for_word?(branch, message)
@@ -865,6 +866,12 @@ defmodule Shifu.Kernel.Branch do
     handle(branch, message)
   end
 
+  # What came while the last entry of a fork was being written.
+  defp handle(%{reported: reported} = branch, {:call, _request, from}) when reported != nil do
+    Runtime.reply(branch.runtime, from, {:rejected, :fork_finished})
+    branch
+  end
+
   defp handle(%{runtime: %{kernel: nil}} = branch, {:change, {from, _setup}}),
     do: drop(branch, %{from: from, refused: :rebuilding})
 
@@ -878,7 +885,7 @@ defmodule Shifu.Kernel.Branch do
 
   defp handle(branch, {:call, {:stop, entry}, from}), do: stop_now(branch, entry, from)
 
-  # A branch that isn't done has a Run or a call open.
+  # A fork that isn't done has a Run or a call open.
   defp handle(%{fork: %{}} = branch, {:call, {:rewind, entry}, from}) do
     reply =
       if Session.find_duplicate(branch.runtime.kernel.session, entry),
@@ -907,11 +914,16 @@ defmodule Shifu.Kernel.Branch do
   defp handle(branch, {:info, :wake}), do: message(branch, &Runtime.advance/1)
   defp handle(branch, {:info, :ask_later}), do: message(branch, &Runtime.ask_again/1)
 
+  # Nothing comes after what a fork has concluded with.
+  defp handle(%{runtime: %{kernel: %{reported: reported}}} = branch, {:info, :advance})
+       when reported != nil,
+       do: follow_tape(put_in(branch.runtime.advancing?, false))
+
   defp handle(branch, {:info, :advance}),
     do: branch |> update(&step(%{&1 | advancing?: false})) |> follow_tape()
 
   # What the Run was about when that began may be over. Without one, nothing else would
-  # have the plugins of a branch asked again.
+  # have the plugins of a fork asked again.
   defp handle(branch, {:info, {:plugin_failed, plugin, run}}) do
     cond do
       run == nil and branch.fork != nil -> close(branch, {:error, {:plugin_crashed, plugin}})

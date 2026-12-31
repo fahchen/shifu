@@ -14,13 +14,12 @@ defmodule Stress.Runs do
     :ok
   end
 
-  @typedoc "A call: its line, `nil` for the main one, and its ID in it."
-  @type call :: {String.t() | nil, pos_integer()}
+  alias Shifu.Entry
 
   @doc "A call starts to run."
   @spec started(Shifu.Tool.Context.t(), String.t()) :: :ok
   def started(context, tool) do
-    key = {context.session_id, {context.line, context.call_id}}
+    key = {context.session_id, context.call_id}
     count = :ets.update_counter(__MODULE__, {:count, key}, 1, {{:count, key}, 0})
     if count > 1, do: :ets.insert(__MODULE__, {{:again, key}, tool})
     :ets.insert(__MODULE__, {{:run, key}, tool, self(), false})
@@ -30,13 +29,13 @@ defmodule Stress.Runs do
   @doc "Its function returns. The process may stay, to keep the result."
   @spec ended(Shifu.Tool.Context.t()) :: :ok
   def ended(context) do
-    key = {context.session_id, {context.line, context.call_id}}
+    key = {context.session_id, context.call_id}
     :ets.update_element(__MODULE__, {:run, key}, {4, true})
     :ok
   end
 
   @doc "The calls of a Session that have run, as `{call, tool, pid, returned?}`."
-  @spec of(String.t()) :: [{call(), String.t(), pid(), boolean()}]
+  @spec of(String.t()) :: [{Entry.call_id(), String.t(), pid(), boolean()}]
   def of(session_id) do
     spec = [
       {{{:run, {session_id, :"$1"}}, :"$2", :"$3", :"$4"}, [], [{{:"$1", :"$2", :"$3", :"$4"}}]}
@@ -46,19 +45,19 @@ defmodule Stress.Runs do
   end
 
   @doc "The calls of a Session that ran more than once."
-  @spec again(String.t()) :: [call()]
+  @spec again(String.t()) :: [Entry.call_id()]
   def again(session_id),
     do: :ets.select(__MODULE__, [{{{:again, {session_id, :"$1"}}, :_}, [], [:"$1"]}])
 
   @doc "Somebody asked to move this call to the background, which may or may not happen."
-  @spec moved(String.t(), call()) :: :ok
+  @spec moved(String.t(), Entry.call_id()) :: :ok
   def moved(session_id, call) do
     :ets.insert(__MODULE__, {{:moved, {session_id, call}}, true})
     :ok
   end
 
   @doc "Whether that was asked."
-  @spec moved?(String.t(), call()) :: boolean()
+  @spec moved?(String.t(), Entry.call_id()) :: boolean()
   def moved?(session_id, call), do: :ets.member(__MODULE__, {:moved, {session_id, call}})
 
   @doc "Forgets a Session."
@@ -238,8 +237,7 @@ defmodule Stress.Workload do
         {Stress.Procs, as: :b, key: :b}
       ],
       snapshot_every: 7,
-      max_proposals: :infinity,
-      storage_timeout: spec.options.storage_timeout
+      max_proposals: :infinity
     ]
   end
 
@@ -272,7 +270,7 @@ defmodule Stress.Workload do
   Returns the IDs that were answered `:ok`. `stop` is called before each stop, with
   the line and the target.
   """
-  @spec play(map(), pos_integer(), (map(), String.t() | nil, term() -> :ok)) :: [term()]
+  @spec play(map(), pos_integer(), (map(), Entry.line(), term() -> :ok)) :: [term()]
   def play(spec, count, stop) do
     ensure(spec)
 
@@ -303,17 +301,17 @@ defmodule Stress.Workload do
          1 <- :rand.uniform(2) do
       forks |> Map.keys() |> Enum.random()
     else
-      _main -> nil
+      _main -> "main"
     end
   end
 
-  defp on(nil), do: []
+  defp on("main"), do: []
   defp on(line), do: [line: line]
 
   # The status of each line that is up to date against a replay up to where it is.
   defp compare(spec, session) do
     with %{state: :ready} = status <- Shifu.status(session) do
-      lines = [{nil, status} | Map.to_list(Map.get(status, :forks, %{}))]
+      lines = [{"main", status} | Map.to_list(Map.get(status, :forks, %{}))]
       tree = Check.tree(tape(spec))
 
       for {line, %{state: :ready, behind: 0} = of_line} <- lines,
@@ -324,10 +322,10 @@ defmodule Stress.Workload do
   end
 
   defp compare_line(spec, tree, line, status) do
-    if problem = Check.differs(tree, line, status),
-      do: broken(spec, "the line #{inspect(line)} #{problem}")
+    if problem = Check.differs(tree, status),
+      do: broken(spec, "the line #{line} #{problem}")
 
-    add(if(line, do: :forks_compared, else: :main_compared), 1)
+    add(if(line == "main", do: :main_compared, else: :forks_compared), 1)
   end
 
   defp work, do: %{tool: Enum.random(@tools), background: :rand.uniform(4) == 1}
@@ -361,7 +359,7 @@ defmodule Stress.Workload do
   defp act(:background, spec, session, _n, {line, _stop}) do
     with [_first | _more] = calls <- open_calls(session, line) do
       call = Enum.random(calls)
-      Runs.moved(spec.id, {line, call})
+      Runs.moved(spec.id, call)
       Shifu.background(session, call, %{}, on(line))
     end
 
@@ -369,7 +367,7 @@ defmodule Stress.Workload do
   end
 
   defp act(:assign, spec, session, n, {line, _stop}) do
-    entry = Entry.assigned(%{user: n})
+    entry = Entry.assigns_changed(%{user: n})
 
     until_answered(spec, {:entry, "a#{n}"}, line, fn ->
       Shifu.append(session, "a#{n}", entry, on(line))
@@ -402,14 +400,14 @@ defmodule Stress.Workload do
   defp from(spec, line) do
     case :rand.uniform(4) do
       1 ->
-        [from: 0]
+        [from: {"main", 0}]
 
       2 ->
         tree = Check.tree(tape(spec))
 
         case Check.path(tree, Check.tip(tree, line)) do
           [] -> []
-          path -> [from: Enum.random(path).position]
+          path -> [from: path |> Enum.random() |> Entry.position()]
         end
 
       _end ->
@@ -436,14 +434,14 @@ defmodule Stress.Workload do
 
   # Where the main line has been, or the end of a fork that is over.
   defp rewind_target(spec) do
-    entries = tape(spec)
-    main = for %{line: nil, position: at} <- entries, do: at
-    tree = Check.tree(entries)
+    tape = tape(spec)
+    main = for entry <- Map.get(tape, "main", []), do: Entry.position(entry)
+    tree = Check.tree(tape)
     ended = for {line, _outcome} <- ended(tree), do: Check.tip(tree, line)
 
     if ended != [] and :rand.uniform(4) == 1,
       do: Enum.random(ended),
-      else: Enum.random([0 | main])
+      else: Enum.random([{"main", 0} | main])
   end
 
   # The forks whose call has an outcome, with it.
@@ -452,19 +450,20 @@ defmodule Stress.Workload do
 
     forks =
       for %{type: :call_requested, data: %{fork: true}} = entry <- entries, into: %{} do
-        {{entry.line, entry.number}, child(entry.line, entry.number)}
+        {Entry.position(entry), child(Entry.position(entry))}
       end
 
-    for %{type: :call_finished, data: data} = entry <- entries,
-        line = forks[{entry.line, data.call_id}],
-        Check.tip(tree, line) > 0,
+    # A fork that goes on from there cancels the call for itself, which doesn't count.
+    for %{type: :call_finished, line: of, data: %{call_id: {of, _number}} = data} <- entries,
+        line = forks[data.call_id],
+        is_map_key(tree.tips, line),
         do: {line, data.outcome}
   end
 
-  @doc "The name of the fork that the call of a line opens."
-  @spec child(String.t() | nil, pos_integer()) :: String.t()
-  def child(nil, call_id), do: "#{call_id}"
-  def child(line, call_id), do: "#{line}/#{call_id}"
+  @doc "The name of the fork that a call opens."
+  @spec child(Entry.call_id()) :: Entry.line()
+  def child({"main", number}), do: "#{number}"
+  def child({line, number}), do: "#{line}/#{number}"
 
   defp open_calls(session, line) do
     case Shifu.status(session, on(line)) do
@@ -520,7 +519,7 @@ defmodule Stress.Workload do
   # may be one taken over from a fork, and anything for a fork that has ended.
   defp fine?(_reason, :stop, _line), do: true
   defp fine?(:not_registered, :call, _line), do: true
-  defp fine?(reason, _op, line), do: reason == :fork_finished and line != nil
+  defp fine?(reason, _op, line), do: reason == :fork_finished and line != "main"
 
   defp idle(spec, session, left) do
     case Shifu.status(session) do
@@ -538,17 +537,18 @@ defmodule Stress.Workload do
   end
 
   @doc "The Tape of the Session."
-  @spec tape(map()) :: [Entry.t()]
+  @spec tape(map()) :: Stress.tape()
   def tape(spec) do
-    {:ok, entries} = Shifu.Tape.Memory.read(spec.id, 1, server: spec.memory)
-    entries
+    {:ok, tape} = Shifu.Tape.Memory.read(spec.id, %{}, server: spec.memory)
+    tape
   end
 
   @doc "Ends the script, with the Tape of the Session."
   @spec broken(map(), String.t()) :: no_return()
   def broken(spec, problem) do
     status = inspect(Shifu.status(spec.id), limit: 50)
-    Stress.fail(spec.options, "#{spec.id}: #{problem}\nstatus #{status}", tape(spec))
+    entries = Stress.in_order(tape(spec))
+    Stress.fail(spec.options, "#{spec.id}: #{problem}\nstatus #{status}", entries)
   end
 
   @doc """
@@ -560,18 +560,20 @@ defmodule Stress.Workload do
   def finish(spec, acked) do
     ensure(spec)
     status = settle(spec, Stress.now() + @patience, 0)
-    entries = tape(spec)
-    check(spec, entries, status, acked)
+    tape = tape(spec)
+    check(spec, tape, status, acked)
     no_fork_left(spec)
 
     :ok = Shifu.close_session(spec.id)
     ensure_started(spec, Stress.now() + @patience)
     again = settle(spec, Stress.now() + @patience, 0)
 
-    if tape(spec) != entries,
-      do: broken(spec, "opening it again wrote: the Tape had #{length(entries)} entries")
+    tree = Check.tree(tape)
 
-    check(spec, entries, again, acked)
+    if tape(spec) != tape,
+      do: broken(spec, "opening it again wrote: the lines ended at #{inspect(tree.tips)}")
+
+    check(spec, tape, again, acked)
     no_fork_left(spec)
     :ok = Shifu.close_session(spec.id)
 
@@ -579,10 +581,9 @@ defmodule Stress.Workload do
       do: broken(spec, "processes are left: #{inspect(registered(spec.id))}")
 
     add(:sessions, 1)
+    entries = Check.entries(tree)
     add(:entries, length(entries))
-    add(:branched, Enum.count(entries, &(&1.type == :branched)))
-    tree = Check.tree(entries)
-
+    add(:rewinds, Enum.count(entries, &(&1.type == :thread_rewound)))
     ended = ended(tree)
 
     for {line, outcome} <- ended do
@@ -600,7 +601,7 @@ defmodule Stress.Workload do
   # too often, or didn't answer when it was stopped. Only then may a fork that is
   # over have a call without an outcome.
   defp left_open(spec, tree, ended) do
-    forks = Enum.uniq(for %{line: line} <- Check.entries(tree), line, do: line)
+    forks = Map.keys(tree.tips) -- ["main"]
 
     for line <- forks,
         over = Enum.filter(ended, fn {above, _outcome} -> within?(line, above) end),
@@ -656,10 +657,9 @@ defmodule Stress.Workload do
     ensure(spec)
 
     status = Shifu.status(session)
-    entries = tape(spec)
 
     cond do
-      at_rest?(status, entries) and Stress.await(fn -> Shifu.status(session) == status end) ->
+      at_rest?(status, tape(spec)) and Stress.await(fn -> Shifu.status(session) == status end) ->
         status
 
       Stress.now() > deadline ->
@@ -672,51 +672,48 @@ defmodule Stress.Workload do
     end
   end
 
-  defp at_rest?(%{state: :ready, behind: 0, run: nil, calls: calls, broken: []} = status, entries)
+  defp at_rest?(%{state: :ready, behind: 0, run: nil, calls: calls, broken: []} = status, tape)
        when map_size(calls) == 0 and not is_map_key(status, :forks),
-       do: at_end?(status, Check.tree(entries), length(entries)) and uncalled(entries) == []
+       do: at_end?(status, Check.tree(tape)) and uncalled(Check.tree(tape)) == []
 
-  defp at_rest?(_status, _entries), do: false
+  defp at_rest?(_status, _tape), do: false
 
   defp nudge(session, %{calls: calls}, round) when rem(round, 25) == 24 do
-    for {id, _call} <- calls, do: Shifu.stop(session, "settle #{round} #{id}", id)
+    for {id, _call} <- calls, do: Shifu.stop(session, "settle #{round} #{inspect(id)}", id)
     Shifu.ask_again(session)
   end
 
   # A write that came in late is only found by the next one, which conflicts.
   defp nudge(session, %{state: :ready}, round) when rem(round, 10) == 9 do
-    Shifu.append(session, "nudge #{round}", Entry.custom("nudge", nil))
+    Shifu.append(session, "nudge #{round}", Entry.custom_recorded("nudge", nil))
     Shifu.ask_again(session)
   end
 
   defp nudge(_session, _status, _round), do: :ok
 
-  # The `position` may be that of an entry of a fork, written after the last one of
-  # the main line.
-  defp at_end?(status, tree, length),
-    do: status.position >= Check.tip(tree, nil) and status.position <= length
+  defp at_end?(status, tree), do: status.position == Check.tip(tree, "main")
 
   # The inputs on the last line that no call was made for.
-  defp uncalled(entries) do
-    path = main_path(Check.tree(entries))
+  defp uncalled(tree) do
+    path = main_path(tree)
     inputs = for %{type: :input_received, data: %{input_id: id}} <- path, do: id
     inputs -- called(path)
   end
 
-  defp main_path(tree), do: Check.path(tree, Check.tip(tree, nil))
+  defp main_path(tree), do: Check.path(tree, Check.tip(tree, "main"))
 
   defp called(path) do
     for %{type: :call_requested, data: %{source: Stress.Work} = data} <- path,
         do: data.args["for"]
   end
 
-  defp check(spec, entries, status, acked) do
-    tree = Check.tree(entries)
-    replay = Check.replay(tree, Check.tip(tree, nil))
+  defp check(spec, tape, status, acked) do
+    tree = Check.tree(tape)
+    replay = Check.replay(tree, Check.tip(tree, "main"))
     called = called(main_path(tree))
 
     problem =
-      Check.problem(entries) ||
+      Check.problem(tape) ||
         lost(Check.entries(tree), acked) ||
         ran(spec, Check.entries(tree)) ||
         differs(status, tree, replay) ||
@@ -731,7 +728,7 @@ defmodule Stress.Workload do
 
     stops =
       for %{type: :stop_requested, data: data} = entry <- entries,
-          do: {entry.line, entry.number, data.target}
+          do: {Entry.position(entry), data.target}
 
     missing = Enum.reject(acked, &(&1 in written or covered?(&1, stops)))
     if missing != [], do: "answered :ok and not on the Tape: #{inspect(missing)}"
@@ -739,9 +736,9 @@ defmodule Stress.Workload do
 
   # A stop of a call that is being stopped already is `:ok` and isn't written: the
   # stop that is on the Tape, of the call or of the Run, is the one that counts.
-  defp covered?({:stop, _id, line, call_id}, stops) when is_integer(call_id) do
-    Enum.any?(stops, fn {of, at, target} ->
-      of == line and at > call_id and target in [call_id, :run]
+  defp covered?({:stop, _id, line, {line, number} = call}, stops) do
+    Enum.any?(stops, fn {{of, at}, target} ->
+      of == line and at > number and target in [call, :run]
     end)
   end
 
@@ -752,16 +749,16 @@ defmodule Stress.Workload do
   defp written(%{type: :stop_requested, data: data} = entry),
     do: {:stop, data.stop_id, entry.line, data.target}
 
-  defp written(%{type: :branched, data: data}), do: {:rewind, data.branch_id}
+  defp written(%{type: :thread_rewound, data: data}), do: {:rewind, data.rewind_id}
   defp written(%{type: :call_requested, data: %{source: {:app, id}}}), do: {:call, id}
-  defp written(%{type: :assigned, data: data}), do: {:entry, data.entry_id}
+  defp written(%{type: :assigns_changed, data: data}), do: {:entry, data.entry_id}
   defp written(_entry), do: nil
 
   # No call runs twice, and none that isn't on the Tape.
   defp ran(spec, entries) do
     requested =
       for %{type: :call_requested, data: data} = entry <- entries, into: %{} do
-        {{entry.line, entry.number}, data.tool}
+        {Entry.position(entry), data.tool}
       end
 
     strangers =
@@ -784,8 +781,8 @@ defmodule Stress.Workload do
       replay.run? ->
         "the Run of the last line isn't finished"
 
-      not at_end?(status, tree, tuple_size(tree.entries)) ->
-        "status is at #{status.position}, not at the end of the main line"
+      not at_end?(status, tree) ->
+        "status is at #{inspect(status.position)}, not at the end of the main line"
 
       status.run != nil or status.calls != %{} ->
         "status has something open"

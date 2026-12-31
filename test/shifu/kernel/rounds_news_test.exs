@@ -20,10 +20,11 @@ defmodule Shifu.Kernel.RoundsNewsTest do
     round = %Rounds{task: task, job: & &1, then: & &1, again: & &1}
 
     runtime = %Runtime{
+      line: "main",
       initial: setup.state,
       kernel: setup.state,
       starting?: false,
-      calls: %Calls{session_id: id, tools: %{}},
+      calls: %Calls{session_id: id, line: "main", tools: %{}},
       snapshot_every: 100,
       max_proposals: 100,
       round: round

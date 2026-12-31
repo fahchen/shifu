@@ -59,9 +59,9 @@ defmodule Shifu.AppCallTest do
       session = open(context, [DefaultLoop])
 
       assert Shifu.call(session, "deploy", %{env: "prod"}, id: "d_1", meta: %{user: "U7"}) == :ok
-      assert_receive {:deployed, 2, %{"env" => "prod"}}
+      assert_receive {:deployed, {"main", 2}, %{"env" => "prod"}}
       assert_receive {:shifu, _id, {:entry, %Entry{type: :call_finished, data: finished}}}
-      assert %{call_id: 2, outcome: :ok, value: "done"} = finished
+      assert %{call_id: {"main", 2}, outcome: :ok, value: "done"} = finished
 
       assert_receive {:asked, [message]}
       assert %{role: :tool, name: "deploy", source: {:app, "d_1"}} = message
@@ -92,8 +92,8 @@ defmodule Shifu.AppCallTest do
       session = open(context, [Stubborn], %{"tests" => [run: hangs()]})
       assert send_and_wait(session, "m1", "hi") == :ok
       assert Shifu.call(session, "tests", %{}, id: "t_1") == :ok
-      assert_receive {:running, 3}
-      assert %{run: %{started_at: 2}} = Shifu.status(session)
+      assert_receive {:running, {"main", 3}}
+      assert %{run: %{started_at: {"main", 2}}} = Shifu.status(session)
 
       assert Shifu.stop(session, "s1", :run) == :ok
       ended()
@@ -136,7 +136,7 @@ defmodule Shifu.AppCallTest do
 
       sent = for %{data: %{source: {:app, id}}} <- entries(context), do: id
       assert sent == ["d_1"]
-      assert_received {:deployed, 2, _args}
+      assert_received {:deployed, {"main", 2}, _args}
       refute_received {:deployed, _call_id, _args}
     end
 
@@ -163,7 +163,7 @@ defmodule Shifu.AppCallTest do
       assert %{held: [], run: nil} = Shifu.status(session)
 
       decision = %{source: {:app, "d_1"}, args: %{"env" => "prod"}}
-      assert Shifu.append(session, "a_1", Entry.custom("approved", decision)) == :ok
+      assert Shifu.append(session, "a_1", Entry.custom_recorded("approved", decision)) == :ok
       # Nobody kept it.
       refute_receive {:deployed, _call_id, _args}, 20
 
@@ -172,7 +172,7 @@ defmodule Shifu.AppCallTest do
                {:error, {:held, :needs_approval}}
 
       assert send_it.() == :ok
-      assert_receive {:deployed, 3, %{"env" => "prod"}}
+      assert_receive {:deployed, {"main", 3}, %{"env" => "prod"}}
     end
 
     test "can deny it, and nothing is written", context do
@@ -220,7 +220,7 @@ defmodule Shifu.AppCallTest do
     ended()
 
     assert send_it.() == :ok
-    assert_receive {:deployed, 5, %{"env" => "prod"}}
+    assert_receive {:deployed, {"main", 5}, %{"env" => "prod"}}
   end
 
   defp queued(pid, count, fun) do

@@ -1,6 +1,8 @@
 defmodule Shifu.Tape.JsonlTest do
   use ExUnit.Case, async: true
 
+  import Shifu.SessionCase, only: [await: 1]
+
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
@@ -9,47 +11,163 @@ defmodule Shifu.Tape.JsonlTest do
 
   use Shifu.TapeContract
 
-  test "any Session ID gets a file of its own", %{storage: storage, tmp_dir: dir} do
-    ids = ["a", "A", "a.b", "a/b", "../a", "a%2Fb", "会话 1", ""]
+  # What is in the directory, with the content of the files.
+  defp files(dir) do
+    for path <- dir |> Path.join("**") |> Path.wildcard(match_dot: true), into: %{} do
+      {Path.relative_to(path, dir),
+       if(File.regular?(path), do: File.read!(path), else: :directory)}
+    end
+  end
 
-    for id <- ids, do: assert(Tape.append(Tape.new(id, storage), 0, [entry(1, id)]) == :ok)
-    for id <- ids, do: assert(Tape.read(Tape.new(id, storage)) == {:ok, [entry(1, id)]})
+  test "any Session ID gets a directory of its own", %{storage: storage, tmp_dir: dir} do
+    ids = ["a", "A", "a.b", "a/b", "../a", "a%2Fb", "会话 1", "", "main", "%"]
+
+    for id <- ids,
+        do: assert(Tape.append(Tape.new(id, storage), "main", 0, [entry(1, id)]) == :ok)
+
+    for id <- ids,
+        do: assert(Tape.read(Tape.new(id, storage)) == {:ok, %{"main" => [entry(1, id)]}})
 
     names = File.ls!(dir)
-    assert "a.jsonl" in names
-    assert "%2E%2E%2Fa.jsonl" in names
+    assert "a" in names
+    assert "%2E%2E%2Fa" in names
     assert names |> Enum.uniq_by(&String.downcase/1) |> length() == length(ids)
+  end
+
+  test "each line has a file of its own, and other files are none", context do
+    %{tape: tape, tmp_dir: dir} = context
+    lines = Map.new(["main", "21", "21/3"], &{&1, [entry(&1, 1, "a")]})
+    for {line, entries} <- lines, do: :ok = Tape.append(tape, line, 0, entries)
+
+    directory = Path.join(dir, "s_1")
+    assert Enum.sort(File.ls!(directory)) == ["21%2F3.jsonl", "21.jsonl", "main.jsonl"]
+
+    # Such as one that a crash has left behind.
+    File.write!(Path.join(directory, "main.jsonl.0a.tmp"), "half")
+    assert Tape.read(tape) == {:ok, lines}
   end
 
   test "an ID that is too long is an error", %{storage: storage} do
     tape = Tape.new(String.duplicate("a", 300), storage)
 
-    assert Tape.append(tape, 0, [entry(1, "a")]) == {:error, :enametoolong}
+    assert Tape.append(tape, "main", 0, [entry(1, "a")]) == {:error, :enametoolong}
     assert Tape.read(tape) == {:error, :enametoolong}
-    assert Tape.save_snapshot(tape, %{}) == {:error, :enametoolong}
-    assert Tape.load_snapshot(tape) == {:error, :enametoolong}
+    assert Tape.save_snapshot(tape, "main", %{number: 0}) == {:error, :enametoolong}
+    # No snapshot is there. Reading tells what is wrong.
+    assert Tape.load_snapshot(tape, "main") == {:ok, nil}
   end
 
   test "a missing directory is an error", %{tmp_dir: dir} do
     tape = Tape.new("s_1", {Shifu.Tape.Jsonl, dir: Path.join(dir, "missing")})
 
-    assert Tape.append(tape, 0, [entry(1, "a")]) == {:error, :enoent}
+    assert Tape.append(tape, "main", 0, [entry(1, "a")]) == {:error, :enoent}
     assert Tape.read(tape) == {:error, :enoent}
-    assert Tape.save_snapshot(tape, %{}) == {:error, :enoent}
-    assert Tape.load_snapshot(tape) == {:error, :enoent}
+    assert Tape.save_snapshot(tape, "main", %{number: 0}) == {:error, :enoent}
+    assert Tape.load_snapshot(tape, "main") == {:error, :enoent}
+  end
+
+  test "a group that isn't the first one creates nothing", %{tape: tape, tmp_dir: dir} do
+    assert Tape.append(tape, "main", 2, [entry(3, "a")]) == {:error, :conflict}
+    assert files(dir) == %{}
+  end
+
+  describe "a Tape in another format is refused, and left as it is:" do
+    # Each way to use it, and a Session that starts with it.
+    defp refused(storage, dir) do
+      before = files(dir)
+      tape = Tape.new("s_1", storage)
+
+      assert Tape.read(tape) == {:error, :unknown_format}
+      assert Tape.append(tape, "main", 0, [entry(1, "a")]) == {:error, :unknown_format}
+      assert Tape.append(tape, "main", 26, [entry(27, "a")]) == {:error, :unknown_format}
+      assert Tape.save_snapshot(tape, "main", %{number: 1}) == {:error, :unknown_format}
+      assert Tape.load_snapshot(tape, "main") == {:error, :unknown_format}
+
+      opts = [id: "s_1", tape: storage, plugins: [Shifu.DefaultLoop]]
+      assert Shifu.start_session(opts) == {:error, :unknown_format}
+      assert files(dir) == before
+    end
+
+    # Written by the code of 1a8f641, with snapshots. Its Sessions had one file.
+    @tag :capture_log
+    test "one from before there were lines", %{storage: storage, tmp_dir: dir} do
+      File.cp!("test/fixtures/tape_1a8f641.jsonl", Path.join(dir, "s_1.jsonl"))
+      refused(storage, dir)
+      assert Map.keys(files(dir)) == ["s_1.jsonl"]
+    end
+
+    @tag :capture_log
+    test "one with another version in the header", context do
+      %{storage: storage, tape: tape, tmp_dir: dir} = context
+      :ok = Tape.append(tape, "main", 0, [entry(1, "a")])
+      path = Path.join([dir, "s_1", "main.jsonl"])
+
+      for version <- [1, 3] do
+        content =
+          String.replace(File.read!(path), ~r/"version":\d+/, ~s("version":#{version}),
+            global: false
+          )
+
+        File.write!(path, content)
+        refused(storage, dir)
+      end
+    end
+  end
+
+  describe "a file that hangs" do
+    # Whoever opens a named pipe to read waits for somebody who writes.
+    setup %{tape: tape, tmp_dir: dir} do
+      :ok = Tape.append(tape, "main", 0, [entry(1, "a")])
+      path = Path.join([dir, "s_1", "21.jsonl"])
+      {"", 0} = System.cmd("mkfifo", [path])
+      # Nobody else must be left waiting for it, whatever becomes of the test.
+      on_exit(fn -> {:ok, :ok} = File.open(path, [:read, :write, :raw], fn _pipe -> :ok end) end)
+      %{tape: Tape.new("s_1", {Shifu.Tape.Jsonl, dir: dir, timeout: 100}), path: path}
+    end
+
+    test "is a timeout, and nothing goes on", %{tape: tape} do
+      assert Tape.read(tape) == {:error, :timeout}
+      assert Tape.load_snapshot(tape, "21") == {:error, :timeout}
+
+      # The other lines don't have to do with it.
+      assert Tape.append(tape, "main", 1, [entry(2, "b")]) == :ok
+      assert Tape.load_snapshot(tape, "main") == {:ok, nil}
+
+      await(fn -> children() == [] end)
+      assert Process.info(self(), :messages) == {:messages, []}
+    end
+
+    defp children do
+      for pid <- Process.list(), Process.info(pid, :parent) == {:parent, self()}, do: pid
+    end
+  end
+
+  test "writing that takes too long is a timeout, too", %{tape: tape, tmp_dir: dir} do
+    hurried = Tape.new("s_1", {Shifu.Tape.Jsonl, dir: dir, timeout: 0})
+    entries = [entry(1, "a")]
+
+    assert Tape.append(hurried, "main", 0, entries) == {:error, :timeout}
+    assert Tape.save_snapshot(hurried, "main", %{number: 0}) == {:error, :timeout}
+    await(fn -> children() == [] end)
+
+    # Whether it was written is unknown, but it goes on from what is there.
+    assert {:ok, lines} = Tape.read(tape)
+    if lines == %{}, do: assert(Tape.append(tape, "main", 0, entries) == :ok)
+    assert Tape.read(tape) == {:ok, %{"main" => entries}}
   end
 
   describe "after a crash or damage" do
     setup %{tape: tape, tmp_dir: dir} do
       groups = [[entry(1, "a"), entry(2, "b")], [entry(3, "c")], [entry(4, "d")]]
+      path = Path.join([dir, "s_1", "main.jsonl"])
 
       ends =
-        for [%{position: first} | _rest] = group <- groups do
-          :ok = Tape.append(tape, first - 1, group)
-          File.stat!(Path.join(dir, "s_1.jsonl")).size
+        for [%{number: first} | _rest] = group <- groups do
+          :ok = Tape.append(tape, "main", first - 1, group)
+          File.stat!(path).size
         end
 
-      %{path: Path.join(dir, "s_1.jsonl"), groups: groups, ends: ends}
+      %{path: path, groups: groups, ends: ends}
     end
 
     test "a write that stopped at any byte leaves the groups before it", context do
@@ -59,12 +177,13 @@ defmodule Shifu.Tape.JsonlTest do
 
       for size <- from..(to - 1) do
         File.write!(path, binary_part(content, 0, size))
-        assert Tape.read(tape) == {:ok, whole}
+        assert Tape.read(tape) == {:ok, %{"main" => whole}}
 
         # The Session goes on from there.
-        assert Tape.append(tape, 3, [entry(4, size)]) == :ok
-        assert Tape.append(tape, 4, [entry(5, size)]) == :ok
-        assert Tape.read(tape) == {:ok, whole ++ [entry(4, size), entry(5, size)]}
+        assert Tape.append(tape, "main", 3, [entry(4, size)]) == :ok
+        assert Tape.append(tape, "main", 4, [entry(5, size)]) == :ok
+        more = [entry(4, size), entry(5, size)]
+        assert Tape.read(tape) == {:ok, %{"main" => whole ++ more}}
       end
     end
 
@@ -76,8 +195,8 @@ defmodule Shifu.Tape.JsonlTest do
         <<before::binary-size(^offset), byte, rest::binary>> = content
         File.write!(path, <<before::binary, Bitwise.bxor(byte, 1), rest::binary>>)
 
-        assert Tape.read(tape) == {:error, {:corrupt, 3}}
-        assert Tape.read(tape, 4) == {:ok, [entry(4, "d")]}
+        assert Tape.read(tape) == {:error, {:corrupt, {"main", 3}}}
+        assert Tape.read(tape, %{"main" => 3}) == {:ok, %{"main" => [entry(4, "d")]}}
       end
     end
 
@@ -89,31 +208,42 @@ defmodule Shifu.Tape.JsonlTest do
       for edited <- [String.replace(third, "note", "a note"), String.replace(third, "note", "")] do
         File.write!(path, String.replace(content, third, edited))
 
-        assert Tape.read(tape) == {:error, {:corrupt, 3}}
-        assert Tape.append(tape, 2, [entry(3, "x")]) == {:error, {:corrupt, 3}}
-        assert Tape.append(tape, 4, [entry(5, "x")]) == {:error, {:corrupt, 3}}
+        assert Tape.read(tape) == {:error, {:corrupt, {"main", 3}}}
+
+        for {last, entry} <- [{2, entry(3, "x")}, {4, entry(5, "x")}] do
+          assert Tape.append(tape, "main", last, [entry]) == {:error, {:corrupt, {"main", 3}}}
+        end
+
+        assert Tape.save_snapshot(tape, "main", %{number: 4}) ==
+                 {:error, {:corrupt, {"main", 3}}}
       end
     end
 
-    test "many writers that keep trying write every position once", %{tape: tape} do
+    test "damage to the line of a fork says which one it is", context do
+      %{tape: tape, path: path, tmp_dir: dir} = context
+      File.cp!(path, Path.join([dir, "s_1", "2%2F1.jsonl"]))
+      assert Tape.read(tape) == {:error, {:corrupt, {"2/1", 1}}}
+    end
+
+    test "many writers that keep trying write every number once", %{tape: tape} do
       1..8
       |> Task.async_stream(fn writer -> write_until(tape, writer, 60) end, timeout: 60_000)
       |> Stream.run()
 
-      # Reading fails if a position is there twice or not at all.
-      assert {:ok, entries} = Tape.read(tape)
+      # Reading fails if a number is there twice or not at all.
+      assert {:ok, %{"main" => entries}} = Tape.read(tape)
       assert length(entries) >= 60
     end
   end
 
   # Appends groups of two, starting over from what is there on every conflict.
   defp write_until(tape, writer, stop) do
-    {:ok, entries} = Tape.read(tape)
+    {:ok, %{"main" => entries}} = Tape.read(tape)
     last = length(entries)
 
     if last < stop do
       group = [entry(last + 1, writer), entry(last + 2, writer)]
-      assert Tape.append(tape, last, group) in [:ok, {:error, :conflict}]
+      assert Tape.append(tape, "main", last, group) in [:ok, {:error, :conflict}]
       write_until(tape, writer, stop)
     end
   end

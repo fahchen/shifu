@@ -14,7 +14,8 @@ mix run stress/faults.exs --duration 1800 --sessions 50
 # The same on a storage that fails, hangs and writes late.
 mix run stress/storage_faults.exs --duration 1800 --sessions 50
 
-# One Session of 100,000 entries with 10 rewinds and 10 forks: times and memory.
+# One Session with 100,000 entries on its main line, 10 rewinds and 10 forks: times and
+# memory.
 mix run stress/long_session.exs --entries 100000 --tape jsonl
 mix run stress/long_session.exs --entries 100000 --tape memory
 ```

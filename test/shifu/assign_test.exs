@@ -16,7 +16,8 @@ defmodule Shifu.AssignTest do
   end
 
   defp assigned(context),
-    do: for(%{type: :assigned, data: data} <- entries(context), do: {data.by, data.assigns})
+    do:
+      for(%{type: :assigns_changed, data: data} <- entries(context), do: {data.by, data.assigns})
 
   defp assigns(context), do: Shifu.status(Shifu.thread(context.id)).assigns
 
@@ -54,13 +55,13 @@ defmodule Shifu.AssignTest do
       assert Shifu.assign(session, :title, "Fix it") == :ok
       assert assigns(context) == %{mode: :plan, title: "Fix it"}
 
-      assert [%{type: :assigned, data: data}, _title] = entries(context)
+      assert [%{type: :assigns_changed, data: data}, _title] = entries(context)
       assert data == %{entry_id: nil, by: :app, assigns: %{mode: :plan}, beside: nil, meta: %{}}
     end
 
     test "sets several at once, and sends them again without writing them twice", context do
       session = start(context)
-      entry = Entry.assigned(%{mode: :plan, title: "Fix it"}, meta: %{channel: "web"})
+      entry = Entry.assigns_changed(%{mode: :plan, title: "Fix it"}, meta: %{channel: "web"})
       assert Shifu.append(session, "a1", entry) == :ok
       assert Shifu.assign(session, :mode, :act) == :ok
       assert Shifu.append(session, "a1", entry) == :ok
@@ -80,8 +81,8 @@ defmodule Shifu.AssignTest do
 
     test "can't pretend to be somebody else", context do
       session = start(context)
-      entry = put_in(Entry.assigned(%{a: 1}).data.by, First)
-      :ok = Shifu.append(session, "a1", put_in(entry.data.beside, 7))
+      entry = put_in(Entry.assigns_changed(%{a: 1}).data.by, First)
+      :ok = Shifu.append(session, "a1", put_in(entry.data.beside, {"main", 7}))
       assert [%{data: %{by: :app, beside: nil}}] = entries(context)
     end
   end
@@ -93,7 +94,7 @@ defmodule Shifu.AssignTest do
 
       assert [_input, _request, result, assigned, _end] = entries(context)
       assert %{type: :call_finished, data: %{outcome: :ok, value: 1}} = result
-      assert %{type: :assigned, data: %{by: "name", beside: 4}} = assigned
+      assert %{type: :assigns_changed, data: %{by: "name", beside: {"main", 4}}} = assigned
       assert assigned.written_at == result.written_at
       assert assigns(context) == %{title: "Fix it"}
     end
@@ -145,7 +146,9 @@ defmodule Shifu.AssignTest do
     end
 
     test "has its result denied with the values", context do
-      deny = fn _session, entry -> if entry.type == :assigned, do: {:deny, "no"}, else: :ok end
+      deny = fn _session, entry ->
+        if entry.type == :assigns_changed, do: {:deny, "no"}, else: :ok
+      end
 
       run(context, [{"a", []}], %{"a" => returns({:ok, 1, assigns: %{a: 1}})}, [
         {First, check_entry: deny}
@@ -160,7 +163,7 @@ defmodule Shifu.AssignTest do
 
     test "in the background sets them when it ends", context do
       session = run(context, [{"a", []}], %{"a" => [background: true, run: waits()]})
-      worker = running(3)
+      worker = running({"main", 3})
       await(fn -> :run_finished in types(context) end)
       assert Shifu.status(session).assigns == %{}
       send(worker, {:return, {:ok, 1, assigns: %{a: 1}}})
@@ -169,7 +172,7 @@ defmodule Shifu.AssignTest do
 
     test "sets nothing if it is stopped first", context do
       session = run(context, [{"a", []}], %{"a" => [run: waits()]})
-      worker = running(3)
+      worker = running({"main", 3})
       monitor = Process.monitor(worker)
       :ok = Shifu.stop(session, "s1", :run)
       # Until then its result would still count.
@@ -181,7 +184,7 @@ defmodule Shifu.AssignTest do
 
     test "that ends while the agent restarts still sets them once", context do
       run(context, [{"a", []}], %{"a" => [run: waits()]})
-      worker = running(3)
+      worker = running({"main", 3})
       crash(context)
       send(worker, {:return, {:ok, 1, assigns: %{a: 1}}})
       finished(context)
@@ -192,7 +195,9 @@ defmodule Shifu.AssignTest do
       {:ok, broken} = Agent.start_link(fn -> true end)
 
       break = fn _session, entry ->
-        if entry.type == :assigned and Agent.get(broken, & &1), do: raise("oops"), else: :ok
+        if entry.type == :assigns_changed and Agent.get(broken, & &1),
+          do: raise("oops"),
+          else: :ok
       end
 
       session =
@@ -230,7 +235,7 @@ defmodule Shifu.AssignTest do
       end
 
       start(context, plugins: [{First, propose: propose}])
-      await(fn -> types(context) == [:assigned, :input_received] end)
+      await(fn -> types(context) == [:assigns_changed, :input_received] end)
       assert assigned(context) == [{First, %{mode: :plan}}]
     end
 
@@ -244,7 +249,9 @@ defmodule Shifu.AssignTest do
       :ok = send_and_wait(session, "m1", "hi")
       assert assigned(context) == [{First, %{n: 1}}, {First, %{n: 2}}]
       assert assigns(context) == %{n: 2}
-      assert [2, 2] = for(%{type: :assigned, data: data} <- entries(context), do: data.beside)
+
+      beside = for %{type: :assigns_changed, data: data} <- entries(context), do: data.beside
+      assert beside == [{"main", 2}, {"main", 2}]
     end
 
     test "has the word after a tool on the same key", context do
@@ -264,13 +271,16 @@ defmodule Shifu.AssignTest do
 
     test "changes and denies what others set", context do
       clean = fn
-        _session, %{type: :assigned} = entry -> put_in(entry.data.assigns[:key], "***")
+        _session, %{type: :assigns_changed} = entry -> put_in(entry.data.assigns[:key], "***")
         _session, entry -> entry
       end
 
       deny = fn
-        _session, %{type: :assigned, data: %{by: :app, assigns: %{mode: _mode}}} -> {:deny, "no"}
-        _session, _entry -> :ok
+        _session, %{type: :assigns_changed, data: %{by: :app, assigns: %{mode: _mode}}} ->
+          {:deny, "no"}
+
+        _session, _entry ->
+          :ok
       end
 
       session =
@@ -283,7 +293,7 @@ defmodule Shifu.AssignTest do
 
     test "sees the value already there, and may still change it", context do
       double = fn
-        state, %{type: :assigned, data: %{assigns: %{n: n}}} ->
+        state, %{type: :assigns_changed, data: %{assigns: %{n: n}}} ->
           state |> put_private(:saw, state.assigns.n) |> assign(:n, 2 * n)
 
         state, _entry ->

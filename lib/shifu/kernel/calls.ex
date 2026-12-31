@@ -5,12 +5,14 @@ defmodule Shifu.Kernel.Calls do
   This module starts, finds and ends processes. What to do with a call is
   decided in `Shifu.Kernel.CallFlow`.
 
-  The worker of a call that opens a branch is the supervisor of the branch, see
-  `Shifu.Kernel.Branches`. It isn't killed: the branch is asked to end, and writes
+  The worker of a call that opens a fork is the supervisor of the fork, see
+  `Shifu.Kernel.Branches`. It isn't killed: the fork is asked to end, and writes
   what it has open first. Without an answer in time it is ended all the same.
   """
 
   use TypedStructor
+
+  import Shifu.Entry, only: [is_from: 1]
 
   alias Shifu.Entry
   alias Shifu.Kernel.Branches
@@ -27,19 +29,19 @@ defmodule Shifu.Kernel.Calls do
   alias Shifu.Tool
   alias Shifu.Tool.Context
 
-  # In milliseconds, for a branch to write what it has open.
+  # In milliseconds, for a fork to write what it has open.
   @close_timeout 5_000
 
   typed_structor do
     @typedoc """
       * `open` - every call without an outcome
       * `kept` - results that are here, while the Session is computed again
-      * `branch` - the line the calls are of
-      * `branch_opts` - for the processes of a branch that a call opens
+      * `line` - the one the calls are of
+      * `branch_opts` - for the processes of a fork that a call opens
     """
 
     field :session_id, String.t(), enforce: true
-    field :line, Entry.line()
+    field :line, Entry.line(), enforce: true
     field :branch_opts, keyword(), default: []
     field :tools, %{optional(String.t()) => Config.tool()}, enforce: true
     field :open, %{optional(Entry.call_id()) => OpenCall.t()}, default: %{}
@@ -107,7 +109,7 @@ defmodule Shifu.Kernel.Calls do
 
   # A rewind is a success of its own kind, see `Shifu.Kernel.ModelRewind`.
   defp added({:rewind, to, text}, _tool)
-       when ((is_integer(to) and to >= 0) or to == :last_input) and is_binary(text),
+       when (is_from(to) or to == :last_input) and is_binary(text),
        do: {:ok, nil, {:rewind, to, text}}
 
   defp added(:ok, _tool), do: {:ok, nil, []}
@@ -115,7 +117,7 @@ defmodule Shifu.Kernel.Calls do
   defp added({kind, value, assigns: assigns}, _tool) when assigns == %{}, do: {kind, value, []}
 
   defp added({kind, value, assigns: assigns}, tool) when is_map(assigns),
-    do: {kind, value, [put_in(Entry.assigned(assigns).data.by, tool)]}
+    do: {kind, value, [put_in(Entry.assigns_changed(assigns).data.by, tool)]}
 
   defp added(other, _tool), do: {:invalid, other}
 
@@ -162,12 +164,12 @@ defmodule Shifu.Kernel.Calls do
     do: Process.send_after(self(), {:run_timeout, pid}, deadline, abs: true)
 
   @doc """
-  Starts the branch that a call opens, or takes the one that is there.
+  Starts the fork that a call opens, or takes the one that is there.
   """
   @spec fork(t(), OpenCall.t(), Call.t()) ::
           {:ok, t()} | {:error, term()} | {:killed, term()} | :unavailable
   def fork(%__MODULE__{} = calls, %OpenCall{} = open, %Call{args: args}) do
-    name = Lines.child(calls.line, open.id)
+    name = Lines.child(open.id)
     args = told(args)
     fork = %{parent: line(calls), args: fn -> args end}
     opts = [id: calls.session_id, line: name, fork: fork] ++ calls.branch_opts
@@ -178,10 +180,10 @@ defmodule Shifu.Kernel.Calls do
     end
   end
 
-  # What the branch is opened with: the arguments of `Shifu.fork/3` as they are, and
+  # What the fork is opened with: the arguments of `Shifu.fork/3` as they are, and
   # those of a tool whose `run` is `:fork` turned into the same.
   defp told(%{"task" => task} = args) do
-    from = if args["blank"] == true, do: 0
+    from = if args["blank"] == true, do: {Lines.main(), 0}
     told = %{text: task, from: from}
     if args["config"], do: Map.put(told, :config, args["config"]), else: told
   end
@@ -189,13 +191,13 @@ defmodule Shifu.Kernel.Calls do
   defp told(args), do: args
 
   @doc """
-  Takes back the call of a branch from before a restart. A branch that is there goes
+  Takes back the call of a fork from before a restart. A fork that is there goes
   on and is asked to report again, if it has done that. One that isn't is started
   when the turn of the call comes, unless it is being stopped.
   """
   @spec take_back_fork(t(), Entry.call_id(), boolean()) :: {:ok, t()} | :lost
   def take_back_fork(%__MODULE__{} = calls, id, stopping?) do
-    name = Lines.child(calls.line, id)
+    name = Lines.child(id)
     line = Names.line(calls.session_id, name)
 
     case {calls.kept, Names.whereis({:branch_supervisor, line})} do
@@ -217,7 +219,7 @@ defmodule Shifu.Kernel.Calls do
     end
   end
 
-  @doc "Asks the branch of a call to end, and gives it a while."
+  @doc "Asks the fork of a call to end, and gives it a while."
   @spec close_branch(t(), OpenCall.t()) :: t()
   def close_branch(%__MODULE__{} = calls, %OpenCall{worker: {pid, _monitor}} = open) do
     :ok = tell_to_end(calls, open.line)
@@ -225,13 +227,13 @@ defmodule Shifu.Kernel.Calls do
     put(calls, %{open | timer: timer})
   end
 
-  # Nobody hears it if there is no such branch.
+  # Nobody hears it if there is no such fork.
   defp tell_to_end(calls, name) do
     line = Names.line(calls.session_id, name)
     GenServer.cast(Names.via({:branch, line}), {:close, {:cancelled, nil}})
   end
 
-  @doc "Ends the branch of a call that didn't answer."
+  @doc "Ends the fork of a call that didn't answer."
   @spec end_branch(t(), OpenCall.t()) :: t()
   def end_branch(%__MODULE__{} = calls, %OpenCall{worker: {pid, monitor}} = open) do
     Process.demonitor(monitor, [:flush])
@@ -241,18 +243,14 @@ defmodule Shifu.Kernel.Calls do
 
   @doc """
   Ends what a branch before this one left behind: a round, workers of calls
-  that have their outcome by now, and such branches.
+  that have their outcome by now, and such forks.
 
   It also waits for whatever that branch may have asked the supervisors to start.
   """
   @spec sweep(t(), [Entry.call_id()], [Entry.call_id()]) :: :ok
   def sweep(%__MODULE__{} = calls, open_ids, forks) do
-    :ok =
-      Branches.sweep(
-        line(calls),
-        calls.session_id,
-        Enum.map(forks, &Lines.child(calls.line, &1))
-      )
+    forks = Enum.map(forks, &Lines.child/1)
+    :ok = Branches.sweep(line(calls), calls.session_id, forks)
 
     names = Enum.map(open_ids, &name(calls, &1))
 
@@ -338,12 +336,12 @@ defmodule Shifu.Kernel.Calls do
 
   @doc """
   Ends the worker of a call while the Session can't be computed. A result that was
-  there first is kept. A branch that the call opened is asked to end, which it does
+  there first is kept. A fork that the call opened is asked to end, which it does
   the same way.
   """
   @spec kill(t(), Entry.call_id()) :: t()
   def kill(%__MODULE__{} = calls, id) do
-    :ok = tell_to_end(calls, Lines.child(calls.line, id))
+    :ok = tell_to_end(calls, Lines.child(id))
 
     case ToolRunner.halt(supervisor(calls), name(calls, id)) do
       {:ok, {outcome, value, added}} ->
@@ -405,7 +403,6 @@ defmodule Shifu.Kernel.Calls do
   defp stop_timer(%OpenCall{timer: timer}), do: Process.cancel_timer(timer)
 
   defp context(calls, %OpenCall{id: id, request: session}) do
-    key = Lines.call(calls.line, id)
     thread = LineName.thread(calls.session_id, calls.line)
 
     %Context{
@@ -414,7 +411,7 @@ defmodule Shifu.Kernel.Calls do
       line: session.line,
       thread: thread,
       session: %{session | private: %{}, configured: nil},
-      emit: &emit(thread, key, &1)
+      emit: &emit(thread, id, &1)
     }
   end
 
@@ -429,6 +426,6 @@ defmodule Shifu.Kernel.Calls do
   end
 
   defp line(calls), do: Names.line(calls.session_id, calls.line)
-  defp name(calls, id), do: {:call, line(calls), id}
+  defp name(calls, id), do: {:call, calls.session_id, id}
   defp supervisor(calls), do: Names.via({:tool_runners, line(calls)})
 end

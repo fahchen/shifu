@@ -1,12 +1,13 @@
 # Sessions whose storage fails at random: it answers with an error, hangs, is slow,
-# loses the answer, or writes late, after the Session has given up waiting.
+# loses the answer, or writes late, after the Session has been told that it took too long.
 #
 #     mix run stress/storage_faults.exs [--duration 1800] [--sessions 50] [--ops 40]
 #       [--rate 0.03] [--storage-timeout 200] [--pause 40] [--seed N] [--stall 60]
 #       [--limit S] [--stuck] [--log]
 #
 # `--duration` is in seconds, `--rate` the share of the calls of the storage that go
-# wrong. With `--stuck` no append ever ends and nothing times it out, to see the
+# wrong, `--storage-timeout` the milliseconds after which the storage gives up what takes
+# too long. With `--stuck` no append ever ends and nothing times it out, to see the
 # watchdog at work. A Session passes what one of `faults.exs` does, and each stop ends the
 # functions of the tools it covers within 1 second, also while the storage is broken.
 # A stop that covers a fork covers the calls in it.
@@ -27,13 +28,10 @@ defmodule Stress.Store do
   alias Shifu.Tape.Memory
   alias Stress.Workload
 
-  # More than one entry, so that a read in parts has several.
-  @part 25
-
   @impl Shifu.Tape
-  def append(id, expected, entries, opts) do
+  def append(id, line, expected, entries, opts) do
     if opts[:stuck], do: Process.sleep(:infinity)
-    write = fn -> Memory.append(id, expected, entries, opts) end
+    write = fn -> Memory.append(id, line, expected, entries, opts) end
 
     case fault(id, opts, [:late]) do
       :late -> late(opts, write)
@@ -42,29 +40,16 @@ defmodule Stress.Store do
   end
 
   @impl Shifu.Tape
-  def read(id, from, opts),
-    do: go(fault(id, opts, []), opts, fn -> Memory.read(id, from, opts) end)
+  def read(id, seen, opts),
+    do: go(fault(id, opts, []), opts, fn -> Memory.read(id, seen, opts) end)
 
   @impl Shifu.Tape
-  def read_part(id, from, opts) do
-    go(fault(id, opts, []), opts, fn ->
-      {:ok, entries} = Memory.read(id, from, opts)
-      {part, rest} = Enum.split(entries, @part)
-      {:ok, part, if(rest == [], do: :done, else: :more)}
-    end)
-  end
+  def save_snapshot(id, line, snapshot, opts),
+    do: go(fault(id, opts, []), opts, fn -> Memory.save_snapshot(id, line, snapshot, opts) end)
 
   @impl Shifu.Tape
-  def save_snapshot(id, snapshot, opts),
-    do: go(fault(id, opts, []), opts, fn -> Memory.save_snapshot(id, snapshot, opts) end)
-
-  @impl Shifu.Tape
-  def load_snapshot(id, opts),
-    do: go(fault(id, opts, []), opts, fn -> Memory.load_snapshot(id, opts) end)
-
-  @impl Shifu.Tape
-  def load_snapshot(id, at_most, opts),
-    do: go(fault(id, opts, []), opts, fn -> Memory.load_snapshot(id, at_most, opts) end)
+  def load_snapshot(id, line, at_most, opts),
+    do: go(fault(id, opts, []), opts, fn -> Memory.load_snapshot(id, line, at_most, opts) end)
 
   # The same numbers for the same seed, though the writer starts again and again.
   defp fault(id, opts, more) do
@@ -82,7 +67,7 @@ defmodule Stress.Store do
   defp go(nil, _opts, fun), do: fun.()
   defp go(:error, _opts, _fun), do: {:error, :broken}
   defp go(:exit, _opts, _fun), do: exit(:timeout)
-  defp go(:hang, _opts, _fun), do: Process.sleep(:infinity)
+  defp go(:hang, opts, _fun), do: give_up(opts)
 
   defp go(:lost_answer, _opts, fun) do
     _written = fun.()
@@ -94,6 +79,12 @@ defmodule Stress.Store do
     fun.()
   end
 
+  # No storage may keep who writes waiting for ever.
+  defp give_up(opts) do
+    Process.sleep(opts[:timeout])
+    {:error, :timeout}
+  end
+
   # The write goes on by itself, and the Session hears nothing of it.
   defp late(opts, write) do
     wait = opts[:timeout] + :rand.uniform(opts[:timeout])
@@ -103,7 +94,7 @@ defmodule Stress.Store do
       write.()
     end)
 
-    Process.sleep(:infinity)
+    give_up(opts)
   end
 end
 
@@ -112,6 +103,7 @@ defmodule Stress.StorageFaults do
   Sessions on a storage that goes wrong.
   """
 
+  alias Shifu.Entry
   alias Stress.Check
   alias Stress.Runs
   alias Stress.Workload
@@ -132,8 +124,6 @@ defmodule Stress.StorageFaults do
         hang: 60_000,
         stuck: false
       )
-
-    options = if options.stuck, do: %{options | storage_timeout: :infinity}, else: options
 
     Workload.run(options, &spec(options, &1), &play/1)
     Stress.say("passed: #{inspect(Workload.counts(), limit: :infinity, pretty: true)}")
@@ -194,15 +184,16 @@ defmodule Stress.StorageFaults do
     calls =
       case target do
         :run -> foreground(spec, line, entries, running)
-        call_id -> [{line, call_id}]
+        call_id -> [call_id]
       end
 
     forks =
       for %{type: :call_requested, data: %{fork: true}} = entry <- entries,
-          {entry.line, entry.number} in calls,
-          do: Workload.child(entry.line, entry.number)
+          call = Entry.position(entry),
+          call in calls,
+          do: Workload.child(call)
 
-    Enum.filter(running, fn {{at, _id} = call, _pid} ->
+    Enum.filter(running, fn {{at, _number} = call, _pid} ->
       call in calls or Enum.any?(forks, &below?(at, &1))
     end)
   end
@@ -211,18 +202,17 @@ defmodule Stress.StorageFaults do
     background =
       for %{type: :call_deferred, line: ^line, data: %{call_id: id}} <- entries,
           into: MapSet.new(),
-          do: {line, id}
+          do: id
 
     forks =
       for %{type: :call_requested, line: ^line, data: %{fork: true}} = entry <- entries,
-          do: {line, entry.number}
+          do: Entry.position(entry)
 
-    running = for {{^line, _id} = call, _pid} <- running, do: call
+    running = for {{^line, _number} = call, _pid} <- running, do: call
 
     Enum.reject(running ++ forks, &(&1 in background or Runs.moved?(spec.id, &1)))
   end
 
-  defp below?(nil, _fork), do: false
   defp below?(line, fork), do: line == fork or String.starts_with?(line, fork <> "/")
 
   defp ended(spec, target, covered, sent) do

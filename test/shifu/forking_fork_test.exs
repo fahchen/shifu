@@ -4,6 +4,7 @@ defmodule Shifu.ForkingForkTest do
   use Shifu.SessionCase, async: true
 
   alias Shifu.DefaultLoop
+  alias Shifu.Entry
   alias Shifu.Forked
   alias Shifu.Forking
   alias Shifu.Held
@@ -121,7 +122,7 @@ defmodule Shifu.ForkingForkTest do
 
   test "a fork goes on with the conversation, with a result for every call", context do
     session = open_session(context)
-    forks(context, [fork("a"), fork("b", %{"from" => 0})])
+    forks(context, [fork("a"), fork("b", %{"from" => ["main", 0]})])
     :ok = send_and_wait(session, "m1", "go")
 
     # Both are open before either concludes.
@@ -130,12 +131,12 @@ defmodule Shifu.ForkingForkTest do
     for {task, pid} <- held do
       assert_receive {:asked, line,
                       [%{content: "go"}, _answer, _one, _two, %{content: ^task}] = messages}
-                     when line != nil
+                     when line != "main"
 
       # The model can't say where from: "from" changes nothing. What its answer
       # asked for is not of the fork, and it is told so.
       assert [_go, %{role: :assistant, content: %{tools: [_a, _b]}}, one, two, _task] = messages
-      assert [one.content, two.content] == [cancelled: :branched, cancelled: :branched]
+      assert [one.content, two.content] == [cancelled: :forked, cancelled: :forked]
       assert one.note =~ "doesn't come here"
       send(pid, {:say, task})
     end
@@ -156,10 +157,10 @@ defmodule Shifu.ForkingForkTest do
     :ok = send_and_wait(session, "m1", "go")
     pid = waiting("a")
 
-    assert_receive {:asked, line, [_go, _answer, one, two, %{content: "a"}]} when line != nil
+    assert_receive {:asked, line, [_go, _answer, one, two, %{content: "a"}]} when line != "main"
 
     assert Enum.sort([one.content, two.content]) ==
-             Enum.sort(cancelled: nil, cancelled: :branched)
+             Enum.sort(cancelled: nil, cancelled: :forked)
 
     send(pid, {:say, "found"})
     await(fn -> Shifu.status(session).held != [] end)
@@ -172,7 +173,7 @@ defmodule Shifu.ForkingForkTest do
     forks(context, [fork("a", %{"blank" => true})])
     :ok = send_and_wait(session, "m1", "go")
     pid = waiting("a")
-    assert_receive {:asked, line, [%{content: "a"}]} when line != nil
+    assert_receive {:asked, line, [%{content: "a"}]} when line != "main"
     send(pid, {:say, "found"})
     assert results(over(context, session), "fork") == [ok: "found"]
   end
@@ -208,9 +209,11 @@ defmodule Shifu.ForkingForkTest do
     name =
       context
       |> requested("fork")
-      |> then(fn [call] -> Shifu.Kernel.Lines.child(nil, call.number) end)
+      |> then(fn [call] -> call |> Entry.position() |> Shifu.Kernel.Lines.child() end)
 
-    lists = for %{type: :configured, data: data} <- Forked.line(context, name), do: data.plugins
+    lists =
+      for %{type: :plugins_changed, data: data} <- Forked.line(context, name), do: data.plugins
+
     assert [[{DefaultLoop, _loop}, {Shifu.Toolbox, _tools}]] = lists
   end
 
@@ -230,13 +233,15 @@ defmodule Shifu.ForkingForkTest do
     :ok = Shifu.close_session(context.id)
 
     # As if the node had gone down right after the call was written.
-    {:ok, entries} = Shifu.Tape.Memory.read(context.id, 1, elem(context.storage, 1))
+    {:ok, %{"main" => entries}} =
+      Shifu.Tape.Memory.read(context.id, %{}, elem(context.storage, 1))
 
     {before, [call | _later]} =
       Enum.split_while(entries, &(not match?(%{data: %{fork: true}}, &1)))
 
     server = start_supervised!(Shifu.Tape.Memory, id: :cut)
-    :ok = Shifu.Tape.Memory.append(context.id, 0, Enum.concat(before, [call]), server: server)
+    entries = Enum.concat(before, [call])
+    :ok = Shifu.Tape.Memory.append(context.id, "main", 0, entries, server: server)
 
     context = %{context | storage: {Shifu.Tape.Memory, server: server}}
     session = open_session(context, [], forks: %{})
@@ -343,19 +348,20 @@ defmodule Shifu.ForkingForkTest do
 
       assert results(state, "fork") == [ok: "concluded"]
       assert hd(contents(state)) == "go"
-      assert [%{line: name, data: %{meta: %{rewound_to: to}}}] = went_back(context)
-      assert name != nil
+      assert [%{line: name, data: %{from: {name, _number} = to}}] = went_back(context)
+      assert name != "main"
 
-      assert [_told] =
+      assert [told] =
                for(
-                 %{type: :input_received, position: ^to, data: %{input_id: {:shifu_fork, ^name}}} <-
-                   own(context, name),
-                 do: true
+                 %{data: %{input_id: {:shifu_fork, ^name}}} = entry <- own(context, name),
+                 do: entry
                )
+
+      assert Entry.position(told) == to
 
       assert Enum.any?(
                own(context, name),
-               &match?(%{data: %{input_id: {:rewind, ^name, _call}}}, &1)
+               &match?(%{data: %{input_id: {:rewind, {^name, _number}}}}, &1)
              )
     end
 
@@ -400,7 +406,7 @@ defmodule Shifu.ForkingForkTest do
       over(context, session)
 
       assert [%{line: name}] = went_back(context)
-      assert name != nil
+      assert name != "main"
     end
 
     test "leaves no input of its own behind unseen", context do
@@ -431,7 +437,7 @@ defmodule Shifu.ForkingForkTest do
     test "can be denied its text", context do
       check = fn _session, entry ->
         if entry.type == :input_received and
-             match?({:rewind, _line, _call}, entry.data.input_id),
+             match?({:rewind, _call}, entry.data.input_id),
            do: {:deny, :keep_it},
            else: :ok
       end
@@ -448,7 +454,7 @@ defmodule Shifu.ForkingForkTest do
     test "fails if a plugin breaks on its text", context do
       check = fn _session, entry ->
         if entry.type == :input_received and
-             match?({:rewind, _line, _call}, entry.data.input_id),
+             match?({:rewind, _call}, entry.data.input_id),
            do: raise("broken"),
            else: :ok
       end
@@ -463,8 +469,7 @@ defmodule Shifu.ForkingForkTest do
     end
 
     defp went_back(context) do
-      for %{type: :branched, data: %{meta: %{rewound_to: _to}}} = entry <- Forked.tape(context),
-          do: entry
+      for %{type: :thread_rewound} = entry <- Forked.tape(context), do: entry
     end
   end
 end

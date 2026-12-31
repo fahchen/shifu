@@ -17,7 +17,7 @@ defmodule Shifu.Examples.Budget do
   never get to the limit. If a person is there who writes, the application can take
   that for a yes:
 
-      :ok = Shifu.append(session, {:budget, id}, Entry.custom("budget_reset", nil))
+      :ok = Shifu.append(session, {:budget, id}, Entry.custom_recorded("budget_reset", nil))
       {:ok, ref} = Shifu.send_input(session, id, text)
 
   What was spent stays spent: it looks at the whole Tape, so a rewind doesn't take
@@ -25,6 +25,8 @@ defmodule Shifu.Examples.Budget do
   """
 
   use Shifu.Plugin, on_crash: :fail_run
+
+  alias Shifu.Entry
 
   @impl Shifu.Plugin
   def init(_thread, opts) do
@@ -46,16 +48,20 @@ defmodule Shifu.Examples.Budget do
     %{used: used, tools: tools, counted: counted} = session.private
 
     if tool in tools do
-      counted = MapSet.put(counted, {entry.line, entry.number})
+      counted = MapSet.put(counted, Entry.position(entry))
       session |> put_private(:used, used + 1) |> put_private(:counted, counted)
     else
       session
     end
   end
 
-  def apply_entry(session, %{type: :call_finished, data: data} = entry) do
+  # The call was open where a line goes on from. What became of it is another entry.
+  def apply_entry(session, %{type: :call_finished, data: %{outcome: :cancelled, value: left}})
+      when left in [:forked, :rewound],
+      do: session
+
+  def apply_entry(session, %{type: :call_finished, data: %{call_id: call} = data}) do
     %{used: used, counted: counted} = session.private
-    call = {entry.line, data.call_id}
     # One that was denied was never sent. Its request was written along with this.
     refund = if data.outcome == :denied and call in counted, do: 1, else: 0
 
@@ -64,6 +70,6 @@ defmodule Shifu.Examples.Budget do
     |> put_private(:counted, MapSet.delete(counted, call))
   end
 
-  def apply_entry(session, %{type: :custom, data: %{by: :app, name: "budget_reset"}}),
+  def apply_entry(session, %{type: :custom_recorded, data: %{by: :app, name: "budget_reset"}}),
     do: put_private(session, :used, 0)
 end

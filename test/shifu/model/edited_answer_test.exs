@@ -174,7 +174,7 @@ defmodule Shifu.Model.EditedAnswerTest do
   end
 
   defp written(context) do
-    {:ok, snapshot} = Shifu.Tape.load_snapshot(Shifu.Tape.new(context.id, context.storage))
+    {:ok, snapshot} = Shifu.Tape.load_snapshot(context.tape, "main")
     :erlang.term_to_binary({entries(context), snapshot})
   end
 

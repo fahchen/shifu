@@ -118,9 +118,17 @@ defmodule Shifu.DefaultLoop do
 
   require Logger
 
+  import Shifu.Entry, only: [is_from: 1, is_position: 1]
+
   alias Shifu.Entry
   alias Shifu.Session
   alias Shifu.Session.Call
+
+  @main "main"
+  # Before every entry.
+  @start {@main, 0}
+  # What a cancelled call says that is open where the line goes on from.
+  @left [:forked, :rewound]
 
   @model "model"
   @retract_input "retract_input"
@@ -186,7 +194,7 @@ defmodule Shifu.DefaultLoop do
   @typedoc """
   One message of the conversation.
 
-  `position` is the number of the entry it comes from, see `Shifu.Entry`. `source`
+  `position` is where the entry is that it comes from, see `Shifu.Entry`. `source`
   says who asked for a call: `{position, index}` is a tool of the answer at that position, counted from 1,
   `{:app, id}` is the application, and a `t:Shifu.Plugin.id/0` is a plugin. The
   model knows nothing of a call it did not ask for, so the tool has to describe
@@ -194,26 +202,26 @@ defmodule Shifu.DefaultLoop do
   that needs to be said.
 
   `request` is the call that asked for the answer. Messages that arrived while
-  it was running stand before the answer, but the model has not seen them: their
-  position is higher than that of the request.
+  it was running stand before the answer, but the model has not seen them: they are on
+  the same line with a higher number than the request.
 
   A `summary` stands for all messages up to its position that aren't there any more.
-  `since` is the entry that put it there. The model gave the answers to requests before
-  that with the old messages in view.
+  An answer with `before_summary` is to a request from before that. The model gave it
+  with the old messages in view.
   """
   @type message ::
           %{
             required(:role) => :user,
             required(:position) => Entry.position(),
             required(:content) => term(),
-            optional(:summary) => true,
-            optional(:since) => Entry.position()
+            optional(:summary) => true
           }
           | %{
-              role: :assistant,
-              position: Entry.position(),
-              request: Entry.call_id(),
-              content: answer()
+              required(:role) => :assistant,
+              required(:position) => Entry.position(),
+              required(:request) => Entry.call_id(),
+              required(:content) => answer(),
+              optional(:before_summary) => true
             }
           | %{
               role: :tool,
@@ -265,8 +273,8 @@ defmodule Shifu.DefaultLoop do
   One that the application built in another form is rejected with
   `{:invalid_data, "compacted"}`.
   """
-  @spec compacted(Entry.position(), String.t()) :: Entry.t()
-  def compacted(upto, summary) when is_integer(upto) and is_binary(summary),
+  @spec compacted(Entry.from(), String.t()) :: Entry.t()
+  def compacted(upto, summary) when is_from(upto) and is_binary(summary),
     do: custom(@compacted, %{upto: upto, summary: summary})
 
   @doc """
@@ -279,31 +287,32 @@ defmodule Shifu.DefaultLoop do
     * an answer with a result that came later, and its other results
     * an answer with a tool that still runs in the background
   """
-  @spec split_messages(Session.t(), Entry.position()) :: {[message()], [message()]}
+  @spec split_messages(Session.t(), Entry.from()) :: {[message()], [message()]}
   def split_messages(session, upto) do
     messages = messages(session)
     open = for {_id, %Call{outcome: nil} = call} <- session.calls, do: answer_of(call)
-    late = for message <- messages, message.position > upto, do: answer_of(message)
+    late? = &later?(session, &1.position, upto)
+    late = for message <- messages, late?.(message), do: answer_of(message)
     stay = open |> Enum.concat(late) |> MapSet.new() |> MapSet.delete(nil)
-    Enum.split_with(messages, &(&1.position <= upto and answer_of(&1) not in stay))
+    Enum.split_with(messages, &(not late?.(&1) and answer_of(&1) not in stay))
   end
 
   # The position of the answer that a message or a call belongs to, if any.
-  defp answer_of(%{source: {position, _index}}) when is_integer(position), do: position
+  defp answer_of(%{source: {position, _index}}) when is_position(position), do: position
   defp answer_of(%{role: :assistant, position: position}), do: position
   defp answer_of(_other), do: nil
 
   # Private state:
   #
   #   :todo       calls the model asked for that are not created yet
-  #   :news       numbers of the entries the model has not seen
-  #   :seen       number of the last request that succeeded
-  #   :inputs     the number of each input that has an ID, by that
-  #   :retracted  numbers of inputs to remove once no request is running
+  #   :news       positions of the entries the model has not seen
+  #   :seen       position of the last request that succeeded
+  #   :retracted  positions of inputs to remove once no request is running
   #   :failures   how many requests failed in a row
   #   :failed_at  when the last one did
   #   :error      what it ended as
-  #   :since      number of the entry that opened the line
+  #   :since      position of the entry that opened the line, if it is a fork
+  #   :summed_up  position of the entry that put the summary there
   #   :delay      how many milliseconds to wait from then on
   #   :repeats    how often the model's calls failed, by tool and arguments, since
   #               one succeeded
@@ -313,13 +322,13 @@ defmodule Shifu.DefaultLoop do
       opts: opts |> Keyword.validate!(@defaults) |> Map.new(),
       todo: [],
       news: [],
-      seen: 0,
-      inputs: %{},
+      seen: @start,
       retracted: [],
       failures: 0,
       failed_at: nil,
       error: nil,
-      since: 0,
+      since: @start,
+      summed_up: @start,
       delay: 0,
       repeats: %{}
     }
@@ -341,7 +350,6 @@ defmodule Shifu.DefaultLoop do
     session
     |> say(entry, %{role: :user, content: data.content})
     |> add_news(entry)
-    |> note_input(data.input_id, entry.number)
     |> put_private(:repeats, %{})
   end
 
@@ -393,16 +401,13 @@ defmodule Shifu.DefaultLoop do
     end
   end
 
-  # The model has gone back, maybe to where calls of an answer were still to be
-  # created. Those are not wanted any more.
-  def apply_entry(session, %{type: :branched, data: %{meta: %{rewound_to: _to}}} = entry),
-    do: cancel_todo(session, entry)
+  # Maybe it goes on from where calls of an answer were still to be created. Those are
+  # not wanted any more.
+  def apply_entry(session, %{type: :thread_rewound} = entry), do: cancel_todo(session, entry)
 
-  # What came before it on the path is not of this line, and nor is what an answer
-  # there has yet to ask for.
-  def apply_entry(%{line: line} = session, %{type: :branched, number: number} = entry)
-      when line != nil,
-      do: session |> cancel_todo(entry) |> put_private(:since, number)
+  # Nor are they in a fork, and what came before on the path is not of this line.
+  def apply_entry(session, %{type: :fork_started} = entry),
+    do: session |> cancel_todo(entry) |> put_private(:since, Entry.position(entry))
 
   # A fork that gives up has nothing left to ask.
   def apply_entry(session, %{type: :run_finished, data: %{reason: :model_failed}}),
@@ -410,35 +415,44 @@ defmodule Shifu.DefaultLoop do
 
   def apply_entry(session, %{type: :run_finished}), do: put_private(session, :failures, 0)
 
-  def apply_entry(session, %{type: :custom, data: %{name: @retry_model}}),
+  def apply_entry(session, %{type: :custom_recorded, data: %{name: @retry_model}}),
     do: put_private(session, :failures, 0)
 
-  def apply_entry(session, %{type: :custom, data: %{name: @retract_input, data: %{input_id: id}}}) do
-    case session.private.inputs[id] do
+  def apply_entry(session, %{
+        type: :custom_recorded,
+        data: %{name: @retract_input, data: %{input_id: id}}
+      }) do
+    case session.ids[{:input_received, id}] do
       nil ->
         session
 
-      number ->
-        session = put_private(session, :retracted, [number | session.private.retracted])
+      position ->
+        session = put_private(session, :retracted, [position | session.private.retracted])
         if request_running?(session), do: session, else: remove_retracted(session)
     end
   end
 
-  def apply_entry(session, %{
-        type: :custom,
-        data: %{name: @compacted, data: %{upto: upto, summary: summary}},
-        number: since
-      })
-      when is_integer(upto) and is_binary(summary) do
-    {old, rest} = split_messages(session, min(upto, session.private.seen))
+  def apply_entry(
+        session,
+        %{
+          type: :custom_recorded,
+          data: %{name: @compacted, data: %{upto: upto, summary: summary}}
+        } =
+          entry
+      )
+      when is_from(upto) and is_binary(summary) do
+    seen = session.private.seen
+    {old, rest} = split_messages(session, if(later?(session, upto, seen), do: seen, else: upto))
 
     if old == [] do
       session
     else
-      position = old |> Enum.map(& &1.position) |> Enum.max()
-      message = %{role: :user, position: position, content: summary}
-      message = Map.merge(message, %{summary: true, since: since})
-      assign(session, :messages, [message | rest])
+      last = old |> Enum.map(& &1.position) |> Enum.reduce(&latest(session, &1, &2))
+      message = %{role: :user, position: last, content: summary, summary: true}
+
+      session
+      |> assign(:messages, [message | Enum.map(rest, &before_summary/1)])
+      |> put_private(:summed_up, Entry.position(entry))
     end
   end
 
@@ -475,7 +489,7 @@ defmodule Shifu.DefaultLoop do
   end
 
   # One that is wrong does nothing, and somebody has to say so.
-  def check_entry(_session, %{type: :custom, data: %{by: by, name: name, data: data}})
+  def check_entry(_session, %{type: :custom_recorded, data: %{by: by, name: name, data: data}})
       when name in [@retract_input, @compacted] do
     cond do
       valid?(name, data) -> :ok
@@ -495,7 +509,7 @@ defmodule Shifu.DefaultLoop do
   defp valid?(@retract_input, %{input_id: _id} = data), do: map_size(data) == 1
 
   defp valid?(@compacted, %{upto: upto, summary: summary} = data),
-    do: map_size(data) == 2 and is_integer(upto) and is_binary(summary)
+    do: map_size(data) == 2 and is_from(upto) and is_binary(summary)
 
   defp valid?(_name, _data), do: false
 
@@ -523,19 +537,19 @@ defmodule Shifu.DefaultLoop do
   end
 
   # Nobody can have a fork try again once nothing else goes on in it, so it ends.
-  defp give_up(%{line: nil}), do: {:wait, :model_failed}
+  defp give_up(%{line: @main}), do: {:wait, :model_failed}
 
   defp give_up(session),
     do: {:ok, [run_finished(:model_failed, %{error: session.private.error})]}
 
   # What a fork says to the line that opened it: its last answer.
-  defp concluded(%{line: nil}), do: %{}
+  defp concluded(%{line: @main}), do: %{}
 
   defp concluded(%{private: %{since: since}} = session) do
     answer =
       session
       |> messages()
-      |> Enum.filter(&(&1.role == :assistant and &1.position > since))
+      |> Enum.filter(&(&1.role == :assistant and later?(session, &1.position, since)))
       |> List.last()
 
     if answer, do: %{conclusion: answer.content.text}, else: %{}
@@ -566,7 +580,7 @@ defmodule Shifu.DefaultLoop do
 
       # Stopping a request is not a failure of the model, and nor is going back to
       # where one was open.
-      call.stopping or data.value == :branched ->
+      call.stopping or data.value in @left ->
         session
 
       true ->
@@ -597,16 +611,25 @@ defmodule Shifu.DefaultLoop do
   defp tool_call?(_other), do: false
 
   defp answered(session, call, %{data: data} = entry) do
+    request = data.call_id
+    message = %{role: :assistant, request: request, content: data.value}
+    summed_up? = later?(session, session.private.summed_up, request)
+
     session =
       session
-      |> say(entry, %{role: :assistant, request: data.call_id, content: data.value})
-      |> put_private(:seen, data.call_id)
-      |> put_private(:news, Enum.filter(session.private.news, &(&1 > data.call_id)))
+      |> say(entry, if(summed_up?, do: before_summary(message), else: message))
+      |> put_private(:seen, request)
+      |> put_private(:news, Enum.filter(session.private.news, &later?(session, &1, request)))
       |> put_private(:failures, 0)
       |> put_private(:todo, tool_calls(entry))
 
     if call.stopping, do: cancel_todo(session, entry), else: session
   end
+
+  defp before_summary(%{role: :assistant} = answer), do: Map.put(answer, :before_summary, true)
+  defp before_summary(message), do: message
+
+  defp latest(session, one, other), do: if(later?(session, one, other), do: one, else: other)
 
   defp count_failure(session, :no_retry, _entry),
     do: put_private(session, :failures, session.private.opts.max_retries + 1)
@@ -624,7 +647,7 @@ defmodule Shifu.DefaultLoop do
 
   # The position of an answer: the model asked for it. Plugins may use pairs, too.
   defp count_repeats(session, %Call{source: {position, _index}} = call)
-       when is_integer(position) do
+       when is_position(position) do
     repeats = session.private.repeats
 
     case call.outcome do
@@ -642,9 +665,9 @@ defmodule Shifu.DefaultLoop do
 
   defp count_repeats(session, _call), do: session
 
-  defp tool_calls(%{number: number, data: %{value: %{tools: tools}}}) do
+  defp tool_calls(%{data: %{value: %{tools: tools}}} = entry) do
     for {tool, index} <- Enum.with_index(tools, 1),
-        do: call(tool.name, tool.args, source: {number, index})
+        do: call(tool.name, tool.args, source: {Entry.position(entry), index})
   end
 
   # Models expect a result for every tool they asked for, also for one that never
@@ -656,7 +679,7 @@ defmodule Shifu.DefaultLoop do
   end
 
   defp remove_retracted(%{private: private} = session) do
-    unseen = Enum.filter(private.retracted, &(&1 > private.seen))
+    unseen = Enum.filter(private.retracted, &later?(session, &1, private.seen))
     messages = Enum.reject(messages(session), &input_at?(&1, unseen))
 
     session
@@ -672,13 +695,13 @@ defmodule Shifu.DefaultLoop do
   defp forked_by_others?(call), do: call.fork and not asked_by_model?(call)
 
   # A fork cancels what is open where it goes on from, the call that opened it too.
-  defp opened_this_line?(data), do: data.outcome == :cancelled and data.value == :branched
+  defp opened_this_line?(data), do: data.outcome == :cancelled and data.value in @left
 
   # The model has to hear of a call of its own that it still waits for. It is no
   # reason to ask the model: what the fork is told comes next.
   defp left_behind(session, entry, call) do
     if asked_by_model?(call) and call.mode == :foreground,
-      do: reply(session, entry, call, {:cancelled, :branched}),
+      do: reply(session, entry, call, {:cancelled, entry.data.value}),
       else: session
   end
 
@@ -689,7 +712,7 @@ defmodule Shifu.DefaultLoop do
   # The model goes on as soon as it hears that its own call is in the background.
   defp quiet_note?(call), do: call.meta[:wake] == false and not asked_by_model?(call)
 
-  defp asked_by_model?(%Call{source: {position, _index}}), do: is_integer(position)
+  defp asked_by_model?(%Call{source: {position, _index}}), do: is_position(position)
   defp asked_by_model?(_call), do: false
 
   # Results that don't wake the model.
@@ -716,10 +739,6 @@ defmodule Shifu.DefaultLoop do
   defp note({:error, {:invalid_output, _errors, _returned}}),
     do: "It ran, but what it returned isn't as expected. It may have been done. #{@look_first}"
 
-  # Tapes written before invalid outputs started retaining their returned value.
-  defp note({:error, {:invalid_output, _errors}}),
-    do: "It ran, but what it returned can't be used. It may have been done. #{@look_first}"
-
   defp note({:result_denied, %{was: :ok}}), do: "It was done, but its result can't be shown."
 
   defp note({:result_denied, %{was: :error}}),
@@ -727,7 +746,7 @@ defmodule Shifu.DefaultLoop do
 
   defp note({:unknown, _reason}), do: "Nobody knows whether it was done. #{@look_first}"
 
-  defp note({:cancelled, :branched}),
+  defp note({:cancelled, left}) when left in @left,
     do: "It isn't part of this conversation any more, and its result doesn't come here."
 
   defp note({:cancelled, _none}), do: "It was stopped. Part of it may have been done."
@@ -742,7 +761,7 @@ defmodule Shifu.DefaultLoop do
   defp messages(session), do: Map.get(session.assigns, :messages, [])
 
   defp say(session, entry, message) do
-    message = Map.put(message, :position, entry.number)
+    message = Map.put(message, :position, Entry.position(entry))
     # Everyone reads the conversation oldest first, and it stays short enough to
     # be sent to a model.
     # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
@@ -750,12 +769,5 @@ defmodule Shifu.DefaultLoop do
   end
 
   defp add_news(session, entry),
-    do: put_private(session, :news, [entry.number | session.private.news])
-
-  # To find it again when the application takes it back. `ids` of the Session has
-  # its position, which is the same only while there are no forks.
-  defp note_input(session, nil, _number), do: session
-
-  defp note_input(session, id, number),
-    do: put_private(session, :inputs, Map.put(session.private.inputs, id, number))
+    do: put_private(session, :news, [Entry.position(entry) | session.private.news])
 end

@@ -4,6 +4,7 @@ defmodule Shifu.SecretsModelTest do
   use Shifu.SessionCase, async: true
 
   alias Shifu.DefaultLoop
+  alias Shifu.Entry
   alias Shifu.FakeService
   alias Shifu.Model
   alias Shifu.Model.Anthropic
@@ -93,10 +94,10 @@ defmodule Shifu.SecretsModelTest do
     assert_receive {:shifu, _id, {:entry, %{type: :call_requested, data: %{tool: "model"}} = e}},
                    10_000
 
-    position = e.position
+    call = Entry.position(e)
 
     assert_receive {:shifu, _id,
-                    {:entry, %{type: :call_finished, data: %{call_id: ^position} = data}}},
+                    {:entry, %{type: :call_finished, data: %{call_id: ^call} = data}}},
                    10_000
 
     data
@@ -104,13 +105,13 @@ defmodule Shifu.SecretsModelTest do
 
   # Without the lists of plugins, see `entries/1`.
   defp on_tape(context) do
-    {:ok, entries} = Tape.read(context.tape)
-    Enum.reject(entries, &(&1.type == :configured))
+    {:ok, %{"main" => entries}} = Tape.read(context.tape)
+    Enum.reject(entries, &(&1.type == :plugins_changed))
   end
 
   defp refute_on_tape(context, value) do
-    [file] = File.ls!(context.tmp_dir)
-    refute File.read!(Path.join(context.tmp_dir, file)) =~ value
+    [file] = Path.wildcard(Path.join(context.tmp_dir, "*/*.jsonl"))
+    refute File.read!(file) =~ value
     refute inspect(on_tape(context), limit: :infinity, printable_limit: :infinity) =~ value
   end
 
@@ -130,7 +131,7 @@ defmodule Shifu.SecretsModelTest do
       assert_receive {:request, 1, %{headers: headers}}
       assert headers[unquote(header)] == [unquote(sent)]
 
-      assert %{data: %{args: %{for: 2, name: "key"}}} =
+      assert %{data: %{args: %{for: {"main", 2}, name: "key"}}} =
                Enum.find(on_tape(context), &match?(%{data: %{tool: "read_secret"}}, &1))
 
       refute_on_tape(context, @key)
@@ -222,12 +223,14 @@ defmodule Shifu.SecretsModelTest do
     session = session(context, Enum.concat(plugins, [loop]))
     :ok = send_and_wait(session, "m1", "hi")
     assert_receive {:shifu, _id, {:entry, %{type: :run_finished}}}, 10_000
-    for %{data: %{tool: "model"}, position: at} <- on_tape(context), do: outcome(context, at)
+
+    for %{data: %{tool: "model"}} = entry <- on_tape(context),
+        do: outcome(context, Entry.position(entry))
   end
 
-  defp outcome(context, position) do
+  defp outcome(context, call) do
     Enum.find_value(on_tape(context), fn
-      %{type: :call_finished, data: %{call_id: ^position} = data} -> data
+      %{type: :call_finished, data: %{call_id: ^call} = data} -> data
       _other -> nil
     end)
   end
@@ -251,8 +254,8 @@ defmodule Shifu.SecretsModelTest do
 
     assert [%{outcome: :error, value: {:no_retry, {:secret_not_found, "key"}}}] =
              for(
-               %{data: %{tool: "model"}, position: at} <- on_tape(context),
-               do: outcome(context, at)
+               %{data: %{tool: "model"}} = entry <- on_tape(context),
+               do: outcome(context, Entry.position(entry))
              )
   end
 

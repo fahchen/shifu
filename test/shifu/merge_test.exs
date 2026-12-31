@@ -41,17 +41,18 @@ defmodule Shifu.MergeTest do
 
   defp ended(context, id), do: await(fn -> outcome(context, id) end)
 
-  defp number(context, id) do
+  # The call that opened the fork.
+  defp call_id(context, id) do
     Enum.find_value(tape(context), fn
-      %{type: :call_requested, data: %{source: {:app, ^id}}} = entry -> entry.number
+      %{type: :call_requested, data: %{source: {:app, ^id}}} = entry -> Entry.position(entry)
       _other -> nil
     end)
   end
 
   defp outcomes(context, id) do
-    number = number(context, id)
+    call_id = call_id(context, id)
 
-    for %{type: :call_finished, line: nil, data: %{call_id: ^number}} = entry <- tape(context),
+    for %{type: :call_finished, data: %{call_id: ^call_id}} = entry <- line(context, "main"),
         do: entry
   end
 
@@ -98,9 +99,11 @@ defmodule Shifu.MergeTest do
 
     assert {:ok, _text} = ended(context, "a")
     assert [_one] = outcomes(context, "a")
-    ran = for %{type: :run_finished} = entry <- line(context, first), do: entry.position
+
+    # Between two lines only the time tells which was first.
+    assert %{type: :fork_reported, written_at: reported} = List.last(line(context, first))
     [finished] = outcomes(context, "a")
-    assert Enum.max(ran) < finished.position
+    assert DateTime.compare(reported, finished.written_at) != :gt
   end
 
   test "a crash before the conclusion is written leaves it to the next one", context do
@@ -114,13 +117,47 @@ defmodule Shifu.MergeTest do
 
     assert ended(context, "a") == {:ok, "found"}
     assert [_one] = outcomes(context, "a")
-    assert Enum.any?(line(context, first), &(&1.type == :run_finished))
+
+    # The fork had concluded, and didn't do so again.
+    assert [%{type: :run_finished}, %{type: :fork_reported, data: reported}] =
+             Enum.take(line(context, first), -2)
+
+    assert %{fork: ^first, outcome: :ok, value: "found"} = reported
+  end
+
+  test "a subscriber goes on from what it has of each line, and gets all of any other", context do
+    session = open(context)
+    :ok = Shifu.fork(session, "one", id: "a")
+    :ok = Shifu.fork(session, "two", id: "b")
+    ended(context, "a")
+    ended(context, "b")
+    first = name(context, "a")
+    second = name(context, "b")
+    # The model has heard of both.
+    await(fn -> rest(context) && Shifu.status(session).run == nil end)
+    {"main", last} = Shifu.status(session).position
+
+    assert Shifu.subscribe(session, %{"main" => last - 1, first => 2}) == :ok
+    got = Enum.group_by(received(), & &1.line)
+
+    assert got["main"] == [List.last(line(context, "main"))]
+    assert got[first] == Enum.drop(line(context, first), 2)
+    assert got[second] == line(context, second)
+  end
+
+  # All of it is sent before `Shifu.subscribe/2` returns.
+  defp received do
+    receive do
+      {:shifu, _id, {:entry, entry}} -> [entry | received()]
+    after
+      0 -> []
+    end
   end
 
   # Kills the agent instead of writing how the fork ended on the main line, once.
   defp fail_on_conclusion(faults, test) do
-    FaultyTape.break(faults, :append, fn _id, _at, entries, _opts ->
-      if Enum.any?(entries, &match?(%{type: :call_finished, line: nil}, &1)) do
+    FaultyTape.break(faults, :append, fn _id, line, _expected, entries, _opts ->
+      if line == "main" and Enum.any?(entries, &(&1.type == :call_finished)) do
         send(test, :writing)
         Shifu.SessionCase.die(:agent)
         raise "the storage failed"
@@ -152,7 +189,7 @@ defmodule Shifu.MergeTest do
     {_tool, _first} = running(context, session, "a")
     {other, _second} = running(context, session, "b")
 
-    :ok = Shifu.stop(session, "s1", number(context, "a"))
+    :ok = Shifu.stop(session, "s1", call_id(context, "a"))
 
     assert ended(context, "a") == {:cancelled, nil}
     send(other, {:say, "b"})
@@ -201,13 +238,13 @@ defmodule Shifu.MergeTest do
     assert_receive :telling
     {_tool, _context} = waiting("a")
     name = name(context, "a")
-    assert Enum.any?(line(context, name), &(&1.type == :branched))
+    assert Enum.any?(line(context, name), &(&1.type == :fork_started))
     assert [_one] = told(context, name)
   end
 
   # Kills the agent instead of writing what the fork is told, once.
   defp fail_on_told(faults, test) do
-    FaultyTape.break(faults, :append, fn _id, _at, entries, _opts ->
+    FaultyTape.break(faults, :append, fn _id, _line, _expected, entries, _opts ->
       if Enum.any?(entries, &match?(%Entry{type: :input_received}, &1)) do
         send(test, :telling)
         Shifu.SessionCase.die(:agent)

@@ -11,38 +11,40 @@ The first version. Nothing is released yet.
 
 ### Added
 
-- **Lines on one Tape.** A new kind of entry, `:branched` (version 2), says from which
-  position a line goes on. Entries have a `branch`, `nil` for the main line, and a
-  `number` in their line, which the kernel fills in and which is not on the Tape.
+- **Lines on one Tape.** Each line numbers its own entries, so an entry is found by its
+  line and its number, such as `{"main", 12}`. The main line is `"main"`, and a fork has
+  the number of the call that asked for it: `"5"`, or `"5/2"` for one in that fork. What a
+  line goes on from is in its first entry, `:fork_started`, or in a `:thread_rewound`.
 - **`Shifu.rewind/3`.** A Session goes back to an earlier position of its Tape: the
   conversation, the plugins' state, `assigns` and the list of plugins. It writes a
-  `:branched` entry, and what was open there as `:cancelled` with `:branched`.
-- **Branches.** `Shifu.fork/3` opens a line that works beside the one it forks from,
+  `:thread_rewound` entry, and what was open there as `:cancelled` with `:rewound`.
+- **Forks.** `Shifu.fork/3` opens a line that works beside the one it forks from,
   with its own Run, calls, stops and approvals. It is a call: its value is what the
-  loop concluded with, for `Shifu.DefaultLoop` the last answer of the model. A branch
-  has the list of plugins of the line it is from, and keeps it.
+  loop concluded with, for `Shifu.DefaultLoop` the last answer of the model. The fork
+  writes that on its own line first, as `:fork_reported`. It has the list of plugins of
+  the line it is from, and keeps it.
   `send_input`, `stop`, `background`, `append`, `assign`, `call`, `rewind` and
-  `status` take `branch:`, `status/1` has `:branches` while some run, and notices of a
-  branch come as `{:branch, name, notice}`. A rewind to the end of a finished branch
+  `status` take `line:`, `status/1` has `:forks` while some run, and notices of a
+  fork come as `{:fork, name, notice}`. A rewind to the end of a finished fork
   takes over what it has.
-- **Plugins of a branch.** `Shifu.fork/3` takes `config:`, a name from `:branches`,
-  or `plugins:`. `add_plugin`, `update_plugin` and `remove_plugin` take `branch:`, and
-  a change on one line leaves the others as they were. A branch shares the processes
+- **Plugins of a fork.** `Shifu.fork/3` takes `config:`, a name from `:forks`,
+  or `plugins:`. `add_plugin`, `update_plugin` and `remove_plugin` take `line:`, and
+  a change on one line leaves the others as they were. A fork shares the processes
   of the plugins it has as its parent does, and starts its own for the others. What a
   model's service sends for itself, such as signed reasoning, goes back to that
-  service only. `Shifu.agent/2` names a Session as a branch sees it.
-- **`Shifu.Branching`.** The tool `fork` lets the model have branches work on tasks,
+  service only. `Shifu.thread/2` names a Session as a fork sees it.
+- **`Shifu.Forking`.** The tool `fork` lets the model have forks work on tasks,
   several at once, and gets what they conclude as results. A tool with `run: :fork`
-  opens a branch that way. The tools `mark` and `rewind` let the model leave a part of
-  its work behind with a summary of it, also in a branch. A tool may return
+  opens a fork that way. The tools `mark` and `rewind` let the model leave a part of
+  its work behind with a summary of it, also in a fork. A tool may return
   `{:rewind, to, text}` for that. The default loop doesn't count a request that was
-  cancelled with `:branched` as failed, and a branch tells the model which of its calls
-  stayed on the line it was forked from.
+  cancelled with `:forked` or `:rewound` as failed, and a fork tells the model which of
+  its calls stayed on the line it was forked from.
 - **Plugins that look at the whole Tape.** `init` may return `whole_tape: true`, and a
   rewind doesn't take that plugin's state back. `Shifu.Examples.Budget` and
   `Shifu.Examples.AutoLint` do.
-- **The list of plugins is on the Tape.** A new kind of entry, `:configured`, holds the
-  plugins with their options and order, `:tools` and the new `:branches`. A Session can
+- **The list of plugins is on the Tape.** An entry `:plugins_changed` holds the
+  plugins with their options and order, `:tools` and `:forks`. A Session can
   be opened again without `:plugins`. `Shifu.add_plugin/3`, `Shifu.update_plugin/3` and
   `Shifu.remove_plugin/2` change the list while it runs.
 - **References in the options of the model.** The `:api_key` and header values of a
@@ -72,12 +74,12 @@ The first version. Nothing is released yet.
   and the tools running.
 - **Storage that hangs holds up nothing but writing.** The Tape is read and written by
   a process of its own, so a stop still ends tools and `Shifu.status/1` still answers.
-  After `:storage_timeout`, 5 seconds by default, that process is replaced and the
-  Session is computed again from the Tape. A Tape that takes long to read can do it
-  in parts, with the optional callback `read_part/3`.
-- **Tapes.** `Shifu.Tape.Jsonl` keeps a Tape in a file of JSON lines, and
-  `Shifu.Tape.Memory` in memory. A group of entries is written as a whole or not at
-  all. A Tape with an entry in a version that Shifu doesn't know is refused, and
+  Each adapter ends what takes too long itself, after its own `:timeout`, 5 seconds by
+  default, and answers `{:error, :timeout}`. In a JSONL Tape each step has that long, so
+  one that takes long to read is read all the same.
+- **Tapes.** `Shifu.Tape.Jsonl` keeps a Tape in a directory with a file of JSON lines for
+  each line of the Session, and `Shifu.Tape.Memory` in memory. A group of entries is
+  written as a whole or not at all. A Tape with an entry in a version that Shifu doesn't know is refused, and
   nothing converts it.
 - **Calls.** Each call has one outcome on the Tape. Calls go on when the agent crashes,
   and can be in the background, where they outlive a Run: every call of a tool, or a
@@ -117,42 +119,51 @@ The first version. Nothing is released yet.
 - **Breaking: a line is called a line, and a fork a fork**, not a branch.
   - The option `:branch` is `:line`, and `:branches` is `:forks`, also in what `status/1`
     returns.
-  - The field `branch` of `Shifu.Entry`, `Shifu.Session` and `Shifu.Tool.Context` is
-    `line`. A Tape adapter has to give that back.
+  - The field `branch` of `Shifu.Session` and `Shifu.Tool.Context` is `line`.
   - `Shifu.Branching` is `Shifu.Forking`.
   - A notice of a fork comes as `{:fork, name, notice}`.
   - `:branch_finished` is `:fork_finished`, `{:no_such_branch, name}` is
     `{:no_such_line, name}`, and `{:invalid_branch, name, reason}` is
     `{:invalid_fork, name, reason}`.
-  - A Tape has the new names, too, and nothing converts it: one that was written before
-    with a list of plugins, or with forks, can't be opened.
+- **Breaking: every line numbers its own entries, and is written on its own.**
+  - An entry has a `line` and a `number`. What points at an entry or a call is the two of
+    them, `{"main", 12}`: `call_id`, `run.started_at`, `source`, `beside`, `from:` of
+    `Shifu.fork/3`, where `Shifu.rewind/3` goes back to, the position in `Shifu.status/1`
+    and the positions that `Shifu.DefaultLoop` keeps. The start is `{"main", 0}`.
+    `Shifu.Entry.position/1` gives it. Two lines have no order, so a plugin that has to
+    know which of two entries came later asks `Shifu.Plugin.later?/3`.
+  - `Shifu.Tool.Context.idempotency_key` has the line, too: `"s_1:main:7"`.
+  - `Shifu.subscribe/2` takes the last number of each line that is known,
+    `%{"main" => 12}`, in place of a position.
+  - Entries are called after what happened: `:custom` is `:custom_recorded`, `:assigned`
+    is `:assigns_changed`, `:configured` is `:plugins_changed`, and `:branched` is
+    `:fork_started` or `:thread_rewound`. A fork writes how it ended as `:fork_reported`.
+  - A line that leaves a call behind has `:forked` or `:rewound` as the value of that
+    outcome, not `:branched`.
+  - `append/5` of a Tape adapter gets the line and its last number, and `read/3` returns the
+    entries of each line. The snapshots belong to a line, and have a `:number`.
+    `read_part/3` is gone, and `load_snapshot/4` always gets the number that a snapshot may
+    cover at most.
+  - Nothing converts a Tape that was written before, and one can't be opened. What is on
+    it stays as it is.
+- **Breaking: an adapter has the time limit, not the Session.** `:storage_timeout` is gone.
+  An adapter has to answer in time, or it holds up what is written. Those of Shifu take
+  `:timeout`, 5 seconds by default, and senders get their `{:error, :timeout}`.
 - **Breaking: a conversation has messages, not turns.** `Shifu.Model.Conversation.turns/1`
   is `messages/1`, its type `turn` is `message`, and the request that a
   `Shifu.Model.Provider` gets has `:messages` in place of `:turns`.
 - **Breaking: `:on_crash` of a plugin is `:skip` or `:fail_run`**, and `:skip` by default.
   Before, a plugin that broke was asked again without an end, `:stop`, or skipped at its
   first crash. **A plugin that guards something has to say `on_crash: :fail_run`**, or
-  what it guards goes on without it once it has broken 6 times in a row. On a Tape from
-  before, `:stop` counts as `:fail_run`.
-- **Breaking: what points at an entry is its number.** `call_id`, `run.started_at`,
-  `source` and the positions that `Shifu.DefaultLoop` keeps are numbers in the line.
-  A plugin that keeps a note of an entry keeps `entry.number`, not `entry.position`.
-  Without a `:branched` entry the two are the same.
-- **Adapters.** What an adapter is given has a `branch`, which it has to give back, and
-  a `number` that is `nil`. An entry read without a `branch` is on the main line.
-  A snapshot is a map with a `:position`. An optional `load_snapshot/3` gives the
-  latest one that covers no more than a position; `Shifu.Tape.Memory` now keeps the
-  last ten. Older snapshots are not used.
+  what it guards goes on without it once it has broken 6 times in a row.
 - **Breaking: options have to be storable.** Anonymous functions, pids, references and
   ports in the options of a plugin fail the start with
   `{:error, {:unstorable_option, plugin, option}}`. Use a named function such as
   `&MyApp.key/0`.
-- **Breaking: positions shift by one.** A new Tape begins with `:configured`, so the
-  first input is at position 2. Plugins get to see that entry in `apply_entry/2`, which
-  has to have a clause for any entry. An older Shifu refuses such a Tape.
-- **Breaking: without `:plugins` a Session has those on its Tape**, not none. A Tape
-  from before has to be opened with `:plugins` once, else it is
-  `{:error, :no_plugin_list}`.
+- **Breaking: positions shift by one.** A new Tape begins with `:plugins_changed`, so the
+  first input is at `{"main", 2}`. Plugins get to see that entry in `apply_entry/2`,
+  which has to have a clause for any entry.
+- **Breaking: without `:plugins` a Session has those on its Tape**, not none.
 - **`start_session` needs the Tape.** If it can't be read, it returns the error.
 - **Breaking: a key may not be written into `:headers`.** The providers of Shifu
   refuse a value in `authorization`, `x-api-key`, `api-key`, `x-goog-api-key`,
@@ -187,9 +198,6 @@ The first version. Nothing is released yet.
   end
   ```
 
-- **A storage that hangs has a time limit**, `:storage_timeout`, 5 seconds by default. Over
-  it, senders get `{:error, :storage_timeout}`. That is final, unlike the
-  `{:error, :timeout}` of `Shifu.await_reply/2`, whose answer still comes.
 - **What breaks says so.** The log has the stacktrace of a storage adapter that raises,
   and the kind of error of a source of `Shifu.Secrets`, without its message. A source
   that calls a function that doesn't exist fails the start of the Session.
@@ -199,7 +207,7 @@ The first version. Nothing is released yet.
   plugin, with `{:plugin_processes_failed, plugin, reason}`. It used to fail the start of
   the Session. The processes of a plugin have its `:init_timeout` to start, and one that
   hangs no longer keeps `Shifu.close_session/1` waiting.
-- **A branch that can't be started is an `:error` of its call** right away. It used to be
+- **A fork that can't be started is an `:error` of its call** right away. It used to be
   tried again for ever.
 
 ### Known limits

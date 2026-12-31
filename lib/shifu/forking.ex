@@ -62,11 +62,14 @@ defmodule Shifu.Forking do
   @impl Shifu.Plugin
   def prepare_entry(
         session,
-        %{type: :input_received, data: %{input_id: {:rewind, _line, _call}} = data} = entry
+        %{type: :input_received, data: %{input_id: {:rewind, _call}} = data} = entry
       ) do
     %{meta: %{rewound_to: to}, content: text} = data
 
-    case for({position, tool} <- Enum.reverse(session.private.ran), position > to, do: tool) do
+    left =
+      Enum.filter(session.private.ran, fn {position, _tool} -> later?(session, position, to) end)
+
+    case for({_position, tool} <- Enum.reverse(left), do: tool) do
       [] -> entry
       tools -> put_in(entry.data.content, text <> hint(tools))
     end
@@ -84,9 +87,9 @@ defmodule Shifu.Forking do
   # Not the call that is going back, whatever its tool is called.
   defp ran(session, %{data: %{value: %{rewound_to: _to}}}, _call), do: session
 
-  defp ran(session, %Entry{position: position, data: %{outcome: outcome}}, call) do
+  defp ran(session, %Entry{data: %{outcome: outcome}} = entry, call) do
     if outcome != :denied and call.tool not in @own and is_map_key(session.tools, call.tool),
-      do: put_private(session, :ran, [{position, call.tool} | session.private.ran]),
+      do: put_private(session, :ran, [{Entry.position(entry), call.tool} | session.private.ran]),
       else: session
   end
 
@@ -100,7 +103,7 @@ defmodule Shifu.Forking do
     if busy?(session) do
       session
     else
-      marks = Map.merge(marks(session), Map.new(names, &{&1, entry.position}))
+      marks = Map.merge(marks(session), Map.new(names, &{&1, Entry.position(entry)}))
 
       session
       |> assign(:marks, marks)

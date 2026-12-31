@@ -48,7 +48,7 @@ defmodule Shifu.FoldTest do
     edited = [
       Entry.input_received("m1", "change the login page"),
       Entry.call_requested("edit_file", %{path: "lib/login.ex"}),
-      Entry.call_finished(2, :ok, "done")
+      Entry.call_finished({"main", 2}, :ok, "done")
     ]
 
     %{session: @plugins |> Fold.new() |> Fold.apply_entries(@plugins, edited)}
@@ -72,16 +72,16 @@ defmodule Shifu.FoldTest do
     s = Fold.apply_entries(s, @plugins, [lint])
     assert AutoLint.propose(Session.view(s, AutoLint)) == :pass
 
-    s = Fold.apply_entries(s, @plugins, [Entry.call_finished(4, :ok, [])])
+    s = Fold.apply_entries(s, @plugins, [Entry.call_finished({"main", 4}, :ok, [])])
     assert Gate.check_entry(Session.view(s, Gate), deploy) == :ok
   end
 
   test "the result of a background call arrives after the Run", %{session: s} do
     late = [
       Entry.call_requested("lint", %{}),
-      Entry.call_deferred(4),
+      Entry.call_deferred({"main", 4}),
       Entry.run_finished(:done),
-      Entry.call_finished(4, :error, ["unused variable"])
+      Entry.call_finished({"main", 4}, :error, ["unused variable"])
     ]
 
     s = Fold.apply_entries(s, @plugins, late)

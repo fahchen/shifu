@@ -28,6 +28,7 @@ defmodule Shifu.RewindTest do
   defmodule Whole do
     use Shifu.Plugin
 
+    alias Shifu.Entry
     alias Shifu.Plugin
 
     @impl Shifu.Plugin
@@ -35,7 +36,7 @@ defmodule Shifu.RewindTest do
 
     @impl Shifu.Plugin
     def apply_entry(session, entry),
-      do: Plugin.put_private(session, :seen, [entry.position | session.private.seen])
+      do: Plugin.put_private(session, :seen, [Entry.position(entry) | session.private.seen])
   end
 
   setup context do
@@ -108,12 +109,8 @@ defmodule Shifu.RewindTest do
     Map.take(session, [:run, :calls, :private, :assigns, :configured])
   end
 
-  defp tape(context) do
-    {:ok, entries} = Tape.read(context.tape)
-    entries
-  end
-
-  defp since(context, position), do: Enum.drop(tape(context), position)
+  # Everything here is on the main line.
+  defp since(context, {"main", number}), do: Enum.drop(all_entries(context), number)
 
   defp messages(context),
     do:
@@ -122,7 +119,8 @@ defmodule Shifu.RewindTest do
         do: content
       )
 
-  defp position_of(context, fun), do: Enum.find(tape(context), fun).position
+  defp position_of(context, fun),
+    do: context |> all_entries() |> Enum.find(fun) |> Entry.position()
 
   defp requested(context, tool),
     do: position_of(context, &match?(%{type: :call_requested, data: %{tool: ^tool}}, &1))
@@ -137,30 +135,31 @@ defmodule Shifu.RewindTest do
       :ok = say(context, session, "m2", "use search")
       :ok = Shifu.add_plugin(session, {Counter, as: :later, step: 5})
       :ok = say(context, session, "m3", "three")
-      before = tape(context)
+      before = all_entries(context)
       ran = ran(context)
-      :ok = Shifu.subscribe(session, at(session) + 1)
+      {"main", last} = at(session)
+      :ok = Shifu.subscribe(session, %{"main" => last})
 
       assert Shifu.rewind(session, "r1", position) == :ok
 
-      assert_receive {:shifu, _, {:entry, %{type: :branched, data: %{from: ^position}}}}
+      assert_receive {:shifu, _, {:entry, %{type: :thread_rewound, data: %{from: ^position}}}}
       assert state(context) == then
-      assert Enum.take(tape(context), length(before)) == before
-      assert [%{type: :branched, version: 2, data: data}] = since(context, length(before))
-      assert data == %{from: position, branch_id: "r1", meta: %{}}
+      assert Enum.take(all_entries(context), length(before)) == before
+      assert [%{type: :thread_rewound, version: 1, data: data}] = since(context, {"main", last})
+      assert data == %{from: position, rewind_id: "r1", meta: %{}}
       assert ran(context) == ran
       assert %{run: nil, calls: calls, state: :ready} = Shifu.status(session)
       assert calls == %{}
 
       # What was sent stays taken.
       :ok = say(context, session, "m2", "again")
-      assert length(since(context, length(before))) == 1
+      assert length(since(context, {"main", last})) == 1
       :ok = say(context, session, "m4", "again")
       assert messages(context) == ["one", "again"]
 
       # So does the ID of the rewind.
-      assert Shifu.rewind(session, "r1", 0) == :ok
-      assert Enum.count(tape(context), &(&1.type == :branched)) == 1
+      assert Shifu.rewind(session, "r1", {"main", 0}) == :ok
+      assert Enum.count(all_entries(context), &(&1.type == :thread_rewound)) == 1
     end
 
     test "can go back to what an earlier one has left", context do
@@ -194,9 +193,9 @@ defmodule Shifu.RewindTest do
       session = open_session(context)
       {:ok, ref} = Shifu.send_input(session, "m1", "use wait")
       assert_receive {:running, worker}
-      before = tape(context)
-      assert Shifu.rewind(session, "r1", 0) == {:error, :busy}
-      assert tape(context) == before
+      before = all_entries(context)
+      assert Shifu.rewind(session, "r1", {"main", 0}) == {:error, :busy}
+      assert all_entries(context) == before
       send(worker, :go)
       :ok = Shifu.await_reply(ref)
       over(context, session)
@@ -204,32 +203,36 @@ defmodule Shifu.RewindTest do
       # A call in the background goes on after the Run.
       :ok = say(context, session, "m2", "use later")
       assert_receive {:running, worker}
-      before = tape(context)
-      assert Shifu.rewind(session, "r2", 0) == {:error, :busy}
-      assert tape(context) == before
+      before = all_entries(context)
+      assert Shifu.rewind(session, "r2", {"main", 0}) == {:error, :busy}
+      assert all_entries(context) == before
       send(worker, :go)
     end
 
     test "is refused for a position that the line never was at", context do
-      # Position 3 is on a fork that the main line never took.
+      # The main line never took what is on the fork.
       lines =
         LinesTape.new()
-        |> LinesTape.add(nil, Entry.custom("note", 1))
-        |> LinesTape.add(nil, Entry.custom("note", 2))
-        |> LinesTape.go_on("2", 2)
-        |> LinesTape.add(nil, Entry.custom("note", nil))
+        |> LinesTape.add("main", Entry.custom_recorded("note", 1))
+        |> LinesTape.add("main", Entry.custom_recorded("note", 2))
+        |> LinesTape.go_on("2", {"main", 2})
+        |> LinesTape.add("main", Entry.custom_recorded("note", nil))
 
-      :ok = Tape.append(context.tape, 0, LinesTape.entries(lines))
+      for {line, entries} <- LinesTape.lines(lines),
+          do: :ok = Tape.append(context.tape, line, 0, entries)
+
       session = open_session(context)
       _state = rest(context)
-      before = tape(context)
+      before = all_entries(context)
+      {"main", last} = at(session)
 
-      for position <- [-1, 3, length(before) + 1] do
+      for position <- [{"2", 1}, {"2", 2}, {"3", 1}, {"main", last + 1}] do
         assert Shifu.rewind(session, "r", position) == {:error, {:no_such_position, position}}
       end
 
-      assert tape(context) == before
-      assert Shifu.rewind(session, "r", length(before)) == :ok
+      assert_raise FunctionClauseError, fn -> Shifu.rewind(session, "r", {"main", -1}) end
+      assert all_entries(context) == before
+      assert Shifu.rewind(session, "r", {"main", last}) == :ok
     end
 
     test "to where a call is open lays it down, and nothing is done again", context do
@@ -247,13 +250,13 @@ defmodule Shifu.RewindTest do
       _state = rest(context)
 
       assert [
-               %{type: :branched},
+               %{type: :thread_rewound},
                %{type: :stop_requested, data: %{target: :run, stop_id: nil, all: true}},
                %{type: :call_finished, data: cancelled},
                %{type: :run_finished, data: %{reason: :stopped}}
              ] = since(context, last)
 
-      assert %{call_id: ^call, outcome: :cancelled, value: :branched} = cancelled
+      assert %{call_id: ^call, outcome: :cancelled, value: :rewound} = cancelled
       assert ran(context) == ran
       assert %{run: nil, calls: calls} = Shifu.status(session)
       assert calls == %{}
@@ -269,7 +272,7 @@ defmodule Shifu.RewindTest do
       _state = rest(context)
 
       assert Enum.map(since(context, last), & &1.type) == [
-               :branched,
+               :thread_rewound,
                :stop_requested,
                :run_finished
              ]
@@ -290,7 +293,7 @@ defmodule Shifu.RewindTest do
       _state = rest(context)
 
       assert Enum.map(since(context, last), & &1.type) ==
-               [:branched, :stop_requested, :call_finished]
+               [:thread_rewound, :stop_requested, :call_finished]
     end
 
     test "to a blank start keeps the list of now, also for the next opening", context do
@@ -299,8 +302,8 @@ defmodule Shifu.RewindTest do
       list = session(context).configured
       last = at(session)
 
-      assert Shifu.rewind(session, "r1", 0) == :ok
-      assert [%{type: :branched}, %{type: :configured}] = since(context, last)
+      assert Shifu.rewind(session, "r1", {"main", 0}) == :ok
+      assert [%{type: :thread_rewound}, %{type: :plugins_changed}] = since(context, last)
       assert session(context).configured == list
       assert session(context).private[Counter].count == 0
       assert messages(context) == []
@@ -365,11 +368,11 @@ defmodule Shifu.RewindTest do
     test "that can't start leaves everything as it was", context do
       %{session: session, position: position, answer: answer} = with_fragile(context)
       Agent.update(answer, fn _was -> fn -> raise "no" end end)
-      before = tape(context)
+      before = all_entries(context)
       then = state(context)
 
       assert {:error, %PluginCrash{plugin: Fragile}} = Shifu.rewind(session, "r1", position)
-      assert tape(context) == before
+      assert all_entries(context) == before
       assert state(context) == then
     end
 
@@ -400,7 +403,7 @@ defmodule Shifu.RewindTest do
       assert Task.await(first) == {:error, :busy}
       send(worker, :go)
       :ok = Shifu.await_reply(ref)
-      refute Enum.any?(tape(context), &(&1.type == :branched))
+      refute Enum.any?(all_entries(context), &(&1.type == :thread_rewound))
     end
 
     test "is gone back to once for the same ID", context do
@@ -412,7 +415,7 @@ defmodule Shifu.RewindTest do
 
       assert Task.await(first) == :ok
       assert Task.await(second) == :ok
-      assert Enum.count(tape(context), &(&1.type == :branched)) == 1
+      assert Enum.count(all_entries(context), &(&1.type == :thread_rewound)) == 1
     end
 
     test "is not gone back to for a branch that is gone", context do
@@ -423,7 +426,7 @@ defmodule Shifu.RewindTest do
 
       # The manager makes one change at a time, so this comes after it.
       assert Shifu.add_plugin(session, {Counter, as: :next}) == :ok
-      refute Enum.any?(tape(context), &(&1.type == :branched))
+      refute Enum.any?(all_entries(context), &(&1.type == :thread_rewound))
     end
   end
 
@@ -446,7 +449,7 @@ defmodule Shifu.RewindTest do
         Agent.update(answer, fn _was -> fn -> %{} end end)
         await(fn -> match?(%{state: :ready, run: nil}, Shifu.status(session)) end)
         await(fn -> rewind.() == :ok end)
-        assert Enum.count(tape(context), &(&1.type == :branched)) == 1
+        assert Enum.count(all_entries(context), &(&1.type == :thread_rewound)) == 1
         :ok = say(context, session, "m2", "after")
         assert messages(context) == ["one", "after"]
       end
@@ -499,7 +502,7 @@ defmodule Shifu.RewindTest do
       wait = waiting()
 
       read = fn ->
-        FaultyTape.break(context.faults, :read, fn _id, _from, _opts -> wait.() end)
+        FaultyTape.break(context.faults, :read, fn _id, _seen, _opts -> wait.() end)
       end
 
       FaultyTape.break(context.faults, :append, {:after, read})
@@ -558,10 +561,10 @@ defmodule Shifu.RewindTest do
     end
 
     test "because the Tape can't be written", context do
-      before = tape(context)
+      before = all_entries(context)
       FaultyTape.break(context.faults, :append, :error)
       assert Shifu.rewind(context.session, "r1", context.position) == {:error, :not_written}
-      assert tape(context) == before
+      assert all_entries(context) == before
       assert Shifu.rewind(context.session, "r1", context.position) == :ok
     end
   end
@@ -577,7 +580,8 @@ defmodule Shifu.RewindTest do
       _state = rest(context)
 
       seen = fn -> Enum.reverse(session(context).private[Whole].seen) end
-      all = Enum.to_list(1..at(session))
+      {"main", last} = at(session)
+      all = for number <- 1..last, do: {"main", number}
       assert seen.() == all
       crash_branch(context)
       assert seen.() == all
@@ -622,14 +626,15 @@ defmodule Shifu.RewindTest do
   describe "the examples" do
     test "the watcher of Builds leaves a build alone that a line has left", context do
       service = start_supervised!({Agent, fn -> [] end}, id: :service)
-      state = %{thread: :none, service: {Agent, service}, next: 1, starting: MapSet.new()}
-      requested = %{Entry.call_requested("start_build", %{}) | position: 1, number: 1}
-      left = %{Entry.call_finished(1, :cancelled, :branched) | position: 2, number: 2}
+      state = %{thread: :none, service: {Agent, service}, seen: %{}, starting: MapSet.new()}
+      requested = %{Entry.call_requested("start_build", %{}) | line: "main", number: 1}
+      left = %{Entry.call_finished({"main", 1}, :cancelled, :rewound) | line: "main", number: 2}
 
       {:noreply, state} = Watcher.handle_info({:shifu, context.id, {:entry, requested}}, state)
       {:noreply, state} = Watcher.handle_info({:shifu, context.id, {:entry, left}}, state)
-      # It never asked the service, which has no such function.
-      assert state.starting == MapSet.new()
+      # It never asked the service, which has no such function, and waits for what becomes
+      # of the call.
+      assert state.starting == MapSet.new([{"main", 1}])
     end
 
     test "SlackBridge posts no answer of a fork" do
@@ -638,13 +643,13 @@ defmodule Shifu.RewindTest do
       session = %{
         Shifu.Session.new("s_1")
         | line: "3",
-          calls: %{1 => call},
+          calls: %{{"main", 1} => call},
           private: %{queue: [], sending: nil}
       }
 
-      entry = Entry.call_finished(1, :ok, %{text: "done", tools: []})
+      entry = Entry.call_finished({"main", 1}, :ok, %{text: "done", tools: []})
       assert SlackBridge.apply_entry(session, entry).private.queue == []
-      main = %{session | line: nil}
+      main = %{session | line: "main"}
       assert SlackBridge.apply_entry(main, entry).private.queue == [{"done", 0}]
     end
   end

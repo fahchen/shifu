@@ -53,7 +53,7 @@ defmodule Shifu.PluginChangeFaultTest do
   end
 
   defp hold_append(context, test \\ self()) do
-    FaultyTape.break(context.faults, :append, fn _id, _at, _entries, _opts ->
+    FaultyTape.break(context.faults, :append, fn _id, _line, _expected, _entries, _opts ->
       send(test, {:writing, self()})
       receive(do: (:go_on -> :ok))
     end)
@@ -160,10 +160,10 @@ defmodule Shifu.PluginChangeFaultTest do
     assert_receive {:init, first}
 
     # The list is written, but whoever asked for that doesn't hear of it.
-    FaultyTape.break(context.faults, :append, fn id, at, entries, opts ->
+    FaultyTape.break(context.faults, :append, fn id, line, expected, entries, opts ->
       send(test, {:writing, self()})
       receive(do: (:go_on -> :ok))
-      :ok = Tape.Memory.append(id, at, entries, opts)
+      :ok = Tape.Memory.append(id, line, expected, entries, opts)
       exit(:timeout)
     end)
 
@@ -171,7 +171,7 @@ defmodule Shifu.PluginChangeFaultTest do
     assert_receive {:writing, writer}
 
     for _read <- 1..3 do
-      FaultyTape.break(context.faults, :read, fn _id, _from, _opts ->
+      FaultyTape.break(context.faults, :read, fn _id, _seen, _opts ->
         send(test, {:reading, self()})
         receive(do: (:go_on -> :ok))
       end)
@@ -241,7 +241,7 @@ defmodule Shifu.PluginChangeFaultTest do
     list = %{plugins: [], tools: %{}, forks: %{}, given: nil}
 
     proposes = fn state ->
-      if state.run, do: {:ok, [Entry.configured(list)]}, else: :pass
+      if state.run, do: {:ok, [Entry.plugins_changed(list)]}, else: :pass
     end
 
     session = running(context, [Held.name({Step, propose: proposes})])
@@ -293,7 +293,7 @@ defmodule Shifu.PluginChangeFaultTest do
       {:ok, session} = open(context, plugins: [Counter], snapshot_every: 2)
       for id <- 1..3, do: :ok = send_and_wait(session, id, "hi")
       _state = rest(context)
-      assert {:ok, %{}} = Tape.load_snapshot(context.tape)
+      assert {:ok, %{number: _last}} = Tape.load_snapshot(context.tape, "main")
       :ok = Shifu.close_session(context.id)
 
       FaultyTape.break(context.faults, :read, :error)

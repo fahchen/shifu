@@ -74,7 +74,10 @@ defmodule Shifu.Kernel.EntryPipelineTest do
   test "doesn't enter a callback again that broke before" do
     crash = %PluginCrash{plugin: Enum, callback: :map, reason: :timeout}
     known = %{{Enum, :map, nil} => crash}
-    task = start(fn -> {enter(20), enter(20, :each), enter(20, :map, :custom)} end, known)
+
+    task =
+      start(fn -> {enter(20), enter(20, :each), enter(20, :map, :custom_recorded)} end, known)
+
     assert await(task) == {:done, {{:crash, crash}, :ok, :ok}, []}
   end
 
@@ -93,12 +96,12 @@ defmodule Shifu.Kernel.EntryPipelineTest do
     plugin = %PluginConfig{module: Enum}
 
     worked = fn ->
-      :ok = EntryPipeline.worked(plugin, :map, :custom)
+      :ok = EntryPipeline.worked(plugin, :map, :custom_recorded)
       EntryPipeline.worked(plugin, :each, nil)
     end
 
-    task = EntryPipeline.start(supervisor, worked, %{}, [{Enum, :map, :custom}])
-    assert await(task) == {:done, :ok, [worked: {Enum, :map, :custom}]}
+    task = EntryPipeline.start(supervisor, worked, %{}, [{Enum, :map, :custom_recorded}])
+    assert await(task) == {:done, :ok, [worked: {Enum, :map, :custom_recorded}]}
     # Outside of a task nobody does.
     assert worked.() == :ok
     assert EntryPipeline.about() == nil

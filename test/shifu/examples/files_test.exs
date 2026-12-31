@@ -2,6 +2,7 @@ defmodule Shifu.Examples.FilesTest do
   use Shifu.SessionCase, async: true
 
   alias Shifu.DefaultLoop
+  alias Shifu.Entry
   alias Shifu.Examples.Files
   alias Shifu.FaultyTape
   alias Shifu.Kernel.Names
@@ -29,7 +30,7 @@ defmodule Shifu.Examples.FilesTest do
         do: {outcome, value}
   end
 
-  defp call(entry), do: {entry.position, entry.data.tool}
+  defp call(entry), do: {Entry.position(entry), entry.data.tool}
 
   test "creates and changes files", %{tmp_dir: dir} = context do
     assert [{:ok, "created"}] =

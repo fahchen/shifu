@@ -37,7 +37,7 @@ defmodule Shifu.Kernel.StorageTest do
 
   defp write(tape, state, entry) do
     draft = force(state, entry)
-    :ok = Storage.append(tape, state.session.position, Draft.entries(draft))
+    :ok = Storage.append(tape, "main", state.session.number, Draft.entries(draft))
     draft.state
   end
 
@@ -50,20 +50,23 @@ defmodule Shifu.Kernel.StorageTest do
 
   # How many entries were applied, instead of taken from the snapshot.
   defp replayed(tape, state) do
-    {:ok, state, entries} = Storage.load(tape, state)
+    {:ok, state, entries, last} = Storage.load(tape, state)
     {:ok, draft} = state |> Draft.new(@at) |> Draft.catch_up(entries)
+    assert draft.state.session.number == last
     {length(entries), draft.state}
   end
 
   # As if a process with the storage didn't answer in time.
-  defp too_late(id, expected, entries, _opts),
-    do: exit({:timeout, {GenServer, :call, [:storage, {:append, id, expected, entries}, 5000]}})
+  defp too_late(id, line, expected, entries, _opts) do
+    request = {:append, id, line, expected, entries}
+    exit({:timeout, {GenServer, :call, [:storage, request, 5000]}})
+  end
 
   test "an error doesn't tell what was to be written", %{tape: tape, faults: faults} do
     draft = force(initial(), Entry.input_received("m1", "secret"))
-    FaultyTape.break(faults, :append, &too_late/4)
+    FaultyTape.break(faults, :append, &too_late/5)
 
-    assert Storage.append(tape, 0, Draft.entries(draft)) ==
+    assert Storage.append(tape, "main", 0, Draft.entries(draft)) ==
              {:error, {:exit, {:timeout, {GenServer, :call, 3}}}}
   end
 
@@ -71,12 +74,14 @@ defmodule Shifu.Kernel.StorageTest do
     %{tape: tape, faults: faults} = context
     draft = force(initial(), Entry.input_received("m1", "whisper"))
     # Called with an entry, so the arguments are in the stacktrace.
-    FaultyTape.break(faults, :append, fn _id, _expected, [entry], _opts -> List.first(entry) end)
+    FaultyTape.break(faults, :append, fn _id, _line, _expected, [entry], _opts ->
+      List.first(entry)
+    end)
 
     log =
       capture_log(fn ->
         assert {:error, {:error, :function_clause}} =
-                 Storage.append(tape, 0, Draft.entries(draft))
+                 Storage.append(tape, "main", 0, Draft.entries(draft))
       end)
 
     assert log =~ "the storage of #{tape.session_id} broke: ** (FunctionClauseError)"
@@ -100,7 +105,7 @@ defmodule Shifu.Kernel.StorageTest do
     assert {2, _state} = replayed(tape, initial([level: 1], "s_2"))
     assert {2, _state} = replayed(tape, initial(level: 1, as: :other))
 
-    :ok = Tape.save_snapshot(tape, %{format: 0})
+    :ok = Tape.save_snapshot(tape, "main", %{format: 0, number: 2})
     assert {2, _state} = replayed(tape, initial(level: 1))
   end
 
@@ -121,6 +126,7 @@ defmodule Shifu.Kernel.StorageTest do
     :ok = Storage.save_snapshot(tape, ahead)
 
     assert replayed(tape, initial()) == {1, state}
+    assert {:ok, nil, false} = Storage.plugin_list(tape, "main")
   end
 
   test "nothing is stored once a plugin is skipped", %{tape: tape} do
@@ -130,7 +136,7 @@ defmodule Shifu.Kernel.StorageTest do
     state = force(skipped, Entry.input_received("m1", "hi")).state
 
     assert Storage.save_snapshot(tape, state) == :ok
-    assert Tape.load_snapshot(tape) == {:ok, nil}
+    assert Tape.load_snapshot(tape, "main") == {:ok, nil}
   end
 
   test "an adapter that breaks is an error", %{tape: tape, faults: faults} do
@@ -138,19 +144,150 @@ defmodule Shifu.Kernel.StorageTest do
     assert Storage.load(tape, initial()) == {:error, :broken}
 
     FaultyTape.break(faults, :append, :lost_answer)
-    entry = Entry.put_position(Entry.input_received("m1", "hi"), 1, @at)
-    assert Storage.append(tape, 0, [entry]) == {:error, {:exit, :timeout}}
-    assert Storage.read(tape, 1) == {:ok, [entry]}
+    entry = Entry.put_position(Entry.input_received("m1", "hi"), {"main", 1}, @at)
+    assert Storage.append(tape, "main", 0, [entry]) == {:error, {:exit, :timeout}}
+    assert Storage.read(tape, %{}) == {:ok, [entry]}
   end
 
-  test "a group that somebody else got ahead of isn't written", %{tape: tape, faults: faults} do
-    entry = fn id -> Entry.put_position(Entry.input_received(id, "hi"), 1, @at) end
+  test "the list of plugins is read from a snapshot, unless it can't be told what is in that",
+       context do
+    %{tape: tape} = context
+    list = %{plugins: [{Watcher, []}], tools: %{}, forks: %{}, given: nil}
+    state = write(tape, initial(), Entry.plugins_changed(list))
+    :ok = Storage.save_snapshot(tape, state)
+    # Whatever the snapshot was made with.
+    assert Storage.plugin_list(tape, "main") == {:ok, list, false}
 
-    FaultyTape.break(faults, :append, fn id, expected, _entries, opts ->
-      FaultyTape.append(id, expected, [entry.("other")], opts)
+    _later = write(tape, state, Entry.plugins_changed(%{list | plugins: []}))
+    assert Storage.plugin_list(tape, "main") == {:ok, %{list | plugins: []}, false}
+
+    for snapshot <- [%{format: 0, number: 2}, :nothing_known] do
+      FaultyTape.break(
+        context.faults,
+        :load_snapshot,
+        {:instead, fn _id, _line, _at_most, _opts -> {:ok, snapshot} end}
+      )
+
+      assert Storage.plugin_list(tape, "main") == {:ok, %{list | plugins: []}, false}
+    end
+  end
+
+  describe "the state at a position" do
+    # A fork that goes on from the first input, with an own one, and a snapshot of the main
+    # line as of its second one, which the fork hasn't.
+    setup %{tape: tape} do
+      state = write(tape, initial(), Entry.input_received("m1", "hi"))
+      state = write(tape, state, Entry.fork_requested(%{text: "go", from: nil}, []))
+      :ok = Storage.save_snapshot(tape, state)
+
+      fork =
+        for {entry, number} <-
+              Enum.with_index(
+                [Entry.fork_started({"main", 1}), Entry.input_received("f1", "hi")],
+                1
+              ),
+            do: Entry.put_position(entry, {"2", number}, @at)
+
+      :ok = Storage.append(tape, "2", 0, fork)
+      :ok
+    end
+
+    test "is that of the path that ends there, on any line", %{tape: tape} do
+      for {to, path} <- [
+            {{"main", 0}, []},
+            {{"main", 1}, [{"main", 1, 1}]},
+            {{"2", 2}, [{"2", 1, 2}, {"main", 1, 1}]},
+            {nil, [{"main", 1, 2}]}
+          ] do
+        assert {:ok, state, steps, 2} = Storage.load(tape, initial(), to)
+        # The numbers that come after it are taken all the same.
+        state = Enum.reduce(steps, state, &State.record(&2, &1))
+        assert %{line: "main", number: 2, path: ^path} = state.session
+      end
+    end
+  end
+
+  describe "the inputs that a rewind needs to know of" do
+    defp on_tape(tape, line, entries) do
+      written =
+        for {entry, number} <- Enum.with_index(entries, 1),
+            do: Entry.put_position(entry, {line, number}, @at)
+
+      :ok = Storage.append(tape, line, 0, written)
+    end
+
+    test "are the last one, and whether it came after the call was asked for", %{tape: tape} do
+      on_tape(tape, "main", [
+        Entry.call_requested("work", %{}),
+        Entry.input_received("m1", "hi"),
+        Entry.call_requested("model", %{}),
+        Entry.input_received("m2", "wait"),
+        Entry.call_finished({"main", 3}, :ok, "asks for two tools"),
+        Entry.call_requested("rewind", %{}, source: {{"main", 5}, 1}),
+        Entry.call_requested("rewind", %{}, source: {:app, "a"}),
+        # What a rewind has left is none.
+        Entry.input_received({:rewind, {"main", 6}}, "went back")
+      ])
+
+      # The model was asked before the second one came.
+      assert Storage.inputs(tape, {"main", 6}) == {:ok, {"main", 4}, true}
+      # Nothing asked for this one but the application, which has seen it.
+      assert Storage.inputs(tape, {"main", 7}) == {:ok, {"main", 4}, false}
+      assert Storage.inputs(tape, {"main", 1}) == {:ok, {"main", 4}, true}
+    end
+
+    test "are those of its own path", %{tape: tape} do
+      on_tape(tape, "main", [
+        Entry.input_received("m1", "hi"),
+        Entry.fork_requested(%{text: "go", from: nil}, []),
+        Entry.input_received("m2", "hi")
+      ])
+
+      on_tape(tape, "2", [
+        Entry.fork_started({"main", 1}),
+        Entry.call_requested("rewind", %{}, [])
+      ])
+
+      assert Storage.inputs(tape, {"2", 2}) == {:ok, {"main", 1}, false}
+    end
+
+    test "may be none", %{tape: tape} do
+      on_tape(tape, "main", [Entry.call_requested("rewind", %{}, [])])
+      assert Storage.inputs(tape, {"main", 1}) == {:ok, nil, false}
+    end
+  end
+
+  test "entries that can't be read are an error, with a snapshot and without", context do
+    %{tape: tape, faults: faults} = context
+    error = {:error, {:corrupt, {"main", 1}}}
+    corrupt = fn _id, seen, _opts -> {:ok, %{"main" => [gap(Map.get(seen, "main", 0))]}} end
+
+    for prepare <- [fn -> :ok end, fn -> with_snapshot(tape, initial()) end] do
+      prepare.()
+
+      for ask <- [&Storage.load(&1, initial()), &Storage.plugin_list(&1, "main")] do
+        FaultyTape.break(faults, :read, {:instead, corrupt})
+        assert ask.(tape) == error
+      end
+
+      FaultyTape.break(faults, :read, {:instead, corrupt})
+      assert Storage.inputs(tape, {"main", 2}) == error
+      FaultyTape.break(faults, :read, {:instead, corrupt})
+      assert Storage.read(tape, %{}) == error
+    end
+  end
+
+  # An entry that is one too far.
+  defp gap(last), do: Entry.put_position(Entry.run_finished(:done), {"main", last + 2}, @at)
+
+  test "a group that somebody else got ahead of isn't written", %{tape: tape, faults: faults} do
+    entry = fn id -> Entry.put_position(Entry.input_received(id, "hi"), {"main", 1}, @at) end
+
+    FaultyTape.break(faults, :append, fn id, line, expected, _entries, opts ->
+      FaultyTape.append(id, line, expected, [entry.("other")], opts)
     end)
 
-    assert Storage.append(tape, 0, [entry.("m1")]) == {:error, :conflict}
-    assert Storage.read(tape, 1) == {:ok, [entry.("other")]}
+    assert Storage.append(tape, "main", 0, [entry.("m1")]) == {:error, :conflict}
+    assert Storage.read(tape, %{}) == {:ok, [entry.("other")]}
   end
 end

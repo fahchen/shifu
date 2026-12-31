@@ -115,7 +115,8 @@ defmodule Shifu.ModelTest do
 
     context = %Tool.Context{
       session_id: "s_1",
-      call_id: 2,
+      line: "main",
+      call_id: {"main", 2},
       thread: self(),
       session: %{session | tools: tools},
       emit: fn output ->

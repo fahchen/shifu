@@ -12,6 +12,7 @@ defmodule Shifu.Secrets.Keeper do
 
   use GenServer
 
+  alias Shifu.Entry
   alias Shifu.Secrets.Follower
   alias Shifu.Secrets.Scope
 
@@ -21,17 +22,13 @@ defmodule Shifu.Secrets.Keeper do
   # What is said to who never said that it waits, or did to another keeper.
   @nobody :gone
 
-  @typedoc """
-  A secret that has to be taken out from now on, and the read that got it. No
-  `line` is the main line.
-  """
+  @typedoc "A secret that has to be taken out from now on, and the read that got it."
   @type kept :: %{
-          required(:id) => Shifu.Entry.call_id(),
-          required(:name) => String.t(),
-          required(:value) => (-> binary()),
-          required(:holder) => Shifu.Entry.call_id() | nil,
-          required(:background?) => boolean(),
-          optional(:line) => Shifu.Entry.line()
+          id: Entry.call_id(),
+          name: String.t(),
+          value: (-> binary()),
+          holder: Entry.call_id() | nil,
+          background?: boolean()
         }
 
   # How long a caller is left waiting before it looks whether the read is still on.
@@ -58,26 +55,24 @@ defmodule Shifu.Secrets.Keeper do
   def deliver(keeper, key, answer, kept),
     do: GenServer.call(keeper, {:deliver, key, answer, kept})
 
-  @doc "The secrets that those reads of a line got, or all that are kept for it."
-  @spec values(GenServer.name(), [Shifu.Entry.call_id()] | :all, Shifu.Entry.line()) ::
+  @doc "The secrets that those reads got, or all that are kept for a line."
+  @spec values(GenServer.name(), [Entry.call_id()] | {:all, Entry.line()}) ::
           [{String.t(), (-> binary())}]
-  def values(keeper, ids, line \\ nil), do: GenServer.call(keeper, {:values, ids, line})
+  def values(keeper, which), do: GenServer.call(keeper, {:values, which})
 
   @impl GenServer
   def init(opts) do
     Process.flag(:sensitive, true)
 
     # `waiting`, by key: who waits, the answer and the process of the read while that
-    # goes on, and the call that waits now. `kept`, by the read, see `key/2`.
-    # `follower` tells of the Tape from `from` on. `seen` is the last number of the
-    # main line that it has told of, and `seen_in` that of each line.
+    # goes on, and the call that waits now. `kept`, by the read. `follower` tells of what
+    # is written, and `seen` is the last number of each line that it has told of, or that
+    # it started after.
     state = %{
       thread: Keyword.fetch!(opts, :thread),
       waiting: %{},
       kept: %{},
-      seen: nil,
-      seen_in: %{},
-      from: nil,
+      seen: %{},
       follower: nil
     }
 
@@ -126,21 +121,20 @@ defmodule Shifu.Secrets.Keeper do
     end
   end
 
-  def handle_call({:values, ids, line}, _from, state) do
+  def handle_call({:values, which}, _from, state) do
     kept =
-      if ids == :all,
-        do: Map.filter(state.kept, fn {_key, read} -> read[:line] == line end),
-        else: Map.take(state.kept, Enum.map(ids, &key(line, &1)))
+      case which do
+        {:all, line} -> Map.filter(state.kept, &match?({{^line, _number}, _read}, &1))
+        ids -> Map.take(state.kept, ids)
+      end
 
-    {:reply, for({_key, %{name: name, value: value}} <- kept, do: {name, value}), state}
+    {:reply, for({_id, %{name: name, value: value}} <- kept, do: {name, value}), state}
   end
 
   @impl GenServer
-  # Each line has numbers of its own, and reads of its own.
   def handle_info({:written, follower, entry}, %{follower: follower} = state) do
-    # One that nobody has numbered has the number of its position.
-    entry = %{entry | number: entry.number || entry.position}
-    state = %{seen(state, entry) | kept: written(state.kept, entry)}
+    seen = Map.put(state.seen, entry.line, entry.number)
+    state = %{state | seen: seen, kept: written(state.kept, entry)}
     if state.kept == %{}, do: {:noreply, unfollow(state)}, else: {:noreply, state}
   end
 
@@ -175,22 +169,12 @@ defmodule Shifu.Secrets.Keeper do
     end)
   end
 
-  # The numbers of two lines may be the same.
-  defp key(nil, id), do: id
-  defp key(line, id), do: {line, id}
-
-  defp seen(state, %{line: nil, number: number}), do: %{state | seen: number}
-
-  defp seen(state, %{line: line, number: number}),
-    do: put_in(state.seen_in[line], number)
-
-  # What an entry says about the reads of its line.
-  defp written(kept, %{line: line} = entry) do
-    {of_line, others} = Enum.split_with(kept, fn {_key, read} -> read[:line] == line end)
-    reads = Map.new(of_line, fn {_key, read} -> {read.id, read} end)
-    left = for {id, read} <- Scope.written(reads, entry), do: {key(line, id), read}
-
-    Map.new(Enum.concat(others, left))
+  # What an entry says about the reads before it, of its line. It says nothing about one
+  # that was asked for after it.
+  defp written(kept, %{line: line, number: at} = entry) do
+    before? = &match?({{^line, number}, _read} when number < at, &1)
+    {before, others} = Map.split_with(kept, before?)
+    Map.merge(others, Scope.written(before, entry))
   end
 
   # One that was ended otherwise never got its outcome written this way.
@@ -218,31 +202,31 @@ defmodule Shifu.Secrets.Keeper do
   defp keep(state, nil), do: state
 
   defp keep(state, %{id: id} = kept) do
-    line = kept[:line]
-    state = put_in(state.kept[key(line, id)], kept)
-
-    if state.follower == nil or told?(state, line, id),
-      do: follow(unfollow(state), id),
-      else: state
+    state = put_in(state.kept[id], kept)
+    if told?(state, id), do: follow(unfollow(state)), else: state
   end
 
-  # Whether the follower is past an entry that says something about the read.
-  defp told?(state, nil, id), do: id <= state.seen
+  # Whether an entry that says something about the read may have been missed.
+  defp told?(%{follower: nil}, _id), do: true
+  defp told?(%{seen: seen}, {line, number}), do: number <= Map.get(seen, line, number)
 
-  defp told?(state, line, id),
-    do: id < state.from or id <= Map.get(state.seen_in, line, 0)
+  # From the first read of each line on that is kept, and of the other lines only what
+  # comes from now on. To hear of an entry twice does no harm.
+  defp follow(state) do
+    seen =
+      Enum.reduce(Map.keys(state.kept), %{}, fn {line, number}, seen ->
+        Map.update(seen, line, number - 1, &min(&1, number - 1))
+      end)
 
-  # A number is never above the position of its entry, so nothing is missed.
-  defp follow(state, from) do
-    {:ok, follower} = Follower.start_link(state.thread, from)
-    %{state | follower: follower, from: from, seen: from - 1, seen_in: %{}}
+    {:ok, follower} = Follower.start_link(state.thread, seen)
+    %{state | follower: follower, seen: seen}
   end
 
   defp unfollow(%{follower: nil} = state), do: state
 
   defp unfollow(state) do
     :ok = GenServer.stop(state.follower)
-    %{state | follower: nil, from: nil, seen: nil, seen_in: %{}}
+    %{state | follower: nil, seen: %{}}
   end
 
   defp forget(state, key) do

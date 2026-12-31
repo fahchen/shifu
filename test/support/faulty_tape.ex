@@ -11,6 +11,7 @@ defmodule Shifu.FaultyTape do
     * `:exit` - exits like a timeout and does nothing
     * `:lost_answer` - does its work, then exits like a timeout
     * `{:after, function}` - does its work, then runs the function
+    * `{:instead, function}` - gets the arguments, and what it returns is the answer
     * a function - gets the arguments and runs before the work is done
   """
 
@@ -36,16 +37,17 @@ defmodule Shifu.FaultyTape do
   end
 
   @impl Shifu.Tape
-  def append(id, expected, entries, opts), do: run(:append, [id, expected, entries, opts])
+  def append(id, line, expected, entries, opts),
+    do: run(:append, [id, line, expected, entries, opts])
 
   @impl Shifu.Tape
-  def read(id, from, opts), do: run(:read, [id, from, opts])
+  def read(id, seen, opts), do: run(:read, [id, seen, opts])
 
   @impl Shifu.Tape
-  def save_snapshot(id, snapshot, opts), do: run(:save_snapshot, [id, snapshot, opts])
+  def save_snapshot(id, line, snapshot, opts), do: run(:save_snapshot, [id, line, snapshot, opts])
 
   @impl Shifu.Tape
-  def load_snapshot(id, opts), do: run(:load_snapshot, [id, opts])
+  def load_snapshot(id, line, at_most, opts), do: run(:load_snapshot, [id, line, at_most, opts])
 
   defp run(callback, args) do
     opts = List.last(args)
@@ -69,6 +71,9 @@ defmodule Shifu.FaultyTape do
         result = apply(adapter, callback, args)
         fun.()
         result
+
+      {:instead, fun} ->
+        apply(fun, args)
 
       fun ->
         apply(fun, args)

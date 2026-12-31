@@ -47,12 +47,14 @@ defmodule Shifu.Kernel.DraftTest do
     draft = draft([{Counter, apply_entry: &count/2}])
 
     assert {:ok, draft} = Draft.put(draft, @input)
-    assert {:ok, draft} = Draft.put(draft, %{@lint | position: 9})
+    assert {:ok, draft} = Draft.put(draft, %{@lint | line: "2", number: 9})
 
-    assert [%Entry{position: 1, written_at: @at}, %Entry{position: 2, written_at: @at}] =
-             Draft.entries(draft)
+    assert [
+             %Entry{line: "main", number: 1, written_at: @at},
+             %Entry{line: "main", number: 2, written_at: @at}
+           ] = Draft.entries(draft)
 
-    assert Draft.next_position(draft) == 3
+    assert Draft.next_position(draft) == {"main", 3}
     assert draft.state.session.assigns.count == 2
   end
 
@@ -60,11 +62,13 @@ defmodule Shifu.Kernel.DraftTest do
     {:ok, draft} = Draft.put(draft([{Counter, apply_entry: &count/2}]), @lint)
     {:ok, draft} = Draft.put(draft, @lint)
 
-    assert %{1 => %Session{position: 1, assigns: %{count: 1}}, 2 => %Session{position: 2}} =
-             draft.requests
+    assert %{
+             {"main", 1} => %Session{number: 1, assigns: %{count: 1}},
+             {"main", 2} => %Session{number: 2}
+           } = draft.requests
 
-    {:ok, draft} = Draft.put(draft, Entry.call_finished(1, :ok, nil))
-    assert Map.keys(draft.requests) == [2]
+    {:ok, draft} = Draft.put(draft, Entry.call_finished({"main", 1}, :ok, nil))
+    assert Map.keys(draft.requests) == [{"main", 2}]
   end
 
   test "a crash keeps an entry out" do
@@ -86,10 +90,12 @@ defmodule Shifu.Kernel.DraftTest do
   end
 
   test "entries that are on the Tape keep their positions and times" do
-    entries = for id <- 1..2, do: Entry.put_position(@input, id, ~U[2020-01-01 00:00:00Z])
+    entries =
+      for number <- 1..2,
+          do: Entry.put_position(@input, {"main", number}, ~U[2020-01-01 00:00:00Z])
+
     assert {:ok, caught_up} = Draft.catch_up(draft([]), entries)
-    # With the numbers that the Tape doesn't hold.
-    assert Draft.entries(caught_up) == Enum.map(entries, &%{&1 | number: &1.position})
+    assert Draft.entries(caught_up) == entries
 
     draft = draft([{Counter, apply_entry: &oops/2}])
     assert {:crash, %PluginCrash{}, %Draft{notices: [_only_one]}} = Draft.catch_up(draft, entries)

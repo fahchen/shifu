@@ -15,7 +15,7 @@ defmodule Shifu.Kernel.Status do
   def of(%Runtime{kernel: %{session: session} = kernel} = runtime, plugins) do
     %{
       state: :ready,
-      position: session.position,
+      position: {session.line, session.number},
       behind: behind(runtime.behind),
       run: session.run,
       calls: Map.filter(session.calls, fn {_id, call} -> call.outcome == nil end),

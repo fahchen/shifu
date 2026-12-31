@@ -41,20 +41,18 @@ defmodule Shifu.Model.Conversation do
   @doc "The conversation as a list of messages."
   @spec messages([DefaultLoop.message()]) :: [message()]
   def messages(messages) do
-    since = messages |> Enum.map(&Map.get(&1, :since, 0)) |> Enum.max(fn -> 0 end)
-    messages = messages |> Enum.map(&mark(&1, since)) |> Enum.reduce([], &put_after_answer/2)
-
     messages
+    |> Enum.reduce([], &put_after_answer(mark(&1), &2))
     |> Enum.reverse()
     |> Enum.reduce(%{messages: [], answer: nil, tools: %{}}, &add/2)
     |> close()
     |> Enum.reverse()
   end
 
-  defp mark(%{role: :assistant, request: request} = message, since) when request < since,
+  defp mark(%{role: :assistant, before_summary: true} = message),
     do: put_in(message.content[:before_summary], true)
 
-  defp mark(message, _since), do: message
+  defp mark(message), do: message
 
   # Newest first. Plugins may have added messages without a position.
   defp put_after_answer(%{role: :assistant, request: request} = answer, messages) do
@@ -67,14 +65,17 @@ defmodule Shifu.Model.Conversation do
   # A summary tells what came before, although its position may be later than that of
   # an answer that had to stay.
   defp unseen?(%{summary: true}, _request), do: false
-  defp unseen?(message, request), do: Map.get(message, :position, 0) > request
+
+  # A request and its answer are on the same line, with nothing of another one between.
+  defp unseen?(message, {line, request}),
+    do: match?(%{position: {^line, number}} when number > request, message)
 
   defp add(%{role: :user, content: content}, state),
     do: put_message(state, {:user, content(content)})
 
   defp add(%{role: :assistant, content: answer} = message, state) do
     # A plugin's own message has no position, but it may be the only one.
-    position = Map.get(message, :position, 0)
+    position = message[:position]
     tools = with_ids(answer.tools, position)
 
     known =
@@ -115,9 +116,12 @@ defmodule Shifu.Model.Conversation do
   end
 
   # Services may leave out the ID, and the results refer to it.
+  # They take letters, digits, `_` and `-`, and there is a `/` in the name of some lines.
   defp with_ids(tools, position) do
+    place = with {line, number} <- position, do: "#{String.replace(line, "/", "-")}_#{number}_"
+
     for {tool, index} <- Enum.with_index(tools, 1),
-        do: Map.put_new(tool, :id, "call_#{position}_#{index}")
+        do: Map.put_new(tool, :id, "call_#{place}#{index}")
   end
 
   defp content(text) when is_binary(text), do: text(text)
@@ -144,9 +148,6 @@ defmodule Shifu.Model.Conversation do
   defp outcome({:ok, value}), do: text(value)
   # From the kernel. The text says what broke.
   defp outcome({:error, {:exit, text}}), do: detail("Error", text)
-
-  defp outcome({:error, {:invalid_output, [_error | _more] = errors}}),
-    do: "Error: the output is wrong:\n#{lines(errors)}"
 
   defp outcome({:error, {:invalid_output, [_error | _more] = errors, returned}}),
     do: "Error: the output is wrong:\n#{lines(errors)}\nReturned value: #{text(returned)}"

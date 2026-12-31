@@ -5,7 +5,6 @@ defmodule Shifu.PluginListTest do
 
   import Shifu.Listed
 
-  alias Shifu.DefaultLoop
   alias Shifu.Entry
   alias Shifu.FaultyTape
   alias Shifu.Listed.Counter
@@ -26,12 +25,12 @@ defmodule Shifu.PluginListTest do
     def check_entry(_session, entry), do: refuse(entry, :ok)
 
     @impl Shifu.Plugin
-    def apply_entry(session, %{type: :configured, data: data}),
+    def apply_entry(session, %{type: :plugins_changed, data: data}),
       do: Shifu.Plugin.assign(session, :listed, length(data.plugins))
 
     def apply_entry(session, _entry), do: session
 
-    defp refuse(%{type: :configured}, _answer), do: raise("asked about the list")
+    defp refuse(%{type: :plugins_changed}, _answer), do: raise("asked about the list")
     defp refuse(_entry, answer), do: answer
   end
 
@@ -51,9 +50,9 @@ defmodule Shifu.PluginListTest do
         open(context, plugins: plugins, tools: %{"lint" => Toolbox}, forks: forks)
 
       :ok = send_and_wait(session, "m1", "hi")
-      assert {:ok, [first, input]} = Tape.read(context.tape)
-      assert %Entry{position: 1, type: :configured, version: 2, data: data} = first
-      assert %Entry{position: 2, type: :input_received} = input
+      assert {:ok, %{"main" => [first, input]}} = Tape.read(context.tape)
+      assert %Entry{number: 1, type: :plugins_changed, version: 1, data: data} = first
+      assert %Entry{number: 2, type: :input_received} = input
 
       list = [{Sees, []}, {Counter, step: 2}, {Toolbox, tools: tools}]
 
@@ -97,7 +96,7 @@ defmodule Shifu.PluginListTest do
         assert open(context, plugins: [], forks: forks) == {:error, reason}
       end
 
-      assert Tape.read(context.tape) == {:ok, []}
+      assert Tape.read(context.tape) == {:ok, %{}}
     end
   end
 
@@ -144,36 +143,20 @@ defmodule Shifu.PluginListTest do
     end
   end
 
-  describe "a Tape from before the list was on it" do
-    @moduletag :tmp_dir
-
-    # Written by Shifu as of 1a8f641, with a Toolbox and the default loop.
-    setup context do
-      File.cp!(
-        "test/fixtures/tape_without_configured.jsonl",
-        Path.join(context.tmp_dir, "old.jsonl")
-      )
-
-      storage = {Shifu.Tape.Jsonl, dir: context.tmp_dir}
-      on_exit(fn -> Shifu.close_session("old") end)
-      %{id: "old", storage: storage, tape: Tape.new("old", storage)}
-    end
-
+  describe "a Tape with entries but no list" do
     test "needs :plugins, and has the list from there on", context do
+      input =
+        Entry.put_position(Entry.input_received("m1", "hi"), {"main", 1}, DateTime.utc_now())
+
+      :ok = Tape.append(context.tape, "main", 0, [input])
       assert open(context) == {:error, :no_plugin_list}
 
-      tools = %{
-        "model" => [run: &__MODULE__.run/2, output_schema: Shifu.DefaultLoop.answer_schema()],
-        "search" => [run: &__MODULE__.run/2]
-      }
+      {:ok, _session} = open(context, plugins: [Counter])
+      await(fn -> lists(context) == [[Counter]] end)
 
-      {:ok, session} = open(context, plugins: [{Toolbox, tools: tools}, DefaultLoop])
-      await(fn -> lists(context) == [[Toolbox, DefaultLoop]] end)
-      assert %{position: 9, broken: []} = Shifu.status(session)
-
-      :ok = Shifu.close_session("old")
+      :ok = Shifu.close_session(context.id)
       {:ok, session} = open(context)
-      assert %{position: 9} = Shifu.status(session)
+      assert %{position: {"main", 2}, assigns: %{counted: 1}} = Shifu.status(session)
     end
   end
 
@@ -199,7 +182,7 @@ defmodule Shifu.PluginListTest do
         assert result == {:error, {:unstorable_option, {Counter, :a}, :key}}
       end
 
-      assert Tape.read(context.tape) == {:ok, []}
+      assert Tape.read(context.tape) == {:ok, %{}}
     end
 
     test "are checked in :forks too", context do
@@ -220,8 +203,9 @@ defmodule Shifu.PluginListTest do
   describe "a Tape that names a module that is gone" do
     test "fails the start, and a new list opens it", context do
       list = %{plugins: [{Shifu.GoneForGood, []}], tools: %{}, forks: %{}}
-      entry = Entry.configured(Map.put(list, :given, list))
-      :ok = Tape.append(context.tape, 0, [Entry.put_position(entry, 1, DateTime.utc_now())])
+      entry = Entry.plugins_changed(Map.put(list, :given, list))
+      entry = Entry.put_position(entry, {"main", 1}, DateTime.utc_now())
+      :ok = Tape.append(context.tape, "main", 0, [entry])
 
       assert {:error, {:not_a_plugin, Shifu.GoneForGood}} = open(context)
       assert {:error, _gone} = Shifu.status(Shifu.thread(context.id))
@@ -238,13 +222,11 @@ defmodule Shifu.PluginListTest do
       assert Shifu.Kernel.Names.whereis({:session, context.id}) == nil
     end
 
-    test "gives up after the storage timeout", context do
-      FaultyTape.break(context.faults, :load_snapshot, fn _id, _opts ->
-        receive(do: (:never -> :ok))
-      end)
-
-      assert open(context, plugins: [Counter], storage_timeout: 100) ==
-               {:error, :storage_timeout}
+    test "gives up after the time limit of the storage", context do
+      {adapter, opts} = context.storage
+      :ok = :sys.suspend(opts[:server])
+      context = %{context | storage: {adapter, [timeout: 100] ++ opts}}
+      assert open(context, plugins: [Counter]) == {:error, :timeout}
     end
   end
 

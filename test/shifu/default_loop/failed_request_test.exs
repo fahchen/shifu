@@ -164,7 +164,7 @@ defmodule Shifu.DefaultLoop.FailedRequestTest do
 
     Enum.reduce(reasons, session, fn reason, session ->
       session = Fold.apply_entries(session, [DefaultLoop], [request()])
-      failure = Entry.call_finished(session.position, :error, reason)
+      failure = Entry.call_finished({"main", session.number}, :error, reason)
       Fold.apply_entries(session, [DefaultLoop], [failure], DateTime.utc_now())
     end)
   end

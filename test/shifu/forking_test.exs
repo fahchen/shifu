@@ -4,12 +4,12 @@ defmodule Shifu.ForkingTest do
   use Shifu.SessionCase, async: true
 
   alias Shifu.DefaultLoop
+  alias Shifu.Entry
   alias Shifu.FaultyTape
   alias Shifu.Forking
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginManager
   alias Shifu.PluginCrash
-  alias Shifu.Tape
 
   # What it does is up to the test.
   defmodule Gatekeeper do
@@ -115,22 +115,20 @@ defmodule Shifu.ForkingTest do
   defp session(context), do: rest(context).runtime.kernel.session
   defp messages(context), do: session(context).assigns.messages
 
-  defp tape(context) do
-    {:ok, entries} = Tape.read(context.tape)
-    entries
-  end
-
   defp ran(context), do: context.runs |> Agent.get(& &1) |> Enum.reverse()
 
-  defp went_back(context), do: Enum.count(tape(context), &(&1.type == :branched))
+  defp went_back(context), do: Enum.count(all_entries(context), &(&1.type == :thread_rewound))
+
+  defp position_of(context, fun),
+    do: context |> all_entries() |> Enum.find(fun) |> Entry.position()
 
   # The outcomes and values of the calls of a tool, also of those that were left.
   defp outcomes(context, tool) do
-    entries = tape(context)
+    entries = all_entries(context)
 
     ids =
-      for %{type: :call_requested, data: %{tool: ^tool}, position: position} <- entries,
-          do: position
+      for %{type: :call_requested, data: %{tool: ^tool}} = entry <- entries,
+          do: Entry.position(entry)
 
     for %{type: :call_finished, data: data} <- entries,
         data.call_id in ids,
@@ -166,20 +164,20 @@ defmodule Shifu.ForkingTest do
 
       assert [input] =
                Enum.filter(
-                 tape(context),
+                 all_entries(context),
                  &(&1.type == :input_received and &1.data.input_id == "m1")
                )
 
-      {before, [branched, said | _rest]} =
-        Enum.split_while(tape(context), &(&1.type != :branched))
+      {before, [rewound, said | _rest]} =
+        Enum.split_while(all_entries(context), &(&1.type != :thread_rewound))
 
       outcome = List.last(before)
 
       assert %{type: :call_finished, data: %{outcome: :ok, value: %{rewound_to: to}}} = outcome
-      assert to == input.position
-      assert %{type: :branched, data: %{from: ^to, branch_id: nil}} = branched
+      assert to == Entry.position(input)
+      assert %{type: :thread_rewound, data: %{from: ^to, rewind_id: nil}} = rewound
       assert %{type: :input_received, data: data} = said
-      assert data.input_id == {:rewind, nil, outcome.data.call_id}
+      assert data.input_id == {:rewind, outcome.data.call_id}
       assert data.meta == %{rewound_to: to}
 
       assert data.content ==
@@ -191,9 +189,9 @@ defmodule Shifu.ForkingTest do
       assert ran(context) == ["search"]
 
       assert [%{type: :run_finished, data: %{reason: :done}} | _earlier] =
-               Enum.reverse(tape(context))
+               Enum.reverse(all_entries(context))
 
-      assert Enum.count(tape(context), &(&1.type == :run_finished)) == 1
+      assert Enum.count(all_entries(context), &(&1.type == :run_finished)) == 1
     end
 
     test "says nothing of tools if none ran", context do
@@ -300,7 +298,7 @@ defmodule Shifu.ForkingTest do
       assert_receive {:back, "two", two}
 
       send(two, :go)
-      await(fn -> match?(%{status: :finished}, rest(context).runtime.calls.open[6]) end)
+      await(fn -> match?(%{status: :finished}, rest(context).runtime.calls.open[{"main", 6}]) end)
       send(one, :go)
       over(context, session)
 
@@ -341,9 +339,9 @@ defmodule Shifu.ForkingTest do
       script(context, [[{"search", %{}}], [rewind("back")]])
       :ok = say(context, session, "m1", "look")
       # Where the search ran has been left.
-      left = Enum.find(tape(context), &match?(%{data: %{tool: "search"}}, &1)).position
+      left = position_of(context, &match?(%{data: %{tool: "search"}}, &1))
 
-      for {to, id} <- [{left, "m2"}, {999, "m3"}] do
+      for {to, id} <- [{left, "m2"}, {{"main", 999}, "m3"}] do
         script(context, [[{"jump", %{"to" => to}}]])
         :ok = say(context, session, id, "jump")
         assert told(context, "jump") == {:error, {:no_such_position, to}}
@@ -357,7 +355,7 @@ defmodule Shifu.ForkingTest do
       script(context, [[{"search", %{}}]])
       :ok = say(context, session, "m1", "look")
       # The answer that asks for the search.
-      answer = Enum.find(tape(context), &(&1.type == :call_finished)).position
+      answer = position_of(context, &(&1.type == :call_finished))
 
       script(context, [[{"jump", %{"to" => answer}}]])
       :ok = say(context, session, "m2", "jump")
@@ -370,13 +368,13 @@ defmodule Shifu.ForkingTest do
     test "to where the model was asked does not count that as a failure", context do
       session = open_session(context, [Forking, {DefaultLoop, max_retries: 0}])
       :ok = say(context, session, "m1", "one")
-      request = Enum.find(tape(context), &(&1.type == :call_requested)).position
+      request = position_of(context, &(&1.type == :call_requested))
 
       script(context, [[{"jump", %{"to" => request}}]])
       :ok = say(context, session, "m2", "jump")
 
       assert ["one", "jumped" <> _hint] = users(context)
-      assert {:cancelled, :branched} in outcomes(context, "model")
+      assert {:cancelled, :rewound} in outcomes(context, "model")
       assert [%{role: :assistant} | _earlier] = Enum.reverse(messages(context))
     end
 
@@ -391,7 +389,9 @@ defmodule Shifu.ForkingTest do
       :ok = say(context, session, "m2", "go on")
 
       assert session(context).configured == list
-      assert [_first, _second | _more] = Enum.filter(tape(context), &(&1.type == :configured))
+
+      assert [_first, _second | _more] =
+               Enum.filter(all_entries(context), &(&1.type == :plugins_changed))
     end
   end
 
@@ -413,7 +413,7 @@ defmodule Shifu.ForkingTest do
 
     test "that refuse the text keep the line where it is", context do
       check = fn
-        _session, %{type: :input_received, data: %{input_id: {:rewind, _line, _call}}} ->
+        _session, %{type: :input_received, data: %{input_id: {:rewind, _call}}} ->
           {:deny, "rude"}
 
         _session, _entry ->
@@ -442,7 +442,7 @@ defmodule Shifu.ForkingTest do
 
     test "that break on the text fail the call", context do
       check = fn
-        _session, %{type: :input_received, data: %{input_id: {:rewind, _line, _call}}} ->
+        _session, %{type: :input_received, data: %{input_id: {:rewind, _call}}} ->
           raise "broke"
 
         _session, _entry ->
@@ -460,7 +460,7 @@ defmodule Shifu.ForkingTest do
       test = self()
 
       check = fn
-        _session, %{type: :input_received, data: %{input_id: {:rewind, _line, _call}}} ->
+        _session, %{type: :input_received, data: %{input_id: {:rewind, _call}}} ->
           {:deny, "rude"}
 
         _session, %{type: :call_finished, data: %{value: "rude"}} ->
@@ -482,7 +482,7 @@ defmodule Shifu.ForkingTest do
 
     test "can add to the text, and that stays beside it", context do
       note = fn
-        _session, %{type: :input_received, data: %{input_id: {:rewind, _line, _call}}} = entry ->
+        _session, %{type: :input_received, data: %{input_id: {:rewind, _call}}} = entry ->
           {entry, [Shifu.Plugin.custom("noted", nil)]}
 
         _session, entry ->
@@ -494,12 +494,12 @@ defmodule Shifu.ForkingTest do
       :ok = say(context, session, "m1", "look")
 
       said =
-        Enum.find(tape(context), &match?(%{data: %{input_id: {:rewind, _line, _call}}}, &1))
+        Enum.find(all_entries(context), &match?(%{data: %{input_id: {:rewind, _call}}}, &1))
 
-      noted = Enum.find(tape(context), &(&1.type == :custom))
-      assert noted.position == said.position + 1
-      # Numbers and positions have parted by one, the `:branched` entry.
-      assert noted.data.beside == said.position
+      noted = Enum.find(all_entries(context), &(&1.type == :custom_recorded))
+      assert noted.number == said.number + 1
+      # The outcome and the `:thread_rewound` entry come before them.
+      assert noted.data.beside == Entry.position(said)
     end
 
     # Holds the round in which the text is checked.
@@ -507,7 +507,7 @@ defmodule Shifu.ForkingTest do
       test = self()
 
       check = fn
-        _session, %{type: :input_received, data: %{input_id: {:rewind, _line, _call}}} ->
+        _session, %{type: :input_received, data: %{input_id: {:rewind, _call}}} ->
           send(test, {:checking, self()})
 
           receive do
@@ -673,12 +673,12 @@ defmodule Shifu.ForkingTest do
       %{session: session, pipeline: pipeline} = held_text(context)
       test = self()
 
-      FaultyTape.break(context.faults, :append, fn _id, _expected, entries, _opts ->
+      FaultyTape.break(context.faults, :append, fn _id, _line, _expected, entries, _opts ->
         send(test, {:group, Enum.map(entries, & &1.type)})
       end)
 
       send(pipeline, :go)
-      assert_receive {:group, [:call_finished, :branched, :input_received]}
+      assert_receive {:group, [:call_finished, :thread_rewound, :input_received]}
       over(context, session)
     end
 
@@ -721,7 +721,7 @@ defmodule Shifu.ForkingTest do
       assert_receive {:running, worker}
       _state = rest(context)
       # The inputs are read first, then the line where they were.
-      FaultyTape.break(context.faults, :read, fn _id, _from, _opts -> :ok end)
+      FaultyTape.break(context.faults, :read, fn _id, _seen, _opts -> :ok end)
       FaultyTape.break(context.faults, :read, :error)
       send(worker, :go)
       over(context, session)

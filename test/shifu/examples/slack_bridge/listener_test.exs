@@ -7,6 +7,7 @@ defmodule Shifu.Examples.SlackBridge.ListenerTest do
   alias Shifu.DefaultLoop
   alias Shifu.Examples.SlackBridge
   alias Shifu.FaultyTape
+  alias Shifu.Tool.Context
   alias Shifu.Toolbox
 
   setup context do
@@ -21,7 +22,7 @@ defmodule Shifu.Examples.SlackBridge.ListenerTest do
     # The post comes back as a message of the chat.
     post = fn %{"text" => text}, context ->
       send(test, {:posted, text})
-      Chat.say(channel, "post #{context.call_id}", text, from_me: true)
+      Chat.say(channel, "post #{Context.idempotency_key(context)}", text, from_me: true)
       {:ok, nil}
     end
 

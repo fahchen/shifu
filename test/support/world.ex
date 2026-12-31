@@ -160,8 +160,8 @@ defmodule Shifu.World do
 
     # A pair with a module is a plugin that has an alias.
     lost =
-      for {position, _index} = source <- answered,
-          is_integer(position) and position not in asked,
+      for {{_line, _number} = position, _index} = source <- answered,
+          position not in asked,
           do: source
 
     if open != [], do: count(runs, {:unanswered, open})
@@ -329,7 +329,7 @@ defmodule Shifu.World do
   defp from_user(%{type: :stop_requested, data: %{stop_id: id}}) when id != nil, do: :stops
   defp from_user(%{type: :call_deferred, data: %{meta: %{by: :user}}}), do: :moves
   defp from_user(%{type: :call_requested, data: %{source: {:app, _id}}}), do: :calls
-  defp from_user(%{type: :assigned, data: %{by: :app}}), do: :assigns
+  defp from_user(%{type: :assigns_changed, data: %{by: :app}}), do: :assigns
   defp from_user(%{data: %{name: "compact", by: :app}}), do: :summaries
   defp from_user(_other), do: nil
 
@@ -445,13 +445,18 @@ defmodule Shifu.World do
   end
 
   defp tell(session, {:decide, answer, decision}),
-    do: Shifu.append(session, {answer, decision}, Entry.custom(answer, decision))
+    do: Shifu.append(session, {answer, decision}, Entry.custom_recorded(answer, decision))
 
   defp tell(session, {:assign, number}),
-    do: Shifu.append(session, "assign #{number}", Entry.assigned(%{latest: :user, user: number}))
+    do:
+      Shifu.append(
+        session,
+        "assign #{number}",
+        Entry.assigns_changed(%{latest: :user, user: number})
+      )
 
   defp tell(session, {:reset, number}),
-    do: Shifu.append(session, "reset #{number}", Entry.custom("budget_reset", nil))
+    do: Shifu.append(session, "reset #{number}", Entry.custom_recorded("budget_reset", nil))
 
   defp tell(session, {:compact, number}),
     do: Shifu.append(session, "compact #{number}", Compaction.compact())
@@ -523,7 +528,9 @@ defmodule Shifu.World do
   # Read without the faults that are meant for the Session.
   defp entries(%{tape: %{opts: opts} = tape}) do
     adapter = Keyword.get(opts, :adapter, Tape.Memory)
-    {:ok, entries} = Tape.read(%{tape | adapter: adapter})
-    entries
+    {:ok, lines} = Tape.read(%{tape | adapter: adapter})
+    # Nothing here starts a fork.
+    ["main"] = Map.keys(lines)
+    lines["main"]
   end
 end

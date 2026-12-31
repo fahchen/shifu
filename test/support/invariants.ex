@@ -33,7 +33,8 @@ defmodule Shifu.Invariants do
   """
   @spec check(%{entries: [Entry.t()], status: map(), runs: map()}, [module()]) :: [String.t()]
   def check(%{entries: entries, status: status, runs: runs}, plugins) do
-    tape = read(entries)
+    [runs, status] = numbers([runs, status])
+    tape = entries |> Enum.map(&numbered/1) |> read()
 
     rules =
       [
@@ -60,6 +61,21 @@ defmodule Shifu.Invariants do
 
     for rule <- rules, {false, position, problem} <- rule.(tape), do: "#{problem} (#{position})"
   end
+
+  # All of it is on the main line, so a number is enough to say where something is, and
+  # the rules can compare those.
+  defp numbered(%Entry{line: "main", number: number} = entry),
+    do: entry |> Map.from_struct() |> numbers() |> Map.put(:position, number)
+
+  defp numbers({"main", number}) when is_integer(number), do: number
+
+  defp numbers(tuple) when is_tuple(tuple),
+    do: tuple |> Tuple.to_list() |> numbers() |> List.to_tuple()
+
+  defp numbers([first | rest]), do: [numbers(first) | numbers(rest)]
+  defp numbers(%struct{} = value), do: struct(struct, value |> Map.from_struct() |> numbers())
+  defp numbers(map) when is_map(map), do: Map.new(map, &numbers/1)
+  defp numbers(other), do: other
 
   # The rules are about plugins that are there once, whatever they are called.
   defp without_alias({plugin, as}) when is_atom(plugin) and is_atom(as), do: plugin
@@ -166,9 +182,14 @@ defmodule Shifu.Invariants do
     entries
     |> Enum.slice(beside, at - beside - 1)
     |> Enum.all?(fn
-      %{type: type, data: data} when type in [:custom, :assigned] -> data.beside >= beside
-      %{type: :call_deferred, position: position} -> position == beside + 1
-      _other -> false
+      %{type: type, data: data} when type in [:custom_recorded, :assigns_changed] ->
+        data.beside >= beside
+
+      %{type: :call_deferred, position: position} ->
+        position == beside + 1
+
+      _other ->
+        false
     end)
   end
 
@@ -177,7 +198,7 @@ defmodule Shifu.Invariants do
   # set that way.
   defp assigns(tape, status, runs) do
     ends = Map.new(tape.calls, &{&1.end, &1})
-    set = for %{type: :assigned} = entry <- tape.entries, do: entry
+    set = for %{type: :assigns_changed} = entry <- tape.entries, do: entry
     from_tools = for %{data: %{by: tool}} = entry when is_binary(tool) <- set, do: entry
     returned = for {{:assigns, id}, _count} <- runs, do: id
     last = Enum.reduce(set, %{}, &Map.merge(&2, &1.data.assigns))
@@ -440,7 +461,7 @@ defmodule Shifu.Invariants do
   defp approval(tape) do
     for %{name: "deploy", denied: false} = deploy <- tape.calls do
       decisions =
-        for %{type: :custom, position: at, data: %{by: :app, name: name, data: data}}
+        for %{type: :custom_recorded, position: at, data: %{by: :app, name: name, data: data}}
             when at < deploy.id <-
               tape.entries,
             data == Map.take(deploy, [:source, :args]),
@@ -491,7 +512,8 @@ defmodule Shifu.Invariants do
   # Only the application lets the count start again.
   defp budget(tape) do
     resets =
-      for %{type: :custom, position: at, data: %{by: :app, name: "budget_reset"}} <- tape.entries,
+      for %{type: :custom_recorded, position: at, data: %{by: :app, name: "budget_reset"}} <-
+            tape.entries,
           do: at
 
     sent = for %{name: "model", denied: false} = request <- tape.calls, do: request.id
@@ -543,7 +565,7 @@ defmodule Shifu.Invariants do
   # The options of the plugins, in their list, aren't redacted.
   defp redacted(tape) do
     for entry <- tape.entries,
-        entry.type != :configured,
+        entry.type != :plugins_changed,
         do: {not (inspect(entry.data) =~ "secret"), entry.position, "a secret is on the Tape"}
   end
 
