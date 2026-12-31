@@ -4,7 +4,8 @@ Event-sourced agent runtime for Elixir/OTP.
 
 ## Rules
 
-Before you write or review code, read `RULES.md`. The next line loads it in Claude Code.
+Before you write or review code, read all of `RULES.md`. The next line loads it where
+imports work. If you don't see its text here, open the file yourself.
 
 @RULES.md
 
