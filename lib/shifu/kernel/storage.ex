@@ -38,11 +38,11 @@ defmodule Shifu.Kernel.Storage do
            do: {:ok, state, state.session, state.lines}
     end
 
-    branch = initial.session.branch
+    branch = initial.session.line
 
     case from_snapshot(tape, open, further, branch, to, to) do
       {:ok, state, _session, entries, lines} ->
-        state = put_in(state.session.branch, branch)
+        state = put_in(state.session.line, branch)
         {:ok, state, steps(lines, to || Lines.tip(lines, branch), entries)}
 
       other ->
@@ -54,7 +54,7 @@ defmodule Shifu.Kernel.Storage do
   defp from_start(tape, initial, further, to) do
     with {:ok, entries} <- read(tape, 1, further) do
       {entries, lines} = Lines.fill(%Lines{}, entries)
-      tip = to || Lines.tip(lines, initial.session.branch)
+      tip = to || Lines.tip(lines, initial.session.line)
       {:ok, initial, steps(lines, tip, entries)}
     end
   end
@@ -98,7 +98,7 @@ defmodule Shifu.Kernel.Storage do
          {:ok, [_last | entries]} <- read(tape, session.position, further) do
       {entries, lines} = Lines.fill(earlier, entries)
       tip = to || Lines.tip(lines, branch)
-      own = Lines.tip(earlier, session.branch)
+      own = Lines.tip(earlier, session.line)
 
       if Lines.last_on_path(lines, tip, session.position) == own do
         {:ok, opened, session, entries, lines}
@@ -130,7 +130,7 @@ defmodule Shifu.Kernel.Storage do
   That is one after the request of the call, or, if the call comes from the answer
   of another one, such as of a model, after the request of that one.
   """
-  @spec inputs(Tape.t(), Entry.branch(), Entry.call_id(), (-> term())) ::
+  @spec inputs(Tape.t(), Entry.line(), Entry.call_id(), (-> term())) ::
           {:ok, Entry.position() | nil, boolean()} | {:error, term()}
   def inputs(%Tape{} = tape, branch, call_id, further) do
     with {:ok, entries} <- read(tape, 1, further) do
@@ -162,7 +162,7 @@ defmodule Shifu.Kernel.Storage do
   The list of plugins on the path of a line, `nil` if there is none there, or the line
   isn't opened. And the last position of the Tape.
   """
-  @spec configured(Tape.t(), (-> term()), Entry.branch()) ::
+  @spec configured(Tape.t(), (-> term()), Entry.line()) ::
           {:ok, PluginList.t() | nil, Entry.position() | 0} | {:error, term()}
   def configured(%Tape{} = tape, further, branch \\ nil) do
     open = fn snapshot ->

@@ -308,7 +308,7 @@ defmodule Shifu.DefaultLoop do
   #   :repeats    how often the model's calls failed, by tool and arguments, since
   #               one succeeded
   @impl Shifu.Plugin
-  def init(_agent, opts) do
+  def init(_thread, opts) do
     private = %{
       opts: opts |> Keyword.validate!(@defaults) |> Map.new(),
       todo: [],
@@ -400,11 +400,11 @@ defmodule Shifu.DefaultLoop do
 
   # What came before it on the path is not of this line, and nor is what an answer
   # there has yet to ask for.
-  def apply_entry(%{branch: branch} = session, %{type: :branched, number: number} = entry)
-      when branch != nil,
+  def apply_entry(%{line: line} = session, %{type: :branched, number: number} = entry)
+      when line != nil,
       do: session |> cancel_todo(entry) |> put_private(:since, number)
 
-  # A branch that gives up has nothing left to ask.
+  # A fork that gives up has nothing left to ask.
   def apply_entry(session, %{type: :run_finished, data: %{reason: :model_failed}}),
     do: session |> put_private(:news, []) |> put_private(:failures, 0)
 
@@ -522,14 +522,14 @@ defmodule Shifu.DefaultLoop do
     end
   end
 
-  # Nobody can have a branch try again once nothing else goes on in it, so it ends.
-  defp give_up(%{branch: nil}), do: {:wait, :model_failed}
+  # Nobody can have a fork try again once nothing else goes on in it, so it ends.
+  defp give_up(%{line: nil}), do: {:wait, :model_failed}
 
   defp give_up(session),
     do: {:ok, [run_finished(:model_failed, %{error: session.private.error})]}
 
-  # What a branch says to the line that opened it: its last answer.
-  defp concluded(%{branch: nil}), do: %{}
+  # What a fork says to the line that opened it: its last answer.
+  defp concluded(%{line: nil}), do: %{}
 
   defp concluded(%{private: %{since: since}} = session) do
     answer =
@@ -671,11 +671,11 @@ defmodule Shifu.DefaultLoop do
   # The model hasn't asked for it, so it only hears how it ended.
   defp forked_by_others?(call), do: call.fork and not asked_by_model?(call)
 
-  # A branch cancels what is open where it goes on from, the call that opened it too.
+  # A fork cancels what is open where it goes on from, the call that opened it too.
   defp opened_this_line?(data), do: data.outcome == :cancelled and data.value == :branched
 
   # The model has to hear of a call of its own that it still waits for. It is no
-  # reason to ask the model: what the branch is told comes next.
+  # reason to ask the model: what the fork is told comes next.
   defp left_behind(session, entry, call) do
     if asked_by_model?(call) and call.mode == :foreground,
       do: reply(session, entry, call, {:cancelled, :branched}),
@@ -753,7 +753,7 @@ defmodule Shifu.DefaultLoop do
     do: put_private(session, :news, [entry.number | session.private.news])
 
   # To find it again when the application takes it back. `ids` of the Session has
-  # its position, which is the same only while there are no branches.
+  # its position, which is the same only while there are no forks.
   defp note_input(session, nil, _number), do: session
 
   defp note_input(session, id, number),

@@ -4,7 +4,7 @@ defmodule Shifu.Kernel.PluginList do
 
     * `plugins` - all of them as `{module, options}`, in order
     * `tools` - which plugin a tool is from if several bring it
-    * `branches` - the named lists for branches
+    * `forks` - the named lists for forks
     * `given` - what the application has given the last time it gave `:plugins`, `nil`
       if it never did. It is kept apart from the list itself, which changes at runtime,
       so that a Session that is opened again can tell whether the application has
@@ -15,8 +15,8 @@ defmodule Shifu.Kernel.PluginList do
   alias Shifu.Plugin
 
   @type spec :: {module(), keyword()}
-  @type given :: %{plugins: [spec()], tools: map(), branches: map()}
-  @type t :: %{plugins: [spec()], tools: map(), branches: map(), given: given() | nil}
+  @type given :: %{plugins: [spec()], tools: map(), forks: map()}
+  @type t :: %{plugins: [spec()], tools: map(), forks: map(), given: given() | nil}
 
   @type change ::
           {:add, Plugin.spec(), before :: Plugin.id() | nil}
@@ -31,16 +31,16 @@ defmodule Shifu.Kernel.PluginList do
   @spec given(keyword()) :: {:ok, given() | nil} | {:error, term()}
   def given(opts) do
     tools = Keyword.get(opts, :tools, %{})
-    branches = Keyword.get(opts, :branches, %{})
+    forks = Keyword.get(opts, :forks, %{})
 
     case Keyword.get(opts, :plugins) do
       nil ->
-        without_plugins(tools: tools, branches: branches)
+        without_plugins(tools: tools, forks: forks)
 
       plugins ->
         with {:ok, _config} <- Config.new(plugins),
-             {:ok, branches} <- branches(branches),
-             do: {:ok, %{plugins: specs(plugins), tools: tools, branches: branches}}
+             {:ok, forks} <- forks(forks),
+             do: {:ok, %{plugins: specs(plugins), tools: tools, forks: forks}}
     end
   end
 
@@ -57,24 +57,24 @@ defmodule Shifu.Kernel.PluginList do
   defp spec(module) when is_atom(module), do: {module, []}
   defp spec(other), do: other
 
-  defp branches(%{} = branches) do
-    Enum.reduce_while(branches, {:ok, %{}}, fn {name, branch}, {:ok, done} ->
-      case branch(name, branch) do
+  defp forks(%{} = forks) do
+    Enum.reduce_while(forks, {:ok, %{}}, fn {name, fork}, {:ok, done} ->
+      case fork(name, fork) do
         {:ok, plugins} -> {:cont, {:ok, Map.put(done, name, plugins: plugins)}}
-        {:error, reason} -> {:halt, {:error, {:invalid_branch, name, reason}}}
+        {:error, reason} -> {:halt, {:error, {:invalid_fork, name, reason}}}
       end
     end)
   end
 
-  defp branches(_other), do: {:error, {:invalid_option, {:branches, :not_a_map}}}
+  defp forks(_other), do: {:error, {:invalid_option, {:forks, :not_a_map}}}
 
-  defp branch(name, _branch) when not is_binary(name), do: {:error, :name_not_a_string}
+  defp fork(name, _fork) when not is_binary(name), do: {:error, :name_not_a_string}
 
-  defp branch(_name, plugins: plugins) when is_list(plugins) do
+  defp fork(_name, plugins: plugins) when is_list(plugins) do
     with {:ok, _config} <- Config.new(plugins), do: {:ok, specs(plugins)}
   end
 
-  defp branch(_name, _other), do: {:error, :needs_plugins}
+  defp fork(_name, _other), do: {:error, :needs_plugins}
 
   @doc """
   The list a Session is to have, given what the application gives now and what is on
@@ -83,7 +83,7 @@ defmodule Shifu.Kernel.PluginList do
   @spec decide(given() | nil, t() | nil, non_neg_integer()) ::
           {:ok, t()} | {:error, :no_plugin_list}
   def decide(nil, nil, 0),
-    do: {:ok, %{plugins: [], tools: %{}, branches: %{}, given: nil}}
+    do: {:ok, %{plugins: [], tools: %{}, forks: %{}, given: nil}}
 
   def decide(nil, nil, _position), do: {:error, :no_plugin_list}
   def decide(nil, on_tape, _position), do: {:ok, on_tape}
@@ -163,7 +163,7 @@ defmodule Shifu.Kernel.PluginList do
   """
   @spec for_fork(t(), map()) :: {:ok, map()} | {:error, term()}
   def for_fork(list, %{config: name} = args) do
-    case list.branches do
+    case list.forks do
       %{^name => [plugins: plugins]} ->
         {:ok, args |> Map.delete(:config) |> Map.put(:plugins, plugins)}
 
@@ -175,20 +175,20 @@ defmodule Shifu.Kernel.PluginList do
   def for_fork(_list, %{plugins: plugins} = args) do
     with {:ok, _config} <- Config.new(plugins),
          plugins = specs(plugins),
-         :ok <- storable(%{plugins: plugins, tools: %{}, branches: %{}, given: nil}),
+         :ok <- storable(%{plugins: plugins, tools: %{}, forks: %{}, given: nil}),
          do: {:ok, %{args | plugins: plugins}}
   end
 
   def for_fork(_list, args), do: {:ok, args}
 
   @doc """
-  The list of a branch that is opened with `plugins`, from that of the line it is
+  The list of a fork that is opened with `plugins`, from that of the line it is
   from, which it keeps without them.
   """
-  @spec of_branch(t(), [spec()] | nil) :: t()
-  def of_branch(list, nil), do: list
+  @spec of_fork(t(), [spec()] | nil) :: t()
+  def of_fork(list, nil), do: list
 
-  def of_branch(list, plugins) do
+  def of_fork(list, plugins) do
     ids = Enum.map(plugins, &id/1)
     tools = Map.filter(list.tools, fn {_tool, plugin} -> plugin in ids end)
     %{list | plugins: plugins, tools: tools}
@@ -203,8 +203,8 @@ defmodule Shifu.Kernel.PluginList do
           :ok | {:error, {:unstorable_option, Plugin.id(), term()}}
   def storable(list) do
     given = if list.given, do: [list.given.plugins], else: []
-    branches = for {_name, branch} <- list.branches, do: branch[:plugins]
-    lists = [list.plugins | branches ++ given]
+    forks = for {_name, fork} <- list.forks, do: fork[:plugins]
+    lists = [list.plugins | forks ++ given]
 
     # What `:tools` names is checked against the plugins, so it is storable already.
     lists

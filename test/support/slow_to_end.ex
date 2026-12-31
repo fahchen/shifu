@@ -35,7 +35,7 @@ defmodule Shifu.SlowToEnd do
   end
 
   @impl Shifu.Plugin
-  def init(_agent, opts) do
+  def init(_thread, opts) do
     start = {Server, :start_link, [Shifu.Held.pid(opts[:test])]}
     # Its supervisor waits for as long as it takes.
     %{children: [%{id: Server, start: start, shutdown: :infinity}]}

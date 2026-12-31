@@ -6,7 +6,7 @@ defmodule Shifu.WorldTest do
   end
 
   test "a late answer in a Session that is gone is left out" do
-    world = %{id: "no such Session", agent: Shifu.agent("no such Session")}
+    world = %{id: "no such Session"}
     assert Shifu.World.answer_after(world, fn -> :ok end) == :ok
   end
 end

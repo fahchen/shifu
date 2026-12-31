@@ -23,31 +23,31 @@ defmodule Shifu.LinesTape do
   def path(tape, position), do: Enum.reverse(Map.fetch!(tape.paths, position))
 
   @doc "The last position of a line."
-  def tip(tape, branch), do: Map.get(tape.tips, branch, 0)
+  def tip(tape, line), do: Map.get(tape.tips, line, 0)
 
   @doc "Writes an entry on a line."
-  def add(tape, branch, %Entry{type: :branched, data: %{from: from}} = entry) do
-    other = if from > 0, do: tape.highest[line(tape, from)], else: 0
-    number = max(Map.get(tape.highest, branch, 0), other) + 1
-    put(tape, branch, entry, from, number)
+  def add(tape, line, %Entry{type: :branched, data: %{from: from}} = entry) do
+    other = if from > 0, do: tape.highest[line_at(tape, from)], else: 0
+    number = max(Map.get(tape.highest, line, 0), other) + 1
+    put(tape, line, entry, from, number)
   end
 
-  def add(tape, branch, entry),
-    do: put(tape, branch, entry, tip(tape, branch), Map.get(tape.highest, branch, 0) + 1)
+  def add(tape, line, entry),
+    do: put(tape, line, entry, tip(tape, line), Map.get(tape.highest, line, 0) + 1)
 
-  defp line(tape, position), do: Enum.at(entries(tape), position - 1).branch
+  defp line_at(tape, position), do: Enum.at(entries(tape), position - 1).line
 
-  defp put(tape, branch, entry, parent, number) do
+  defp put(tape, line, entry, parent, number) do
     position = length(tape.entries) + 1
-    entry = %{Entry.put_position(entry, position, @at) | branch: branch}
+    entry = %{Entry.put_position(entry, position, @at) | line: line}
 
     %{
       tape
       | entries: [entry | tape.entries],
         paths: Map.put(tape.paths, position, [position | Map.fetch!(tape.paths, parent)]),
         numbers: Map.put(tape.numbers, position, number),
-        tips: Map.put(tape.tips, branch, position),
-        highest: Map.put(tape.highest, branch, number)
+        tips: Map.put(tape.tips, line, position),
+        highest: Map.put(tape.highest, line, number)
     }
   end
 
@@ -67,15 +67,15 @@ defmodule Shifu.LinesTape do
   end
 
   @doc "Goes on from `from` on a line, and lays down what is open there."
-  def branch(tape, branch, from) do
-    tape = add(tape, branch, Entry.branched(from, nil))
-    {calls, run?} = open(tape, tip(tape, branch))
+  def go_on(tape, line, from) do
+    tape = add(tape, line, Entry.branched(from, nil))
+    {calls, run?} = open(tape, tip(tape, line))
 
     stop = if run? or calls != [], do: [Entry.stop_all()], else: []
     ended = for call <- Enum.sort(calls), do: Entry.call_finished(call, :cancelled, :branched)
     finished = if run?, do: [Entry.run_finished(:stopped)], else: []
 
-    Enum.reduce(stop ++ ended ++ finished, tape, &add(&2, branch, &1))
+    Enum.reduce(stop ++ ended ++ finished, tape, &add(&2, line, &1))
   end
 
   @doc "Some Tape with forks and rewinds."
@@ -85,28 +85,28 @@ defmodule Shifu.LinesTape do
 
   defp random_step(tape, step) do
     lines = [nil | Map.keys(tape.tips) -- [nil]]
-    branch = Enum.random(lines)
+    line = Enum.random(lines)
 
     case :rand.uniform(12) do
       1 -> fork(tape, "#{step}")
-      2 -> rewind(tape, branch)
-      _something_else -> write(tape, branch, step)
+      2 -> rewind(tape, line)
+      _something_else -> write(tape, line, step)
     end
   end
 
   defp fork(%{entries: []} = tape, name), do: write(tape, nil, name)
-  defp fork(tape, name), do: branch(tape, name, :rand.uniform(length(tape.entries) + 1) - 1)
+  defp fork(tape, name), do: go_on(tape, name, :rand.uniform(length(tape.entries) + 1) - 1)
 
   # Back to somewhere on its path, or to a blank start.
-  defp rewind(tape, branch) do
-    case tip(tape, branch) do
-      0 -> write(tape, branch, 0)
-      tip -> branch(tape, branch, Enum.random([0 | path(tape, tip)]))
+  defp rewind(tape, line) do
+    case tip(tape, line) do
+      0 -> write(tape, line, 0)
+      tip -> go_on(tape, line, Enum.random([0 | path(tape, tip)]))
     end
   end
 
-  defp write(tape, branch, step) do
-    {calls, run?} = open(tape, tip(tape, branch))
+  defp write(tape, line, step) do
+    {calls, run?} = open(tape, tip(tape, line))
 
     choices =
       [Entry.input_received("m#{step}", "hi"), Entry.custom("note", step)] ++
@@ -114,6 +114,6 @@ defmodule Shifu.LinesTape do
         for(call <- calls, do: Entry.call_finished(call, :ok, step)) ++
         if(run? and calls == [], do: [Entry.run_finished(:done)], else: [])
 
-    add(tape, branch, Enum.random(choices))
+    add(tape, line, Enum.random(choices))
   end
 end

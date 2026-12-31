@@ -17,8 +17,8 @@ defmodule Shifu.Examples.Budget do
   never get to the limit. If a person is there who writes, the application can take
   that for a yes:
 
-      :ok = Shifu.append(agent, {:budget, id}, Entry.custom("budget_reset", nil))
-      {:ok, ref} = Shifu.send_input(agent, id, text)
+      :ok = Shifu.append(session, {:budget, id}, Entry.custom("budget_reset", nil))
+      {:ok, ref} = Shifu.send_input(session, id, text)
 
   What was spent stays spent: it looks at the whole Tape, so a rewind doesn't take
   anything off the count.
@@ -27,7 +27,7 @@ defmodule Shifu.Examples.Budget do
   use Shifu.Plugin, on_crash: :fail_run
 
   @impl Shifu.Plugin
-  def init(_agent, opts) do
+  def init(_thread, opts) do
     tools = Keyword.get(opts, :tools, ["model"])
     # `counted` has the calls that count and have no outcome yet.
     private = %{used: 0, max: Keyword.fetch!(opts, :max), tools: tools, counted: MapSet.new()}
@@ -46,7 +46,7 @@ defmodule Shifu.Examples.Budget do
     %{used: used, tools: tools, counted: counted} = session.private
 
     if tool in tools do
-      counted = MapSet.put(counted, {entry.branch, entry.number})
+      counted = MapSet.put(counted, {entry.line, entry.number})
       session |> put_private(:used, used + 1) |> put_private(:counted, counted)
     else
       session
@@ -55,7 +55,7 @@ defmodule Shifu.Examples.Budget do
 
   def apply_entry(session, %{type: :call_finished, data: data} = entry) do
     %{used: used, counted: counted} = session.private
-    call = {entry.branch, data.call_id}
+    call = {entry.line, data.call_id}
     # One that was denied was never sent. Its request was written along with this.
     refund = if data.outcome == :denied and call in counted, do: 1, else: 0
 

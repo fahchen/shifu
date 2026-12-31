@@ -44,18 +44,18 @@ defmodule Shifu.Model.Native do
   end
 
   @doc false
-  # The turns of a request without what another service than that at `url` has sent
+  # The messages of a request without what another service than that at `url` has sent
   # for itself.
   @spec readable(map(), String.t()) :: map()
   def readable(request, url),
-    do: update_in(request.turns, &Enum.map(&1, fn t -> turn(t, url) end))
+    do: update_in(request.messages, &Enum.map(&1, fn t -> message(t, url) end))
 
-  defp turn({:assistant, %{service: other} = answer, results}, url) when other != url do
+  defp message({:assistant, %{service: other} = answer, results}, url) when other != url do
     tools = Enum.map(answer.tools, &Map.delete(&1, :extra))
     {:assistant, %{Map.drop(answer, [:native, :extra]) | tools: tools}, results}
   end
 
-  defp turn(turn, _url), do: turn
+  defp message(message, _url), do: message
 
   @doc "The items to send back, or `nil` if there are none of this format that still hold."
   @spec items(DefaultLoop.answer(), format :: atom()) :: [map()] | nil

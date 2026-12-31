@@ -47,8 +47,8 @@ defmodule Shifu.OldTapeTest do
     do: for(%{role: :user, content: content} <- session.assigns.messages, do: content)
 
   defp open(storage, opts) do
-    {:ok, agent} = Shifu.start_session([id: @id, tape: storage] ++ opts)
-    agent
+    {:ok, session} = Shifu.start_session([id: @id, tape: storage] ++ opts)
+    session
   end
 
   @doc false
@@ -66,9 +66,9 @@ defmodule Shifu.OldTapeTest do
     [{Toolbox, tools: Map.put(others, "model", model)}, DefaultLoop]
   end
 
-  defp rest(agent) do
+  defp rest(session) do
     await(fn ->
-      case Shifu.status(agent) do
+      case Shifu.status(session) do
         %{state: :ready, behind: 0, run: nil, calls: calls} = status when map_size(calls) == 0 ->
           status
 
@@ -85,32 +85,32 @@ defmodule Shifu.OldTapeTest do
 
   # The model is asked once a fork has concluded, and a Session at rest may be right
   # before that. A rewind that is `:busy` writes nothing, so it can be sent again.
-  defp take_over(agent, id, position),
-    do: await(fn -> Shifu.rewind(agent, id, position) == :ok end)
+  defp take_over(session, id, position),
+    do: await(fn -> Shifu.rewind(session, id, position) == :ok end)
 
-  # The names of the branches, in the order they were opened.
-  defp branches(entries),
-    do: entries |> Enum.map(& &1.branch) |> Enum.uniq() |> Enum.reject(&is_nil/1)
+  # The names of the forks, in the order they were opened.
+  defp forks(entries),
+    do: entries |> Enum.map(& &1.line) |> Enum.uniq() |> Enum.reject(&is_nil/1)
 
   defp concluded(entries) do
     for %{
           type: :call_finished,
-          branch: nil,
+          line: nil,
           data: %{outcome: :ok, value: "heard " <> _said = value}
         } <-
           entries,
         do: value
   end
 
-  defp tip(entries, branch),
-    do: entries |> Enum.filter(&(&1.branch == branch)) |> List.last() |> Map.fetch!(:position)
+  defp tip(entries, line),
+    do: entries |> Enum.filter(&(&1.line == line)) |> List.last() |> Map.fetch!(:position)
 
   test "opens, goes on, and can be rewound and forked", %{storage: storage, tape: tape} do
     old = read(tape)
     assert length(old) == 26
 
-    agent = open(storage, plugins: plugins())
-    status = rest(agent)
+    session = open(storage, plugins: plugins())
+    status = rest(session)
 
     # What was open is lost, and the request is made again.
     entries = read(tape)
@@ -126,26 +126,26 @@ defmodule Shifu.OldTapeTest do
     assert said(status) == ["look for a", "deploy it", "and now?"]
     assert List.last(status.assigns.messages).content.text == "heard and now?"
 
-    :ok = send_and_wait(agent, "m4", "go on")
-    status = rest(agent)
+    :ok = send_and_wait(session, "m4", "go on")
+    status = rest(session)
     assert List.last(status.assigns.messages).content.text == "heard go on"
 
     # To the end of the first Run, before the application has set anything.
-    :ok = Shifu.rewind(agent, "r1", 9)
-    status = rest(agent)
+    :ok = Shifu.rewind(session, "r1", 9)
+    status = rest(session)
     assert said(status) == ["look for a"]
     assert status.assigns.found == "a"
     refute Map.has_key?(status.assigns, :mode)
 
-    :ok = send_and_wait(agent, "m5", "another way")
-    status = rest(agent)
+    :ok = send_and_wait(session, "m5", "another way")
+    status = rest(session)
     assert said(status) == ["look for a", "another way"]
     assert List.last(status.assigns.messages).content.text == "heard another way"
 
     # To where `deploy` was asked for and not finished: it is laid down, not run.
     before = length(read(tape))
-    :ok = Shifu.rewind(agent, "r2", 19)
-    status = rest(agent)
+    :ok = Shifu.rewind(session, "r2", 19)
+    status = rest(session)
 
     assert [
              %{type: :branched, data: %{from: 19}},
@@ -157,26 +157,26 @@ defmodule Shifu.OldTapeTest do
     assert said(status) == ["look for a", "deploy it"]
     assert status.assigns.mode == :plan
 
-    :ok = send_and_wait(agent, "m6", "once more")
-    rest(agent)
+    :ok = send_and_wait(session, "m6", "once more")
+    rest(session)
 
-    # A branch from the end, and one from the first Run, which the Tape has from before
+    # A fork from the end, and one from the first Run, which the Tape has from before
     # there were lines. Each is told something, and concludes with its answer.
-    :ok = Shifu.fork(agent, "try b", id: "f1")
-    rest(agent)
-    :ok = Shifu.fork(agent, "try c", id: "f2", from: 9)
-    status = rest(agent)
+    :ok = Shifu.fork(session, "try b", id: "f1")
+    rest(session)
+    :ok = Shifu.fork(session, "try c", id: "f2", from: 9)
+    status = rest(session)
 
     entries = read(tape)
-    assert [first, second] = branches(entries)
+    assert [first, second] = forks(entries)
     assert concluded(entries) == ["heard try b", "heard try c"]
     assert said(status) == ["look for a", "deploy it", "once more"]
 
-    # What a branch has can be taken over.
-    take_over(agent, "r3", tip(entries, second))
-    assert said(rest(agent)) == ["look for a", "try c"]
-    take_over(agent, "r4", tip(entries, first))
-    status = rest(agent)
+    # What a fork has can be taken over.
+    take_over(session, "r3", tip(entries, second))
+    assert said(rest(session)) == ["look for a", "try c"]
+    take_over(session, "r4", tip(entries, first))
+    status = rest(session)
     assert said(status) == ["look for a", "deploy it", "once more", "try b"]
 
     # Opened again, without the plugins: they are on the Tape now.

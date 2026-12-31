@@ -26,12 +26,12 @@ defmodule Stress.StartClose do
     use Shifu.Plugin
 
     @impl Shifu.Plugin
-    def init(agent, _opts) do
+    def init(thread, _opts) do
       if :rand.uniform(3) == 1, do: Process.sleep(:rand.uniform(3))
 
       child = %{
         id: :child,
-        start: {Agent, :start_link, [fn -> nil end, [name: Shifu.Plugin.name(agent, :child)]]}
+        start: {Agent, :start_link, [fn -> nil end, [name: Shifu.Plugin.name(thread, :child)]]}
       }
 
       %{children: [child]}
@@ -108,7 +108,7 @@ defmodule Stress.StartClose do
 
   defp apply_op(:start, storage, id) do
     case Shifu.start_session(start_options(storage, id)) do
-      {:ok, _agent} -> :ok
+      {:ok, _session} -> :ok
       {:error, {:already_started, pid}} when is_pid(pid) -> :already_started
       {:error, reason} -> {:error, reason}
     end

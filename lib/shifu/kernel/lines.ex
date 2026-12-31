@@ -36,30 +36,30 @@ defmodule Shifu.Kernel.Lines do
     """
 
     field :position, non_neg_integer(), default: 0
-    field :tips, %{optional(Entry.branch()) => Entry.position()}, default: %{}
-    field :highest, %{optional(Entry.branch()) => Entry.line_number()}, default: %{}
-    field :runs, [{Entry.position(), Entry.branch(), Entry.line_number()}], default: []
+    field :tips, %{optional(Entry.line()) => Entry.position()}, default: %{}
+    field :highest, %{optional(Entry.line()) => Entry.line_number()}, default: %{}
+    field :runs, [{Entry.position(), Entry.line(), Entry.line_number()}], default: []
     field :jumps, [{Entry.position(), non_neg_integer()}], default: []
     field :open, MapSet.t(call()), default: MapSet.new()
-    field :branches, %{optional(String.t()) => :open | :finished}, default: %{}
+    field :forks, %{optional(String.t()) => :open | :finished}, default: %{}
   end
 
   @typedoc "A call among those of all lines: its ID on the main line, else with the line."
   @type call :: Entry.call_id() | {String.t(), Entry.call_id()}
 
   @doc "What tells a call of a line apart from those of the others."
-  @spec call(Entry.branch(), Entry.call_id()) :: call()
+  @spec call(Entry.line(), Entry.call_id()) :: call()
   def call(nil, call_id), do: call_id
   def call(branch, call_id), do: {branch, call_id}
 
   @doc "The name of the branch that the call of a line opens."
-  @spec child(Entry.branch(), Entry.call_id()) :: String.t()
+  @spec child(Entry.line(), Entry.call_id()) :: String.t()
   def child(nil, call_id), do: Integer.to_string(call_id)
   def child(branch, call_id), do: "#{branch}/#{call_id}"
 
   @doc "Takes the entry at the next position, which comes back with its number."
   @spec add(t(), Entry.t()) :: {Entry.t(), t()}
-  def add(%__MODULE__{} = lines, %Entry{position: position, branch: branch} = entry) do
+  def add(%__MODULE__{} = lines, %Entry{position: position, line: branch} = entry) do
     number = number_after(lines, entry)
 
     lines = %{
@@ -75,19 +75,19 @@ defmodule Shifu.Kernel.Lines do
     {entry, calls(lines, entry)}
   end
 
-  defp calls(lines, %Entry{type: :call_requested, branch: branch, number: number, data: data}) do
+  defp calls(lines, %Entry{type: :call_requested, line: branch, number: number, data: data}) do
     lines = %{lines | open: MapSet.put(lines.open, call(branch, number))}
 
     if data[:fork],
-      do: put_in(lines.branches[child(branch, number)], :open),
+      do: put_in(lines.forks[child(branch, number)], :open),
       else: lines
   end
 
-  defp calls(lines, %Entry{type: :call_finished, branch: branch, data: %{call_id: id}}) do
+  defp calls(lines, %Entry{type: :call_finished, line: branch, data: %{call_id: id}}) do
     name = child(branch, id)
     lines = %{lines | open: MapSet.delete(lines.open, call(branch, id))}
 
-    if is_map_key(lines.branches, name), do: finish(lines, name), else: lines
+    if is_map_key(lines.forks, name), do: finish(lines, name), else: lines
   end
 
   defp calls(lines, %Entry{}), do: lines
@@ -96,17 +96,17 @@ defmodule Shifu.Kernel.Lines do
     below? = &(&1 == name or String.starts_with?(&1, name <> "/"))
 
     branches =
-      Map.new(lines.branches, fn {branch, how} ->
+      Map.new(lines.forks, fn {branch, how} ->
         {branch, if(below?.(branch), do: :finished, else: how)}
       end)
 
-    lines = %{lines | branches: branches}
+    lines = %{lines | forks: branches}
     %{lines | open: MapSet.reject(lines.open, &finished?(lines, &1))}
   end
 
   @doc "Whether a call is of a branch that is finished."
   @spec finished?(t(), call()) :: boolean()
-  def finished?(%__MODULE__{branches: branches}, {branch, _call_id}),
+  def finished?(%__MODULE__{forks: branches}, {branch, _call_id}),
     do: branches[branch] == :finished
 
   def finished?(%__MODULE__{}, _of_the_main_line), do: false
@@ -127,18 +127,18 @@ defmodule Shifu.Kernel.Lines do
   end
 
   @doc "The number the next entry of a line gets, unless it is a `:branched` one."
-  @spec next_number(t(), Entry.branch()) :: Entry.line_number()
+  @spec next_number(t(), Entry.line()) :: Entry.line_number()
   def next_number(%__MODULE__{highest: highest}, branch), do: Map.get(highest, branch, 0) + 1
 
   @doc "The last position of a line, 0 if it has none."
-  @spec tip(t(), Entry.branch()) :: non_neg_integer()
+  @spec tip(t(), Entry.line()) :: non_neg_integer()
   def tip(%__MODULE__{tips: tips}, branch), do: Map.get(tips, branch, 0)
 
   @doc """
   Whether a line has ever been at a position: it is one of the line, or one that
   the line has gone on from. 0, a blank start, counts.
   """
-  @spec been_at?(t(), Entry.branch(), integer()) :: boolean()
+  @spec been_at?(t(), Entry.line(), integer()) :: boolean()
   def been_at?(%__MODULE__{position: last}, _branch, position)
       when position < 0 or position > last,
       do: false
@@ -196,18 +196,18 @@ defmodule Shifu.Kernel.Lines do
     end)
   end
 
-  defp number_after(lines, %Entry{type: :branched, branch: branch, data: %{from: from}}) do
+  defp number_after(lines, %Entry{type: :branched, line: branch, data: %{from: from}}) do
     other = if from > 0, do: Map.get(lines.highest, line(lines, from), 0), else: 0
     max(next_number(lines, branch), other + 1)
   end
 
-  defp number_after(lines, %Entry{branch: branch}), do: next_number(lines, branch)
+  defp number_after(lines, %Entry{line: branch}), do: next_number(lines, branch)
 
   # A `:branched` entry is always kept, also where it goes on from the position before.
   defp jumps(lines, %Entry{type: :branched, position: position, data: %{from: from}}),
     do: [{position, from} | lines.jumps]
 
-  defp jumps(lines, %Entry{position: position, branch: branch}) do
+  defp jumps(lines, %Entry{position: position, line: branch}) do
     case tip(lines, branch) do
       before when before == position - 1 -> lines.jumps
       before -> [{position, before} | lines.jumps]

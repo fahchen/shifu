@@ -9,7 +9,7 @@
 # wrong. With `--stuck` no append ever ends and nothing times it out, to see the
 # watchdog at work. A Session passes what one of `faults.exs` does, and each stop ends the
 # functions of the tools it covers within 1 second, also while the storage is broken.
-# A stop that covers a fork covers the calls of its branch.
+# A stop that covers a fork covers the calls in it.
 
 Code.require_file("support.exs", __DIR__)
 Code.require_file("workload.exs", __DIR__)
@@ -135,11 +135,11 @@ defmodule Stress.StorageFaults do
 
     options = if options.stuck, do: %{options | storage_timeout: :infinity}, else: options
 
-    Workload.run(options, &session(options, &1), &play/1)
+    Workload.run(options, &spec(options, &1), &play/1)
     Stress.say("passed: #{inspect(Workload.counts(), limit: :infinity, pretty: true)}")
   end
 
-  defp session(options, id) do
+  defp spec(options, id) do
     {:ok, memory} = Shifu.Tape.Memory.start_link([])
     counters = :atomics.new(2, [])
     :atomics.put(counters, 1, 1)
@@ -156,77 +156,77 @@ defmodule Stress.StorageFaults do
     %{id: id, tape: {Stress.Store, opts}, memory: memory, counters: counters, options: options}
   end
 
-  defp play(session) do
+  defp play(spec) do
     Process.put(:watchers, [])
-    acked = Workload.play(session, session.options.ops, &watch/3)
+    acked = Workload.play(spec, spec.options.ops, &watch/3)
     Stress.Watchdog.waiting("the stops to end their tools")
     Enum.each(Process.get(:watchers), &Task.await(&1, 2 * @limit))
 
     # The storage is well again, and the last late write is over.
-    :atomics.put(session.counters, 1, 0)
-    Process.sleep(3 * session.options.storage_timeout)
-    Workload.finish(session, acked)
+    :atomics.put(spec.counters, 1, 0)
+    Process.sleep(3 * spec.options.storage_timeout)
+    Workload.finish(spec, acked)
   end
 
   # Called right before the stop is sent.
-  defp watch(session, branch, target) do
-    case covered(session, branch, target) do
+  defp watch(spec, line, target) do
+    case covered(spec, line, target) do
       [] ->
         :ok
 
       covered ->
         sent = System.monotonic_time(:millisecond)
-        watcher = Task.async(fn -> ended(session, {branch, target}, covered, sent) end)
+        watcher = Task.async(fn -> ended(spec, {line, target}, covered, sent) end)
         Process.put(:watchers, [watcher | Process.get(:watchers)])
         :ok
     end
   end
 
   # The functions that run now and that the stop is about. For the Run those are the
-  # calls in the foreground, going by the Tape, with all of a branch that one of them
+  # calls in the foreground, going by the Tape, with all of a fork that one of them
   # has opened.
-  defp covered(session, branch, target) do
+  defp covered(spec, line, target) do
     running =
-      for {call, _tool, pid, false} <- Runs.of(session.id), Process.alive?(pid), do: {call, pid}
+      for {call, _tool, pid, false} <- Runs.of(spec.id), Process.alive?(pid), do: {call, pid}
 
-    entries = session |> Workload.tape() |> Check.tree() |> Check.entries()
+    entries = spec |> Workload.tape() |> Check.tree() |> Check.entries()
 
     calls =
       case target do
-        :run -> foreground(session, branch, entries, running)
-        call_id -> [{branch, call_id}]
+        :run -> foreground(spec, line, entries, running)
+        call_id -> [{line, call_id}]
       end
 
     forks =
       for %{type: :call_requested, data: %{fork: true}} = entry <- entries,
-          {entry.branch, entry.number} in calls,
-          do: Workload.child(entry.branch, entry.number)
+          {entry.line, entry.number} in calls,
+          do: Workload.child(entry.line, entry.number)
 
-    Enum.filter(running, fn {{line, _id} = call, _pid} ->
-      call in calls or Enum.any?(forks, &below?(line, &1))
+    Enum.filter(running, fn {{at, _id} = call, _pid} ->
+      call in calls or Enum.any?(forks, &below?(at, &1))
     end)
   end
 
-  defp foreground(session, branch, entries, running) do
+  defp foreground(spec, line, entries, running) do
     background =
-      for %{type: :call_deferred, branch: ^branch, data: %{call_id: id}} <- entries,
+      for %{type: :call_deferred, line: ^line, data: %{call_id: id}} <- entries,
           into: MapSet.new(),
-          do: {branch, id}
+          do: {line, id}
 
     forks =
-      for %{type: :call_requested, branch: ^branch, data: %{fork: true}} = entry <- entries,
-          do: {branch, entry.number}
+      for %{type: :call_requested, line: ^line, data: %{fork: true}} = entry <- entries,
+          do: {line, entry.number}
 
-    running = for {{^branch, _id} = call, _pid} <- running, do: call
+    running = for {{^line, _id} = call, _pid} <- running, do: call
 
-    Enum.reject(running ++ forks, &(&1 in background or Runs.moved?(session.id, &1)))
+    Enum.reject(running ++ forks, &(&1 in background or Runs.moved?(spec.id, &1)))
   end
 
-  defp below?(nil, _branch), do: false
-  defp below?(line, branch), do: line == branch or String.starts_with?(line, branch <> "/")
+  defp below?(nil, _fork), do: false
+  defp below?(line, fork), do: line == fork or String.starts_with?(line, fork <> "/")
 
-  defp ended(session, target, covered, sent) do
-    going = Enum.filter(covered, &going?(session, &1))
+  defp ended(spec, target, covered, sent) do
+    going = Enum.filter(covered, &going?(spec, &1))
     took = System.monotonic_time(:millisecond) - sent
 
     cond do
@@ -237,17 +237,17 @@ defmodule Stress.StorageFaults do
       took > @limit ->
         ids = Enum.map(going, &elem(&1, 0))
         problem = "the stop of #{inspect(target)} left #{inspect(ids)} running for #{took} ms"
-        Workload.broken(session, problem)
+        Workload.broken(spec, problem)
 
       true ->
         Process.sleep(5)
-        ended(session, target, covered, sent)
+        ended(spec, target, covered, sent)
     end
   end
 
-  defp going?(session, {id, pid}) do
+  defp going?(spec, {id, pid}) do
     Process.alive?(pid) and
-      Enum.any?(Runs.of(session.id), &match?({^id, _tool, ^pid, false}, &1))
+      Enum.any?(Runs.of(spec.id), &match?({^id, _tool, ^pid, false}, &1))
   end
 end
 

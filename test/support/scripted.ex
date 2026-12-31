@@ -17,9 +17,9 @@ defmodule Shifu.Scripted do
         # As the kernel does without it, but nobody has to be warned.
         use Shifu.Plugin, on_crash: :skip
 
-        def init(agent, opts) do
-          init = Keyword.get(opts, :init, fn _agent -> %{} end)
-          Map.merge(%{private: %{script: opts}}, init.(agent))
+        def init(thread, opts) do
+          init = Keyword.get(opts, :init, fn _thread -> %{} end)
+          Map.merge(%{private: %{script: opts}}, init.(thread))
         end
 
         defp script(session, callback, default),

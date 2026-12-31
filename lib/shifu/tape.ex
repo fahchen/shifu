@@ -22,7 +22,7 @@ defmodule Shifu.Tape do
     * Any other error, a timeout or a crash means that the group may or may not
       have been written. The caller reads the Tape again to find out.
     * Entries and snapshots come back equal to what was written. They hold
-      plain data, which includes tuples, atoms and structs. That includes `branch`
+      plain data, which includes tuples, atoms and structs. That includes `line`
       of an entry. An adapter written before there was one may leave it out, and an
       entry without it is on the main line.
     * A Session that was never written to has an empty Tape and no snapshot.
@@ -176,7 +176,7 @@ defmodule Shifu.Tape do
     do: Code.ensure_loaded?(tape.adapter) and function_exported?(tape.adapter, callback, 3)
 
   # An adapter may give back entries as they were before they had these fields.
-  defp complete(entry), do: entry |> Map.put_new(:branch, nil) |> Map.put(:number, nil)
+  defp complete(entry), do: entry |> Map.put_new(:line, nil) |> Map.put(:number, nil)
 
   # It would be asked for the same again and again.
   defp not_empty([], :more, from), do: {:error, {:empty_part, from}}

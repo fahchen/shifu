@@ -31,9 +31,9 @@ defmodule Shifu.Kernel.TapeWriter do
   @type request ::
           {:load, State.t()}
           | {:index, State.t()}
-          | {:configured, Shifu.Entry.branch()}
+          | {:configured, Shifu.Entry.line()}
           | {:target, State.t(), non_neg_integer()}
-          | {:inputs, Shifu.Entry.branch(), Shifu.Entry.call_id()}
+          | {:inputs, Shifu.Entry.line(), Shifu.Entry.call_id()}
           | {:append, non_neg_integer(), [Shifu.Entry.t(), ...]}
           | {:read, Shifu.Entry.position()}
           | {:save_snapshot, State.t()}

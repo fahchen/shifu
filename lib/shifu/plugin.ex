@@ -26,7 +26,7 @@ defmodule Shifu.Plugin do
         use Shifu.Plugin
 
         @impl true
-        def init(_agent, opts) do
+        def init(_thread, opts) do
           root = Keyword.fetch!(opts, :root)
 
           edit = %Shifu.Tool{
@@ -204,7 +204,7 @@ defmodule Shifu.Plugin do
     * `:tools` - what its calls and those of others can run
     * `:private` - its own state for an empty Tape
     * `:children` - processes, such as one that listens to a chat channel. They run
-      under a supervisor of their own and outlive a restart of the agent. Use
+      under a supervisor of their own and outlive a restart of the line. Use
       `name/2` to find them. They start after `Shifu.start_session/1` has returned,
       plugin by plugin, and no plugin is asked before all of them have. So one of them
       must not wait for the Session while it starts, but in its `handle_continue`. If one
@@ -219,7 +219,7 @@ defmodule Shifu.Plugin do
       it back. Its `c:apply_entry/2` is shown every entry of the Tape in its order:
       also those of other lines and those that a rewind has left. The Session it
       gets is that of its own line, so of a call elsewhere it has to keep what it
-      needs itself, by `{entry.branch, entry.number}`. What it assigns counts for
+      needs itself, by `{entry.line, entry.number}`. What it assigns counts for
       its line.
   """
   @type parts :: %{
@@ -252,7 +252,7 @@ defmodule Shifu.Plugin do
   counts: the line goes on without the plugin, or is given up. For the main line that is
   the whole Session.
   """
-  @callback init(Shifu.agent(), opts :: keyword()) :: parts()
+  @callback init(Shifu.thread(), opts :: keyword()) :: parts()
 
   @doc """
   Says what to do next, without changing anything.
@@ -427,26 +427,26 @@ defmodule Shifu.Plugin do
   @doc """
   The name for a process a plugin brings along.
 
-      def init(agent, _opts),
-        do: %{children: [{MyApp.Browser, name: name(agent, MyApp.Browser)}]}
+      def init(thread, _opts),
+        do: %{children: [{MyApp.Browser, name: name(thread, MyApp.Browser)}]}
 
-  Tools reach it with `name(context.agent, MyApp.Browser)`. `key` has to be unique in
+  Tools reach it with `name(context.thread, MyApp.Browser)`. `key` has to be unique in
   the Session.
 
-  A branch with a plugin that the line it is from has too, with the same options,
+  A fork with a plugin that the line it is from has too, with the same options,
   uses that one's process. With other options it gets a process of its own, under the
   same key: `name/2` finds that of the line first, and else the shared one.
   """
-  @spec name(Shifu.agent(), term()) :: GenServer.name()
+  @spec name(Shifu.thread(), term()) :: GenServer.name()
   def name({:via, Registry, {registry, {:agent, session_id}}}, key),
     do: {:via, Registry, {registry, {:child, session_id, key}}}
 
-  # What `init` of a plugin with processes of its own gets on a branch.
+  # What `init` of a plugin with processes of its own gets on a fork.
   def name({:via, LineName, {:own, line}}, key),
     do: {:via, Registry, {Shifu.Registry, {:child, line, key}}}
 
-  # On a branch: its own process, and without one that of the line it is from.
-  def name({:via, LineName, {:agent, line}}, key), do: {:via, LineName, {:child, line, key}}
+  # On a line: its own process, and without one that of the line it is from.
+  def name({:via, LineName, {:thread, line}}, key), do: {:via, LineName, {:child, line, key}}
 
   @doc """
   Changes `assigns` in `c:apply_entry/2`.

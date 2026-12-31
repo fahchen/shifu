@@ -25,14 +25,14 @@ defmodule Shifu.PluginChangeFaultTest do
     use Shifu.Plugin
 
     @impl Shifu.Plugin
-    def init(agent, opts), do: opts[:parts].(agent)
+    def init(thread, opts), do: opts[:parts].(thread)
   end
 
   defp running(context, plugins) do
-    {:ok, agent} = open(context, plugins: plugins)
+    {:ok, session} = open(context, plugins: plugins)
     await(fn -> lists(context) != [] end)
     _state = rest(context)
-    agent
+    session
   end
 
   defp kill(context, part) do
@@ -45,7 +45,7 @@ defmodule Shifu.PluginChangeFaultTest do
   defp gated(test \\ self()) do
     Held.name(
       {Brings,
-       parts: fn _agent ->
+       parts: fn _thread ->
          send(test, {:init, self()})
          receive(do: (:go_on -> %{}))
        end}
@@ -59,26 +59,26 @@ defmodule Shifu.PluginChangeFaultTest do
     end)
   end
 
-  defp settled(context, agent) do
-    await(fn -> match?(%{state: :ready}, Shifu.status(agent)) end)
+  defp settled(context, session) do
+    await(fn -> match?(%{state: :ready}, Shifu.status(session)) end)
     _state = rest(context)
-    Shifu.status(agent)
+    Shifu.status(session)
   end
 
   describe "while init of the new plugin is asked" do
     setup context do
-      agent = running(context, [])
+      session = running(context, [])
       plugin = gated()
-      adding = Task.async(fn -> Shifu.add_plugin(agent, plugin) end)
+      adding = Task.async(fn -> Shifu.add_plugin(session, plugin) end)
       assert_receive {:init, init}
-      %{agent: agent, adding: adding, init: init}
+      %{session: session, adding: adding, init: init}
     end
 
     test "the Session goes on, and the next change waits", context do
-      :ok = send_and_wait(context.agent, "m1", "hi")
-      next = Task.async(fn -> Shifu.add_plugin(context.agent, Counter) end)
+      :ok = send_and_wait(context.session, "m1", "hi")
+      next = Task.async(fn -> Shifu.add_plugin(context.session, Counter) end)
       assert Task.yield(next, 20) == nil
-      assert Shifu.stop(context.agent, "s1", :run) == :ok
+      assert Shifu.stop(context.session, "s1", :run) == :ok
 
       send(context.init, :go_on)
       assert Task.await(context.adding) == :ok
@@ -90,9 +90,9 @@ defmodule Shifu.PluginChangeFaultTest do
     test "a new manager keeps the old list, and says so to who waits", context do
       kill(context, :plugin_manager)
       assert Task.await(context.adding) == {:error, :restarted}
-      settled(context, context.agent)
+      settled(context, context.session)
       assert lists(context) == [[]]
-      assert Shifu.add_plugin(context.agent, Counter) == :ok
+      assert Shifu.add_plugin(context.session, Counter) == :ok
     end
 
     test "a new branch gets the change", context do
@@ -100,17 +100,17 @@ defmodule Shifu.PluginChangeFaultTest do
       assert {:error, _reason} = Task.await(context.adding)
       send(context.init, :go_on)
       await(fn -> lists(context) == [[], [Brings]] end)
-      assert %{plugins: %{Brings => :no_processes}} = settled(context, context.agent)
+      assert %{plugins: %{Brings => :no_processes}} = settled(context, context.session)
     end
   end
 
   describe "while the new list is written" do
     setup context do
-      agent = running(context, [])
+      session = running(context, [])
       hold_append(context)
-      adding = Task.async(fn -> Shifu.add_plugin(agent, Counter) end)
+      adding = Task.async(fn -> Shifu.add_plugin(session, Counter) end)
       assert_receive {:writing, writer}
-      %{agent: agent, adding: adding, writer: writer}
+      %{session: session, adding: adding, writer: writer}
     end
 
     test "a new manager finds what the Tape has", context do
@@ -120,7 +120,7 @@ defmodule Shifu.PluginChangeFaultTest do
       await(fn -> lists(context) == [[], [Counter]] end)
 
       await(fn ->
-        match?(%{plugins: %{Counter => :no_processes}}, Shifu.status(context.agent))
+        match?(%{plugins: %{Counter => :no_processes}}, Shifu.status(context.session))
       end)
     end
 
@@ -131,10 +131,10 @@ defmodule Shifu.PluginChangeFaultTest do
       await(fn -> lists(context) == [[], [Counter]] end)
 
       await(fn ->
-        match?(%{plugins: %{Counter => :no_processes}}, Shifu.status(context.agent))
+        match?(%{plugins: %{Counter => :no_processes}}, Shifu.status(context.session))
       end)
 
-      assert Shifu.add_plugin(context.agent, {Counter, as: :b}) == :ok
+      assert Shifu.add_plugin(context.session, {Counter, as: :b}) == :ok
       assert length(lists(context)) == 3
     end
 
@@ -142,21 +142,21 @@ defmodule Shifu.PluginChangeFaultTest do
       kill(context, :agent)
       assert {:error, _reason} = Task.await(context.adding)
       send(context.writer, :go_on)
-      status = settled(context, context.agent)
+      status = settled(context, context.session)
       assert Map.keys(status.plugins) == List.last(lists(context))
     end
   end
 
   test "a state that was read for the list from before is read again", context do
     test = self()
-    agent = running(context, [])
+    session = running(context, [])
 
-    init = fn _agent ->
+    init = fn _thread ->
       send(test, {:init, self()})
       receive(do: (:go_on -> %{private: %{count: 0}}))
     end
 
-    adding = Task.async(fn -> Shifu.add_plugin(agent, Held.name({Brings, parts: init})) end)
+    adding = Task.async(fn -> Shifu.add_plugin(session, Held.name({Brings, parts: init})) end)
     assert_receive {:init, first}
 
     # The list is written, but whoever asked for that doesn't hear of it.
@@ -193,12 +193,12 @@ defmodule Shifu.PluginChangeFaultTest do
     await(fn -> :sys.get_state(line).answered? end)
     send(writer, :go_on)
 
-    settled(context, agent)
+    settled(context, session)
     assert rest(context).runtime.kernel.session.private == %{Brings => %{count: 0}}
   end
 
   test "a change that the kernel isn't there for is refused", context do
-    agent = running(context, [])
+    session = running(context, [])
     plugins = Names.whereis({:plugins, context.id})
     :ok = :sys.suspend(plugins)
     manager = Names.whereis({:plugin_manager, context.id})
@@ -207,12 +207,12 @@ defmodule Shifu.PluginChangeFaultTest do
     assert_receive {:DOWN, ^monitor, :process, ^manager, _reason}
     await(fn -> Names.whereis({:plugin_manager, context.id}) == nil end)
 
-    assert Shifu.add_plugin(agent, Counter) == {:error, :restarting}
+    assert Shifu.add_plugin(session, Counter) == {:error, :restarting}
     :ok = :sys.resume(plugins)
   end
 
   test "a manager that hears of another list on the Tape starts over", context do
-    _agent = running(context, [Counter])
+    _session = running(context, [Counter])
     pid = Names.whereis({:plugin_manager, context.id})
     monitor = Process.monitor(pid)
     GenServer.cast(pid, {:tape_has, %{}})
@@ -222,31 +222,31 @@ defmodule Shifu.PluginChangeFaultTest do
   test "a plugin that breaks on the Tape keeps the list as it is", context do
     broken = :counters.new(1, [])
 
-    break = fn session, entry ->
+    break = fn state, entry ->
       if entry.type == :input_received and :counters.get(broken, 1) == 1, do: raise("oops")
-      session
+      state
     end
 
-    agent = running(context, [Held.name({Step, apply_entry: break})])
-    :ok = send_and_wait(agent, "m1", "hi")
+    session = running(context, [Held.name({Step, apply_entry: break})])
+    :ok = send_and_wait(session, "m1", "hi")
     :counters.add(broken, 1, 1)
     kill(context, :branch)
-    await(fn -> match?(%{broken: [_one]}, Shifu.status(agent)) end)
+    await(fn -> match?(%{broken: [_one]}, Shifu.status(session)) end)
 
-    assert {:error, %PluginCrash{plugin: Step}} = Shifu.add_plugin(agent, Counter)
+    assert {:error, %PluginCrash{plugin: Step}} = Shifu.add_plugin(session, Counter)
     assert lists(context) == [[Step]]
   end
 
   test "no plugin can propose a list", context do
-    list = %{plugins: [], tools: %{}, branches: %{}, given: nil}
+    list = %{plugins: [], tools: %{}, forks: %{}, given: nil}
 
-    proposes = fn session ->
-      if session.run, do: {:ok, [Entry.configured(list)]}, else: :pass
+    proposes = fn state ->
+      if state.run, do: {:ok, [Entry.configured(list)]}, else: :pass
     end
 
-    agent = running(context, [Held.name({Step, propose: proposes})])
-    :ok = Shifu.subscribe(agent)
-    :ok = send_and_wait(agent, "m1", "hi")
+    session = running(context, [Held.name({Step, propose: proposes})])
+    :ok = Shifu.subscribe(session)
+    :ok = send_and_wait(session, "m1", "hi")
 
     assert_receive {:shifu, _id, {:notice, {:invalid_proposal, Step, :only_the_kernel, _entry}}}
   end
@@ -254,11 +254,11 @@ defmodule Shifu.PluginChangeFaultTest do
   describe "the processes of a plugin whose options change" do
     test "are replaced where their specification changed, and only there", context do
       parts = fn names ->
-        Held.name(fn agent ->
+        Held.name(fn thread ->
           %{
             children:
               for {key, value} <- names do
-                name = Shifu.Plugin.name(agent, key)
+                name = Shifu.Plugin.name(thread, key)
 
                 %{
                   id: key,
@@ -269,28 +269,29 @@ defmodule Shifu.PluginChangeFaultTest do
         end)
       end
 
-      agent = running(context, [{Brings, parts: parts.(same: 1, other: 1)}])
-      await(fn -> match?(%{plugins: %{Brings => :running}}, Shifu.status(agent)) end)
-      same = whereis(agent, :same)
-      other = whereis(agent, :other)
+      session = running(context, [{Brings, parts: parts.(same: 1, other: 1)}])
+      await(fn -> match?(%{plugins: %{Brings => :running}}, Shifu.status(session)) end)
+      same = whereis(session, :same)
+      other = whereis(session, :other)
 
-      assert Shifu.update_plugin(agent, Brings, parts: parts.(same: 1, other: 2)) == :ok
-      await(fn -> whereis(agent, :other) not in [nil, other] end)
-      await(fn -> match?(%{plugins: %{Brings => :running}}, Shifu.status(agent)) end)
-      assert whereis(agent, :same) == same
-      assert Agent.get(whereis(agent, :other), & &1) == 2
+      assert Shifu.update_plugin(session, Brings, parts: parts.(same: 1, other: 2)) == :ok
+      await(fn -> whereis(session, :other) not in [nil, other] end)
+      await(fn -> match?(%{plugins: %{Brings => :running}}, Shifu.status(session)) end)
+      assert whereis(session, :same) == same
+      assert Agent.get(whereis(session, :other), & &1) == 2
 
-      assert Shifu.update_plugin(agent, Brings, parts: parts.([])) == :ok
-      await(fn -> whereis(agent, :same) == nil end)
+      assert Shifu.update_plugin(session, Brings, parts: parts.([])) == :ok
+      await(fn -> whereis(session, :same) == nil end)
     end
   end
 
-  defp whereis(agent, key), do: GenServer.whereis(Shifu.Plugin.name(agent, key))
+  defp whereis(session, key),
+    do: session |> Shifu.thread() |> Shifu.Plugin.name(key) |> GenServer.whereis()
 
   describe "a long Tape" do
     test "is read for its list from the last snapshot on", context do
-      {:ok, agent} = open(context, plugins: [Counter], snapshot_every: 2)
-      for id <- 1..3, do: :ok = send_and_wait(agent, id, "hi")
+      {:ok, session} = open(context, plugins: [Counter], snapshot_every: 2)
+      for id <- 1..3, do: :ok = send_and_wait(session, id, "hi")
       _state = rest(context)
       assert {:ok, %{}} = Tape.load_snapshot(context.tape)
       :ok = Shifu.close_session(context.id)
@@ -299,8 +300,8 @@ defmodule Shifu.PluginChangeFaultTest do
       assert open(context) == {:error, :broken}
 
       FaultyTape.break(context.faults, :load_snapshot, :error)
-      {:ok, agent} = open(context)
-      assert %{plugins: %{Counter => :no_processes}} = settled(context, agent)
+      {:ok, session} = open(context)
+      assert %{plugins: %{Counter => :no_processes}} = settled(context, session)
       assert length(lists(context)) == 1
     end
   end
@@ -326,20 +327,20 @@ defmodule Shifu.PluginChangeFaultTest do
         # credo:disable-for-next-line Credo.Check.Refactor.IoPuts
         IO.puts("changes under kills, round #{unquote(round)}: seed #{seed}")
 
-        agent = running(context, [Counter])
-        :ok = send_and_wait(agent, "m1", "hi")
+        session = running(context, [Counter])
+        :ok = send_and_wait(session, "m1", "hi")
         killer = spawn_link(fn -> kill_at_random(context, 4) end)
         monitor = Process.monitor(killer)
 
         for change <- @changes do
           Process.sleep(:rand.uniform(8) - 1)
-          _reply = make(agent, change)
+          _reply = make(session, change)
         end
 
         assert_receive {:DOWN, ^monitor, :process, ^killer, _reason}, 30_000
 
-        await(fn -> send_and_wait(agent, "m2", "hi") == :ok end, 2_000)
-        status = settled(context, agent)
+        await(fn -> send_and_wait(session, "m2", "hi") == :ok end, 2_000)
+        status = settled(context, session)
         message = "seed #{seed}: #{inspect(lists(context))}"
 
         asked_for = context |> lists() |> List.last() |> Enum.sort()
@@ -352,9 +353,9 @@ defmodule Shifu.PluginChangeFaultTest do
       end
     end
 
-    defp make(agent, {:add, plugin}), do: Shifu.add_plugin(agent, plugin)
-    defp make(agent, {:remove, id}), do: Shifu.remove_plugin(agent, id)
-    defp make(agent, {:update, id}), do: Shifu.update_plugin(agent, id, step: 2)
+    defp make(session, {:add, plugin}), do: Shifu.add_plugin(session, plugin)
+    defp make(session, {:remove, id}), do: Shifu.remove_plugin(session, id)
+    defp make(session, {:update, id}), do: Shifu.update_plugin(session, id, step: 2)
 
     # The supervisors give up after more than 3 restarts in 5 seconds.
     defp kill_at_random(context, kills) do

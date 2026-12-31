@@ -124,7 +124,7 @@ defmodule Shifu.Kernel.PluginManager do
     """
 
     field :id, String.t(), enforce: true
-    field :branch, String.t()
+    field :line, String.t()
     field :args, (-> map())
     field :parent, reference()
     field :inherited, {[PluginConfig.t()], [Setup.part()]}, default: {[], []}
@@ -175,7 +175,7 @@ defmodule Shifu.Kernel.PluginManager do
 
     state =
       case source do
-        {:branch, branch, args} -> %{state | branch: branch, args: args}
+        {:branch, branch, args} -> %{state | line: branch, args: args}
         given -> %{state | given: given.()}
       end
 
@@ -379,7 +379,7 @@ defmodule Shifu.Kernel.PluginManager do
   end
 
   defp read(state) do
-    %{state | requests: Requests.ask(state.requests, {:configured, state.branch}, :configured)}
+    %{state | requests: Requests.ask(state.requests, {:configured, state.line}, :configured)}
   end
 
   # With both answers.
@@ -389,7 +389,7 @@ defmodule Shifu.Kernel.PluginManager do
   defp go_on(%{read: read} = state),
     do: on_tape(%{state | read: nil, unread?: match?({:error, _reason}, read)}, read)
 
-  defp on_tape(%{branch: branch} = state, {:ok, on_tape, _position}) when branch != nil,
+  defp on_tape(%{line: branch} = state, {:ok, on_tape, _position}) when branch != nil,
     do: inherit(state, on_tape)
 
   defp on_tape(state, {:ok, on_tape, position}) do
@@ -400,7 +400,7 @@ defmodule Shifu.Kernel.PluginManager do
   end
 
   # A branch doesn't end because the Tape can't be read just now.
-  defp on_tape(%{branch: branch} = state, {:error, reason}) when branch != nil,
+  defp on_tape(%{line: branch} = state, {:error, reason}) when branch != nil,
     do: retry(%{state | result: {:error, reason}})
 
   # Only the agent kills the writer, and it does that when its time is over.
@@ -429,7 +429,7 @@ defmodule Shifu.Kernel.PluginManager do
   # A call of a tool still has the name of a list, which may be gone by now.
   defp list(state, nil, data) do
     with {:ok, args} <- PluginList.for_fork(data, state.args.()),
-         do: {:ok, PluginList.of_branch(data, Map.get(args, :plugins))}
+         do: {:ok, PluginList.of_fork(data, Map.get(args, :plugins))}
   end
 
   defp list(_state, on_tape, _data), do: {:ok, on_tape}
@@ -445,7 +445,7 @@ defmodule Shifu.Kernel.PluginManager do
     :exit, _gone -> :not_yet
   end
 
-  defp parent_line(%{branch: branch} = state) do
+  defp parent_line(%{line: branch} = state) do
     parent =
       case branch |> String.split("/") |> Enum.drop(-1) do
         [] -> nil
@@ -455,7 +455,7 @@ defmodule Shifu.Kernel.PluginManager do
     Names.line(state.id, parent)
   end
 
-  defp cast_parent(%{branch: nil}, _message), do: :ok
+  defp cast_parent(%{line: nil}, _message), do: :ok
 
   defp cast_parent(state, message),
     do: GenServer.cast(Names.via({:plugin_manager, parent_line(state)}), message)
@@ -522,7 +522,7 @@ defmodule Shifu.Kernel.PluginManager do
   end
 
   defp ask_init(state, plugin, later, parts) do
-    agent = LineName.own(state.id, state.branch)
+    agent = LineName.own(state.id, state.line)
     # It may fetch what it needs, and only who waits for that does.
     patient = %{plugin | timeout: plugin.init_timeout}
     fun = fn -> PluginConfig.call(patient, :init, [agent, patient.opts]) end
@@ -561,7 +561,7 @@ defmodule Shifu.Kernel.PluginManager do
        do: prepared(%{state | job: nil, asking: nil, broke: plugin}, job, {:error, crash})
 
   # Those it shares are running already, so only the others are started here.
-  defp prepared(%{branch: branch} = state, :load, {:ok, setup}) when branch != nil do
+  defp prepared(%{line: branch} = state, :load, {:ok, setup}) when branch != nil do
     {plugins, _parts} = state.inherited
 
     shared =
@@ -652,7 +652,7 @@ defmodule Shifu.Kernel.PluginManager do
         next_change(state)
 
       # A branch that is on the Tape goes on asking, as a Session does that worked.
-      {:error, _reason} when state.branch != nil ->
+      {:error, _reason} when state.line != nil ->
         if state.base == nil, do: tell_branch(state, message), else: retry(state)
 
       {:error, _reason} ->
@@ -739,7 +739,7 @@ defmodule Shifu.Kernel.PluginManager do
   end
 
   # Beside the name of a branch's manager, what `Shifu.Kernel.LineName` goes by.
-  defp publish(%{branch: nil} = state), do: state
+  defp publish(%{line: nil} = state), do: state
 
   defp publish(state) do
     changing? = match?({_from, %{restart: [_first | _rest]}}, state.change)
@@ -885,7 +885,7 @@ defmodule Shifu.Kernel.PluginManager do
   defp which(config), do: {:plugins, Enum.map(config.plugins, &PluginConfig.id/1)}
 
   # The agent goes by the list of the main line.
-  defp tell_agent(%{branch: nil} = state, message),
+  defp tell_agent(%{line: nil} = state, message),
     do: GenServer.cast(Names.via({:agent, state.id}), message)
 
   defp tell_agent(_of_a_branch, _message), do: :ok
@@ -893,7 +893,7 @@ defmodule Shifu.Kernel.PluginManager do
   defp tell_branch(state, message),
     do: GenServer.cast(Names.via({:branch, line(state)}), message)
 
-  defp line(state), do: Names.line(state.id, state.branch)
+  defp line(state), do: Names.line(state.id, state.line)
   defp plugins(state), do: Names.via({:plugins, line(state)})
   defp pipelines(state), do: Names.via({:entry_pipelines, line(state)})
 end

@@ -54,12 +54,12 @@ defmodule Shifu.Kernel.Agent do
   alias Shifu.Session
 
   @typep job ::
-           {:write, Entry.branch(), reference(), non_neg_integer(), [Entry.t()]}
+           {:write, Entry.line(), reference(), non_neg_integer(), [Entry.t()]}
            | {:subscribe, pid(), Entry.position(), GenServer.from()}
            | {:route, String.t(), term(), GenServer.from()}
 
   @typep busy ::
-           {:write, Entry.branch(), reference(), [Entry.t()]}
+           {:write, Entry.line(), reference(), [Entry.t()]}
            | {:read, GenServer.from() | nil}
            | :index
 
@@ -90,14 +90,14 @@ defmodule Shifu.Kernel.Agent do
     field :waiter, reference()
     field :answered?, boolean(), default: false
     field :set_up?, boolean(), default: false
-    field :lines, %{optional(Entry.branch()) => {pid(), reference()}}, default: %{}
+    field :lines, %{optional(Entry.line()) => {pid(), reference()}}, default: %{}
 
-    field :handed, %{optional(reference()) => {GenServer.from(), Entry.branch()}}, default: %{}
+    field :handed, %{optional(reference()) => {GenServer.from(), Entry.line()}}, default: %{}
 
-    field :held, :queue.queue({Entry.branch(), reference(), term()}), default: :queue.new()
+    field :held, :queue.queue({Entry.line(), reference(), term()}), default: :queue.new()
     field :subscribers, Subscribers.t(), enforce: true
     field :index, Index.t()
-    field :positions, [{Entry.branch(), reference()}], default: []
+    field :positions, [{Entry.line(), reference()}], default: []
     field :busy, busy()
     field :jobs, :queue.queue(job()), default: :queue.new()
     field :requests, Requests.t(), enforce: true
@@ -155,8 +155,8 @@ defmodule Shifu.Kernel.Agent do
   @impl GenServer
   def handle_info(message, agent), do: Crash.private(fn -> info(message, agent) end)
 
-  defp call(:branches, _from, %{index: index} = agent) do
-    open = if index, do: for({name, :open} <- index.lines.branches, do: name), else: []
+  defp call(:forks, _from, %{index: index} = agent) do
+    open = if index, do: for({name, :open} <- index.lines.forks, do: name), else: []
     {:reply, Enum.sort(open), agent}
   end
 
@@ -373,7 +373,7 @@ defmodule Shifu.Kernel.Agent do
     do: :ok = Subscribers.send_notice(agent.subscribers, notice)
 
   defp notify(agent, branch, notice),
-    do: :ok = Subscribers.send_branch_notice(agent.subscribers, branch, notice)
+    do: :ok = Subscribers.send_fork_notice(agent.subscribers, branch, notice)
 
   defp hand_over(agent, branch, request, from) do
     ref = make_ref()
@@ -393,7 +393,7 @@ defmodule Shifu.Kernel.Agent do
 
   # A request for a branch, once it is clear what that is.
   defp route(agent, branch, request, from) do
-    case agent.index.lines.branches do
+    case agent.index.lines.forks do
       %{^branch => :open} ->
         hand_over(agent, branch, request, from)
 
@@ -402,7 +402,7 @@ defmodule Shifu.Kernel.Agent do
         agent
 
       _no_such_one ->
-        GenServer.reply(from, {:error, {:no_such_branch, branch}})
+        GenServer.reply(from, {:error, {:no_such_line, branch}})
         agent
     end
   end
@@ -411,10 +411,10 @@ defmodule Shifu.Kernel.Agent do
   defp finished(index, {op, entry}) when op in [:take, :start] do
     if is_map_key(index.ids, Session.id_key(entry)),
       do: :ok,
-      else: {:rejected, :branch_finished}
+      else: {:rejected, :fork_finished}
   end
 
-  defp finished(_index, _request), do: {:rejected, :branch_finished}
+  defp finished(_index, _request), do: {:rejected, :fork_finished}
 
   # What it handed over and wasn't written yet is dropped. What is being written goes on.
   defp line_down(agent, branch, reason) do
@@ -439,7 +439,7 @@ defmodule Shifu.Kernel.Agent do
 
   # What waits for a branch that is finished now gets its answer.
   defp refuse_finished(agent) do
-    finished? = fn {branch, _ref, _request} -> agent.index.lines.branches[branch] == :finished end
+    finished? = fn {branch, _ref, _request} -> agent.index.lines.forks[branch] == :finished end
     {gone, held} = agent.held |> :queue.to_list() |> Enum.split_with(finished?)
 
     handed =
@@ -537,7 +537,7 @@ defmodule Shifu.Kernel.Agent do
   # that the group has too.
   defp start(%{index: index} = agent, {:write, branch, ref, tip, entries}) do
     # One of a branch that is finished is about to end, and may not leave a call open.
-    if index.lines.branches[branch] != :finished and Lines.tip(index.lines, branch) == tip and
+    if index.lines.forks[branch] != :finished and Lines.tip(index.lines, branch) == tip and
          not Enum.any?(entries, &used?(index, &1)) do
       entries =
         entries

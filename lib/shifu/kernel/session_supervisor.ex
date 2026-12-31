@@ -33,7 +33,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
   ]
   @required [:id, :tape]
   # Without a default, because it matters whether they are given.
-  @list [:plugins, :tools, :branches]
+  @list [:plugins, :tools, :forks]
 
   # In milliseconds. What a Session has handled stays in the memory of a process until
   # that collects its garbage, which one without messages never does.

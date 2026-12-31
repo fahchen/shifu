@@ -114,7 +114,7 @@ defmodule Shifu.Model do
           | {:request_timeout, timeout()}
 
   @impl Shifu.Plugin
-  def init(_agent, opts) do
+  def init(_thread, opts) do
     parts = %{tools: [tool(opts)]}
 
     # Only with references, which need the plugin that reads them.
@@ -201,7 +201,7 @@ defmodule Shifu.Model do
       params: params,
       system: if(is_function(system, 1), do: system.(session), else: system),
       tools: tools(session.tools),
-      turns: Conversation.turns(Map.get(session.assigns, :messages, []))
+      messages: Conversation.messages(Map.get(session.assigns, :messages, []))
     }
   end
 

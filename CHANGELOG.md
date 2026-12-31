@@ -107,6 +107,28 @@ The first version. Nothing is released yet.
 
 ### Changed
 
+- **Breaking: `start_session` returns the ID of the Session.** `{:ok, session}` has the
+  string that was given as `:id`, and every function that took an agent takes that. What
+  needs the name of a process, such as `GenServer.whereis/1`, gets it from
+  `Shifu.thread/2`, which was `Shifu.agent/2`. `init` of a plugin is given that name, a
+  tool finds it as `context.thread`, not `context.agent`, and the functions of `Shifu`
+  take it as well. `Shifu.Plugin.name/2` and `Shifu.Secrets.fetch/2` take only that name,
+  or for the latter the context of a tool.
+- **Breaking: a line is called a line, and a fork a fork**, not a branch.
+  - The option `:branch` is `:line`, and `:branches` is `:forks`, also in what `status/1`
+    returns.
+  - The field `branch` of `Shifu.Entry`, `Shifu.Session` and `Shifu.Tool.Context` is
+    `line`. A Tape adapter has to give that back.
+  - `Shifu.Branching` is `Shifu.Forking`.
+  - A notice of a fork comes as `{:fork, name, notice}`.
+  - `:branch_finished` is `:fork_finished`, `{:no_such_branch, name}` is
+    `{:no_such_line, name}`, and `{:invalid_branch, name, reason}` is
+    `{:invalid_fork, name, reason}`.
+  - A Tape has the new names, too, and nothing converts it: one that was written before
+    with a list of plugins, or with forks, can't be opened.
+- **Breaking: a conversation has messages, not turns.** `Shifu.Model.Conversation.turns/1`
+  is `messages/1`, its type `turn` is `message`, and the request that a
+  `Shifu.Model.Provider` gets has `:messages` in place of `:turns`.
 - **Breaking: `:on_crash` of a plugin is `:skip` or `:fail_run`**, and `:skip` by default.
   Before, a plugin that broke was asked again without an end, `:stop`, or skipped at its
   first crash. **A plugin that guards something has to say `on_crash: :fail_run`**, or

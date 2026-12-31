@@ -52,12 +52,12 @@ defmodule Shifu.Kernel.Draft do
   @doc "The number the next entry of the line gets."
   @spec next_number(t()) :: Entry.line_number()
   def next_number(%__MODULE__{state: state}),
-    do: Lines.next_number(state.lines, state.session.branch)
+    do: Lines.next_number(state.lines, state.session.line)
 
   @doc "Adds an entry to the group, unless a plugin crashes on it, see `apply_entry/2`."
   @spec put(t(), Entry.t()) :: {:ok, t()} | {:crash, PluginCrash.t(), t()}
   def put(%__MODULE__{} = draft, %Entry{} = entry) do
-    entry = %{entry | branch: draft.state.session.branch}
+    entry = %{entry | line: draft.state.session.line}
     apply_entry(draft, Entry.put_position(entry, next_position(draft), draft.written_at))
   end
 

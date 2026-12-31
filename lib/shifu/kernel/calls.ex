@@ -39,7 +39,7 @@ defmodule Shifu.Kernel.Calls do
     """
 
     field :session_id, String.t(), enforce: true
-    field :branch, Entry.branch()
+    field :line, Entry.line()
     field :branch_opts, keyword(), default: []
     field :tools, %{optional(String.t()) => Config.tool()}, enforce: true
     field :open, %{optional(Entry.call_id()) => OpenCall.t()}, default: %{}
@@ -86,7 +86,7 @@ defmodule Shifu.Kernel.Calls do
     args = call.args
 
     job = %{
-      branch: Names.via({:branch, line(calls)}),
+      owner: Names.via({:branch, line(calls)}),
       name: name(calls, open.id),
       run: fn -> args |> run.(context) |> added(call.tool) |> result(output) end,
       deadline: deadline(timeout)
@@ -167,14 +167,14 @@ defmodule Shifu.Kernel.Calls do
   @spec fork(t(), OpenCall.t(), Call.t()) ::
           {:ok, t()} | {:error, term()} | {:killed, term()} | :unavailable
   def fork(%__MODULE__{} = calls, %OpenCall{} = open, %Call{args: args}) do
-    name = Lines.child(calls.branch, open.id)
+    name = Lines.child(calls.line, open.id)
     args = told(args)
     fork = %{parent: line(calls), args: fn -> args end}
-    opts = [id: calls.session_id, branch: name, fork: fork] ++ calls.branch_opts
+    opts = [id: calls.session_id, line: name, fork: fork] ++ calls.branch_opts
 
     with {:ok, pid} <- Branches.start(line(calls), opts) do
       worker = {pid, Process.monitor(pid)}
-      {:ok, put(calls, %{open | status: :running, request: nil, worker: worker, branch: name})}
+      {:ok, put(calls, %{open | status: :running, request: nil, worker: worker, line: name})}
     end
   end
 
@@ -195,32 +195,32 @@ defmodule Shifu.Kernel.Calls do
   """
   @spec take_back_fork(t(), Entry.call_id(), boolean()) :: {:ok, t()} | :lost
   def take_back_fork(%__MODULE__{} = calls, id, stopping?) do
-    name = Lines.child(calls.branch, id)
+    name = Lines.child(calls.line, id)
     line = Names.line(calls.session_id, name)
 
     case {calls.kept, Names.whereis({:branch_supervisor, line})} do
       {%{^id => result}, supervisor} ->
         worker = with pid when is_pid(pid) <- supervisor, do: {pid, Process.monitor(pid)}
-        open = %OpenCall{id: id, status: :finished, result: result, worker: worker, branch: name}
+        open = %OpenCall{id: id, status: :finished, result: result, worker: worker, line: name}
         {:ok, put(calls, open)}
 
       {_kept, nil} when stopping? ->
         :lost
 
       {_kept, nil} ->
-        {:ok, put(calls, %OpenCall{id: id, status: :requested, branch: name})}
+        {:ok, put(calls, %OpenCall{id: id, status: :requested, line: name})}
 
       {_kept, pid} ->
         open = %OpenCall{id: id, status: :running, worker: {pid, Process.monitor(pid)}}
         :ok = GenServer.cast(Names.via({:branch, line}), :report)
-        {:ok, put(calls, %{open | branch: name})}
+        {:ok, put(calls, %{open | line: name})}
     end
   end
 
   @doc "Asks the branch of a call to end, and gives it a while."
   @spec close_branch(t(), OpenCall.t()) :: t()
   def close_branch(%__MODULE__{} = calls, %OpenCall{worker: {pid, _monitor}} = open) do
-    :ok = tell_to_end(calls, open.branch)
+    :ok = tell_to_end(calls, open.line)
     timer = open.timer || Process.send_after(self(), {:close_timeout, pid}, @close_timeout)
     put(calls, %{open | timer: timer})
   end
@@ -251,7 +251,7 @@ defmodule Shifu.Kernel.Calls do
       Branches.sweep(
         line(calls),
         calls.session_id,
-        Enum.map(forks, &Lines.child(calls.branch, &1))
+        Enum.map(forks, &Lines.child(calls.line, &1))
       )
 
     names = Enum.map(open_ids, &name(calls, &1))
@@ -312,7 +312,7 @@ defmodule Shifu.Kernel.Calls do
   @spec cancel(t(), Entry.call_id()) :: t()
   def cancel(%__MODULE__{} = calls, id) do
     case calls.open do
-      %{^id => %{status: :running, branch: name} = open} when name != nil ->
+      %{^id => %{status: :running, line: name} = open} when name != nil ->
         close_branch(calls, open)
 
       %{^id => %{status: :running} = open} ->
@@ -343,7 +343,7 @@ defmodule Shifu.Kernel.Calls do
   """
   @spec kill(t(), Entry.call_id()) :: t()
   def kill(%__MODULE__{} = calls, id) do
-    :ok = tell_to_end(calls, Lines.child(calls.branch, id))
+    :ok = tell_to_end(calls, Lines.child(calls.line, id))
 
     case ToolRunner.halt(supervisor(calls), name(calls, id)) do
       {:ok, {outcome, value, added}} ->
@@ -396,7 +396,7 @@ defmodule Shifu.Kernel.Calls do
 
   defp release(%OpenCall{worker: nil}), do: :ok
 
-  defp release(%OpenCall{worker: {pid, monitor}, branch: name}) do
+  defp release(%OpenCall{worker: {pid, monitor}, line: name}) do
     Process.demonitor(monitor, [:flush])
     if name, do: Branches.stop(pid), else: ToolRunner.release(pid)
   end
@@ -405,16 +405,16 @@ defmodule Shifu.Kernel.Calls do
   defp stop_timer(%OpenCall{timer: timer}), do: Process.cancel_timer(timer)
 
   defp context(calls, %OpenCall{id: id, request: session}) do
-    key = Lines.call(calls.branch, id)
-    agent = LineName.agent(calls.session_id, calls.branch)
+    key = Lines.call(calls.line, id)
+    thread = LineName.thread(calls.session_id, calls.line)
 
     %Context{
       session_id: calls.session_id,
       call_id: id,
-      branch: session.branch,
-      agent: agent,
+      line: session.line,
+      thread: thread,
       session: %{session | private: %{}, configured: nil},
-      emit: &emit(agent, key, &1)
+      emit: &emit(thread, key, &1)
     }
   end
 
@@ -428,7 +428,7 @@ defmodule Shifu.Kernel.Calls do
     _kind, _reason -> :ok
   end
 
-  defp line(calls), do: Names.line(calls.session_id, calls.branch)
+  defp line(calls), do: Names.line(calls.session_id, calls.line)
   defp name(calls, id), do: {:call, line(calls), id}
   defp supervisor(calls), do: Names.via({:tool_runners, line(calls)})
 end

@@ -84,10 +84,10 @@ defmodule Shifu.RealModelTest do
       end
     ]
 
-    agent = open(context, toolbox: %{"read_code" => read_code})
+    session = open(context, toolbox: %{"read_code" => read_code})
 
     {:finished, first} =
-      say(agent, "m1", "Call the read_code tool, then tell me the code it returned.")
+      say(session, "m1", "Call the read_code tool, then tell me the code it returned.")
 
     assert_received {:read_code, args} when args == %{}
     assert "read_code" in first.tools
@@ -96,7 +96,7 @@ defmodule Shifu.RealModelTest do
     # The service gets back all it said before, its own reasoning included, and may
     # refuse what isn't as it was.
     {:finished, second} =
-      say(agent, "m2", "Without calling a tool: which code did you just tell me?")
+      say(session, "m2", "Without calling a tool: which code did you just tell me?")
 
     assert second.tools == []
     assert second.text =~ code
@@ -128,14 +128,14 @@ defmodule Shifu.RealModelTest do
       {DefaultLoop, model_params: Map.put(model_params, :model, @model), max_retries: 0}
     ]
 
-    agent = start(context, [plugins: plugins] ++ opts)
-    :ok = Shifu.subscribe(agent)
-    agent
+    session = start(context, [plugins: plugins] ++ opts)
+    :ok = Shifu.subscribe(session)
+    session
   end
 
   # Follows the Run until it is over or a request fails.
-  defp say(agent, id, input) do
-    :ok = send_and_wait(agent, id, input)
+  defp say(session, id, input) do
+    :ok = send_and_wait(session, id, input)
     follow(%{text: nil, pieces: [], tools: [], requests: []})
   end
 

@@ -69,7 +69,7 @@ defmodule Shifu.Examples.Compaction do
   #   :failed  how many tries failed in a row
   #   :asked   whether the application asked for a summary
   @impl Shifu.Plugin
-  def init(_agent, opts) do
+  def init(_thread, opts) do
     summarize = Keyword.fetch!(opts, :summarize)
     ask = %{role: :user, position: 0, content: Keyword.get(opts, :prompt, @prompt)}
 

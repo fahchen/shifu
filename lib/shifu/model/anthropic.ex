@@ -112,7 +112,7 @@ defmodule Shifu.Model.Anthropic do
     )
   end
 
-  defp messages(%{turns: turns}), do: Enum.flat_map(turns, &message/1)
+  defp messages(%{messages: messages}), do: Enum.flat_map(messages, &message/1)
   defp message({:user, content}), do: [%{"role" => "user", "content" => content}]
   defp message({:note, text}), do: [%{"role" => "user", "content" => text}]
 

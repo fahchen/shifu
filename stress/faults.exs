@@ -1,5 +1,5 @@
-# 50 Sessions with tools, processes of plugins, rewinds and branches, while any of
-# their processes is killed at random, those of branches too.
+# 50 Sessions with tools, processes of plugins, rewinds and forks, while any of
+# their processes is killed at random, those of forks too.
 #
 #     mix run stress/faults.exs [--duration 1800] [--sessions 50] [--ops 40]
 #       [--kill-every 700] [--pause 40] [--seed N] [--stall 60] [--limit S] [--log]
@@ -8,8 +8,8 @@
 # Session, on average. The seed gives the same choices again, not the same timing.
 # A Session passes if, at rest: its Tape has no gap, each call has one outcome on
 # each line, no call has run twice, what was answered `:ok` is written, `status/1`
-# of the main line and of each open branch is what a replay gives, also once it is
-# opened again, a branch that has ended has no process, and none is left.
+# of the main line and of each open fork is what a replay gives, also once it is
+# opened again, a fork that has ended has no process, and none is left.
 
 Code.require_file("support.exs", __DIR__)
 Code.require_file("workload.exs", __DIR__)
@@ -53,58 +53,58 @@ defmodule Stress.Faults do
         storage_timeout: 5_000
       )
 
-    Workload.run(options, &session(options, &1), &play/1)
+    Workload.run(options, &spec(options, &1), &play/1)
     Stress.say("passed: #{inspect(Workload.counts(), limit: :infinity, pretty: true)}")
   end
 
-  defp session(options, id) do
+  defp spec(options, id) do
     {:ok, memory} = Shifu.Tape.Memory.start_link([])
     %{id: id, tape: {Shifu.Tape.Memory, server: memory}, memory: memory, options: options}
   end
 
-  defp play(session) do
-    killer = killer(session)
-    acked = Workload.play(session, session.options.ops, fn _session, _agent, _target -> :ok end)
+  defp play(spec) do
+    killer = killer(spec)
+    acked = Workload.play(spec, spec.options.ops, fn _spec, _line, _target -> :ok end)
     send(killer, {:enough, self()})
 
     receive do
-      :stopped -> Workload.finish(session, acked)
+      :stopped -> Workload.finish(spec, acked)
     end
   end
 
-  defp killer(session) do
+  defp killer(spec) do
     spawn_link(fn ->
-      Stress.seed(session.options, {:kills, session.id})
-      kill(session)
+      Stress.seed(spec.options, {:kills, spec.id})
+      kill(spec)
     end)
   end
 
-  defp kill(session) do
+  defp kill(spec) do
     receive do
       {:enough, from} -> send(from, :stopped)
     after
-      :rand.uniform(2 * session.options.kill_every) ->
+      :rand.uniform(2 * spec.options.kill_every) ->
         kind = Enum.random(@kinds)
 
-        line = if kind in @of_session, do: session.id, else: line(session.id)
+        line = if kind in @of_session, do: spec.id, else: line(spec.id)
 
         with pid when pid != nil <- find(kind, line) do
           Process.exit(pid, :kill)
           Workload.add({:killed, kind}, 1)
-          if is_tuple(line), do: Workload.add(:killed_in_branches, 1)
+          if is_tuple(line), do: Workload.add(:killed_in_forks, 1)
         end
 
-        kill(session)
+        kill(spec)
     end
   end
 
-  # The main line, or half of the time one of the branches.
+  # The main line, or half of the time one of the forks.
   defp line(id) do
     match = [{{{:branch_supervisor, {id, :"$1"}}, :_, :_}, [], [:"$1"]}]
 
     case Registry.select(Shifu.Registry, match) do
       [] -> id
-      branches -> Enum.random([id, {id, Enum.random(branches)}])
+      forks -> Enum.random([id, {id, Enum.random(forks)}])
     end
   end
 

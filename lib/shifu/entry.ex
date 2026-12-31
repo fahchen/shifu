@@ -12,7 +12,7 @@ defmodule Shifu.Entry do
     * `position` - place on the Tape, from 1. Filled in by the kernel.
     * `number` - place in its line, from 1. The kernel fills it in when it writes or
       reads the entry, it isn't on the Tape.
-    * `branch` - the line it is on, `nil` for the main line, else its name, such as
+    * `line` - the line it is on, `nil` for the main line, else its name, such as
       `"21"` or `"21/25"`.
     * `written_at` - when it was written. Filled in by the kernel.
     * `type` - one of the ten types below.
@@ -34,7 +34,7 @@ defmodule Shifu.Entry do
   | `:run_finished` | `reason` |
   | `:assigned` | `entry_id`, `by`, `assigns`, `beside` |
   | `:custom` | `entry_id`, `by`, `name`, `data`, `beside` |
-  | `:configured` | `plugins`, `tools`, `branches`, `given` |
+  | `:configured` | `plugins`, `tools`, `forks`, `given` |
   | `:branched` | `from`, `branch_id` |
 
   `:branched` says where its line goes on from: `from` is a position of the Tape, or 0
@@ -52,7 +52,7 @@ defmodule Shifu.Entry do
 
   `:configured` says which plugins a Session has, see `Shifu.add_plugin/3`. Only the
   kernel writes it, and no plugin is asked about it. `plugins` are all of them as
-  `{module, options}`, in order. `tools` and `branches` are the options of that name of
+  `{module, options}`, in order. `tools` and `forks` are the options of that name of
   `Shifu.start_session/1`. `given` is what the application has given the last time it
   gave `:plugins`, as a map with these three keys, or `nil` if it never did.
 
@@ -127,7 +127,7 @@ defmodule Shifu.Entry do
   typed_structor do
     field :position, position()
     field :number, line_number()
-    field :branch, branch()
+    field :line, line()
     field :written_at, DateTime.t()
     field :type, type(), enforce: true
     field :version, pos_integer(), default: @version
@@ -141,7 +141,7 @@ defmodule Shifu.Entry do
   @type line_number :: pos_integer()
 
   @typedoc "The name of a line, `nil` for the main one."
-  @type branch :: String.t() | nil
+  @type line :: String.t() | nil
 
   @typedoc "The number of the call's `:call_requested` entry."
   @type call_id :: line_number()

@@ -5,7 +5,7 @@ defmodule Shifu.EntryTest do
 
   doctest Shifu.Entry
 
-  @list %{plugins: [], tools: %{}, branches: %{}, given: nil}
+  @list %{plugins: [], tools: %{}, forks: %{}, given: nil}
 
   test "every type has a constructor, and none of them fills in a position" do
     entries = [

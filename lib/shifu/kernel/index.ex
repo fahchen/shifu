@@ -60,11 +60,11 @@ defmodule Shifu.Kernel.Index do
     calls(%{index | position: position, lines: lines, ids: ids}, entry)
   end
 
-  defp calls(index, %Entry{type: :call_requested, branch: branch, number: id}),
+  defp calls(index, %Entry{type: :call_requested, line: branch, number: id}),
     do: %{index | open: MapSet.put(index.open, Lines.call(branch, id))}
 
   # It may have been the call of a branch, whose calls and those below go with it.
-  defp calls(index, %Entry{type: :call_finished, branch: branch, data: %{call_id: id}}) do
+  defp calls(index, %Entry{type: :call_finished, line: branch, data: %{call_id: id}}) do
     index = close(index, Lines.call(branch, id))
     %{index | open: MapSet.reject(index.open, &Lines.finished?(index.lines, &1))}
   end

@@ -65,11 +65,11 @@ defmodule Shifu.Kernel.Subscribers do
     end)
   end
 
-  @doc "As `send_notice/2`, for a notice of a branch."
-  @spec send_branch_notice(t(), String.t(), term()) :: :ok
-  def send_branch_notice(%__MODULE__{} = subscribers, branch, notice) do
+  @doc "As `send_notice/2`, for a notice of a fork."
+  @spec send_fork_notice(t(), String.t(), term()) :: :ok
+  def send_fork_notice(%__MODULE__{} = subscribers, name, notice) do
     Enum.each(subscribers.next, fn {pid, _next} ->
-      send(pid, {:shifu, subscribers.session_id, {:branch, branch, notice}})
+      send(pid, {:shifu, subscribers.session_id, {:fork, name, notice}})
     end)
   end
 

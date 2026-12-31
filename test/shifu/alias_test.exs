@@ -9,7 +9,7 @@ defmodule Shifu.AliasTest do
   defmodule Notes do
     use Shifu.Plugin
 
-    def init(_agent, opts), do: %{private: %{text: opts[:text], notes: 0, calls: 0}}
+    def init(_thread, opts), do: %{private: %{text: opts[:text], notes: 0, calls: 0}}
 
     def prepare_entry(session, %{type: :input_received} = entry),
       do: {entry, [custom("note", session.private.text)]}
@@ -46,8 +46,8 @@ defmodule Shifu.AliasTest do
        context do
     plugins = [{Notes, text: "code"}, {Notes, as: :docs, text: "docs"}]
     options = [plugins: plugins, toolbox: @toolbox, snapshot_every: 2]
-    agent = start(context, options)
-    assert send_and_wait(agent, "m1", "hi") == :ok
+    session = start(context, options)
+    assert send_and_wait(session, "m1", "hi") == :ok
 
     # Each made one call for its one note. Otherwise there would be more, or none.
     expected = [
@@ -61,7 +61,7 @@ defmodule Shifu.AliasTest do
 
     # Also after everything was computed again.
     crash(context)
-    assert send_and_wait(agent, "m2", "hi") == :ok
+    assert send_and_wait(session, "m2", "hi") == :ok
     await(fn -> length(entries(context)) == 14 end)
     assert who(context) == expected ++ expected
   end
@@ -79,16 +79,16 @@ defmodule Shifu.AliasTest do
     :ok = Tape.append(context.tape, 0, old)
 
     # The one with an alias has written none of it, so it has nothing to do.
-    agent =
+    session =
       start(context,
         plugins: [{Notes, as: :docs, text: "docs"}, {Notes, text: "code"}],
         toolbox: @toolbox
       )
 
-    assert Shifu.assign(agent, :mode, :plan) == :ok
-    await(fn -> match?(%{behind: 0, position: 7}, Shifu.status(agent)) end)
+    assert Shifu.assign(session, :mode, :plan) == :ok
+    await(fn -> match?(%{behind: 0, position: 7}, Shifu.status(session)) end)
     assert who(context) == [{:note, Notes, "code"}, {:call, Notes, "code"}]
-    assert send_and_wait(agent, "m2", "hi") == :ok
+    assert send_and_wait(session, "m2", "hi") == :ok
     await(fn -> length(entries(context)) == 13 end)
 
     assert Enum.drop(who(context), 2) == [
@@ -102,13 +102,13 @@ defmodule Shifu.AliasTest do
   test "the default loop works with an alias", context do
     model = fn _args, _context -> {:ok, %{text: "hello", tools: []}} end
 
-    agent =
+    session =
       start(context, plugins: [{DefaultLoop, as: :main}], toolbox: %{"model" => [run: model]})
 
-    assert send_and_wait(agent, "m1", "hi") == :ok
+    assert send_and_wait(session, "m1", "hi") == :ok
     await(fn -> List.last(types(context)) == :run_finished end)
     assert [_input, %{data: %{source: {DefaultLoop, :main}}} | _rest] = entries(context)
-    assert %{messages: [_question, %{content: %{text: "hello"}}]} = Shifu.status(agent).assigns
+    assert %{messages: [_question, %{content: %{text: "hello"}}]} = Shifu.status(session).assigns
   end
 
   defp put_position(entry, position),

@@ -32,7 +32,7 @@ defmodule Shifu.Examples.BuildsTest do
       toolbox: %{"model" => [run: &model/2]}
     ]
 
-    %{agent: start(context, opts), service: service, opts: opts}
+    %{session: start(context, opts), service: service, opts: opts}
   end
 
   defp idle(context, count),
@@ -60,14 +60,14 @@ defmodule Shifu.Examples.BuildsTest do
   end
 
   test "a build goes on after its call and its Run, and its result wakes the model", context do
-    :ok = send_and_wait(context.agent, "m1", "build main")
+    :ok = send_and_wait(context.session, "m1", "build main")
     idle(context, 1)
     assert outcome(context, "start_build") == [ok: %{build: 1}]
     assert BuildService.builds(context.service) == [{"main", nil}]
 
     # The watcher has to listen to the next agent.
     crash(context)
-    :ok = send_and_wait(context.agent, "m2", "build next")
+    :ok = send_and_wait(context.session, "m2", "build next")
     idle(context, 2)
 
     :ok = BuildService.finish(context.service, 2, "red")
@@ -77,15 +77,15 @@ defmodule Shifu.Examples.BuildsTest do
   end
 
   test "a stop of the Run leaves a build alone that has started", context do
-    :ok = send_and_wait(context.agent, "m1", "build main")
+    :ok = send_and_wait(context.session, "m1", "build main")
     idle(context, 1)
-    :ok = send_and_wait(context.agent, "m2", "hello")
-    :ok = Shifu.stop(context.agent, "s1", :run)
+    :ok = send_and_wait(context.session, "m2", "hello")
+    :ok = Shifu.stop(context.session, "s1", :run)
     assert BuildService.builds(context.service) == [{"main", nil}]
   end
 
   test "nobody is needed who was there when it began", context do
-    :ok = send_and_wait(context.agent, "m1", "build main")
+    :ok = send_and_wait(context.session, "m1", "build main")
     idle(context, 1)
 
     # The watcher and the agent first, then everything.
@@ -99,13 +99,13 @@ defmodule Shifu.Examples.BuildsTest do
     # Told twice, written once.
     Process.exit(watcher(context), :kill)
     crash(context)
-    :ok = Shifu.append(context.agent, "a1", Entry.custom("later", nil))
+    :ok = Shifu.append(context.session, "a1", Entry.custom("later", nil))
     assert results(context) == ["Build 1 is over: green"]
   end
 
   test "one whose answer got lost is found again", context do
     :ok = BuildService.after_start(context.service, fn -> {:error, :no_answer} end)
-    :ok = send_and_wait(context.agent, "m1", "build main")
+    :ok = send_and_wait(context.session, "m1", "build main")
     idle(context, 1)
     assert outcome(context, "start_build") == [unknown: :no_answer]
     :ok = BuildService.finish(context.service, 1, "green")
@@ -123,7 +123,7 @@ defmodule Shifu.Examples.BuildsTest do
     end
 
     :ok = BuildService.after_start(context.service, node)
-    :ok = send_and_wait(context.agent, "m1", "build main")
+    :ok = send_and_wait(context.session, "m1", "build main")
     await(gone?)
     start_again(context, context.opts)
     idle(context, 1)
@@ -142,9 +142,9 @@ defmodule Shifu.Examples.BuildsTest do
         receive(do: (:go_on -> {:ok, 1}))
       end)
 
-    :ok = send_and_wait(context.agent, "m1", "build main")
+    :ok = send_and_wait(context.session, "m1", "build main")
     assert_receive :started
-    assert Shifu.stop(context.agent, "s1", :run) == :ok
+    assert Shifu.stop(context.session, "s1", :run) == :ok
     idle(context, 1)
     assert outcome(context, "start_build") == [cancelled: nil]
     send(context.service, :go_on)
@@ -154,9 +154,9 @@ defmodule Shifu.Examples.BuildsTest do
 
   test "one that couldn't be started is left to the model", context do
     :ok = BuildService.after_start(context.service, fn -> {:error, :refused} end)
-    :ok = send_and_wait(context.agent, "m1", "build main")
+    :ok = send_and_wait(context.session, "m1", "build main")
     idle(context, 1)
-    :ok = send_and_wait(context.agent, "m2", "build")
+    :ok = send_and_wait(context.session, "m2", "build")
     idle(context, 2)
     assert [error: :refused, denied: {:invalid_args, _errors}] = outcome(context, "start_build")
     assert BuildService.builds(context.service) == []
@@ -169,18 +169,18 @@ defmodule Shifu.Examples.BuildsTest do
     :ok = BuildService.finish(context.service, 1, "green")
 
     start_supervised!(
-      {Builds.Watcher, agent: Shifu.agent(id), service: {BuildService, context.service}}
+      {Builds.Watcher, thread: Shifu.thread(id), service: {BuildService, context.service}}
     )
 
     started = [run: fn _args, _context -> {:ok, %{build: 1}} end]
     toolbox = %{"model" => [run: &model/2], "start_build" => started}
-    agent = start(%{context | id: id}, plugins: [DefaultLoop], toolbox: toolbox)
-    :ok = send_and_wait(agent, "m1", "build main")
+    session = start(%{context | id: id}, plugins: [DefaultLoop], toolbox: toolbox)
+    :ok = send_and_wait(session, "m1", "build main")
     await(fn -> results(%{context | id: id}) == ["Build 1 is over: green"] end)
   end
 
   test "a result waits until the Tape works again", context do
-    :ok = send_and_wait(context.agent, "m1", "build main")
+    :ok = send_and_wait(context.session, "m1", "build main")
     idle(context, 1)
     for _time <- 1..2, do: FaultyTape.break(context.faults, :append, :error)
     :ok = BuildService.finish(context.service, 1, "green")
@@ -189,7 +189,7 @@ defmodule Shifu.Examples.BuildsTest do
   end
 
   test "a watcher that can't pass on a result crashes, and the next one does", context do
-    :ok = send_and_wait(context.agent, "m1", "build main")
+    :ok = send_and_wait(context.session, "m1", "build main")
     idle(context, 1)
     :ok = BuildService.finish(context.service, 1, "green")
     idle(context, 2)
@@ -198,7 +198,7 @@ defmodule Shifu.Examples.BuildsTest do
     FaultyTape.break(context.faults, :append, :error)
     send(watcher, {:again, 7, "red", 8})
     assert_receive {:DOWN, ^monitor, :process, ^watcher, {:not_written, 7, :broken}}
-    await(fn -> Shifu.status(context.agent).plugins[Builds] == :running end)
+    await(fn -> Shifu.status(context.session).plugins[Builds] == :running end)
     await(fn -> watcher(context) not in [watcher, :restarting] end)
   end
 end

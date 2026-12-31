@@ -108,15 +108,15 @@ defmodule Stress do
   end
 
   @doc "Sends an input and waits for its answer. `opts` as for `Shifu.send_input/5`."
-  @spec send_and_wait(Shifu.agent(), term(), term(), keyword()) :: Shifu.reply()
-  def send_and_wait(agent, input_id, content, opts \\ []) do
-    {:ok, ref} = Shifu.send_input(agent, input_id, content, %{}, opts)
+  @spec send_and_wait(Shifu.session(), term(), term(), keyword()) :: Shifu.reply()
+  def send_and_wait(session, input_id, content, opts \\ []) do
+    {:ok, ref} = Shifu.send_input(session, input_id, content, %{}, opts)
     Shifu.await_reply(ref, 10_000)
   end
 
   @doc "Whether a key of `Shifu.Registry` is of a Session, of any of its lines."
   @spec of_session?(tuple(), String.t()) :: boolean()
-  def of_session?(key, id), do: match?(^id, elem(key, 1)) or match?({^id, _branch}, elem(key, 1))
+  def of_session?(key, id), do: match?(^id, elem(key, 1)) or match?({^id, _line}, elem(key, 1))
 
   @doc "The process of the run of a call of the main line."
   @spec worker(String.t(), pos_integer()) :: pid() | nil
@@ -246,7 +246,7 @@ end
 
 defmodule Stress.Check do
   @moduledoc """
-  What has to hold for a Tape, with rewinds and branches.
+  What has to hold for a Tape, with rewinds and forks.
 
   It reads the entries only, and shares no code with the kernel: the numbers, the
   paths, the Run and `assigns` are computed here once more.
@@ -265,8 +265,8 @@ defmodule Stress.Check do
         {parent, number} = place(entry, tips, highest, lines)
 
         {[%{entry | number: number} | numbered], [parent | parents],
-         Map.put(tips, entry.branch, entry.position), Map.put(highest, entry.branch, number),
-         Map.put(lines, entry.position, entry.branch)}
+         Map.put(tips, entry.line, entry.position), Map.put(highest, entry.line, number),
+         Map.put(lines, entry.position, entry.line)}
       end)
 
     %{
@@ -276,13 +276,13 @@ defmodule Stress.Check do
   end
 
   # A `:branched` entry counts on from the higher of its line and the one it is from.
-  defp place(%{type: :branched, branch: branch, data: %{from: from}}, _tips, highest, lines) do
+  defp place(%{type: :branched, line: line, data: %{from: from}}, _tips, highest, lines) do
     other = if from > 0, do: Map.get(highest, lines[from], 0), else: 0
-    {from, max(Map.get(highest, branch, 0), other) + 1}
+    {from, max(Map.get(highest, line, 0), other) + 1}
   end
 
-  defp place(%{branch: branch}, tips, highest, _lines),
-    do: {Map.get(tips, branch, 0), Map.get(highest, branch, 0) + 1}
+  defp place(%{line: line}, tips, highest, _lines),
+    do: {Map.get(tips, line, 0), Map.get(highest, line, 0) + 1}
 
   @doc "All entries, with their numbers."
   @spec entries(tree()) :: [Shifu.Entry.t()]
@@ -298,9 +298,9 @@ defmodule Stress.Check do
     do: back(tree, elem(tree.parents, at - 1), [elem(tree.entries, at - 1) | path])
 
   @doc "The last position of a line, up to `upto` if that is given. 0 if there is none."
-  @spec tip(tree(), Shifu.Entry.branch(), non_neg_integer() | nil) :: non_neg_integer()
-  def tip(tree, branch, upto \\ nil) do
-    at = for %{branch: ^branch, position: at} <- entries(tree), at <= upto, do: at
+  @spec tip(tree(), Shifu.Entry.line(), non_neg_integer() | nil) :: non_neg_integer()
+  def tip(tree, line, upto \\ nil) do
+    at = for %{line: ^line, position: at} <- entries(tree), at <= upto, do: at
     List.last(at, 0)
   end
 
@@ -377,9 +377,9 @@ defmodule Stress.Check do
 
   # The `position` of a status may be that of an entry of another line.
   @doc "How the status of a line differs from a replay up to where it is, `nil` if it doesn't."
-  @spec differs(tree(), Shifu.Entry.branch(), map()) :: String.t() | nil
-  def differs(tree, branch, status) do
-    replay = replay(tree, tip(tree, branch, status.position))
+  @spec differs(tree(), Shifu.Entry.line(), map()) :: String.t() | nil
+  def differs(tree, line, status) do
+    replay = replay(tree, tip(tree, line, status.position))
     calls = status.calls |> Map.keys() |> Enum.sort()
 
     cond do

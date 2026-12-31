@@ -1,18 +1,18 @@
 defmodule Shifu.Kernel.LineName do
   @moduledoc """
-  The names of a Session as one of its branches sees them, for `:via`.
+  The names of a Session as one of its lines sees them, for `:via`.
 
-  The agent of a branch is the agent of the Session. Under it,
+  The agent of a fork is the agent of the Session. Under it,
   `Shifu.Plugin.name/2` finds the process of the line itself first, and then that of
-  the line it was opened from, up to the main line, whose processes a branch shares.
+  the line it was opened from, up to the main line, whose processes a fork shares.
 
   It goes up only for a key that isn't of the line itself: one that is must not be
   answered for with the process of another list, also while it is gone. The
-  `Shifu.Kernel.PluginManager` of a branch keeps the keys that its processes have
+  `Shifu.Kernel.PluginManager` of a fork keeps the keys that its processes have
   registered beside its own name, and nothing there while not all of them are
   started. Without that the lookup finds nothing.
 
-  `init` of a plugin that a branch starts processes for gets `own/2` instead: a name
+  `init` of a plugin that a fork starts processes for gets `own/2` instead: a name
   is looked up before it is registered, so one that found the shared process could
   not be taken for the line's own.
   """
@@ -20,27 +20,27 @@ defmodule Shifu.Kernel.LineName do
   alias Shifu.Kernel.Names
 
   @doc "The name of the agent of a Session, as a line of it sees it."
-  @spec agent(String.t(), String.t() | nil) :: GenServer.name()
-  def agent(session_id, nil), do: Names.via({:agent, session_id})
-  def agent(session_id, branch), do: {:via, __MODULE__, {:agent, {session_id, branch}}}
+  @spec thread(String.t(), String.t() | nil) :: GenServer.name()
+  def thread(session_id, nil), do: Names.via({:agent, session_id})
+  def thread(session_id, line), do: {:via, __MODULE__, {:thread, {session_id, line}}}
 
   @doc "The name of the agent, under which names are those of the line alone."
   @spec own(String.t(), String.t() | nil) :: GenServer.name()
-  def own(session_id, nil), do: agent(session_id, nil)
-  def own(session_id, branch), do: {:via, __MODULE__, {:own, {session_id, branch}}}
+  def own(session_id, nil), do: thread(session_id, nil)
+  def own(session_id, line), do: {:via, __MODULE__, {:own, {session_id, line}}}
 
   # What `:via` asks of a module.
 
   @doc false
   @spec whereis_name(term()) :: pid() | :undefined
-  def whereis_name({view, {session_id, _branch}}) when view in [:agent, :own],
+  def whereis_name({view, {session_id, _line}}) when view in [:thread, :own],
     do: registered({:agent, session_id})
 
-  def whereis_name({:child, {session_id, branch} = line, key}) do
+  def whereis_name({:child, {session_id, name} = line, key}) do
     case registered({:child, line, key}) do
       :undefined ->
         if shared?(line, key),
-          do: whereis_name({:child, Names.line(session_id, parent(branch)), key}),
+          do: whereis_name({:child, Names.line(session_id, parent(name)), key}),
           else: :undefined
 
       pid ->
@@ -84,8 +84,8 @@ defmodule Shifu.Kernel.LineName do
   end
 
   # "21/25" was opened from "21", and that from the main line.
-  defp parent(branch) do
-    case branch |> String.split("/") |> Enum.drop(-1) do
+  defp parent(name) do
+    case name |> String.split("/") |> Enum.drop(-1) do
       [] -> nil
       names -> Enum.join(names, "/")
     end

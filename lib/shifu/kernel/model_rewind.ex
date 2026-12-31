@@ -56,7 +56,7 @@ defmodule Shifu.Kernel.ModelRewind do
   def due(%Runtime{rewinding: id} = runtime, %OpenCall{id: id}, then), do: then.(runtime)
 
   def due(%Runtime{} = runtime, %OpenCall{id: id, result: {_entry, wanted}}, then) do
-    case turn(runtime, id, wanted) do
+    case may_go(runtime, id, wanted) do
       :go -> look(%{runtime | rewinding: id}, id, wanted, then)
       :wait -> then.(look_again(runtime, id))
       {:error, reason} -> then.(fail(runtime, id, reason))
@@ -64,7 +64,7 @@ defmodule Shifu.Kernel.ModelRewind do
   end
 
   # Whether the rewind of a call can start now.
-  defp turn(runtime, id, {:rewind, to, _text}) do
+  defp may_go(runtime, id, {:rewind, to, _text}) do
     session = runtime.kernel.session
     call = session.calls[id]
     others = for {other, %{outcome: nil} = open} <- session.calls, other != id, do: {other, open}
@@ -177,9 +177,9 @@ defmodule Shifu.Kernel.ModelRewind do
     Runtime.target(runtime, position, fn
       {:ok, target}, runtime ->
         branched = Entry.branched(target.from, nil, %{rewound_to: target.from})
-        input_id = {:rewind, runtime.kernel.session.branch, id}
+        input_id = {:rewind, runtime.kernel.session.line, id}
         input = Entry.input_received(input_id, text, %{rewound_to: target.from})
-        rewind = Map.merge(target, %{entry: branched, proof: input, branch: self()})
+        rewind = Map.merge(target, %{entry: branched, proof: input, line: self()})
         then.(%{runtime | asking: {{{:call, id}, rewind}, target.list}})
 
       {:error, reason}, runtime ->
@@ -228,12 +228,12 @@ defmodule Shifu.Kernel.ModelRewind do
   end
 
   # The number that the entry after these gets.
-  defp next_number(%State{lines: lines, session: %{branch: branch}}, entries) do
+  defp next_number(%State{lines: lines, session: %{line: branch}}, entries) do
     lines =
       entries
       |> Enum.with_index(lines.position + 1)
       |> Enum.reduce(lines, fn {entry, position}, lines ->
-        lines |> Lines.add(%{entry | position: position, branch: branch}) |> elem(1)
+        lines |> Lines.add(%{entry | position: position, line: branch}) |> elem(1)
       end)
 
     Lines.next_number(lines, branch)
@@ -261,8 +261,8 @@ defmodule Shifu.Kernel.ModelRewind do
   defp on_path?(_runtime, :last_input), do: true
 
   defp on_path?(%{kernel: %{lines: lines, session: session}}, position) do
-    tip = Lines.tip(lines, session.branch)
-    told = Map.get(session.ids, {:input_received, {:shifu_fork, session.branch}}, 0)
+    tip = Lines.tip(lines, session.line)
+    told = Map.get(session.ids, {:input_received, {:shifu_fork, session.line}}, 0)
     position >= told and Lines.last_on_path(lines, tip, position) == position
   end
 

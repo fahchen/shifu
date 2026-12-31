@@ -196,7 +196,7 @@ defmodule Shifu.Kernel.Gate do
 
   # What a model names has to be one of the lists that the application has given.
   defp known_config(%{session: session}, %{fork: true, args: %{"config" => name}}) do
-    if match?(%{branches: %{^name => _list}}, session.configured),
+    if match?(%{forks: %{^name => _list}}, session.configured),
       do: :ok,
       else: {:unknown, {:no_such_config, name}}
   end

@@ -9,7 +9,7 @@ defmodule Shifu.Examples.DemoModel do
   alias Shifu.Tool
 
   @impl Shifu.Plugin
-  def init(_agent, _opts) do
+  def init(_thread, _opts) do
     model = %Tool{
       name: "model",
       internal: true,
@@ -31,29 +31,29 @@ alias Shifu.Tape
 {:ok, server} = Tape.Memory.start_link([])
 id = "pause-demo"
 
-{:ok, agent} =
+{:ok, session} =
   Shifu.start_session(
     id: id,
     tape: {Tape.Memory, server: server},
     plugins: [Pause, DemoModel, DefaultLoop]
   )
 
-:ok = Shifu.subscribe(agent)
-:ok = Shifu.append(agent, "pause", Entry.custom("paused", nil))
-{:ok, ref} = Shifu.send_input(agent, "hello", "Say hello")
+:ok = Shifu.subscribe(session)
+:ok = Shifu.append(session, "pause", Entry.custom("paused", nil))
+{:ok, ref} = Shifu.send_input(session, "hello", "Say hello")
 :ok = Shifu.await_reply(ref)
 
 held =
   Enum.find(1..400, fn _attempt ->
     Process.sleep(5)
-    match?(%{held: [%{reason: :paused}]}, Shifu.status(agent))
+    match?(%{held: [%{reason: :paused}]}, Shifu.status(session))
   end)
 
 unless held, do: raise("Expected the model call to be paused")
 # The runnable example reports the pause to the person running it.
 # credo:disable-for-next-line Credo.Check.Refactor.IoPuts
 IO.puts("Model call paused. Resuming now.")
-:ok = Shifu.append(agent, "resume", Entry.custom("resumed", nil))
+:ok = Shifu.append(session, "resume", Entry.custom("resumed", nil))
 
 :ok = PrintTape.run(id)
 :ok = Shifu.close_session(id)

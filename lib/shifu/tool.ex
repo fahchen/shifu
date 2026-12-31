@@ -88,13 +88,13 @@ defmodule Shifu.Tool do
   A plugin that wants the Run to wait changes it back there, or denies the call in
   `c:Shifu.Plugin.check_entry/2`.
 
-  ## A tool that opens a branch
+  ## A tool that opens a fork
 
-  With `run: :fork` nothing runs. A call of such a tool opens a branch, as
+  With `run: :fork` nothing runs. A call of such a tool opens a fork, as
   `Shifu.fork/3` does: it is told the argument `"task"`, goes on with the
   conversation unless `"blank"` is `true`, and `"config"` names a setup for it. The
-  call is in the background if `"background"` is `true`. What the branch concludes is
-  the result of the call. See `Shifu.Branching`.
+  call is in the background if `"background"` is `true`. What the fork concludes is
+  the result of the call. See `Shifu.Forking`.
 
   ## Setting values
 
@@ -147,7 +147,7 @@ defmodule Shifu.Tool do
       `:in_background` if this one is, `{:no_such_position, to}`, `:no_input`,
       `:stopped`, `:new_input` if an input has come that whoever asked for the call
       hasn't seen, the reason of a plugin that denies the text, or what kept a
-      plugin from starting. See `Shifu.Branching`.
+      plugin from starting. See `Shifu.Forking`.
   """
   @type run :: (args :: term(), Context.t() -> result())
 

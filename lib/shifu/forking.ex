@@ -1,17 +1,17 @@
-defmodule Shifu.Branching do
+defmodule Shifu.Forking do
   @moduledoc """
-  Lets the model work in branches and leave a part of its work behind, with the
+  Lets the model work in forks and leave a part of its work behind, with the
   tools `fork`, `mark` and `rewind`. Without this plugin it has none of them.
 
-      plugins: [Shifu.Branching, {Shifu.Model, model}, Shifu.DefaultLoop]
+      plugins: [Shifu.Forking, {Shifu.Model, model}, Shifu.DefaultLoop]
 
-  `fork` takes a `task` and has a branch work on it, see `Shifu.fork/3`. The branch
+  `fork` takes a `task` and has a fork work on it, see `Shifu.fork/3`. The fork
   goes on with the conversation, or with `blank: true` starts a new one. Several of
   one answer work at once, and what each concludes is the result of its call. With
   `background: true` the model goes on meanwhile. `config` is one of the names that
-  the application has given under `:branches`; the model can't pass plugins, pick a
-  position, or take over what a branch has. An application that doesn't want a
-  branch denies the call in `c:Shifu.Plugin.check_entry/2`.
+  the application has given under `:forks`; the model can't pass plugins, pick a
+  position, or take over what a fork has. An application that doesn't want a
+  fork denies the call in `c:Shifu.Plugin.check_entry/2`.
 
   `rewind` takes a `summary` of what was done and found out, and takes the whole
   Session back, see `Shifu.rewind/3`: to right after the last input, or, with `to`,
@@ -42,7 +42,7 @@ defmodule Shifu.Branching do
   @own ["mark", "rewind"]
 
   @impl Shifu.Plugin
-  def init(_agent, _opts) do
+  def init(_thread, _opts) do
     %{tools: [fork(), mark(), rewind()], private: %{naming: [], ran: []}}
   end
 
@@ -62,7 +62,7 @@ defmodule Shifu.Branching do
   @impl Shifu.Plugin
   def prepare_entry(
         session,
-        %{type: :input_received, data: %{input_id: {:rewind, _branch, _call}} = data} = entry
+        %{type: :input_received, data: %{input_id: {:rewind, _line, _call}} = data} = entry
       ) do
     %{meta: %{rewound_to: to}, content: text} = data
 
@@ -116,18 +116,18 @@ defmodule Shifu.Branching do
     %Tool{
       name: "fork",
       description:
-        "Has a branch of you work on a task, and gives you what it concludes. Ask " <>
+        "Has a fork of you work on a task, and gives you what it concludes. Ask " <>
           "for several in one answer to have them work at once.",
       input_schema: %{
         type: "object",
         properties: %{
-          task: %{type: "string", description: "What the branch is told to do."},
+          task: %{type: "string", description: "What the fork is told to do."},
           blank: %{
             type: "boolean",
             description: "Start without the conversation so far, so the task has to say all."
           },
           background: %{type: "boolean", description: "Go on without waiting for it."},
-          config: %{type: "string", description: "The name of a setup for the branch."}
+          config: %{type: "string", description: "The name of a setup for the fork."}
         },
         required: ["task"]
       },

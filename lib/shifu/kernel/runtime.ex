@@ -121,7 +121,7 @@ defmodule Shifu.Kernel.Runtime do
     """
 
     field :agent, pid()
-    field :branch, Entry.branch()
+    field :line, Entry.line()
     field :inbox, [Entry.t()], default: []
     field :refused, term()
 
@@ -175,7 +175,7 @@ defmodule Shifu.Kernel.Runtime do
           run?: boolean(),
           calls: [Entry.call_id()],
           list: PluginList.t() | nil,
-          branch: pid()
+          line: pid()
         }
 
   @typedoc """
@@ -202,7 +202,7 @@ defmodule Shifu.Kernel.Runtime do
 
   @doc "What the processes of the line are registered under."
   @spec line(t()) :: Names.line()
-  def line(%__MODULE__{branch: branch} = runtime), do: Names.line(session_id(runtime), branch)
+  def line(%__MODULE__{line: branch} = runtime), do: Names.line(session_id(runtime), branch)
 
   @doc "The time to write entries with."
   @spec now() :: DateTime.t()
@@ -244,7 +244,7 @@ defmodule Shifu.Kernel.Runtime do
 
   @doc "Has the agent show no more output of a call."
   @spec close_output(t(), Entry.call_id()) :: t()
-  def close_output(%__MODULE__{agent: agent, branch: branch} = runtime, call_id) do
+  def close_output(%__MODULE__{agent: agent, line: branch} = runtime, call_id) do
     :ok = GenServer.cast(agent, {:close_output, Lines.call(branch, call_id)})
     runtime
   end
@@ -272,7 +272,7 @@ defmodule Shifu.Kernel.Runtime do
           into: state.skipped,
           do: {crash.plugin, crash}
 
-    state = %{put_in(state.session.branch, runtime.branch) | skipped: kept}
+    state = %{put_in(state.session.line, runtime.line) | skipped: kept}
 
     kernel =
       with %State{session: session} = kernel <- runtime.kernel do
@@ -307,7 +307,7 @@ defmodule Shifu.Kernel.Runtime do
       true ->
         target(runtime, position, fn
           {:ok, target}, runtime ->
-            rewind = Map.merge(target, %{entry: entry, proof: entry, branch: self()})
+            rewind = Map.merge(target, %{entry: entry, proof: entry, line: self()})
             %{runtime | asking: {{from, rewind}, target.list}}
 
           {:error, reason}, runtime ->
@@ -319,8 +319,8 @@ defmodule Shifu.Kernel.Runtime do
   # Where the line has been, and where a finished branch ended: to go there takes over
   # what that one has.
   defp goes_back_to?(%{lines: lines, session: session}, position) do
-    Lines.been_at?(lines, session.branch, position) or
-      Enum.any?(lines.branches, fn {name, how} ->
+    Lines.been_at?(lines, session.line, position) or
+      Enum.any?(lines.forks, fn {name, how} ->
         how == :finished and Lines.tip(lines, name) == position
       end)
   end
@@ -333,7 +333,7 @@ defmodule Shifu.Kernel.Runtime do
   @doc "Finds out about the inputs of the line, see `Shifu.Kernel.Storage.inputs/4`."
   @spec inputs(t(), Entry.call_id(), (term(), t() -> t())) :: t()
   def inputs(%__MODULE__{} = runtime, call_id, then),
-    do: store(runtime, {:inputs, runtime.kernel.session.branch, call_id}, [], then)
+    do: store(runtime, {:inputs, runtime.kernel.session.line, call_id}, [], then)
 
   defp open?(%Session{run: run, calls: calls}),
     do: run != nil or Enum.any?(calls, fn {_id, call} -> call.outcome == nil end)
@@ -424,7 +424,7 @@ defmodule Shifu.Kernel.Runtime do
   `nil` for where the line `parent` is, and what is open there is laid down as by a
   rewind.
   """
-  @spec open_line(t(), non_neg_integer() | nil, Entry.branch()) :: t()
+  @spec open_line(t(), non_neg_integer() | nil, Entry.line()) :: t()
   def open_line(%__MODULE__{} = runtime, from, parent) do
     from = from || Lines.tip(runtime.kernel.lines, parent)
 
@@ -708,7 +708,7 @@ defmodule Shifu.Kernel.Runtime do
       entries
       |> Enum.with_index(position(runtime) + 1)
       |> Enum.map(fn {entry, position} ->
-        Entry.put_position(%{entry | branch: runtime.branch}, position, now)
+        Entry.put_position(%{entry | line: runtime.line}, position, now)
       end)
 
     {entries, _lines} = Lines.fill(runtime.kernel.lines, entries)
@@ -833,9 +833,9 @@ defmodule Shifu.Kernel.Runtime do
 
     runtime =
       case request do
-        :position -> cast_agent(runtime, {:position, runtime.branch, ref})
-        {:write, tip} -> cast_agent(runtime, {:write, runtime.branch, ref, tip, entries})
-        {:write, tip, group} -> cast_agent(runtime, {:write, runtime.branch, ref, tip, group})
+        :position -> cast_agent(runtime, {:position, runtime.line, ref})
+        {:write, tip} -> cast_agent(runtime, {:write, runtime.line, ref, tip, entries})
+        {:write, tip, group} -> cast_agent(runtime, {:write, runtime.line, ref, tip, group})
         {:load, _initial} -> ask_writer(runtime, request, {:storing, ref})
         {:target, _initial, _position} -> ask_writer(runtime, request, {:storing, ref})
         {:inputs, _branch, _call_id} -> ask_writer(runtime, request, {:storing, ref})
@@ -1002,7 +1002,7 @@ defmodule Shifu.Kernel.Runtime do
 
     # A branch that hasn't been told yet tries that whenever nothing else goes on, so it
     # has to know before that message arrives.
-    if runtime.branch != nil and run == nil,
+    if runtime.line != nil and run == nil,
       do: %{runtime | refused: {:error, {:plugin_crashed, id}}},
       else: runtime
   end
@@ -1043,7 +1043,7 @@ defmodule Shifu.Kernel.Runtime do
   @spec notify(t(), term()) :: t()
   def notify(%__MODULE__{agent: agent} = runtime, notice) do
     log(runtime, notice)
-    if agent, do: GenServer.cast(agent, {:notice, runtime.branch, notice})
+    if agent, do: GenServer.cast(agent, {:notice, runtime.line, notice})
     runtime
   end
 
@@ -1105,7 +1105,7 @@ defmodule Shifu.Kernel.Runtime do
   defp delay(failures), do: min(50 * Integer.pow(2, min(failures, 10)), @max_delay)
 
   # Only of the main line.
-  defp snapshot(%{branch: nil} = runtime) do
+  defp snapshot(%{line: nil} = runtime) do
     if position(runtime) - runtime.snapshot_position >= runtime.snapshot_every do
       requests = Requests.ask(runtime.requests, {:save_snapshot, runtime.kernel}, :snapshot)
       %{runtime | requests: requests, snapshot_position: position(runtime)}
@@ -1138,5 +1138,5 @@ defmodule Shifu.Kernel.Runtime do
     do: Logger.warning("shifu #{what} of #{session_id(runtime)}: #{inspect(reason)}")
 
   defp position(runtime), do: runtime.kernel.session.position
-  defp tip(runtime), do: Lines.tip(runtime.kernel.lines, runtime.branch)
+  defp tip(runtime), do: Lines.tip(runtime.kernel.lines, runtime.line)
 end

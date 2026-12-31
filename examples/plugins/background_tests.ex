@@ -11,7 +11,7 @@ defmodule Shifu.Examples.BackgroundTests do
   use Shifu.Plugin
 
   @impl Shifu.Plugin
-  def init(_agent, opts) do
+  def init(_thread, opts) do
     test = Keyword.get(opts, :test, fn -> {:ok, :passed} end)
 
     tests = %Shifu.Tool{

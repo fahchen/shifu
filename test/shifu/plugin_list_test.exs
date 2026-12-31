@@ -44,13 +44,13 @@ defmodule Shifu.PluginListTest do
   describe "the first start" do
     test "writes the list, which no plugin is asked about and each sees", context do
       tools = %{"lint" => [run: &__MODULE__.run/2]}
-      branches = %{"research" => [plugins: [Counter]]}
+      forks = %{"research" => [plugins: [Counter]]}
       plugins = [Sees, {Counter, step: 2}, {Toolbox, tools: tools}]
 
-      {:ok, agent} =
-        open(context, plugins: plugins, tools: %{"lint" => Toolbox}, branches: branches)
+      {:ok, session} =
+        open(context, plugins: plugins, tools: %{"lint" => Toolbox}, forks: forks)
 
-      :ok = send_and_wait(agent, "m1", "hi")
+      :ok = send_and_wait(session, "m1", "hi")
       assert {:ok, [first, input]} = Tape.read(context.tape)
       assert %Entry{position: 1, type: :configured, version: 2, data: data} = first
       assert %Entry{position: 2, type: :input_received} = input
@@ -60,41 +60,41 @@ defmodule Shifu.PluginListTest do
       given = %{
         plugins: list,
         tools: %{"lint" => Toolbox},
-        branches: %{"research" => [plugins: [{Counter, []}]]}
+        forks: %{"research" => [plugins: [{Counter, []}]]}
       }
 
       assert data == Map.merge(given, %{given: given, meta: %{}})
-      assert Shifu.status(agent).assigns == %{listed: 3, counted: 2}
-      assert Shifu.status(agent).broken == []
+      assert Shifu.status(session).assigns == %{listed: 3, counted: 2}
+      assert Shifu.status(session).broken == []
     end
 
     test "has the list before a stop that was sent meanwhile", context do
-      {:ok, agent} = open(context, plugins: [Counter])
-      :ok = Shifu.stop(agent, "s1", :run)
+      {:ok, session} = open(context, plugins: [Counter])
+      :ok = Shifu.stop(session, "s1", :run)
       assert [[Counter]] = lists(context)
     end
 
     test "writes an empty list without :plugins", context do
-      {:ok, _agent} = open(context)
+      {:ok, _session} = open(context)
       await(fn -> lists(context) == [[]] end)
     end
 
-    test "takes no tools or branches without :plugins", context do
+    test "takes no tools or forks without :plugins", context do
       assert open(context, tools: %{"a" => Counter}) == {:error, {:needs_plugins, :tools}}
 
-      assert open(context, branches: %{"a" => [plugins: []]}) ==
-               {:error, {:needs_plugins, :branches}}
+      assert open(context, forks: %{"a" => [plugins: []]}) ==
+               {:error, {:needs_plugins, :forks}}
     end
 
-    test "checks the branches", context do
-      for {branches, reason} <- [
-            {%{a: [plugins: []]}, {:invalid_branch, :a, :name_not_a_string}},
-            {%{"a" => []}, {:invalid_branch, "a", :needs_plugins}},
+    test "checks the forks", context do
+      for {forks, reason} <- [
+            {%{a: [plugins: []]}, {:invalid_fork, :a, :name_not_a_string}},
+            {%{"a" => []}, {:invalid_fork, "a", :needs_plugins}},
             {%{"a" => [plugins: [Counter, Counter]]},
-             {:invalid_branch, "a", {:duplicate_plugin, Counter}}},
-            {[a: 1], {:invalid_option, {:branches, :not_a_map}}}
+             {:invalid_fork, "a", {:duplicate_plugin, Counter}}},
+            {[a: 1], {:invalid_option, {:forks, :not_a_map}}}
           ] do
-        assert open(context, plugins: [], branches: branches) == {:error, reason}
+        assert open(context, plugins: [], forks: forks) == {:error, reason}
       end
 
       assert Tape.read(context.tape) == {:ok, []}
@@ -103,42 +103,42 @@ defmodule Shifu.PluginListTest do
 
   describe "opened again" do
     setup context do
-      {:ok, agent} = open(context, plugins: [Counter])
-      :ok = send_and_wait(agent, "m1", "hi")
-      :ok = Shifu.add_plugin(agent, {Counter, as: :more, step: 3})
+      {:ok, session} = open(context, plugins: [Counter])
+      :ok = send_and_wait(session, "m1", "hi")
+      :ok = Shifu.add_plugin(session, {Counter, as: :more, step: 3})
       _state = rest(context)
-      before = Shifu.status(agent)
+      before = Shifu.status(session)
       :ok = Shifu.close_session(context.id)
       %{before: before}
     end
 
     test "without :plugins has the plugins, their order and the state of before", context do
-      {:ok, agent} = open(context)
-      assert Shifu.status(agent) == context.before
+      {:ok, session} = open(context)
+      assert Shifu.status(session) == context.before
       assert lists(context) == [[Counter], [Counter, {Counter, :more}]]
     end
 
     test "with what was given the last time keeps what was changed", context do
-      {:ok, agent} = open(context, plugins: [Counter])
-      assert Shifu.status(agent) == context.before
+      {:ok, session} = open(context, plugins: [Counter])
+      assert Shifu.status(session) == context.before
       assert length(lists(context)) == 2
     end
 
     test "with another list writes and uses that one", context do
-      {:ok, agent} = open(context, plugins: [{Counter, step: 5}])
-      assert Shifu.status(agent).assigns == %{counted: 5}
+      {:ok, session} = open(context, plugins: [{Counter, step: 5}])
+      assert Shifu.status(session).assigns == %{counted: 5}
       assert List.last(lists(context)) == [Counter]
       assert length(lists(context)) == 3
 
       # That is what was given the last time now.
       :ok = Shifu.close_session(context.id)
-      {:ok, _agent} = open(context, plugins: [{Counter, step: 5}])
+      {:ok, _session} = open(context, plugins: [{Counter, step: 5}])
       assert length(lists(context)) == 3
     end
 
-    test "with other branches writes them", context do
-      {:ok, _agent} =
-        open(context, plugins: [Counter], branches: %{"b" => [plugins: [Counter]]})
+    test "with other forks writes them", context do
+      {:ok, _session} =
+        open(context, plugins: [Counter], forks: %{"b" => [plugins: [Counter]]})
 
       await(fn -> length(lists(context)) == 3 end)
     end
@@ -167,13 +167,13 @@ defmodule Shifu.PluginListTest do
         "search" => [run: &__MODULE__.run/2]
       }
 
-      {:ok, agent} = open(context, plugins: [{Toolbox, tools: tools}, DefaultLoop])
+      {:ok, session} = open(context, plugins: [{Toolbox, tools: tools}, DefaultLoop])
       await(fn -> lists(context) == [[Toolbox, DefaultLoop]] end)
-      assert %{position: 9, broken: []} = Shifu.status(agent)
+      assert %{position: 9, broken: []} = Shifu.status(session)
 
       :ok = Shifu.close_session("old")
-      {:ok, agent} = open(context)
-      assert %{position: 9} = Shifu.status(agent)
+      {:ok, session} = open(context)
+      assert %{position: 9} = Shifu.status(session)
     end
   end
 
@@ -202,31 +202,31 @@ defmodule Shifu.PluginListTest do
       assert Tape.read(context.tape) == {:ok, []}
     end
 
-    test "are checked in :branches too", context do
+    test "are checked in :forks too", context do
       opts = [id: context.id, tape: context.storage, plugins: []]
 
-      branches = %{"b" => [plugins: [{Counter, key: fn -> 1 end}]]}
+      forks = %{"b" => [plugins: [{Counter, key: fn -> 1 end}]]}
 
-      assert Shifu.start_session(Keyword.put(opts, :branches, branches)) ==
+      assert Shifu.start_session(Keyword.put(opts, :forks, forks)) ==
                {:error, {:unstorable_option, Counter, :key}}
     end
 
     test "may hold named functions", context do
-      {:ok, _agent} = open(context, plugins: [{Counter, key: &__MODULE__.run/2}])
+      {:ok, _session} = open(context, plugins: [{Counter, key: &__MODULE__.run/2}])
       await(fn -> length(lists(context)) == 1 end)
     end
   end
 
   describe "a Tape that names a module that is gone" do
     test "fails the start, and a new list opens it", context do
-      list = %{plugins: [{Shifu.GoneForGood, []}], tools: %{}, branches: %{}}
+      list = %{plugins: [{Shifu.GoneForGood, []}], tools: %{}, forks: %{}}
       entry = Entry.configured(Map.put(list, :given, list))
       :ok = Tape.append(context.tape, 0, [Entry.put_position(entry, 1, DateTime.utc_now())])
 
       assert {:error, {:not_a_plugin, Shifu.GoneForGood}} = open(context)
-      assert {:error, _gone} = Shifu.status(Shifu.agent(context.id))
+      assert {:error, _gone} = Shifu.status(Shifu.thread(context.id))
 
-      {:ok, _agent} = open(context, plugins: [Counter])
+      {:ok, _session} = open(context, plugins: [Counter])
       await(fn -> List.last(lists(context)) == [Counter] end)
     end
   end
@@ -252,13 +252,13 @@ defmodule Shifu.PluginListTest do
     test "sees no tool that changes the plugins", context do
       test = self()
 
-      sees = fn session ->
-        send(test, {:tools, Map.keys(session.tools)})
+      sees = fn state ->
+        send(test, {:tools, Map.keys(state.tools)})
         :pass
       end
 
-      {:ok, agent} = open(context, plugins: [{Step, propose: sees}])
-      :ok = send_and_wait(agent, "m1", "hi")
+      {:ok, session} = open(context, plugins: [{Step, propose: sees}])
+      :ok = send_and_wait(session, "m1", "hi")
       assert_receive {:tools, []}
     end
   end

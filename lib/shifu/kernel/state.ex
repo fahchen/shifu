@@ -64,14 +64,14 @@ defmodule Shifu.Kernel.State do
   @doc "Takes note of what an entry says of the line itself, which the Session doesn't keep."
   @spec note(t(), Entry.t()) :: t()
   def note(
-        %__MODULE__{forked_at: nil, session: %{branch: branch}} = state,
-        %Entry{type: :branched, branch: branch} = entry
+        %__MODULE__{forked_at: nil, session: %{line: branch}} = state,
+        %Entry{type: :branched, line: branch} = entry
       ),
       do: %{state | forked_at: entry.written_at}
 
   def note(
-        %__MODULE__{session: %{branch: branch}} = state,
-        %Entry{type: :run_finished, branch: branch, data: data} = entry
+        %__MODULE__{session: %{line: branch}} = state,
+        %Entry{type: :run_finished, line: branch, data: data} = entry
       ),
       do: %{state | ended: {entry.position, data.reason, data.meta}}
 

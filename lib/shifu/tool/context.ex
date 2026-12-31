@@ -4,7 +4,8 @@ defmodule Shifu.Tool.Context do
 
     * `session_id` and `call_id` - identify the call. `call_id` alone is only
       unique within its Session.
-    * `agent` - the Session's name, for what goes on after the call
+    * `line` - the line the call is on, `nil` for the main one
+    * `thread` - the name of that line, for what goes on after the call
     * `session` - the Session as of the call's request, without `private`
     * `emit` - shows a piece of output while the tool is still working, see below
 
@@ -44,8 +45,8 @@ defmodule Shifu.Tool.Context do
   typed_structor do
     field :session_id, String.t(), enforce: true
     field :call_id, Entry.call_id(), enforce: true
-    field :branch, Entry.branch()
-    field :agent, Shifu.agent(), enforce: true
+    field :line, Entry.line()
+    field :thread, Shifu.thread(), enforce: true
     field :session, Session.t(), enforce: true
     field :emit, (term() -> :ok), enforce: true
   end
@@ -58,10 +59,10 @@ defmodule Shifu.Tool.Context do
   """
   @spec idempotency_key(t()) :: String.t()
   def idempotency_key(%__MODULE__{} = context),
-    do: idempotency_key(context.session_id, context.call_id, context.branch)
+    do: idempotency_key(context.session_id, context.call_id, context.line)
 
   @doc """
-  The same key, for who only knows of the call from the Tape. `branch` is that of its
+  The same key, for who only knows of the call from the Tape. `line` is that of its
   entry.
 
       iex> Shifu.Tool.Context.idempotency_key("s_1", 7)
@@ -69,8 +70,8 @@ defmodule Shifu.Tool.Context do
       iex> Shifu.Tool.Context.idempotency_key("s_1", 7, "3/5")
       "s_1:7@3/5"
   """
-  @spec idempotency_key(String.t(), Entry.call_id(), Entry.branch()) :: String.t()
-  def idempotency_key(session_id, call_id, branch \\ nil)
+  @spec idempotency_key(String.t(), Entry.call_id(), Entry.line()) :: String.t()
+  def idempotency_key(session_id, call_id, line \\ nil)
   def idempotency_key(session_id, call_id, nil), do: "#{session_id}:#{call_id}"
-  def idempotency_key(session_id, call_id, branch), do: "#{session_id}:#{call_id}@#{branch}"
+  def idempotency_key(session_id, call_id, line), do: "#{session_id}:#{call_id}@#{line}"
 end

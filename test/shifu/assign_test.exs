@@ -18,17 +18,17 @@ defmodule Shifu.AssignTest do
   defp assigned(context),
     do: for(%{type: :assigned, data: data} <- entries(context), do: {data.by, data.assigns})
 
-  defp assigns(context), do: Shifu.status(Shifu.agent(context.id)).assigns
+  defp assigns(context), do: Shifu.status(Shifu.thread(context.id)).assigns
 
   # Has the calls made, and waits for the end of the Run.
   defp run(context, calls, toolbox, plugins \\ []) do
     calls = for {name, opts} <- calls, do: {name, %{}, opts}
 
-    agent =
+    session =
       start(context, plugins: Enum.concat(plugins, [{Caller, calls: calls}]), toolbox: toolbox)
 
-    :ok = send_and_wait(agent, "m1", "go")
-    agent
+    :ok = send_and_wait(session, "m1", "go")
+    session
   end
 
   defp finished(context), do: await(fn -> List.last(types(context)) == :run_finished end)
@@ -49,9 +49,9 @@ defmodule Shifu.AssignTest do
 
   describe "the application" do
     test "sets a value, which is on the Tape", context do
-      agent = start(context)
-      assert Shifu.assign(agent, :mode, :plan) == :ok
-      assert Shifu.assign(agent, :title, "Fix it") == :ok
+      session = start(context)
+      assert Shifu.assign(session, :mode, :plan) == :ok
+      assert Shifu.assign(session, :title, "Fix it") == :ok
       assert assigns(context) == %{mode: :plan, title: "Fix it"}
 
       assert [%{type: :assigned, data: data}, _title] = entries(context)
@@ -59,29 +59,29 @@ defmodule Shifu.AssignTest do
     end
 
     test "sets several at once, and sends them again without writing them twice", context do
-      agent = start(context)
+      session = start(context)
       entry = Entry.assigned(%{mode: :plan, title: "Fix it"}, meta: %{channel: "web"})
-      assert Shifu.append(agent, "a1", entry) == :ok
-      assert Shifu.assign(agent, :mode, :act) == :ok
-      assert Shifu.append(agent, "a1", entry) == :ok
+      assert Shifu.append(session, "a1", entry) == :ok
+      assert Shifu.assign(session, :mode, :act) == :ok
+      assert Shifu.append(session, "a1", entry) == :ok
       assert assigns(context) == %{mode: :act, title: "Fix it"}
       assert [%{data: %{meta: %{channel: "web"}}}, %{data: %{meta: %{}}}] = entries(context)
     end
 
     test "opens no Run and takes part in none", context do
-      agent = start(context)
-      :ok = Shifu.assign(agent, :mode, :plan)
-      assert Shifu.status(agent).run == nil
-      :ok = send_and_wait(agent, "m1", "hi")
-      :ok = Shifu.stop(agent, "s1", :run)
-      :ok = Shifu.assign(agent, :mode, :act)
+      session = start(context)
+      :ok = Shifu.assign(session, :mode, :plan)
+      assert Shifu.status(session).run == nil
+      :ok = send_and_wait(session, "m1", "hi")
+      :ok = Shifu.stop(session, "s1", :run)
+      :ok = Shifu.assign(session, :mode, :act)
       assert assigns(context) == %{mode: :act}
     end
 
     test "can't pretend to be somebody else", context do
-      agent = start(context)
+      session = start(context)
       entry = put_in(Entry.assigned(%{a: 1}).data.by, First)
-      :ok = Shifu.append(agent, "a1", put_in(entry.data.beside, 7))
+      :ok = Shifu.append(session, "a1", put_in(entry.data.beside, 7))
       assert [%{data: %{by: :app, beside: nil}}] = entries(context)
     end
   end
@@ -159,19 +159,19 @@ defmodule Shifu.AssignTest do
     end
 
     test "in the background sets them when it ends", context do
-      agent = run(context, [{"a", []}], %{"a" => [background: true, run: waits()]})
+      session = run(context, [{"a", []}], %{"a" => [background: true, run: waits()]})
       worker = running(3)
       await(fn -> :run_finished in types(context) end)
-      assert Shifu.status(agent).assigns == %{}
+      assert Shifu.status(session).assigns == %{}
       send(worker, {:return, {:ok, 1, assigns: %{a: 1}}})
       await(fn -> assigns(context) == %{a: 1} end)
     end
 
     test "sets nothing if it is stopped first", context do
-      agent = run(context, [{"a", []}], %{"a" => [run: waits()]})
+      session = run(context, [{"a", []}], %{"a" => [run: waits()]})
       worker = running(3)
       monitor = Process.monitor(worker)
-      :ok = Shifu.stop(agent, "s1", :run)
+      :ok = Shifu.stop(session, "s1", :run)
       # Until then its result would still count.
       assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}, 2_000
       send(worker, {:return, {:ok, 1, assigns: %{a: 1}}})
@@ -195,14 +195,14 @@ defmodule Shifu.AssignTest do
         if entry.type == :assigned and Agent.get(broken, & &1), do: raise("oops"), else: :ok
       end
 
-      agent =
+      session =
         run(context, [{"a", []}], %{"a" => returns({:ok, 1, assigns: %{a: 1}})}, [
           {First, check_entry: break}
         ])
 
-      await(fn -> match?([%PluginCrash{}], Shifu.status(agent).broken) end)
+      await(fn -> match?([%PluginCrash{}], Shifu.status(session).broken) end)
       Agent.update(broken, fn true -> false end)
-      :ok = Shifu.ask_again(agent)
+      :ok = Shifu.ask_again(session)
       finished(context)
       assert assigned(context) == [{"a", %{a: 1}}]
     end
@@ -240,8 +240,8 @@ defmodule Shifu.AssignTest do
         _session, entry -> entry
       end
 
-      agent = start(context, plugins: [{First, prepare_entry: count}])
-      :ok = send_and_wait(agent, "m1", "hi")
+      session = start(context, plugins: [{First, prepare_entry: count}])
+      :ok = send_and_wait(session, "m1", "hi")
       assert assigned(context) == [{First, %{n: 1}}, {First, %{n: 2}}]
       assert assigns(context) == %{n: 2}
       assert [2, 2] = for(%{type: :assigned, data: data} <- entries(context), do: data.beside)
@@ -273,26 +273,28 @@ defmodule Shifu.AssignTest do
         _session, _entry -> :ok
       end
 
-      agent = start(context, plugins: [{First, revise_entry: clean}, {Second, check_entry: deny}])
-      assert Shifu.assign(agent, :key, "secret") == :ok
-      assert Shifu.assign(agent, :mode, :act) == {:rejected, "no"}
+      session =
+        start(context, plugins: [{First, revise_entry: clean}, {Second, check_entry: deny}])
+
+      assert Shifu.assign(session, :key, "secret") == :ok
+      assert Shifu.assign(session, :mode, :act) == {:rejected, "no"}
       assert assigns(context) == %{key: "***"}
     end
 
     test "sees the value already there, and may still change it", context do
       double = fn
-        session, %{type: :assigned, data: %{assigns: %{n: n}}} ->
-          session |> put_private(:saw, session.assigns.n) |> assign(:n, 2 * n)
+        state, %{type: :assigned, data: %{assigns: %{n: n}}} ->
+          state |> put_private(:saw, state.assigns.n) |> assign(:n, 2 * n)
 
-        session, _entry ->
-          session
+        state, _entry ->
+          state
       end
 
-      agent = start(context, plugins: [{First, apply_entry: double}])
-      :ok = Shifu.assign(agent, :n, 2)
+      session = start(context, plugins: [{First, apply_entry: double}])
+      :ok = Shifu.assign(session, :n, 2)
       assert assigns(context) == %{n: 4}
       crash(context)
-      await(fn -> match?(%{state: :ready, assigns: %{n: 4}}, Shifu.status(agent)) end)
+      await(fn -> match?(%{state: :ready, assigns: %{n: 4}}, Shifu.status(session)) end)
     end
 
     test "is told if it mixes the two up", context do
@@ -302,8 +304,8 @@ defmodule Shifu.AssignTest do
           ] do
         context = %{context | id: "#{context.id} #{callback}"}
         on_exit(fn -> Shifu.close_session(context.id) end)
-        agent = start(context, plugins: [{First, [{callback, answer}]}])
-        assert {:error, %PluginCrash{callback: ^callback}} = send_and_wait(agent, "m1", "hi")
+        session = start(context, plugins: [{First, [{callback, answer}]}])
+        assert {:error, %PluginCrash{callback: ^callback}} = send_and_wait(session, "m1", "hi")
       end
     end
 
@@ -316,18 +318,18 @@ defmodule Shifu.AssignTest do
           entry
       end
 
-      agent = start(context, plugins: [{First, prepare_entry: add}])
+      session = start(context, plugins: [{First, prepare_entry: add}])
 
       assert {:error, %PluginCrash{reason: {:too_many_added, 100}}} =
-               send_and_wait(agent, "m1", "hi")
+               send_and_wait(session, "m1", "hi")
     end
   end
 
   test "values that aren't plain data are kept as they are", context do
-    agent = start(context)
+    session = start(context)
     fun = fn -> :hi end
-    :ok = Shifu.assign(agent, :pid, self())
-    :ok = Shifu.assign(agent, :fun, fun)
+    :ok = Shifu.assign(session, :pid, self())
+    :ok = Shifu.assign(session, :fun, fun)
     assert assigns(context) == %{pid: self(), fun: fun}
   end
 end

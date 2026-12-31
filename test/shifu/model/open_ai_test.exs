@@ -41,7 +41,7 @@ defmodule Shifu.Model.OpenAITest do
 
       assert {:ok, %{text: "hello"}} =
                request(
-                 %{params: %{model: "large", temperature: 0.2}, turns: [{:user, "hi"}]},
+                 %{params: %{model: "large", temperature: 0.2}, messages: [{:user, "hi"}]},
                  service,
                  base_url: @url <> "/",
                  api_key: fn -> @key <> "\n" end
@@ -106,7 +106,7 @@ defmodule Shifu.Model.OpenAITest do
     test "has the answers with their results, and what the service wants back" do
       tool = %{id: "c1", name: "search", args: %{"q" => "a"}, extra: %{"extra_content" => "s"}}
 
-      turns = [
+      messages = [
         {:user, [%{type: "text", text: "hi"}]},
         {:assistant, %{text: nil, tools: [tool], extra: %{"reasoning_content" => "Hm"}},
          ["found"]},
@@ -115,7 +115,7 @@ defmodule Shifu.Model.OpenAITest do
         {:assistant, %{text: nil, tools: []}, []}
       ]
 
-      assert body(%{turns: turns})["messages"] == [
+      assert body(%{messages: messages})["messages"] == [
                %{"role" => "user", "content" => [%{"type" => "text", "text" => "hi"}]},
                %{
                  "role" => "assistant",
@@ -300,7 +300,7 @@ defmodule Shifu.Model.OpenAITest do
   end
 
   defp request(request, service, opts \\ []) do
-    request = Map.merge(%{params: %{}, system: nil, tools: [], turns: []}, request)
+    request = Map.merge(%{params: %{}, system: nil, tools: [], messages: []}, request)
     opts = OpenAI.init(Keyword.merge([base_url: @url, req_options: service], opts))
     test = self()
 

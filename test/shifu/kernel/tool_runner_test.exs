@@ -18,7 +18,7 @@ defmodule Shifu.Kernel.ToolRunnerTest do
   end
 
   defp job(name, run, deadline \\ :infinity),
-    do: %{branch: self(), name: name, run: run, deadline: deadline}
+    do: %{owner: self(), name: name, run: run, deadline: deadline}
 
   # What a cast looks like to a process that isn't a GenServer.
   defp report(pid) do
@@ -211,7 +211,7 @@ defmodule Shifu.Kernel.ToolRunnerTest do
 
   test "keeps what it works on out of the log if it breaks", %{name: name} do
     job = %{
-      branch: self(),
+      owner: self(),
       name: name,
       run: fn -> {:ok, "whisper of the runner", []} end,
       deadline: :infinity
@@ -239,7 +239,7 @@ defmodule Shifu.Kernel.ToolRunnerTest do
       supervisor = start_supervised!(DynamicSupervisor)
 
       start = fn run ->
-        job = %{branch: self(), name: name, run: run, deadline: :infinity}
+        job = %{owner: self(), name: name, run: run, deadline: :infinity}
         {:ok, pid} = DynamicSupervisor.start_child(supervisor, {ToolRunner, job})
         pid
       end
@@ -265,7 +265,7 @@ defmodule Shifu.Kernel.ToolRunnerTest do
     end
 
     test "ends the work without a supervisor to tell", %{name: name} do
-      job = %{branch: self(), name: name, run: fn -> :never end, deadline: :infinity}
+      job = %{owner: self(), name: name, run: fn -> :never end, deadline: :infinity}
       {:ok, pid} = ToolRunner.start_link(job)
       Process.unlink(pid)
       monitor = Process.monitor(pid)

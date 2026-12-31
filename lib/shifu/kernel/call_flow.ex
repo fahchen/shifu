@@ -172,7 +172,7 @@ defmodule Shifu.Kernel.CallFlow do
   defp halt(runtime, %{status: :requested}), do: {:ended, runtime}
 
   # It reports once it has written what it had open.
-  defp halt(runtime, %{branch: name} = open) when name != nil,
+  defp halt(runtime, %{line: name} = open) when name != nil,
     do: {:gone, %{runtime | calls: Calls.close_branch(runtime.calls, open)}}
 
   defp halt(runtime, open) do
@@ -202,7 +202,7 @@ defmodule Shifu.Kernel.CallFlow do
         %{runtime | calls: Calls.put(runtime.calls, %{open | worker: nil})}
 
       # A branch that was gone already when it was taken back is started again.
-      %{branch: name} = open when name != nil and reason == :noproc ->
+      %{line: name} = open when name != nil and reason == :noproc ->
         open = %{open | status: :requested, worker: nil}
         Runtime.advance(%{runtime | calls: Calls.put(runtime.calls, open)})
 
@@ -279,7 +279,7 @@ defmodule Shifu.Kernel.CallFlow do
     do: ModelRewind.due(runtime, open, then)
 
   defp write_result(runtime, %{result: {entry, added}} = open, then) do
-    if open.branch != nil and entry.data.outcome == :cancelled and
+    if open.line != nil and entry.data.outcome == :cancelled and
          call(runtime, open.id).stopping,
        do: force(runtime, [entry], then),
        else: ask_about(runtime, open, entry, added, then)
@@ -369,7 +369,7 @@ defmodule Shifu.Kernel.CallFlow do
     with %{fork: true, args: %{from: from}} when is_integer(from) and from > 0 <- data,
          %{lines: lines, session: session} <- kernel,
          nil <- Session.find_duplicate(session, entry),
-         tip = Lines.tip(lines, runtime.branch),
+         tip = Lines.tip(lines, runtime.line),
          true <- Lines.last_on_path(lines, tip, from) != from do
       from
     else

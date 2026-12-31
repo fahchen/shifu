@@ -20,7 +20,7 @@ defmodule Shifu.PluginTest do
   defmodule Counter do
     use Shifu.Plugin
 
-    def init(_agent, opts), do: %{private: %{count: opts[:from]}}
+    def init(_thread, opts), do: %{private: %{count: opts[:from]}}
     def apply_entry(session, _entry), do: update_in(session.private.count, &(&1 + 1))
     def propose(session), do: {:wait, session.private.count}
   end
@@ -65,7 +65,7 @@ defmodule Shifu.PluginTest do
            ]
 
     assert Gate.check_entry(session, entry) == {:deny, :closed}
-    %{private: private} = Counter.init(Shifu.agent("s_1"), from: 1)
+    %{private: private} = Counter.init(Shifu.thread("s_1"), from: 1)
     counted = Counter.apply_entry(%{session | private: private}, entry)
     assert Counter.propose(counted) == {:wait, 2}
   end
@@ -86,7 +86,7 @@ defmodule Shifu.PluginTest do
   end
 
   test "a process of a plugin has a name that only depends on the Session" do
-    name = fn id -> id |> Shifu.agent() |> Plugin.name(:jobs) end
+    name = fn id -> id |> Shifu.thread() |> Plugin.name(:jobs) end
     start = {Agent, :start_link, [fn -> :here end, [name: name.("s_1")]]}
     start_supervised!(%{id: :jobs, start: start})
     assert Agent.get(name.("s_1"), & &1) == :here

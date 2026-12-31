@@ -22,7 +22,7 @@ defmodule Shifu.Examples.KeepUnclearTest do
       {:unknown, :no_answer}
     end
 
-    agent =
+    session =
       start(context,
         plugins: [{KeepUnclear, tools: ["pay"]}, DefaultLoop],
         toolbox: %{
@@ -32,17 +32,17 @@ defmodule Shifu.Examples.KeepUnclearTest do
         }
       )
 
-    :ok = send_and_wait(agent, "m1", "pay the bill")
-    await(fn -> match?(%{wait: {:unknown_outcome, [5]}}, Shifu.status(agent)) end)
-    assert Shifu.status(agent).run != nil
+    :ok = send_and_wait(session, "m1", "pay the bill")
+    await(fn -> match?(%{wait: {:unknown_outcome, [5]}}, Shifu.status(session)) end)
+    assert Shifu.status(session).run != nil
 
     # Also after a restart: it comes from the Tape.
     crash(context)
-    await(fn -> match?(%{wait: {:unknown_outcome, [5]}}, Shifu.status(agent)) end)
+    await(fn -> match?(%{wait: {:unknown_outcome, [5]}}, Shifu.status(session)) end)
 
-    :ok = send_and_wait(agent, "m2", "It was paid, go on.")
+    :ok = send_and_wait(session, "m2", "It was paid, go on.")
     await(fn -> List.last(types(context)) == :run_finished end)
-    assert [_input, answer] = Enum.take(Shifu.status(agent).assigns.messages, -2)
+    assert [_input, answer] = Enum.take(Shifu.status(session).assigns.messages, -2)
     assert answer.content.text == inspect("It was paid, go on.")
     assert_received :paid
     refute_received :paid

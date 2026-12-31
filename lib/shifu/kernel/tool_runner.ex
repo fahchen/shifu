@@ -33,7 +33,7 @@ defmodule Shifu.Kernel.ToolRunner do
     * `deadline` - when it has taken too long, in monotonic milliseconds
   """
   @type job :: %{
-          branch: GenServer.server(),
+          owner: GenServer.server(),
           name: Names.key(),
           run: (-> result()),
           deadline: integer() | :infinity
@@ -127,8 +127,8 @@ defmodule Shifu.Kernel.ToolRunner do
     result = run(job)
     # First this, then the report: a branch that still finds it running gets that.
     at(job, :done)
-    report(job.branch, result)
-    {:noreply, {:done, job.branch, result}}
+    report(job.owner, result)
+    {:noreply, {:done, job.owner, result}}
   end
 
   def handle_cast({__MODULE__, :report}, {:done, branch, result} = state) do

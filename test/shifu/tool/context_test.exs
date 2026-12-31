@@ -9,13 +9,13 @@ defmodule Shifu.Tool.ContextTest do
     context = %Context{
       session_id: "s_1",
       call_id: 4,
-      agent: :agent,
+      thread: :thread,
       session: nil,
       emit: fn _chunk -> :ok end
     }
 
     assert Context.idempotency_key(context) == "s_1:4"
-    assert Context.idempotency_key(%{context | branch: "21/25"}) == "s_1:4@21/25"
+    assert Context.idempotency_key(%{context | line: "21/25"}) == "s_1:4@21/25"
     assert context.session == nil
   end
 end

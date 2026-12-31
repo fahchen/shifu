@@ -39,10 +39,10 @@ defmodule Shifu.BranchedTest do
     defdelegate save_snapshot(id, snapshot, opts), to: Memory
     defdelegate load_snapshot(id, opts), to: Memory
 
-    # Entries as they were before they had a `branch` and a `number`.
+    # Entries as they were before they had a `line` and a `number`.
     def read(id, from, opts) do
       {:ok, entries} = Memory.read(id, from, opts)
-      {:ok, Enum.map(entries, &Map.drop(&1, [:branch, :number]))}
+      {:ok, Enum.map(entries, &Map.drop(&1, [:line, :number]))}
     end
   end
 
@@ -84,10 +84,10 @@ defmodule Shifu.BranchedTest do
     def propose(_session), do: {:ok, [Shifu.Entry.branched(0, nil)]}
   end
 
-  defp initial(id, branch \\ nil) do
+  defp initial(id, line \\ nil) do
     {:ok, config} = Config.new([Notes])
     state = State.new(config, id, %{Notes => %{}})
-    put_in(state.session.branch, branch)
+    put_in(state.session.line, line)
   end
 
   # The state once the plugin has seen everything.
@@ -105,7 +105,7 @@ defmodule Shifu.BranchedTest do
     tape
   end
 
-  # The table in docs/architecture/branches.md: two branches of the main line.
+  # Two forks of the main line, opened by one answer.
   defp table do
     main = fn tape, entry -> LinesTape.add(tape, nil, entry) end
 
@@ -117,8 +117,8 @@ defmodule Shifu.BranchedTest do
       |> main.(Entry.call_finished(19, :ok, "both at once"))
       |> main.(Entry.call_requested("fork", %{}))
       |> main.(Entry.call_requested("fork", %{}))
-      |> LinesTape.branch("21", 22)
-      |> LinesTape.branch("22", 22)
+      |> LinesTape.go_on("21", 22)
+      |> LinesTape.go_on("22", 22)
       |> LinesTape.add("21", Entry.input_received(nil, "the first"))
       |> LinesTape.add("22", Entry.input_received(nil, "the second"))
 
@@ -143,12 +143,12 @@ defmodule Shifu.BranchedTest do
       }
     end
 
-    test "has the positions and numbers of the table", %{lines: lines, tape: tape} do
+    test "has the positions and numbers of each line", %{lines: lines, tape: tape} do
       {:ok, entries} = Tape.read(tape)
       {numbered, _lines} = Lines.fill(%Lines{}, entries)
       at = &Enum.at(numbered, &1 - 1)
 
-      assert Enum.map(23..27, &{at.(&1).branch, at.(&1).number, at.(&1).type}) == [
+      assert Enum.map(23..27, &{at.(&1).line, at.(&1).number, at.(&1).type}) == [
                {"21", 23, :branched},
                {"21", 24, :stop_requested},
                {"21", 25, :call_finished},
@@ -156,9 +156,9 @@ defmodule Shifu.BranchedTest do
                {"21", 27, :run_finished}
              ]
 
-      assert Enum.map(28..32, &{at.(&1).branch, at.(&1).number}) == Enum.map(23..27, &{"22", &1})
+      assert Enum.map(28..32, &{at.(&1).line, at.(&1).number}) == Enum.map(23..27, &{"22", &1})
       assert {at.(33).number, at.(34).number} == {28, 28}
-      assert {at.(51).branch, at.(51).number} == {nil, 23}
+      assert {at.(51).line, at.(51).number} == {nil, 23}
       assert lines.numbers[51] == 23
     end
 
@@ -170,7 +170,7 @@ defmodule Shifu.BranchedTest do
       assert Enum.map(seen(main), &elem(&1, 1)) == Enum.to_list(1..23)
 
       {0, first} = load(tape, initial(id, "21"))
-      assert %{run: nil, branch: "21", calls: calls} = first.session
+      assert %{run: nil, line: "21", calls: calls} = first.session
       assert calls == %{}
       expected = Enum.concat([1..22, 23..27, [33], Enum.to_list(35..49//2), [50]])
       assert Enum.map(seen(first), &elem(&1, 0)) == expected
@@ -191,22 +191,22 @@ defmodule Shifu.BranchedTest do
   test "a Session goes on after the lines on its Tape", context do
     :ok = Tape.append(context.tape, 0, LinesTape.entries(table()))
 
-    agent = start(context)
-    :ok = send_and_wait(agent, "m2", "and?")
+    session = start(context)
+    :ok = send_and_wait(session, "m2", "and?")
     # A subscriber that starts in the middle.
-    :ok = Shifu.subscribe(agent, 50)
+    :ok = Shifu.subscribe(session, 50)
 
     # The list of plugins comes first, then the input.
-    assert_receive {:shifu, _, {:entry, %{position: 50, number: 37, branch: "21"}}}
-    assert_receive {:shifu, _, {:entry, %{position: 51, number: 23, branch: nil}}}
+    assert_receive {:shifu, _, {:entry, %{position: 50, number: 37, line: "21"}}}
+    assert_receive {:shifu, _, {:entry, %{position: 51, number: 23, line: nil}}}
     assert_receive {:shifu, _, {:entry, %{position: 52, number: 24, type: :configured}}}
     # The call that the main line was waiting for has no worker.
     assert_receive {:shifu, _, {:entry, %{position: 53, number: 25, data: %{call_id: 22}}}}
     assert_receive {:shifu, _, {:entry, %{position: 54, number: 26, type: :input_received}}}
-    assert %{position: 54, run: %{started_at: 1}} = Shifu.status(agent)
+    assert %{position: 54, run: %{started_at: 1}} = Shifu.status(session)
   end
 
-  test "a Tape in a file from before there were branches opens as one line", context do
+  test "a Tape in a file from before there were forks opens as one line", context do
     dir = Path.join("tmp", context.id |> :erlang.phash2() |> Integer.to_string())
     File.mkdir_p!(dir)
     on_exit(fn -> File.rm_rf!(dir) end)
@@ -217,35 +217,35 @@ defmodule Shifu.BranchedTest do
       [Entry.input_received("m1", "hi"), Entry.call_requested("work", %{})]
       |> Enum.with_index(1)
       |> Enum.map(fn {entry, at} ->
-        Map.drop(Entry.put_position(entry, at, @at), [:branch, :number])
+        Map.drop(Entry.put_position(entry, at, @at), [:line, :number])
       end)
 
     :ok = Log.append(Path.join(dir, "s_1.jsonl"), 0, old)
-    refute File.read!(Path.join(dir, "s_1.jsonl")) =~ "branch"
+    refute File.read!(Path.join(dir, "s_1.jsonl")) =~ ~s("line")
 
-    assert {:ok, [%{branch: nil, number: nil}, %{branch: nil}]} = Tape.read(tape)
+    assert {:ok, [%{line: nil, number: nil}, %{line: nil}]} = Tape.read(tape)
     {0, state} = load(tape, initial("s_1"))
     assert seen(state) == [{1, 1}, {2, 2}]
     assert %{2 => %{tool: "work"}} = state.session.calls
   end
 
-  test "an entry of a branch is written with its line, and read back with it", context do
+  test "an entry of a fork is written with its line, and read back with it", context do
     dir = Path.join("tmp", context.id |> :erlang.phash2() |> Integer.to_string())
     File.mkdir_p!(dir)
     on_exit(fn -> File.rm_rf!(dir) end)
     tape = Tape.new("s_1", {Jsonl, dir: dir})
     entry = Entry.put_position(Entry.branched(0, nil), 1, @at)
 
-    :ok = Tape.append(tape, 0, [%{entry | branch: "21/25", number: 1}])
+    :ok = Tape.append(tape, 0, [%{entry | line: "21/25", number: 1}])
 
-    assert File.read!(Path.join(dir, "s_1.jsonl")) =~ ~s("branch":"21/25")
-    assert {:ok, [%{branch: "21/25", number: nil}]} = Tape.read(tape)
+    assert File.read!(Path.join(dir, "s_1.jsonl")) =~ ~s("line":"21/25")
+    assert {:ok, [%{line: "21/25", number: nil}]} = Tape.read(tape)
   end
 
   test "an adapter that leaves the line out has it filled in", context do
     old = Tape.new(context.id, {Old, server: start_supervised!(Memory, id: :old)})
     :ok = Tape.append(old, 0, [Entry.put_position(Entry.custom("n", 1), 1, @at)])
-    assert {:ok, [%Entry{branch: nil, number: nil}]} = Tape.read(old)
+    assert {:ok, [%Entry{line: nil, number: nil}]} = Tape.read(old)
     assert Tape.load_snapshot(old, 1) == {:ok, nil}
   end
 
@@ -256,8 +256,8 @@ defmodule Shifu.BranchedTest do
   end
 
   test "what was read for a subscriber waits if nobody can number it", context do
-    agent = start(context)
-    :ok = send_and_wait(agent, "m1", "hi")
+    session = start(context)
+    :ok = send_and_wait(session, "m1", "hi")
     _state = rest(context)
     test = self()
 
@@ -269,7 +269,7 @@ defmodule Shifu.BranchedTest do
       end
     end)
 
-    subscriber = Task.async(fn -> subscribe_and_wait(agent, test) end)
+    subscriber = Task.async(fn -> subscribe_and_wait(session, test) end)
     assert_receive {:reading, writer}
     # The index is forgotten while the read goes on.
     :ok = GenServer.cast(pid(context), {:not_the_end, 99})
@@ -282,8 +282,8 @@ defmodule Shifu.BranchedTest do
   end
 
   # The number of the first entry it gets.
-  defp subscribe_and_wait(agent, test) do
-    :ok = Shifu.subscribe(agent)
+  defp subscribe_and_wait(session, test) do
+    :ok = Shifu.subscribe(session)
     send(test, :subscribed)
 
     receive do
@@ -297,7 +297,7 @@ defmodule Shifu.BranchedTest do
       LinesTape.new()
       |> LinesTape.add(nil, Entry.input_received("m1", "one"))
       |> LinesTape.add(nil, Entry.input_received("m2", "two"))
-      |> LinesTape.branch(nil, 1)
+      |> LinesTape.go_on(nil, 1)
     end
 
     defp with_snapshots(adapter, context, at) do
@@ -364,31 +364,31 @@ defmodule Shifu.BranchedTest do
     storage = {Keeping, server: server, kept: kept, reads: reads}
     opts = [id: context.id, tape: storage, plugins: [Done], snapshot_every: 4]
 
-    {:ok, agent} = Shifu.start_session(opts)
-    for n <- 1..100, do: :ok = send_and_wait(agent, n, "hi")
-    await(fn -> match?(%{run: nil}, Shifu.status(agent)) end)
+    {:ok, session} = Shifu.start_session(opts)
+    for n <- 1..100, do: :ok = send_and_wait(session, n, "hi")
+    await(fn -> match?(%{run: nil}, Shifu.status(session)) end)
     assert Agent.get(kept, &length/1) > 40
 
     :counters.put(reads, 1, 0)
-    :ok = Shifu.rewind(agent, "back", 3)
+    :ok = Shifu.rewind(session, "back", 3)
     assert :counters.get(reads, 1) < 10
 
     :ok = Shifu.close_session(context.id)
     :counters.put(reads, 1, 0)
-    {:ok, agent} = Shifu.start_session(opts)
-    await(fn -> match?(%{state: :ready, behind: 0}, Shifu.status(agent)) end)
+    {:ok, session} = Shifu.start_session(opts)
+    await(fn -> match?(%{state: :ready, behind: 0}, Shifu.status(session)) end)
     assert :counters.get(reads, 1) < 10
   end
 
   test "a list of plugins is that of the path", context do
-    list = &%{plugins: [{&1, []}], tools: %{}, branches: %{}, given: nil}
+    list = &%{plugins: [{&1, []}], tools: %{}, forks: %{}, given: nil}
 
     tape =
       LinesTape.new()
       |> LinesTape.add(nil, Entry.configured(list.(One)))
       |> LinesTape.add(nil, Entry.custom("n", 1))
       |> LinesTape.add(nil, Entry.configured(list.(Two)))
-      |> LinesTape.branch(nil, 2)
+      |> LinesTape.go_on(nil, 2)
 
     :ok = Tape.append(context.tape, 0, LinesTape.entries(tape))
     assert Storage.configured(context.tape, fn -> :ok end) == {:ok, list.(One), 4}
@@ -414,12 +414,12 @@ defmodule Shifu.BranchedTest do
     whole = memory(server, id, entries)
 
     replayed =
-      Map.new(Map.keys(model.tips), fn branch ->
-        {0, state} = load(whole, initial(id, branch))
-        tip = LinesTape.tip(model, branch)
+      Map.new(Map.keys(model.tips), fn line ->
+        {0, state} = load(whole, initial(id, line))
+        tip = LinesTape.tip(model, line)
         expected = for at <- LinesTape.path(model, tip), do: {at, model.numbers[at]}
-        assert seen(state) == expected, "#{message}, line #{inspect(branch)}"
-        {branch, state.session}
+        assert seen(state) == expected, "#{message}, line #{inspect(line)}"
+        {line, state.session}
       end)
 
     {_numbered, lines} = Lines.fill(%Lines{}, entries)
@@ -448,28 +448,28 @@ defmodule Shifu.BranchedTest do
     one = memory(server, snapshot_id, entries)
     :ok = Storage.save_snapshot(one, put_in(state.session.id, snapshot_id))
 
-    for branch <- Map.keys(model.tips) do
-      path = LinesTape.path(model, LinesTape.tip(model, branch))
+    for line <- Map.keys(model.tips) do
+      path = LinesTape.path(model, LinesTape.tip(model, line))
       usable? = Enum.filter(path, &(&1 <= at)) == LinesTape.path(model, taken)
-      {from, again} = load(one, initial(snapshot_id, branch))
-      context = "#{message}, line #{inspect(branch)}, snapshot at #{at}"
+      {from, again} = load(one, initial(snapshot_id, line))
+      context = "#{message}, line #{inspect(line)}, snapshot at #{at}"
 
       assert from == if(usable?, do: at, else: 0), context
-      assert %{again.session | id: id} == replayed[branch], context
+      assert %{again.session | id: id} == replayed[line], context
     end
   end
 
   defp main_tip(entries, at) do
-    case entries |> Enum.take(at) |> Enum.filter(&(&1.branch == nil)) |> List.last() do
+    case entries |> Enum.take(at) |> Enum.filter(&(&1.line == nil)) |> List.last() do
       nil -> %{}
       entry -> %{nil => entry.position}
     end
   end
 
   test "a plugin can't propose where a line goes on from", context do
-    agent = start(context, plugins: [Branches])
-    :ok = Shifu.subscribe(agent)
-    :ok = send_and_wait(agent, "m1", "hi")
+    session = start(context, plugins: [Branches])
+    :ok = Shifu.subscribe(session)
+    :ok = send_and_wait(session, "m1", "hi")
 
     assert_receive {:shifu, _, {:notice, {:invalid_proposal, Branches, :only_the_kernel, _}}}
     refute Enum.any?(entries(context), &(&1.type == :branched))

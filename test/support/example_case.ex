@@ -87,7 +87,7 @@ defmodule Shifu.ExampleCase do
   # The stop is there before the agent hears that the group is written. It can't be
   # answered before that, so this doesn't wait for the answer.
   defp strike(:stop, id) do
-    spawn(fn -> Shifu.stop(Shifu.agent(id), "right now", :run) end)
+    spawn(fn -> Shifu.stop(Shifu.thread(id), "right now", :run) end)
     arrived(Names.whereis({:branch, id}))
   end
 

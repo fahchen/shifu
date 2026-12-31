@@ -129,7 +129,7 @@ defmodule Shifu.InvariantsTest do
   end
 
   test "of tools that keep failing" do
-    fails = for turn <- 1..3, entry <- [tool("a", 9, turn), failed(2 * turn - 1)], do: entry
+    fails = for round <- 1..3, entry <- [tool("a", 9, round), failed(2 * round - 1)], do: entry
     denied = [tool("a", 9, 4), call_finished(7, :denied, {:keeps_failing, 3})]
     assert "a tool keeps failing (7)" in check(Enum.concat(fails, [tool("a", 9, 4)]))
     refute "a tool keeps failing (8)" in check(fails ++ [input(), tool("a", 9, 4)])

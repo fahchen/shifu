@@ -47,7 +47,7 @@ defmodule Shifu.BuildService do
   @impl GenServer
   def handle_call({:start, branch, key}, _from, state) do
     build = by_key(state, key) || map_size(state.builds) + 1
-    builds = Map.put_new(state.builds, build, %{key: key, branch: branch, result: nil})
+    builds = Map.put_new(state.builds, build, %{key: key, ref: branch, result: nil})
 
     case if(state.after_start, do: state.after_start.(), else: {:ok, build}) do
       {:error, :refused} = refused -> {:reply, refused, %{state | after_start: nil}}
@@ -75,7 +75,7 @@ defmodule Shifu.BuildService do
     do: {:reply, :ok, %{state | after_start: fun}}
 
   def handle_call(:builds, _from, state) do
-    builds = for {_number, build} <- Enum.sort(state.builds), do: {build.branch, build.result}
+    builds = for {_number, build} <- Enum.sort(state.builds), do: {build.ref, build.result}
     {:reply, builds, state}
   end
 

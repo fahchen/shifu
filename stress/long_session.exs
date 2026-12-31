@@ -1,7 +1,7 @@
-# One long Session with rewinds and branches: it is opened again, and rewound.
+# One long Session with rewinds and forks: it is opened again, and rewound.
 #
 #     mix run stress/long_session.exs [--entries 100000] [--rewinds 10]
-#       [--branches 10] [--tape jsonl|memory] [--storage-timeout 5000] [--duration 1800] [--seed N]
+#       [--forks 10] [--tape jsonl|memory] [--storage-timeout 5000] [--duration 1800] [--seed N]
 #       [--stall 60] [--limit S] [--log]
 #
 # It passes if the Session can be written, opened and rewound with the state a
@@ -32,7 +32,7 @@ defmodule Stress.LongSession do
     alias Shifu.Plugin
 
     @impl Shifu.Plugin
-    def init(_agent, _opts) do
+    def init(_thread, _opts) do
       tool = %Shifu.Tool{
         name: "count",
         input_schema: %{},
@@ -67,7 +67,7 @@ defmodule Stress.LongSession do
       Stress.options(argv,
         entries: 100_000,
         rewinds: 10,
-        branches: 10,
+        forks: 10,
         tape: "jsonl",
         storage_timeout: 5_000,
         duration: 1_800
@@ -102,22 +102,22 @@ defmodule Stress.LongSession do
     start = [id: @id, tape: spec, plugins: [Count], storage_timeout: options.storage_timeout]
 
     base = memory()
-    {agent, _took} = open(start)
+    {session, _took} = open(start)
 
-    {points, took} = measure(fn -> write(options, agent, spec) end)
-    Stress.say("written: #{Shifu.status(agent).position} entries in #{took}")
+    {points, took} = measure(fn -> write(options, session, spec) end)
+    Stress.say("written: #{Shifu.status(session).position} entries in #{took}")
 
     if options.tape == "jsonl" do
       size = File.stat!(Path.join(dir, "#{@id}.jsonl")).size
       Stress.say("file: #{div(size, 1_000_000)} MB")
     end
 
-    before = Shifu.status(agent)
-    check(options, spec, agent, before.assigns.count, "after writing")
+    before = Shifu.status(session)
+    check(options, spec, session, before.assigns.count, "after writing")
 
     :ok = Shifu.close_session(@id)
     closed = memory()
-    {agent, took} = open(start)
+    {session, took} = open(start)
     Stress.say("opened again: #{took}")
 
     Stress.say(
@@ -125,17 +125,17 @@ defmodule Stress.LongSession do
         "of the storage and the script, #{mb(session_memory())} MB in its processes"
     )
 
-    if Shifu.status(agent).assigns != before.assigns or
-         Shifu.status(agent).position != before.position,
+    if Shifu.status(session).assigns != before.assigns or
+         Shifu.status(session).position != before.position,
        do: fail(options, spec, "another state once it is opened again")
 
-    Enum.each(targets(points), &rewind(options, spec, agent, &1))
+    Enum.each(targets(points), &rewind(options, spec, session, &1))
 
     :ok = Shifu.close_session(@id)
-    {agent, took} = open(start)
+    {session, took} = open(start)
     Stress.say("opened after the rewinds: #{took}")
     {_position, count} = List.last(targets(points))
-    check(options, spec, agent, count, "after opening again")
+    check(options, spec, session, count, "after opening again")
     Stress.say("passed")
   end
 
@@ -144,49 +144,49 @@ defmodule Stress.LongSession do
 
     result =
       measure(fn ->
-        {:ok, agent} = Shifu.start_session(start)
-        ready(agent)
-        agent
+        {:ok, session} = Shifu.start_session(start)
+        ready(session)
+        session
       end)
 
     Watchdog.progress()
     result
   end
 
-  defp ready(agent, deadline \\ nil) do
+  defp ready(session, deadline \\ nil) do
     deadline = deadline || Stress.now() + @patience
 
-    case Shifu.status(agent) do
+    case Shifu.status(session) do
       %{state: :ready, behind: 0} ->
         :ok
 
       status ->
         if Stress.now() > deadline, do: raise("never ready: #{inspect(status)}")
         Process.sleep(5)
-        ready(agent, deadline)
+        ready(session, deadline)
     end
   end
 
   # Inputs until the Tape is long enough, with a rewind now and then. Returns where
   # it was at rest, with the count of then, for the positions still on the last line.
-  defp write(options, agent, spec) do
+  defp write(options, session, spec) do
     every = div(options.entries, options.rewinds + 1)
-    write(options, agent, spec, {1, [], every, every, 1, 0})
+    write(options, session, spec, {1, [], every, every, 1, 0})
   end
 
-  defp write(options, agent, spec, {n, points, every, next, rewinds, forks}) do
+  defp write(options, session, spec, {n, points, every, next, rewinds, forks}) do
     Watchdog.waiting("input #{n} to be written and its Run to end")
-    :ok = Stress.send_and_wait(agent, "i#{n}", n)
-    position = rest(agent, n, Stress.now() + @patience)
+    :ok = Stress.send_and_wait(session, "i#{n}", n)
+    position = rest(session, n, Stress.now() + @patience)
     Watchdog.progress()
     points = [{position, n} | points]
     # Spread over the length, each between two rewinds.
-    forks = if forks < due(options, position), do: fork(agent, n, forks + 1), else: forks
+    forks = if forks < due(options, position), do: fork(session, n, forks + 1), else: forks
 
     cond do
       position >= options.entries ->
-        Stress.say("branches: #{forks}")
-        if forks != options.branches, do: fail(options, spec, "#{forks} branches, not all")
+        Stress.say("forks: #{forks}")
+        if forks != options.forks, do: fail(options, spec, "#{forks} forks, not all")
         points
 
       position >= next and rewinds <= options.rewinds ->
@@ -194,40 +194,40 @@ defmodule Stress.LongSession do
         left = Enum.drop(points, :rand.uniform(min(length(points), 200)) - 1)
         {target, count} = hd(left)
 
-        took = go_back(options, spec, agent, {"w#{rewinds}", target, count})
+        took = go_back(options, spec, session, {"w#{rewinds}", target, count})
         Stress.say("rewind #{rewinds} at #{position} back to #{target}: #{took}")
-        write(options, agent, spec, {n + 1, left, every, next + every, rewinds + 1, forks})
+        write(options, session, spec, {n + 1, left, every, next + every, rewinds + 1, forks})
 
       true ->
-        write(options, agent, spec, {n + 1, points, every, next, rewinds, forks})
+        write(options, session, spec, {n + 1, points, every, next, rewinds, forks})
     end
   end
 
-  # How many branches there have to be once the Tape is that long.
+  # How many forks there have to be once the Tape is that long.
   defp due(options, position) do
-    min(options.branches, div(position * (options.branches + 1), options.entries))
+    min(options.forks, div(position * (options.forks + 1), options.entries))
   end
 
   # Every other one is blank, the others have the conversation so far.
-  defp fork(agent, n, k) do
-    Watchdog.waiting("branch #{k} to end")
+  defp fork(session, n, k) do
+    Watchdog.waiting("fork #{k} to end")
     from = if rem(k, 2) == 0, do: [from: 0], else: []
-    {answer, took} = measure(fn -> fork_and_rest(agent, n, [id: "b#{k}"] ++ from) end)
+    {answer, took} = measure(fn -> fork_and_rest(session, n, [id: "b#{k}"] ++ from) end)
     :ok = answer
-    Stress.say("branch #{k}: #{took}")
+    Stress.say("fork #{k}: #{took}")
     Watchdog.progress()
     k
   end
 
-  defp fork_and_rest(agent, n, opts) do
-    :ok = Shifu.fork(agent, 0, opts)
-    _position = rest(agent, n, Stress.now() + @patience)
+  defp fork_and_rest(session, n, opts) do
+    :ok = Shifu.fork(session, 0, opts)
+    _position = rest(session, n, Stress.now() + @patience)
     :ok
   end
 
   # Waits until the Run of the input is over.
-  defp rest(agent, n, deadline) do
-    case Shifu.status(agent) do
+  defp rest(session, n, deadline) do
+    case Shifu.status(session) do
       %{behind: 0, run: nil, calls: calls, assigns: %{count: ^n}, position: position}
       when map_size(calls) == 0 ->
         position
@@ -235,7 +235,7 @@ defmodule Stress.LongSession do
       status ->
         if Stress.now() > deadline, do: raise("the Run of #{n} never ends: #{inspect(status)}")
         Process.sleep(0)
-        rest(agent, n, deadline)
+        rest(session, n, deadline)
     end
   end
 
@@ -245,31 +245,31 @@ defmodule Stress.LongSession do
     [Enum.at(points, div(length(points), 2)), Enum.at(points, 9)]
   end
 
-  defp rewind(options, spec, agent, {target, count}) do
-    took = go_back(options, spec, agent, {"after #{target}", target, count})
+  defp rewind(options, spec, session, {target, count}) do
+    took = go_back(options, spec, session, {"after #{target}", target, count})
     Stress.say("rewind to #{target}: #{took}")
-    check(options, spec, agent, count, "after the rewind to #{target}")
+    check(options, spec, session, count, "after the rewind to #{target}")
   end
 
-  defp go_back(options, spec, agent, {id, target, count}) do
+  defp go_back(options, spec, session, {id, target, count}) do
     Watchdog.waiting("the rewind to #{target}")
-    {answer, took} = measure(fn -> Shifu.rewind(agent, id, target) end)
+    {answer, took} = measure(fn -> Shifu.rewind(session, id, target) end)
     if answer != :ok, do: fail(options, spec, "rewind to #{target}: #{inspect(answer)}")
-    ready(agent)
+    ready(session)
     Watchdog.progress()
 
-    case Shifu.status(agent) do
+    case Shifu.status(session) do
       %{assigns: %{count: ^count}, run: nil} -> took
       status -> fail(options, spec, "after a rewind to #{target}: #{inspect(status)}")
     end
   end
 
-  defp check(options, spec, agent, count, at) do
+  defp check(options, spec, session, count, at) do
     Watchdog.waiting("the check #{at}")
     entries = tape(spec)
     tree = Check.tree(entries)
     replay = Check.replay(tree, Check.tip(tree, nil))
-    status = Shifu.status(agent)
+    status = Shifu.status(session)
 
     problem =
       Check.problem(entries) ||

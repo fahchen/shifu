@@ -38,7 +38,7 @@ defmodule Shifu.Kernel.OpenCall do
     field :worker, {pid(), reference()}
     field :timer, reference()
     field :kills, non_neg_integer(), default: 0
-    field :branch, String.t()
+    field :line, String.t()
   end
 
   @type result :: {Entry.t(), added :: [Entry.t()] | Shifu.Kernel.ModelRewind.wanted()}

@@ -8,11 +8,11 @@ defmodule Shifu.Model.ConversationTest do
 
   @plugins [DefaultLoop]
 
-  describe "turns/1" do
+  describe "messages/1" do
     test "are the inputs and answers" do
-      turns = turns([input("hi"), request(), answer("hello"), input("bye")])
+      messages = messages([input("hi"), request(), answer("hello"), input("bye")])
 
-      assert turns == [
+      assert messages == [
                {:user, "hi"},
                {:assistant, %{text: "hello", tools: []}, []},
                {:user, "bye"}
@@ -21,8 +21,8 @@ defmodule Shifu.Model.ConversationTest do
 
     test "have the results right after the answer, in the order of the tools" do
       # 3 is the answer, the calls are 4 and 5
-      turns =
-        turns([
+      messages =
+        messages([
           input("hi"),
           request(),
           answer("wait", [tool("a"), tool("b", %{"x" => 1})]),
@@ -33,7 +33,8 @@ defmodule Shifu.Model.ConversationTest do
           Entry.call_finished(4, :ok, "first")
         ])
 
-      assert [{:user, "hi"}, {:assistant, answer, ["first", "second"]}, {:user, "faster"}] = turns
+      assert [{:user, "hi"}, {:assistant, answer, ["first", "second"]}, {:user, "faster"}] =
+               messages
 
       assert answer.tools == [
                %{name: "a", args: %{}, id: "call_3_1"},
@@ -42,25 +43,27 @@ defmodule Shifu.Model.ConversationTest do
     end
 
     test "keep the IDs the service gave" do
-      turns = turns([input("hi"), request(), answer(nil, [Map.put(tool("a"), :id, "x9")])])
-      assert [_input, {:assistant, %{tools: [%{id: "x9"}]}, [_no_result]}] = turns
+      messages = messages([input("hi"), request(), answer(nil, [Map.put(tool("a"), :id, "x9")])])
+      assert [_input, {:assistant, %{tools: [%{id: "x9"}]}, [_no_result]}] = messages
     end
 
     test "say so if a tool has no result" do
-      turns = turns([input("hi"), request(), answer(nil, [tool("a")]), tool_call("a", {3, 1})])
-      assert [_input, {:assistant, _answer, ["There is no result yet."]}] = turns
+      messages =
+        messages([input("hi"), request(), answer(nil, [tool("a")]), tool_call("a", {3, 1})])
+
+      assert [_input, {:assistant, _answer, ["There is no result yet."]}] = messages
     end
 
     test "put what arrived during a request after its answer" do
-      turns = turns([input("one"), request(), input("two"), input("three"), answer("1")])
+      messages = messages([input("one"), request(), input("two"), input("three"), answer("1")])
 
       assert [{:user, "one"}, {:assistant, %{text: "1"}, []}, {:user, "two"}, {:user, "three"}] =
-               turns
+               messages
     end
 
     test "have only the result if a call was in the background but the model was not asked" do
-      turns =
-        turns([
+      messages =
+        messages([
           input("hi"),
           request(),
           answer(nil, [tool("a")]),
@@ -69,7 +72,7 @@ defmodule Shifu.Model.ConversationTest do
           Entry.call_finished(4, :ok, "done")
         ])
 
-      assert [{:user, "hi"}, {:assistant, _answer, ["done"]}] = turns
+      assert [{:user, "hi"}, {:assistant, _answer, ["done"]}] = messages
     end
 
     test "tell a result as a note once the model knows that the call is running" do
@@ -87,22 +90,22 @@ defmodule Shifu.Model.ConversationTest do
 
       # The result comes after the model answered
       assert [{:user, "hi"}, {:assistant, _answer, [^running]}, {:assistant, _ok, []}, ^result] =
-               turns(entries ++ [answer("ok", [], 6), Entry.call_finished(4, :ok, "done")])
+               messages(entries ++ [answer("ok", [], 6), Entry.call_finished(4, :ok, "done")])
 
       # and while it is still answering
       assert [{:user, "hi"}, {:assistant, _answer, [^running]}, {:assistant, _ok, []}, ^result] =
-               turns(entries ++ [Entry.call_finished(4, :ok, "done"), answer("ok", [], 6)])
+               messages(entries ++ [Entry.call_finished(4, :ok, "done"), answer("ok", [], 6)])
     end
 
     test "tell the results of a plugin's calls as notes" do
-      turns =
-        turns([
+      messages =
+        messages([
           input("hi"),
           Entry.call_requested("lint", %{}, source: SomePlugin),
           Entry.call_finished(2, :ok, %{warnings: 2})
         ])
 
-      assert turns == [{:user, "hi"}, {:note, ~s(Result of lint:\n{"warnings":2})}]
+      assert messages == [{:user, "hi"}, {:note, ~s(Result of lint:\n{"warnings":2})}]
     end
 
     test "cope with a conversation that a plugin has shortened" do
@@ -113,7 +116,7 @@ defmodule Shifu.Model.ConversationTest do
         %{role: :assistant, position: 10, request: 9, content: %{text: "fine", tools: []}}
       ]
 
-      assert Conversation.turns(messages) == [
+      assert Conversation.messages(messages) == [
                {:user, "so far: nothing"},
                {:note, "Result of a:\ndone"},
                {:assistant, %{text: "ok", tools: []}, []},
@@ -123,8 +126,8 @@ defmodule Shifu.Model.ConversationTest do
 
     test "start with the summary, also if the answer after it was asked for earlier" do
       # The answer came after 3, but the model had not seen that yet
-      turns =
-        turns([
+      messages =
+        messages([
           input("one"),
           request(),
           input("two"),
@@ -138,13 +141,13 @@ defmodule Shifu.Model.ConversationTest do
                {:user, "one and two"},
                {:assistant, %{text: "1"}, []},
                {:assistant, %{text: "2"}, []}
-             ] = turns
+             ] = messages
     end
 
     test "start with the summary, also if an answer before its end had to stay" do
       # The tool of 3 still runs in the background
-      turns =
-        turns([
+      messages =
+        messages([
           input("one"),
           request(),
           answer(nil, [tool("a")]),
@@ -159,13 +162,13 @@ defmodule Shifu.Model.ConversationTest do
         ])
 
       assert [{:user, "one, then two"}, {:assistant, _asks, ["Running" <> _note]} | _later] =
-               turns
+               messages
     end
 
     test "say which answers the model gave while it still saw what a summary stands for" do
       # The summary at 7 comes while the request at 5 runs. The one at 9 is sent after it.
-      turns =
-        turns([
+      messages =
+        messages([
           input("one"),
           request(),
           answer("1"),
@@ -178,7 +181,7 @@ defmodule Shifu.Model.ConversationTest do
           answer("3", [], 9)
         ])
 
-      assert [{:user, "one"} | said] = turns
+      assert [{:user, "one"} | said] = messages
 
       assert for({:assistant, answer, []} <- said, do: {answer.text, answer[:before_summary]}) ==
                [{"1", true}, {"2", true}, {"3", nil}]
@@ -229,7 +232,8 @@ defmodule Shifu.Model.ConversationTest do
         Entry.stop_requested(:run, "s1")
       ]
 
-      assert [_input, {:assistant, _answer, ["Cancelled.\nIt never started."]}] = turns(entries)
+      assert [_input, {:assistant, _answer, ["Cancelled.\nIt never started."]}] =
+               messages(entries)
     end
 
     test "keep content that has parts, and turn other data into text" do
@@ -241,7 +245,7 @@ defmodule Shifu.Model.ConversationTest do
             {[], "[]"},
             {%{event: "push"}, ~s({"event":"push"})}
           ],
-          do: assert(turns([input(content)]) == [{:user, expected}])
+          do: assert(messages([input(content)]) == [{:user, expected}])
     end
   end
 
@@ -254,9 +258,9 @@ defmodule Shifu.Model.ConversationTest do
     assert Conversation.text(%{"a" => <<255>>}) == ~s(%{"a" => <<255>>})
   end
 
-  defp turns(entries) do
+  defp messages(entries) do
     session = Fold.apply_entries(Fold.new(@plugins), @plugins, entries)
-    Conversation.turns(session.assigns.messages)
+    Conversation.messages(session.assigns.messages)
   end
 
   defp result(outcome, value) do
@@ -268,7 +272,7 @@ defmodule Shifu.Model.ConversationTest do
       Entry.call_finished(4, outcome, value)
     ]
 
-    assert [_input, {:assistant, _answer, [result]}] = turns(entries)
+    assert [_input, {:assistant, _answer, [result]}] = messages(entries)
     result
   end
 

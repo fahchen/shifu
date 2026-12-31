@@ -9,7 +9,7 @@ defmodule Shifu.Session do
   ## Fields
 
     * `id`
-    * `branch` - the line this is the Session of, `nil` for the main one. It is
+    * `line` - the line this is the Session of, `nil` for the main one. It is
       computed from the entries on the path of that line.
     * `position` - of the last entry of the Tape that was looked at, 0 for an empty
       one. Those of other lines and of parts that a rewind has left count here too.
@@ -56,7 +56,7 @@ defmodule Shifu.Session do
   typed_structor do
     field :id, String.t(), enforce: true
     field :run, Run.t()
-    field :branch, Entry.branch()
+    field :line, Entry.line()
     field :position, non_neg_integer(), default: 0
     field :calls, %{optional(Entry.call_id()) => Call.t()}, default: %{}
     field :ids, %{optional({Entry.type(), term()}) => Entry.position()}, default: %{}

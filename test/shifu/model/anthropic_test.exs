@@ -78,7 +78,7 @@ defmodule Shifu.Model.AnthropicTest do
         %{name: "lookup", description: "Find", input_schema: %{"type" => "object"}},
         %{name: "anything", description: nil, input_schema: %{}}
       ],
-      turns: [{:user, "hi"}]
+      messages: [{:user, "hi"}]
     }
 
     assert {:ok, _answer} =
@@ -126,7 +126,7 @@ defmodule Shifu.Model.AnthropicTest do
 
   test "streams text and thinking, parses tool input and replays native blocks and results" do
     service = FakeService.start([[@events, {:send, @stream}]])
-    assert {:ok, answer} = ask(%{turns: [{:user, "find"}]}, service)
+    assert {:ok, answer} = ask(%{messages: [{:user, "find"}]}, service)
 
     assert emitted() == [
              reasoning: "They want ",
@@ -161,7 +161,7 @@ defmodule Shifu.Model.AnthropicTest do
 
     assert_receive {:request, 1, _request}
 
-    assert body(%{turns: [{:assistant, answer, ["found"]}]})["messages"] == [
+    assert body(%{messages: [{:assistant, answer, ["found"]}]})["messages"] == [
              %{"role" => "assistant", "content" => content},
              %{
                "role" => "user",
@@ -177,7 +177,7 @@ defmodule Shifu.Model.AnthropicTest do
         tools: [%{id: "toolu_1", name: "renamed", args: %{"q" => "new"}}]
     }
 
-    assert body(%{turns: [{:assistant, edited, ["found"]}]})["messages"] == [
+    assert body(%{messages: [{:assistant, edited, ["found"]}]})["messages"] == [
              %{
                "role" => "assistant",
                "content" => [
@@ -239,13 +239,13 @@ defmodule Shifu.Model.AnthropicTest do
   end
 
   test "handles notes, answers without blocks and every delta kind" do
-    turns = [
+    messages = [
       {:note, "background result"},
       {:assistant, %{text: "from another service", tools: []}, []},
       {:assistant, %{text: nil, tools: []}, []}
     ]
 
-    assert body(%{turns: turns})["messages"] == [
+    assert body(%{messages: messages})["messages"] == [
              %{"role" => "user", "content" => "background result"},
              %{
                "role" => "assistant",
@@ -331,9 +331,9 @@ defmodule Shifu.Model.AnthropicTest do
     assert %{text: nil, tools: []} = nothing
     assert_receive {:request, 1, _request}
 
-    turns = [{:user, "hi"}, {:assistant, nothing, []}, {:user, "go on"}]
+    messages = [{:user, "hi"}, {:assistant, nothing, []}, {:user, "go on"}]
 
-    assert body(%{turns: turns})["messages"] == [
+    assert body(%{messages: messages})["messages"] == [
              %{"role" => "user", "content" => "hi"},
              %{"role" => "user", "content" => "go on"}
            ]
@@ -348,7 +348,7 @@ defmodule Shifu.Model.AnthropicTest do
 
     for answer <- [blank, edited] do
       assert [%{"role" => "assistant", "content" => [^call]}, %{"role" => "user"}] =
-               body(%{turns: [{:assistant, answer, ["found"]}]})["messages"]
+               body(%{messages: [{:assistant, answer, ["found"]}]})["messages"]
     end
   end
 
@@ -535,7 +535,7 @@ defmodule Shifu.Model.AnthropicTest do
   end
 
   defp ask(request, service, opts \\ []) do
-    request = Map.merge(%{params: %{}, system: nil, tools: [], turns: []}, request)
+    request = Map.merge(%{params: %{}, system: nil, tools: [], messages: []}, request)
     opts = Anthropic.init(Keyword.merge([base_url: @url, req_options: service], opts))
     test = self()
 

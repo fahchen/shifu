@@ -31,22 +31,22 @@ defmodule Shifu.Model.Conversation do
     * `{:assistant, answer, results}` - an answer, with the result of each of its
       tools in the same order. Every tool has an `:id`.
   """
-  @type turn ::
+  @type message ::
           {:user, String.t() | [map(), ...]}
           | {:note, String.t()}
           | {:assistant, DefaultLoop.answer(), [String.t()]}
 
   @no_result "There is no result yet."
 
-  @doc "The conversation as a list of turns."
-  @spec turns([DefaultLoop.message()]) :: [turn()]
-  def turns(messages) do
+  @doc "The conversation as a list of messages."
+  @spec messages([DefaultLoop.message()]) :: [message()]
+  def messages(messages) do
     since = messages |> Enum.map(&Map.get(&1, :since, 0)) |> Enum.max(fn -> 0 end)
     messages = messages |> Enum.map(&mark(&1, since)) |> Enum.reduce([], &put_after_answer/2)
 
     messages
     |> Enum.reverse()
-    |> Enum.reduce(%{turns: [], answer: nil, tools: %{}}, &add/2)
+    |> Enum.reduce(%{messages: [], answer: nil, tools: %{}}, &add/2)
     |> close()
     |> Enum.reverse()
   end
@@ -70,7 +70,7 @@ defmodule Shifu.Model.Conversation do
   defp unseen?(message, request), do: Map.get(message, :position, 0) > request
 
   defp add(%{role: :user, content: content}, state),
-    do: put_turn(state, {:user, content(content)})
+    do: put_message(state, {:user, content(content)})
 
   defp add(%{role: :assistant, content: answer} = message, state) do
     # A plugin's own message has no position, but it may be the only one.
@@ -82,7 +82,7 @@ defmodule Shifu.Model.Conversation do
 
     %{
       state
-      | turns: close(state),
+      | messages: close(state),
         answer: %{answer: %{answer | tools: tools}, position: position, results: %{}, later: []},
         tools: Map.merge(state.tools, known)
     }
@@ -91,7 +91,7 @@ defmodule Shifu.Model.Conversation do
   defp add(%{role: :tool, source: source} = message, state) do
     if asked_for?(state, source),
       do: put_in(state.answer.results[source], result(message)),
-      else: put_turn(state, {:note, note(message, state.tools[source])})
+      else: put_message(state, {:note, note(message, state.tools[source])})
   end
 
   defp asked_for?(%{answer: %{position: position}, tools: tools}, {position, _index} = source),
@@ -99,17 +99,19 @@ defmodule Shifu.Model.Conversation do
 
   defp asked_for?(_state, _source), do: false
 
-  defp put_turn(%{answer: nil} = state, turn), do: %{state | turns: [turn | state.turns]}
-  defp put_turn(state, turn), do: update_in(state.answer.later, &[turn | &1])
+  defp put_message(%{answer: nil} = state, message),
+    do: %{state | messages: [message | state.messages]}
 
-  defp close(%{turns: turns, answer: nil}), do: turns
+  defp put_message(state, message), do: update_in(state.answer.later, &[message | &1])
 
-  defp close(%{turns: turns, answer: %{answer: answer, position: position} = open}) do
+  defp close(%{messages: messages, answer: nil}), do: messages
+
+  defp close(%{messages: messages, answer: %{answer: answer, position: position} = open}) do
     results =
       for {_tool, index} <- Enum.with_index(answer.tools, 1),
           do: Map.get(open.results, {position, index}, @no_result)
 
-    Enum.concat(open.later, [{:assistant, answer, results} | turns])
+    Enum.concat(open.later, [{:assistant, answer, results} | messages])
   end
 
   # Services may leave out the ID, and the results refer to it.

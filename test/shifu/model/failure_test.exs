@@ -137,7 +137,7 @@ defmodule Shifu.Model.FailureTest do
 
   defp ask_service(provider, service, opts) do
     config = provider.init([base_url: "http://model.test/v1", req_options: service] ++ opts)
-    request = %{params: %{}, system: nil, tools: [], turns: [{:user, "hi"}]}
+    request = %{params: %{}, system: nil, tools: [], messages: [{:user, "hi"}]}
     provider.request(request, fn _output -> :ok end, config)
   end
 end

@@ -147,7 +147,7 @@ defmodule Shifu.Kernel.Branch do
     * `:max_proposals` - how many in a row, without a message in between
     * `:hibernate_after` - milliseconds without a message
 
-  For a branch also `:branch`, its name, and `:fork`.
+  For a fork also `:line`, its name, and `:fork`.
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) do
@@ -157,7 +157,7 @@ defmodule Shifu.Kernel.Branch do
     GenServer.start_link(
       __MODULE__,
       opts,
-      [name: Names.via({:branch, Names.line(session_id, opts[:branch])})] ++ idle
+      [name: Names.via({:branch, Names.line(session_id, opts[:line])})] ++ idle
     )
   end
 
@@ -167,15 +167,15 @@ defmodule Shifu.Kernel.Branch do
     # Until the manager of plugins says which there are.
     {:ok, config} = Config.new([])
 
-    name = opts[:branch]
+    name = opts[:line]
     state = State.new(config, session_id, %{})
     branch_opts = Keyword.take(opts, [:snapshot_every, :max_proposals, :hibernate_after])
 
     runtime = %Runtime{
-      branch: name,
-      initial: put_in(state.session.branch, name),
+      line: name,
+      initial: put_in(state.session.line, name),
       requests: Requests.new(session_id),
-      calls: %Calls{session_id: session_id, branch: name, branch_opts: branch_opts, tools: %{}},
+      calls: %Calls{session_id: session_id, line: name, branch_opts: branch_opts, tools: %{}},
       snapshot_every: Keyword.fetch!(opts, :snapshot_every),
       max_proposals: Keyword.fetch!(opts, :max_proposals)
     }
@@ -211,7 +211,7 @@ defmodule Shifu.Kernel.Branch do
   # A branch that ends takes nothing more.
   def handle_cast({:request, ref, _request}, %{closing: closing, reported: reported} = branch)
       when closing != nil or reported != nil do
-    Runtime.reply(branch.runtime, ref, {:rejected, :branch_finished})
+    Runtime.reply(branch.runtime, ref, {:rejected, :fork_finished})
     {:noreply, branch}
   end
 
@@ -256,7 +256,7 @@ defmodule Shifu.Kernel.Branch do
 
   # A rewind that the branch before this one was asked for: the agent has told whoever
   # sent it that it failed, so it must not be written.
-  def handle_cast({:change, _manager, {_ref, %{branch: asked}} = from, _setup}, branch)
+  def handle_cast({:change, _manager, {_ref, %{line: asked}} = from, _setup}, branch)
       when asked != self() do
     tell_manager(branch, {:not_written, from})
     {:noreply, branch}
@@ -428,7 +428,7 @@ defmodule Shifu.Kernel.Branch do
 
       agent ->
         monitor = Process.monitor(agent)
-        :ok = GenServer.cast(agent, {:branch, branch.runtime.branch, self()})
+        :ok = GenServer.cast(agent, {:branch, branch.runtime.line, self()})
         rebuild(put_in(%{branch | monitor: monitor}.runtime.agent, agent))
     end
   end
@@ -621,7 +621,7 @@ defmodule Shifu.Kernel.Branch do
   # A plugin broke or the Tape failed, after which this is tried again.
   defp told({{:error, _reason}, runtime}), do: runtime
 
-  defp told_id(branch), do: {:shifu_fork, branch.runtime.branch}
+  defp told_id(branch), do: {:shifu_fork, branch.runtime.line}
 
   # Whether it is a branch that doesn't have what it is told yet.
   defp untold?(%{fork: %{}, runtime: %{kernel: %{session: session}}} = branch),

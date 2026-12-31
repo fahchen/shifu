@@ -14,7 +14,7 @@ defmodule Shifu.Examples.Builds do
   alias Shifu.Tool.Context
 
   @impl Shifu.Plugin
-  def init(agent, opts) do
+  def init(thread, opts) do
     {module, account} = opts[:service]
 
     start = %Shifu.Tool{
@@ -22,7 +22,7 @@ defmodule Shifu.Examples.Builds do
       description: "Starts a build. Its result comes later, as a message.",
       input_schema: %{
         type: "object",
-        properties: %{branch: %{type: "string"}},
+        properties: %{"branch" => %{type: "string"}},
         required: ["branch"]
       },
       output_schema: %{type: "object", properties: %{build: %{type: "integer"}}},
@@ -36,6 +36,6 @@ defmodule Shifu.Examples.Builds do
       end
     }
 
-    %{tools: [start], children: [{__MODULE__.Watcher, agent: agent, service: opts[:service]}]}
+    %{tools: [start], children: [{__MODULE__.Watcher, thread: thread, service: opts[:service]}]}
   end
 end

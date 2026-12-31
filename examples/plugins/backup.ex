@@ -12,7 +12,7 @@ defmodule Shifu.Examples.Backup do
   use Shifu.Plugin, on_crash: :fail_run
 
   @impl Shifu.Plugin
-  def init(_agent, opts) do
+  def init(_thread, opts) do
     save = Keyword.get(opts, :save, fn -> {:ok, :saved} end)
 
     backup = %Shifu.Tool{

@@ -67,7 +67,7 @@ defmodule Shifu.Kernel.BranchSupervisor do
     branches = [name: Names.via({:branches, line})] ++ idle
 
     source =
-      case opts[:branch] do
+      case opts[:line] do
         nil -> opts[:given]
         branch -> {:branch, branch, opts[:fork].args}
       end
@@ -87,5 +87,5 @@ defmodule Shifu.Kernel.BranchSupervisor do
     Supervisor.init(children, strategy: :one_for_one)
   end
 
-  defp line(opts), do: Names.line(Keyword.fetch!(opts, :id), opts[:branch])
+  defp line(opts), do: Names.line(Keyword.fetch!(opts, :id), opts[:line])
 end

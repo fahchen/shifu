@@ -19,7 +19,7 @@ defmodule Shifu.Examples.SlackBridge do
   @max_tries 3
 
   @impl Shifu.Plugin
-  def init(agent, opts) do
+  def init(thread, opts) do
     %{slack: slack, channel: channel} = Map.new(opts)
 
     post = %Shifu.Tool{
@@ -31,7 +31,7 @@ defmodule Shifu.Examples.SlackBridge do
 
     %{
       tools: [post],
-      children: [{__MODULE__.Listener, agent: agent, slack: slack, channel: channel}],
+      children: [{__MODULE__.Listener, thread: thread, slack: slack, channel: channel}],
       # Each answer comes with how often it was tried.
       private: %{queue: [], sending: nil}
     }
@@ -57,9 +57,9 @@ defmodule Shifu.Examples.SlackBridge do
       {^id, text, tries} ->
         sent(session, call, failed?(data), {text, tries})
 
-      # The answer of a branch is for the line that opened it.
+      # The answer of a fork is for the line that opened it.
       _other ->
-        if session.branch == nil and answer?(call, data),
+        if session.line == nil and answer?(call, data),
           do: enqueue(session, data.value.text),
           else: session
     end

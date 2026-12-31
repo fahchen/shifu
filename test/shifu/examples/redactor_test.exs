@@ -34,7 +34,7 @@ defmodule Shifu.Examples.RedactorTest do
 
     read = fn _args, _context -> {:ok, "a secret and a secret"} end
 
-    agent =
+    session =
       start(
         context,
         [
@@ -43,7 +43,7 @@ defmodule Shifu.Examples.RedactorTest do
         ] ++ opts
       )
 
-    :ok = send_and_wait(agent, "m1", "go")
+    :ok = send_and_wait(session, "m1", "go")
     await(fn -> List.last(types(context)) == :run_finished end)
     refute inspect(Enum.reject(entries(context), &(&1.position == 6))) =~ "a secret"
     Enum.at(entries(context), 4)
@@ -63,7 +63,7 @@ defmodule Shifu.Examples.RedactorTest do
   end
 
   test "one without secrets stays as it is" do
-    %{private: private} = Redactor.init(Shifu.agent("s_1"), elem(@redactor, 1))
+    %{private: private} = Redactor.init(Shifu.thread("s_1"), elem(@redactor, 1))
     session = %{Shifu.Session.new("s_1") | private: private}
     entry = Entry.call_finished(1, :ok, "nothing to hide")
     assert Redactor.prepare_entry(session, entry) == entry
@@ -101,13 +101,13 @@ defmodule Shifu.Examples.RedactorTest do
       {:ok, %{text: "", tools: []}}
     end
 
-    agent =
+    session =
       start(context,
         plugins: [@redactor, memory, DefaultLoop],
         toolbox: %{"model" => [run: model]}
       )
 
-    :ok = send_and_wait(agent, "m1", "Deploy it, my key is sk-1.")
+    :ok = send_and_wait(session, "m1", "Deploy it, my key is sk-1.")
     await(fn -> List.last(types(context)) == :run_finished end)
 
     assert [%{data: %{content: text}}, %{data: %{name: "redacted", data: %{count: 1}}} | _rest] =
@@ -119,7 +119,7 @@ defmodule Shifu.Examples.RedactorTest do
   end
 
   test "secrets are found in maps, too" do
-    %{private: private} = Redactor.init(Shifu.agent("s_1"), elem(@redactor, 1))
+    %{private: private} = Redactor.init(Shifu.thread("s_1"), elem(@redactor, 1))
     session = %{Shifu.Session.new("s_1") | private: private}
 
     value = %{
@@ -135,14 +135,14 @@ defmodule Shifu.Examples.RedactorTest do
   end
 
   test "what somebody assigns is cleaned as well, or denied by the other one", context do
-    agent = start(context, plugins: [@redactor])
-    :ok = Shifu.assign(agent, :title, "my secret")
-    assert Shifu.status(agent).assigns == %{title: "my ***"}
+    session = start(context, plugins: [@redactor])
+    :ok = Shifu.assign(session, :title, "my secret")
+    assert Shifu.status(session).assigns == %{title: "my ***"}
 
     context = %{context | id: context.id <> " guard"}
-    agent = start(context, plugins: [Guard])
-    assert Shifu.assign(agent, :title, "my secret") == {:rejected, "it has a password in it"}
-    assert Shifu.assign(agent, :title, "mine") == :ok
+    session = start(context, plugins: [Guard])
+    assert Shifu.assign(session, :title, "my secret") == {:rejected, "it has a password in it"}
+    assert Shifu.assign(session, :title, "mine") == :ok
     :ok = Shifu.close_session(context.id)
   end
 
@@ -169,13 +169,13 @@ defmodule Shifu.Examples.RedactorTest do
   test "metadata is cleaned as well, whatever it comes with", context do
     wait = fn _args, _context -> receive do: (:never -> :ok) end
     toolbox = %{"search" => [run: wait]}
-    agent = start(context, plugins: [@redactor, Search], toolbox: toolbox)
+    session = start(context, plugins: [@redactor, Search], toolbox: toolbox)
 
-    :ok = send_and_wait(agent, "m1", "hi", Search.meta())
+    :ok = send_and_wait(session, "m1", "hi", Search.meta())
     await(fn -> length(entries(context)) == 4 end)
-    :ok = Shifu.background(agent, 4, Search.meta())
+    :ok = Shifu.background(session, 4, Search.meta())
     await(fn -> :run_finished in types(context) end)
-    :ok = Shifu.append(agent, "c1", Entry.custom("note", nil, meta: Search.meta()))
+    :ok = Shifu.append(session, "c1", Entry.custom("note", nil, meta: Search.meta()))
 
     written = for %{data: %{by: Redactor}} = entry <- entries(context), do: entry
     others = entries(context) -- written

@@ -21,31 +21,32 @@ defmodule Shifu.Examples.PauseTest do
       "search" => [run: fn _args, _context -> {:ok, []} end]
     }
 
-    %{agent: start(context, plugins: [Pause, DefaultLoop], toolbox: toolbox)}
+    %{session: start(context, plugins: [Pause, DefaultLoop], toolbox: toolbox)}
   end
 
-  test "holds new calls until it is resumed, also after a restart", %{agent: agent} = context do
-    :ok = send_and_wait(agent, "m1", "go")
+  test "holds new calls until it is resumed, also after a restart",
+       %{session: session} = context do
+    :ok = send_and_wait(session, "m1", "go")
     assert_receive {:asked, 3, model}
-    :ok = Shifu.append(agent, "a1", Entry.custom("paused", nil))
+    :ok = Shifu.append(session, "a1", Entry.custom("paused", nil))
 
     # What was asked for before goes on.
     send(model, {:answer, [%{name: "search", args: %{}}]})
-    held = fn -> match?(%{held: [%{reason: :paused}]}, Shifu.status(agent)) end
+    held = fn -> match?(%{held: [%{reason: :paused}]}, Shifu.status(session)) end
     await(held)
     crash(context)
     await(held)
 
-    :ok = Shifu.append(agent, "a2", Entry.custom("resumed", nil))
+    :ok = Shifu.append(session, "a2", Entry.custom("resumed", nil))
     assert_receive {:asked, 9, model}
     send(model, {:answer, []})
     await(fn -> List.last(types(context)) == :run_finished end)
   end
 
-  test "can be stopped while it is paused", %{agent: agent} = context do
-    :ok = Shifu.append(agent, "a1", Entry.custom("paused", nil))
-    :ok = send_and_wait(agent, "m1", "go")
-    :ok = Shifu.stop(agent, "s1", :run)
+  test "can be stopped while it is paused", %{session: session} = context do
+    :ok = Shifu.append(session, "a1", Entry.custom("paused", nil))
+    :ok = send_and_wait(session, "m1", "go")
+    :ok = Shifu.stop(session, "s1", :run)
     await(fn -> List.last(types(context)) == :run_finished end)
     refute_received {:asked, _id, _pid}
   end

@@ -20,7 +20,7 @@ defmodule Shifu.ModelInSessionTest do
     use Shifu.Plugin
 
     @impl Shifu.Plugin
-    def init(_agent, opts) do
+    def init(_thread, opts) do
       search = %Shifu.Tool{
         name: "search",
         description: "Searches.",
@@ -74,10 +74,10 @@ defmodule Shifu.ModelInSessionTest do
 
   test "asks, runs the tool and asks again with its result", context do
     service = FakeService.start([asks_for([{"search", ~s({"q":"a"})}]), says("found it")])
-    agent = start_model(context, service)
+    session = start_model(context, service)
 
-    :ok = Shifu.subscribe(agent)
-    :ok = send_and_wait(agent, "m1", "look for a")
+    :ok = Shifu.subscribe(session)
+    :ok = send_and_wait(session, "m1", "look for a")
     assert_receive {:shifu, _id, {:entry, %{type: :run_finished}}}, 1_000
 
     assert_receive {:shifu, _id, {:notice, {:output, 7, {:text, "found it"}}}}
@@ -107,9 +107,9 @@ defmodule Shifu.ModelInSessionTest do
     sends = for piece <- pieces, do: {:send, chunk(%{"content" => piece})}
     done = [{:send, chunk(%{}, "stop")}, {:send, @done}]
     service = FakeService.start([[@events | sends] ++ done])
-    agent = start_model(context, service)
-    :ok = Shifu.subscribe(agent)
-    :ok = send_and_wait(agent, "m1", "count")
+    session = start_model(context, service)
+    :ok = Shifu.subscribe(session)
+    :ok = send_and_wait(session, "m1", "count")
 
     {streamed, %{value: %{text: text}}} = streamed(3)
     assert streamed == pieces
@@ -120,11 +120,11 @@ defmodule Shifu.ModelInSessionTest do
 
   test "nothing is streamed any more once a request is stopped", context do
     service = FakeService.start([[@events, {:repeat, chunk(%{"content" => "a"})}]])
-    agent = start_model(context, service)
-    :ok = Shifu.subscribe(agent)
-    :ok = send_and_wait(agent, "m1", "hi")
+    session = start_model(context, service)
+    :ok = Shifu.subscribe(session)
+    :ok = send_and_wait(session, "m1", "hi")
     assert_receive {:shifu, _id, {:notice, {:output, 3, {:text, "a"}}}}
-    :ok = Shifu.stop(agent, "s1", :run)
+    :ok = Shifu.stop(session, "s1", :run)
 
     {streamed, %{outcome: :cancelled}} = streamed(3)
     assert Enum.uniq(streamed) in [[], ["a"]]
@@ -192,8 +192,8 @@ defmodule Shifu.ModelInSessionTest do
 
     for last <- 1..9 do
       context = %{context | id: "#{context.id} #{last}"}
-      agent = start_model(context, service)
-      :ok = send_and_wait(agent, "m1", "look for a")
+      session = start_model(context, service)
+      :ok = send_and_wait(session, "m1", "look for a")
       await(fn -> length(types(context)) >= last end)
       :ok = Shifu.close_session(context.id)
 
@@ -211,9 +211,9 @@ defmodule Shifu.ModelInSessionTest do
   end
 
   test "a request that a plugin denies is not repeated", context do
-    agent = start_model(context, FakeService.start([]), model_params: %{model: "forbidden"})
-    :ok = send_and_wait(agent, "m1", "hi")
-    await(fn -> Shifu.status(agent)[:wait] == :model_failed end)
+    session = start_model(context, FakeService.start([]), model_params: %{model: "forbidden"})
+    :ok = send_and_wait(session, "m1", "hi")
+    await(fn -> Shifu.status(session)[:wait] == :model_failed end)
     assert types(context) == [:input_received, :call_requested, :call_finished]
     assert %{outcome: :denied, value: "too expensive"} = finished(context)
   end
@@ -222,11 +222,11 @@ defmodule Shifu.ModelInSessionTest do
     # Long enough for a busy machine to get the request to the service
     waits = [@events, {:repeat, ": ping\n"}]
     service = FakeService.start([waits, waits])
-    agent = start_model(context, service, model: [request_timeout: 500], max_retries: 1)
-    :ok = send_and_wait(agent, "m1", "hi")
+    session = start_model(context, service, model: [request_timeout: 500], max_retries: 1)
+    :ok = send_and_wait(session, "m1", "hi")
     assert_receive {:closed, 1}, 5_000
     assert_receive {:closed, 2}, 5_000
-    await(fn -> Shifu.status(agent)[:wait] == :model_failed end)
+    await(fn -> Shifu.status(session)[:wait] == :model_failed end)
 
     assert [%{outcome: :error, value: :timeout}, %{outcome: :error, value: :timeout}] =
              all_finished(context)
@@ -249,9 +249,9 @@ defmodule Shifu.ModelInSessionTest do
     answers = start_supervised!({Agent, fn -> answers end})
 
     plugins = [{Model, provider: {Sloppy, answers: answers}}, DefaultLoop]
-    agent = start(context, plugins: plugins)
+    session = start(context, plugins: plugins)
 
-    :ok = send_and_wait(agent, "m1", "hi")
+    :ok = send_and_wait(session, "m1", "hi")
     await(fn -> :run_finished in types(context) end)
 
     assert [
@@ -295,10 +295,10 @@ defmodule Shifu.ModelInSessionTest do
 
   test "an input that arrives during a request is answered next", context do
     service = FakeService.start([slowly("one"), says("two")])
-    agent = start_model(context, service)
-    :ok = send_and_wait(agent, "m1", "first")
+    session = start_model(context, service)
+    :ok = send_and_wait(session, "m1", "first")
     assert_receive {:repeating, 1, service}
-    :ok = send_and_wait(agent, "m2", "second")
+    :ok = send_and_wait(session, "m2", "second")
     FakeService.stop(service)
 
     assert_receive {:request, 2, %{body: body}}
@@ -309,26 +309,26 @@ defmodule Shifu.ModelInSessionTest do
 
   test "a stop ends the request and closes the connection", context do
     service = FakeService.start([[@events, {:repeat, ": ping\n"}]])
-    agent = start_model(context, service)
-    :ok = send_and_wait(agent, "m1", "hi")
+    session = start_model(context, service)
+    :ok = send_and_wait(session, "m1", "hi")
     assert_receive {:repeating, 1, _service}
-    :ok = Shifu.stop(agent, "s1", :run)
+    :ok = Shifu.stop(session, "s1", :run)
     assert_receive {:closed, 1}
     await(fn -> :run_finished in types(context) end)
     assert %{outcome: :cancelled, value: nil} = finished(context)
-    assert Shifu.status(agent).run == nil
+    assert Shifu.status(session).run == nil
   end
 
   test "an answer that beats a stop stays, and starts no tools", context do
     [@events | answer] = asks_for([{"search", ~s({"q":"a"})}])
     service = FakeService.start([[@events, {:repeat, ": ping\n"} | answer], says("fine")])
-    agent = start_model(context, service)
-    :ok = send_and_wait(agent, "m1", "hi")
+    session = start_model(context, service)
+    :ok = send_and_wait(session, "m1", "hi")
     assert_receive {:repeating, 1, service}
 
     # The stop is first in line, the answer comes before the agent gets to it
     pid = suspend(context)
-    stop = Task.async(fn -> Shifu.stop(agent, "s1", :run) end)
+    stop = Task.async(fn -> Shifu.stop(session, "s1", :run) end)
     await(fn -> Process.info(pid, :message_queue_len) != {:message_queue_len, 0} end)
     FakeService.stop(service)
     await(fn -> elem(Process.info(pid, :message_queue_len), 1) >= 2 end)
@@ -339,7 +339,7 @@ defmodule Shifu.ModelInSessionTest do
     assert %{outcome: :ok, value: %{tools: [%{name: "search"}]}} = finished(context)
     assert Enum.count(types(context), &(&1 == :call_requested)) == 1
 
-    :ok = send_and_wait(agent, "m2", "go on")
+    :ok = send_and_wait(session, "m2", "go on")
 
     assert [_hi, %{"tool_calls" => [_search]}, result, %{"content" => "go on"}] = messages(2)
     assert %{"role" => "tool", "content" => "Cancelled.\nIt never started."} = result
@@ -347,8 +347,8 @@ defmodule Shifu.ModelInSessionTest do
 
   test "a request goes on if only the agent crashes", context do
     service = FakeService.start([slowly("one")])
-    agent = start_model(context, service)
-    :ok = send_and_wait(agent, "m1", "hi")
+    session = start_model(context, service)
+    :ok = send_and_wait(session, "m1", "hi")
     assert_receive {:repeating, 1, service}
     crash(context)
     FakeService.stop(service)
@@ -359,8 +359,8 @@ defmodule Shifu.ModelInSessionTest do
 
   test "a request is sent again after the Session was restarted", context do
     service = FakeService.start([[@events, {:repeat, ": ping\n"}], says("again")])
-    agent = start_model(context, service)
-    :ok = send_and_wait(agent, "m1", "hi")
+    session = start_model(context, service)
+    :ok = send_and_wait(session, "m1", "hi")
     assert_receive {:repeating, 1, _service}
     :ok = Shifu.close_session(context.id)
     assert_receive {:closed, 1}
@@ -380,14 +380,14 @@ defmodule Shifu.ModelInSessionTest do
     broken = [@events, {:send, chunk(%{"content" => "hel"})}]
     error = [{:response, 500, []}, {:send, ~s({"error":"no"})}]
     service = FakeService.start([error, broken, [{:error, :econnrefused}], says("ok")])
-    agent = start_model(context, service, max_retries: 2)
-    :ok = send_and_wait(agent, "m1", "hi")
-    await(fn -> Shifu.status(agent)[:wait] == :model_failed end)
+    session = start_model(context, service, max_retries: 2)
+    :ok = send_and_wait(session, "m1", "hi")
+    await(fn -> Shifu.status(session)[:wait] == :model_failed end)
 
     assert [{:http_status, 500, "no"}, :cut_off, {:connection, _reason}] =
              for(%{value: value} <- all_finished(context), do: value)
 
-    :ok = Shifu.append(agent, "r1", DefaultLoop.retry_model())
+    :ok = Shifu.append(session, "r1", DefaultLoop.retry_model())
     await(fn -> :run_finished in types(context) end)
     assert %{outcome: :ok, value: %{text: "ok"}} = finished(context)
   end
@@ -417,11 +417,11 @@ defmodule Shifu.ModelInSessionTest do
         garbage = [@events, {:send, "nonsense"}, {:error, :closed}]
         denied = [{:response, 500, []}, {:send, "wrong key #{@key}"}]
         service = FakeService.start([garbage, denied, [@events, {:repeat, ": ping\n"}]])
-        agent = start_model(context, service, snapshot_every: 1)
-        :ok = send_and_wait(agent, "m1", "hi")
+        session = start_model(context, service, snapshot_every: 1)
+        :ok = send_and_wait(session, "m1", "hi")
         assert_receive {:repeating, 3, _service}, 1_000
         crash(context)
-        :ok = Shifu.stop(agent, "s1", :run)
+        :ok = Shifu.stop(session, "s1", :run)
         await(fn -> :run_finished in types(context) end)
         # What the log shows of a process that crashes with its state
         require Logger
@@ -443,9 +443,9 @@ defmodule Shifu.ModelInSessionTest do
         service = FakeService.start([])
         provider = {Shifu.Model.OpenAI, base_url: @url, api_key: broken, req_options: service}
 
-        agent = start(context, plugins: [{Model, provider: provider}, DefaultLoop])
-        :ok = send_and_wait(agent, "m1", "hi")
-        await(fn -> Shifu.status(agent)[:wait] == :model_failed end)
+        session = start(context, plugins: [{Model, provider: provider}, DefaultLoop])
+        :ok = send_and_wait(session, "m1", "hi")
+        await(fn -> Shifu.status(session)[:wait] == :model_failed end)
       end)
 
     assert %{value: {:exit, text}} = finished(context)

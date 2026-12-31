@@ -28,7 +28,7 @@ defmodule Shifu.Examples.Builds.Watcher do
   @first_pause 100
   @tries 8
 
-  @doc "Watches the builds of the Session of `:agent` at `:service`."
+  @doc "Watches the builds of the Session of `:thread` at `:service`."
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts), do: GenServer.start_link(__MODULE__, Map.new(opts))
 
@@ -79,7 +79,7 @@ defmodule Shifu.Examples.Builds.Watcher do
 
   defp send_on(build, result, tries, state) do
     text = "Build #{build} is over: #{result}"
-    {:ok, ref} = Shifu.send_input(state.agent, {:build, build}, text)
+    {:ok, ref} = Shifu.send_input(state.thread, {:build, build}, text)
     put_in(state.waiting[ref], {build, result, tries})
   end
 
@@ -103,9 +103,9 @@ defmodule Shifu.Examples.Builds.Watcher do
   end
 
   defp subscribe(state) do
-    with pid when pid != nil <- GenServer.whereis(state.agent),
+    with pid when pid != nil <- GenServer.whereis(state.thread),
          monitor = Process.monitor(pid),
-         :ok <- Shifu.subscribe(state.agent, state.next) do
+         :ok <- Shifu.subscribe(state.thread, state.next) do
       %{state | monitor: monitor}
     else
       _not_there ->
@@ -115,13 +115,13 @@ defmodule Shifu.Examples.Builds.Watcher do
   end
 
   defp handle(%{type: :call_requested, data: %{tool: "start_build"}} = entry, _id, state),
-    do: %{state | starting: MapSet.put(state.starting, {entry.branch, entry.number})}
+    do: %{state | starting: MapSet.put(state.starting, {entry.line, entry.number})}
 
-  defp handle(%{type: :call_finished, data: data, branch: branch}, id, state) do
-    call = {branch, data.call_id}
+  defp handle(%{type: :call_finished, data: data, line: line}, id, state) do
+    call = {line, data.call_id}
 
     if call in state.starting do
-      started(data, Context.idempotency_key(id, data.call_id, branch), state.service)
+      started(data, Context.idempotency_key(id, data.call_id, line), state.service)
       %{state | starting: MapSet.delete(state.starting, call)}
     else
       state

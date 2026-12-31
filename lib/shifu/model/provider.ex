@@ -23,13 +23,13 @@ defmodule Shifu.Model.Provider do
   @typedoc """
     * `params` - the arguments of the call: the name of the model and its settings
     * `system` - instructions that come before the conversation
-    * `turns` - the conversation, never empty when the default loop asks
+    * `messages` - the conversation, never empty when the default loop asks
   """
   @type request :: %{
           params: map(),
           system: String.t() | nil,
           tools: [tool()],
-          turns: [Conversation.turn()]
+          messages: [Conversation.message()]
         }
 
   @typedoc """

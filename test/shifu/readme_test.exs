@@ -71,6 +71,6 @@ defmodule Shifu.ReadmeTest do
     assert {Shifu.Model.OpenAI, [base_url: "https://api.openai.com/v1"] ++ _rest} =
              opts[:provider]
 
-    assert %{required_tools: ["read_secret"]} = Shifu.Model.init(Shifu.agent("readme"), opts)
+    assert %{required_tools: ["read_secret"]} = Shifu.Model.init(Shifu.thread("readme"), opts)
   end
 end

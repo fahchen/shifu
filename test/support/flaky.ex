@@ -15,7 +15,7 @@ defmodule Shifu.Flaky do
   def start_link(count), do: Agent.start_link(fn -> count end)
 
   @impl Shifu.Plugin
-  def init(_agent, opts), do: %{private: %{faults: opts[:faults]}}
+  def init(_thread, opts), do: %{private: %{faults: opts[:faults]}}
 
   @impl Shifu.Plugin
   def propose(session), do: maybe(session, :pass)

@@ -11,7 +11,7 @@ defmodule Shifu.Examples.Approval do
   use Shifu.Plugin, on_crash: :fail_run
 
   @impl Shifu.Plugin
-  def init(_agent, _opts), do: %{private: %{decisions: %{}}}
+  def init(_thread, _opts), do: %{private: %{decisions: %{}}}
 
   # Only the application may decide. Who wrote an entry is filled in by the
   # kernel, so no plugin can pretend to be the application.

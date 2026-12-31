@@ -8,7 +8,7 @@ defmodule Shifu.Starting do
   use Shifu.Plugin
 
   @impl Shifu.Plugin
-  def init(_agent, opts) do
+  def init(_thread, opts) do
     funs = opts[:fun] |> List.wrap() |> Enum.with_index()
     %{children: for({fun, id} <- funs, do: %{id: id, start: {Kernel, :apply, [fun, []]}})}
   end

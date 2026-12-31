@@ -7,7 +7,7 @@ defmodule Shifu.Caller do
   use Shifu.Plugin
 
   @impl Shifu.Plugin
-  def init(_agent, opts), do: %{private: %{calls: opts[:calls], asked: []}}
+  def init(_thread, opts), do: %{private: %{calls: opts[:calls], asked: []}}
 
   @impl Shifu.Plugin
   def apply_entry(session, %{type: :call_requested, data: data}),
