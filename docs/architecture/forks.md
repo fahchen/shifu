@@ -146,7 +146,7 @@ rewind 退整个状态：对话、每个插件的状态、[插件列表](plugin-
 - **退到哪里。** 一个位置，或 `:last_input`：最后一条 `input_received` 之后。模型的 rewind 留下的话不算，应用和插件送来的输入都算。位置要在这条线现在的路径上。（已定）
 - **记号。** 在做记号的那个回答的调用全部结束处，所以退到记号不会丢它们的结果。名字放在 `assigns.marks`。（已定）
 - **什么时候退。** 同一个 Run 的其他前台调用结束后。同一个回答里有两个 rewind，只做前一个，后一个记 `error`，`:busy`。（已定）
-- **一组里写什么。** 这个调用的 `call_finished`（`ok`，值是 `%{rewound_to: 位置}`），这个 Run 的 `run_finished`，`rewound`，那个位置上[没做完的](#先放下没做完的)，要换插件列表时的 `configured`。然后留的话当作一条输入，开始下一个 Run。（提案）
+- **一组里写什么。** 这个调用的 `call_finished`（`ok`，值是 `%{rewound_to: 位置}`），这个 Run 的 `run_finished`，`rewound`，那个位置上[没做完的](#先放下没做完的)，要换插件列表时的 `configured`，下一个 Run 的 `run_started`，和留的话。都在一组里，所以崩溃时要么没退，要么退了而且话还在。（提案）
 - **留的话。** 一条 `input_received`，`source` 是 `"rewind"`，`meta` 是 `%{rewound_to: 位置}`。（提案）
 - **问插件。** 问这个结局和这句话，看到的是退之前的 Session，这样读过的密钥还能遮掉。（已定）
 - **不做的时候。** 什么都不退，这个调用记 `error`：`:busy`，`:in_background`（它自己在后台），`{:no_such_position, 位置}`，`:no_input`，`:stopped`，插件拒绝这句话的原因，或插件起不来的原因。插件拒绝结果时记 `result_denied`，也不退。（已定）

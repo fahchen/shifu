@@ -104,9 +104,9 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 
 - [Run 的 ID，`reason` 的写法，`fresh`](runs.md#开始和结束)
 - [`kind` 怎样定，Loop 用 `:run` 开 Run](runs.md#什么时候开)
-- [`run_restarted` 的 `reason`，上限的选项，停止也清零，工具都停了才接着跑，已经要求停止的不接着跑](runs.md#崩溃以后接着跑)
+- [`run_restarted` 的 `reason`，上限的选项，停止也清零，工具都停了才接着跑，请求已经失败的不再请求，已经要求停止的不接着跑](runs.md#崩溃以后接着跑)
 - [background Run 不写自己的开始和结束，Task 在两个 Run 之间交接](runs.md#background-run)
-- [没有结局的调用怎样算，`resend`，`Shifu.call_state`](calls.md#没有结局的)，和[还没有答案的 1 点](kernel.md#还没有答案的)
+- [没有结局的调用怎样算，`resend`，`Shifu.call_state`](calls.md#没有结局的)，[还没有 `forked` 的现在开](kernel.md#恢复)
 - [`run_finished` 只由内核写，`{:fail, reason}`，不在 Run 里等用户](runs.md#里面怎样走)
 - [`source`，`push` 的选项](runs.md#shifupush)，[队列只在内存里](runs.md#排队)，[先回“已排队”再通知](runs.md#先回已排队写进去再通知)
 - [正常关闭断掉的后台调用也不开 Run，fork 里照样开；插件要的调用默认请求模型，应用能用 `wake` 盖过](runs.md#谁要的结果就告诉谁)，[`append` 和 `assign` 不排队](runs.md#不排队的)

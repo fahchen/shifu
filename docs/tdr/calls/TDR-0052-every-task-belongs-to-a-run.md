@@ -44,14 +44,14 @@ summary: 每条线最多一个前台的 Run，另有一个常驻的 background R
 - 每条线同时最多一个前台的 Run，和一个 background Run。background Run 负责调度，常驻。
 - `Plugin` 知道自己的每个 Task 属于哪个 Run，那个 Run 没了就停掉。
 - 插件崩溃只影响这条线上的这个插件。
-- 补的那一条由 background Run 写，通知应用，不为它开新的 Run，模型在下一个 Run 里看到。写了 `max_retries` 的照规则重跑，不补。
+- 补的那一条由 background Run 写，通知应用，不为它开新的 Run，模型在下一个 Run 里看到。写了 `max_retries` 的也一样，不重跑：次数只在 `Plugin` 活着时数，不为它另外记。
 
 见 [background Run](../../architecture/runs.md#background-run) 和[谁坏了会怎样](../../architecture/processes.md#谁坏了会怎样)。
 
 ## Consequences
 
 - 转到后台或前台，就是把 Task 从一个 Run 交给另一个，Task 不重启（提案）。
-- background Run 在 Tape 上没有自己的开始和结束（提案）。所以后台调用重跑过几次数不出来，[还没有答案](../../architecture/kernel.md#还没有答案的)。
+- background Run 在 Tape 上没有自己的开始和结束（提案）。
 - 模型要的后台调用断在重启时，用户不说话，模型就不知道。应用收到通知，可以自己推一条输入。
 - 转到前台的调用跟着前台的 Run，那个 Run 停止或崩溃，它也停。
 - fork 不是 Task，进度在自己的线上，等它的 Run 崩溃时不停（提案）。
