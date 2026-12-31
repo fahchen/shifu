@@ -246,9 +246,7 @@ defmodule Shifu.Kernel.BranchesTest do
   end
 
   test "a fork that breaks again and again ends with its forks, as an error", context do
-    # Each time a request is lost, which the loop takes for one that failed.
-    loop = {Shifu.DefaultLoop, max_retries: 20}
-    session = start(context, plugins: [loop], toolbox: context.toolbox)
+    session = open(context)
     :ok = fork(session, "f1", "wait a")
     waiting("a")
     first = name(context, "f1")
@@ -555,7 +553,7 @@ defmodule Shifu.Kernel.BranchesTest do
 
   test "a fork has a time limit, which counts on when it starts again", context do
     session = open(context)
-    :ok = fork(session, "f1", "wait a", timeout: 300)
+    :ok = fork(session, "f1", "wait a", timeout: 1_000)
     waiting("a")
     first = name(context, "f1")
     Process.exit(process(context, :branch, first), :kill)

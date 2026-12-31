@@ -364,7 +364,7 @@ defmodule Shifu.ForkingTest do
     end
 
     test "to where the model was asked does not count that as a failure", context do
-      session = open_session(context, [Forking, {DefaultLoop, max_retries: 0}])
+      session = open_session(context, [Forking, DefaultLoop])
       :ok = say(context, session, "m1", "one")
       request = position_of(context, &(&1.type == :call_requested))
 

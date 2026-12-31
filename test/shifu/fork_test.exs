@@ -262,7 +262,8 @@ defmodule Shifu.ForkTest do
     assert_receive {:reading, reader}
     fork = Names.whereis({:branch, Names.line(context.id, first)})
     :ok = GenServer.cast(fork, {:request, make_ref(), {:rewind, "r", {"main", 0}, %{}}})
-    await(fn -> :queue.len(:sys.get_state(fork).put_off) == 1 end)
+    waits? = &match?({:call, {:rewind, "r", _from, _meta}, _ref}, &1)
+    await(fn -> :queue.any(waits?, :sys.get_state(fork).put_off) end)
     send(reader, :go)
     passed_on_once(context, session, first, line(context, first))
   end
@@ -636,10 +637,19 @@ defmodule Shifu.ForkTest do
         assert said(held) == ["wait one", "wait two", "wait a"]
 
         :ok = Shifu.append(session, "r1", DefaultLoop.retract_input("m2"), line: first)
-        # The model hasn't seen it if its request fails.
-        for tool <- [fork, main], do: send(tool, {:return, {:error, :overloaded}})
-        {_fork, held} = waiting("a")
-        assert said(held) == ["wait one", "wait a"]
+        # With another call open the fork doesn't end if its request fails.
+        :ok = Shifu.call(session, "held", %{}, id: "h1", line: first)
+        waiting("tool")
+        # The model hasn't seen it then.
+        for tool <- [fork, main], do: send(tool, {:return, {:error, {:no_retry, :down}}})
+
+        await(fn ->
+          messages = status(session, first).assigns.messages
+          Enum.map(messages, & &1.content) == ["wait one", "wait a"]
+        end)
+
+        await(fn -> Shifu.status(session)[:wait] == :model_failed end)
+        :ok = Shifu.append(session, "again", DefaultLoop.retry_model())
         {_main, held} = waiting("two")
         assert said(held) == ["wait one", "wait two"]
       end

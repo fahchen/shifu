@@ -111,7 +111,7 @@ defmodule Shifu.ForkPluginsTest do
 
   # A list for a fork, with the loop and the tools that all of them need.
   defp list(context, plugins),
-    do: Held.name(plugins ++ [{DefaultLoop, retry_delay: 0}, {Toolbox, tools: context.toolbox}])
+    do: Held.name(plugins ++ [DefaultLoop, {Toolbox, tools: context.toolbox}])
 
   defp open(context, opts \\ []) do
     {plugins, opts} = Keyword.pop(opts, :plugins, [])
@@ -603,7 +603,7 @@ defmodule Shifu.ForkPluginsTest do
     model = fn url ->
       [
         {Shifu.Model, provider: {Shifu.Model.OpenAI, base_url: url, req_options: service}},
-        {DefaultLoop, retry_delay: 0, model_params: %{model: "m"}},
+        {DefaultLoop, model_params: %{model: "m"}},
         {Toolbox, tools: %{"lookup" => [run: fn _args, _context -> {:ok, "a"} end]}}
       ]
     end

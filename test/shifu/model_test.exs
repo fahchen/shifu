@@ -74,6 +74,14 @@ defmodule Shifu.ModelTest do
       assert Model.tool(provider: Provider, request_timeout: 50).timeout == 50
     end
 
+    test "is sent again after 2, 4 and 8 seconds if nothing else is configured" do
+      tool = Model.tool(provider: Provider)
+      assert %{max_retries: 3, retry_delay: 2_000, max_retry_delay: 60_000, resend: true} = tool
+
+      tool = Model.tool(provider: Provider, max_retries: 1, retry_delay: 5, max_retry_delay: 7)
+      assert %{max_retries: 1, retry_delay: 5, max_retry_delay: 7, resend: true} = tool
+    end
+
     test "names options it doesn't know, but not their values" do
       error =
         assert_raise ArgumentError, fn -> Model.tool(provider: Provider, api_key: "secret") end

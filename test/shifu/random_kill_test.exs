@@ -9,6 +9,7 @@ defmodule Shifu.RandomKillTest do
   # Excluded to see what the other tests cover by themselves.
   @moduletag :random
 
+  alias Shifu.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Kernel.Names
 
@@ -94,8 +95,7 @@ defmodule Shifu.RandomKillTest do
 
       session =
         start(context,
-          # Each kill may lose a request, and nobody is there to have it sent again.
-          plugins: [{Shifu.DefaultLoop, max_retries: 100, retry_delay: 0}],
+          plugins: [DefaultLoop],
           toolbox: Shifu.Forked.toolbox(self())
         )
 
@@ -237,7 +237,14 @@ defmodule Shifu.RandomKillTest do
              %{state: :ready, run: nil} = status <- Shifu.status(session) do
           status
         else
-          _busy -> Process.sleep(5) != :ok
+          # The request went with the plugin that ran it, which is an outcome. So the
+          # application has the model asked again.
+          %{wait: :model_failed, position: position} ->
+            _reply = Shifu.append(session, {:again, position}, DefaultLoop.retry_model())
+            nil
+
+          _busy ->
+            Process.sleep(5) != :ok
         end
       end)
 

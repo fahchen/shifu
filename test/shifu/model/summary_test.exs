@@ -56,8 +56,8 @@ defmodule Shifu.Model.SummaryTest do
   defp start_with(context) do
     test = self()
     service = FakeService.start(&answer(&1, test))
-    model = {Shifu.Model, provider: {Anthropic, base_url: @url, req_options: service}}
-    start(context, plugins: [model, {DefaultLoop, max_retries: 0}])
+    provider = {Anthropic, base_url: @url, req_options: service}
+    start(context, plugins: [{Shifu.Model, provider: provider, max_retries: 0}, DefaultLoop])
   end
 
   defp say(context, session, text) do

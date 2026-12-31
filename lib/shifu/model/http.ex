@@ -3,7 +3,7 @@ defmodule Shifu.Model.HTTP do
   Sends a request to a service with `Req`, and reads the answer while it comes in.
 
   The options are those of `Req.new/1`. Some have other defaults here, because a model
-  may think for a while, and what to do about a failure is up to the loop:
+  may think for a while, and what to do about a failure is up to `Shifu.Model`:
 
     * `receive_timeout: 600_000` - how long nothing may come in, in milliseconds
     * `retry: false` - a request that is sent again would repeat its pieces
@@ -19,7 +19,7 @@ defmodule Shifu.Model.HTTP do
   ## Errors
 
   An error says what it means for the same request, as a
-  `t:Shifu.DefaultLoop.failure/0`:
+  `t:Shifu.Tool.failure/0`:
 
     * A status from 300 to 499 is `{:no_retry, {:http_status, status, body}}`. Not so
       408, 409, 425 and 429, which may be over soon. The header `x-should-retry`, which

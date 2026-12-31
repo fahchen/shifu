@@ -155,9 +155,11 @@ defmodule Shifu.InvariantsTest do
     assert "a request in the background (1)" in check([ask(), call_deferred({"main", 1})])
     assert "a Run ends with news for the model (2)" in check([input(), done()])
 
-    fails = [input() | Enum.flat_map(1..4, &[ask(), failed(2 * &1)])]
+    fails = [input(), ask(), failed(2)]
     assert check(fails, [], status: [run: %{}]) == []
-    assert "the model is asked after too many failures (10)" in check(Enum.concat(fails, [ask()]))
+    assert "the model is asked after a failure (4)" in check(Enum.concat(fails, [ask()]))
+    again = [DefaultLoop.retry_model(), ask()]
+    refute "the model is asked after a failure (5)" in check(Enum.concat(fails, again))
 
     kept = [input(), ask(), stop(:run), answer(2), run_finished(:stopped)]
     assert check(kept) == []

@@ -5,11 +5,11 @@ defmodule Shifu.SessionCase do
 
   use ExUnit.CaseTemplate
 
-  alias Shifu.DefaultLoop
   alias Shifu.FaultyTape
   alias Shifu.Held
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
+  alias Shifu.Model
   alias Shifu.Tape
   alias Shifu.Toolbox
 
@@ -73,12 +73,11 @@ defmodule Shifu.SessionCase do
     Shifu.await_reply(ref)
   end
 
-  @doc "The plugins, with a loop that sends a failed request again at once by default."
+  @doc "The plugins, with a model that sends a failed request again at once by default."
   @spec without_delay([Shifu.Plugin.spec()]) :: [Shifu.Plugin.spec()]
   def without_delay(plugins) do
     Enum.map(plugins, fn
-      DefaultLoop -> {DefaultLoop, retry_delay: 0}
-      {DefaultLoop, opts} -> {DefaultLoop, Keyword.put_new(opts, :retry_delay, 0)}
+      {Model, opts} -> {Model, Keyword.put_new(opts, :retry_delay, 0)}
       other -> other
     end)
   end

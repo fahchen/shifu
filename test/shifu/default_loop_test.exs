@@ -126,14 +126,8 @@ defmodule Shifu.DefaultLoopTest do
   end
 
   describe "a request that fails" do
-    test "is sent again, up to three times in a row", %{session: s} do
-      s = s |> fold([Entry.input_received("m1", "hi")]) |> fail() |> fail()
-      # Lost with its node.
-      s = ask(s)
-      s = fold(s, [Entry.call_finished(tip(s), :unknown, :lost)])
-      assert {:ok, [_request]} = next(s)
-
-      s = fail(s)
+    test "is not sent again by the loop, also after another input", %{session: s} do
+      s = s |> fold([Entry.input_received("m1", "hi")]) |> fail()
       assert next(s) == {:wait, :model_failed}
 
       s = fold(s, [Entry.input_received("m2", "are you there?")])
@@ -141,15 +135,18 @@ defmodule Shifu.DefaultLoopTest do
       assert Enum.map(s.assigns.messages, & &1.role) == [:user, :user]
     end
 
-    test "is not sent again if it was denied, only if its answer was", %{session: s} do
+    test "is one with any other outcome than an answer", %{session: s} do
       s = s |> fold([Entry.input_received("m1", "hi")]) |> ask()
 
-      denied = fold(s, [Entry.call_finished({"main", 2}, :denied, :no_budget)])
-      assert next(denied) == {:wait, :model_failed}
-      assert {:ok, [_request]} = denied |> fold([DefaultLoop.retry_model()]) |> next()
-
-      refused = Entry.call_finished({"main", 2}, :result_denied, %{was: :ok, reason: :secret})
-      assert {:ok, [_request]} = s |> fold([refused]) |> next()
+      for {outcome, value} <- [
+            denied: :no_budget,
+            result_denied: %{was: :ok, reason: :secret},
+            unknown: :lost
+          ] do
+        failed = fold(s, [Entry.call_finished({"main", 2}, outcome, value)])
+        assert next(failed) == {:wait, :model_failed}
+        assert {:ok, [_request]} = failed |> fold([DefaultLoop.retry_model()]) |> next()
+      end
     end
 
     test "is also one with an answer that the loop can't read", %{session: s} do
@@ -166,31 +163,17 @@ defmodule Shifu.DefaultLoopTest do
             %{text: 5, tools: []}
           ] do
         failed = write(s, Entry.call_finished({"main", 2}, :ok, wrong))
-        assert {:ok, [%{data: %{tool: "model"}}]} = next(failed)
-        assert failed.private[DefaultLoop].failures == 1
+        assert next(failed) == {:wait, :model_failed}
         assert Enum.map(failed.assigns.messages, & &1.role) == [:user]
       end
 
       # Nor does a failure become an answer by what is in it.
       failed = write(s, Entry.call_finished({"main", 2}, :error, %{text: "too long", tools: []}))
-      assert failed.private[DefaultLoop].failures == 1
+      assert next(failed) == {:wait, :model_failed}
     end
 
-    test "is counted from zero after an answer", %{session: s} do
-      s = s |> fold([Entry.input_received("m1", "hi")]) |> fail() |> fail() |> ask()
-
-      s =
-        s
-        |> fold([answer(tip(s), "hello"), Entry.input_received("m2", "thanks")])
-        |> fail()
-        |> fail()
-        |> fail()
-
-      assert {:ok, [_request]} = next(s)
-    end
-
-    test "is counted from zero in the next Run", %{session: s} do
-      s = s |> fold([Entry.input_received("m1", "hi")]) |> fail() |> fail() |> fail() |> fail()
+    test "is over with the Run", %{session: s} do
+      s = s |> fold([Entry.input_received("m1", "hi")]) |> fail()
 
       s =
         fold(s, [
@@ -202,43 +185,12 @@ defmodule Shifu.DefaultLoopTest do
       assert {:ok, [_request]} = next(s)
     end
 
-    test "is counted from zero when the application says so", %{session: s} do
-      s = s |> fold([Entry.input_received("m1", "hi")]) |> fail() |> fail() |> fail() |> fail()
-      assert {:ok, [_request]} = s |> fold([DefaultLoop.retry_model()]) |> next()
-    end
-
-    test "is sent again as often as configured" do
-      s = Fold.new([{DefaultLoop, max_retries: 0}])
-
-      assert s |> fold([Entry.input_received("m1", "hi")]) |> fail() |> next() ==
-               {:wait, :model_failed}
-    end
-  end
-
-  describe "the delay after a failure" do
-    setup do
-      s = Fold.new([{DefaultLoop, retry_delay: 60_000}])
-      %{session: s |> fold([Entry.input_received("m1", "hi")]) |> ask()}
-    end
-
-    test "is counted from the time of the failure", %{session: s} do
-      now = DateTime.utc_now()
-
-      assert {:wait, :retry_delay, [after: wait]} = s |> fail_at(DateTime.add(now, -20)) |> next()
-      assert wait in 1..40_000
-
-      assert {:ok, [_request]} = s |> fail_at(DateTime.add(now, -60)) |> next()
-    end
-
-    test "is skipped when the clock was set back", %{session: s} do
-      an_hour_ahead = DateTime.add(DateTime.utc_now(), 3600)
-      assert {:ok, [_request]} = s |> fail_at(an_hour_ahead) |> next()
-    end
-
-    test "ends when the application asks for it", %{session: s} do
-      s = fail_at(s, DateTime.utc_now())
-      assert {:wait, :retry_delay, _opts} = next(s)
-      assert {:ok, [_request]} = s |> fold([DefaultLoop.retry_model()]) |> next()
+    test "is sent again when the application says so", %{session: s} do
+      s = s |> fold([Entry.input_received("m1", "hi")]) |> fail()
+      s = fold(s, [DefaultLoop.retry_model()])
+      assert {:ok, [_request]} = next(s)
+      # That may fail as well.
+      assert s |> fail() |> next() == {:wait, :model_failed}
     end
   end
 
@@ -645,11 +597,8 @@ defmodule Shifu.DefaultLoopTest do
     end
 
     test "of the request alone finishes the Run and is not a failure", %{session: s} do
-      s = s |> fold([Entry.call_finished({"main", 2}, :error, :overloaded)]) |> fail() |> ask()
       id = tip(s)
       s = fold(s, [Entry.stop_requested(id, "s1"), Entry.call_finished(id, :cancelled, nil)])
-
-      assert s.private[DefaultLoop].failures == 2
       assert next(s) == {:ok, [Entry.run_finished(:done)]}
       assert {:ok, [_request]} = s |> fold([Entry.input_received("m2", "go on")]) |> next()
     end
@@ -972,19 +921,6 @@ defmodule Shifu.DefaultLoopTest do
   defp fail(session) do
     session = ask(session)
     fold(session, [Entry.call_finished(tip(session), :error, :overloaded)])
-  end
-
-  # Shifu.Fold gives every entry the same time, so the kernel's steps are here.
-  defp fail_at(session, at) do
-    entry =
-      session
-      |> tip()
-      |> Entry.call_finished(:error, :overloaded)
-      |> Entry.put_position({"main", session.number + 1}, at)
-
-    session = Session.record(session, entry)
-    view = session |> Session.view(DefaultLoop) |> DefaultLoop.apply_entry(entry)
-    Session.merge(session, DefaultLoop, view)
   end
 
   # The position of the last entry.

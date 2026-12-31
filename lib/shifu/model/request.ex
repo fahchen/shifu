@@ -1,10 +1,10 @@
 defmodule Shifu.Model.Request do
   @moduledoc false
 
-  alias Shifu.DefaultLoop
   alias Shifu.Model.Conversation
   alias Shifu.Model.HTTP
   alias Shifu.Model.SSE
+  alias Shifu.Tool
 
   @defaults [base_url: nil, api_key: nil, headers: [], req_options: []]
   @max_error 2_000
@@ -104,7 +104,7 @@ defmodule Shifu.Model.Request do
   end
 
   @doc "The error of `Shifu.Model.HTTP` without secrets, with what the service says in it."
-  @spec reason(HTTP.reason(), [String.t()]) :: DefaultLoop.failure()
+  @spec reason(HTTP.reason(), [String.t()]) :: Tool.failure()
   def reason({:no_retry, reason}, secrets), do: no_retry(reason(reason, secrets))
 
   def reason({:retry_after, ms, reason}, secrets) do
@@ -125,7 +125,7 @@ defmodule Shifu.Model.Request do
   def reason({:connection, _reason} = reason, _secrets), do: reason
 
   @doc "An error that the service sent in the middle of an answer, without secrets."
-  @spec service(term(), [String.t()]) :: DefaultLoop.failure()
+  @spec service(term(), [String.t()]) :: Tool.failure()
   def service(error, secrets) do
     reason = {:service, hide(error, secrets)}
 

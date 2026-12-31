@@ -20,7 +20,6 @@ defmodule Shifu.Invariants do
   alias Shifu.Examples.SlackBridge
 
   @tools ["edit_file", "deploy", "run_tests", "backup", "slack_post"]
-  @max_retries 3
   @max_repeats 3
   @max_tries 3
   @max_requests 2
@@ -248,7 +247,9 @@ defmodule Shifu.Invariants do
         {false, inspect(results), "the model gets results it never asked for"}
       end ++
       for call <- tape.calls, count = started[call.id] do
-        {not call.denied and count == 1, call.id, "#{call.name} runs again"}
+        # A request to the model is tried again, and sent again if it was cut off.
+        {not call.denied and (count == 1 or call.name == "model"), call.id,
+         "#{call.name} runs again"}
       end ++
       for %{name: "run_tests", denied: false} = call <- tape.calls do
         {call.moved == call.id + 1, call.id, "tests are in the foreground"}
@@ -293,8 +294,7 @@ defmodule Shifu.Invariants do
         {news(tape, request.id) != [], request.id, "the model is asked with nothing new"}
       end ++
       for request <- requests do
-        {failures(tape, request.id) <= @max_retries, request.id,
-         "the model is asked after too many failures"}
+        {not failed?(tape, request.id), request.id, "the model is asked after a failure"}
       end ++
       for(
         request <- requests,
@@ -349,15 +349,21 @@ defmodule Shifu.Invariants do
         do: at
   end
 
-  defp failures(tape, position) do
+  # Whether a request has failed by then, and nobody has said to try again.
+  defp failed?(tape, position) do
     ended = for run <- tape.runs, run.end < position, do: run.end
 
     answered =
       for %{outcome: :ok} = request <- requests(tape), request.end < position, do: request.end
 
-    since = Enum.max(ended ++ answered, fn -> 0 end)
+    again =
+      for %{type: :custom_recorded, position: at, data: %{name: "retry_model"}} when at < position <-
+            tape.entries,
+          do: at
 
-    Enum.count(requests(tape), fn request ->
+    since = Enum.max(ended ++ answered ++ again, fn -> 0 end)
+
+    Enum.any?(requests(tape), fn request ->
       request.end > since and request.end < position and not stopped?(tape, request)
     end)
   end
@@ -402,7 +408,7 @@ defmodule Shifu.Invariants do
   # Nothing is left to do.
   defp rest(tape, status) do
     last = length(tape.entries) + 1
-    failed? = failures(tape, last) > @max_retries
+    failed? = failed?(tape, last)
 
     [
       {status.held == [], last, "a call is held for ever"},

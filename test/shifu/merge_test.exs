@@ -29,8 +29,8 @@ defmodule Shifu.MergeTest do
     %{owner: test, toolbox: Forked.toolbox(test, tools)}
   end
 
-  defp open(context, plugins \\ [], opts \\ []) do
-    plugins = Enum.concat(plugins, [{Shifu.DefaultLoop, opts}])
+  defp open(context, plugins \\ []) do
+    plugins = Enum.concat(plugins, [Shifu.DefaultLoop])
     start(context, plugins: plugins, toolbox: context.toolbox)
   end
 
@@ -168,13 +168,13 @@ defmodule Shifu.MergeTest do
   end
 
   test "a fork whose model keeps failing ends with that", context do
-    session = open(context, [], max_retries: 1, retry_delay: 0)
+    session = open(context)
     {tool, _first} = running(context, session, "a")
-    send(tool, {:return, {:error, :down}})
+    send(tool, {:return, {:error, :busy}})
     {again, _context} = waiting("a")
-    send(again, {:return, {:error, :down}})
+    send(again, {:return, {:error, {:no_retry, :down}}})
 
-    assert ended(context, "a") == {:error, :down}
+    assert ended(context, "a") == {:error, {:no_retry, :down}}
   end
 
   test "a fork that takes too long ends as that", context do
@@ -213,9 +213,9 @@ defmodule Shifu.MergeTest do
   test "a fork goes on after a restart of the node, and its time limit too", context do
     session = open(context)
     {_tool, first} = running(context, session, "a")
-    :ok = Shifu.fork(session, "wait late", id: "b", timeout: 200)
+    :ok = Shifu.fork(session, "wait late", id: "b", timeout: 1_000)
     waiting("late")
-    limit = DateTime.add(DateTime.utc_now(), 200, :millisecond)
+    limit = DateTime.add(DateTime.utc_now(), 1_000, :millisecond)
     :ok = Shifu.close_session(context.id)
     await(fn -> DateTime.compare(DateTime.utc_now(), limit) == :gt end)
 

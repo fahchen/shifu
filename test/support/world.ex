@@ -236,9 +236,17 @@ defmodule Shifu.World do
     seen = Agent.get(world.runs, & &1)
 
     Enum.flat_map(status.calls, fn {id, call} ->
-      unsure(id, call, world.scenario, seen) ++ returns(id, call, world.scenario, entries)
+      unsure(id, call, world.scenario, seen) ++
+        overloaded(id, call, world.scenario, seen) ++
+        returns(id, call, world.scenario, entries)
     end)
   end
+
+  # Only the last one of these in a row is on the Tape.
+  defp overloaded(id, %{tool: "model"}, %{model_errors: errors}, seen),
+    do: if(Map.get(seen, :overloaded, 0) < errors, do: [{:overloaded, id}], else: [])
+
+  defp overloaded(_id, _call, _scenario, _seen), do: []
 
   defp unsure(id, call, scenario, seen) do
     for {what, count} <- [unknowns: scenario.unknowns, crashes: scenario.crashes],
@@ -252,13 +260,8 @@ defmodule Shifu.World do
   end
 
   defp results_of(%Call{tool: "model"}, scenario, entries) do
-    answer = answer(scenario, entries)
-
-    if(values(entries, :overloaded) < scenario.model_errors,
-      do: [answer, {:error, :overloaded}],
-      else: [answer]
-    ) ++
-      secret(scenario, entries, %{text: "secret #{length(entries)}", tools: []})
+    secret = secret(scenario, entries, %{text: "secret #{length(entries)}", tools: []})
+    [answer(scenario, entries) | secret]
   end
 
   defp results_of(%Call{tool: "compact"}, scenario, entries) do
@@ -363,8 +366,17 @@ defmodule Shifu.World do
   # The application agrees to go on.
   defp resets(status, entries) do
     count = Enum.count(entries, &match?(%{data: %{name: "budget_reset"}}, &1))
-    for %{reason: :over_budget} <- status.held, do: {:reset, count + 1}
+    for(%{reason: :over_budget} <- status.held, do: {:reset, count + 1}) ++ again(status, entries)
   end
+
+  # It has the model asked again if a plugin has denied its answer.
+  defp again(%{wait: :model_failed}, entries) do
+    count = Enum.count(entries, &match?(%{data: %{name: "retry_model"}}, &1))
+    last = entries |> Enum.filter(&(&1.type == :call_finished)) |> List.last()
+    if last.data.outcome == :result_denied, do: [{:again, count + 1}], else: []
+  end
+
+  defp again(_status, _entries), do: []
 
   # Having it happen
 
@@ -380,6 +392,13 @@ defmodule Shifu.World do
       count(world.runs, what)
       result = if what == :unknowns, do: {:unknown, :no_answer}, else: :break
       return(world, id, worker, sets(result, id, world), done?)
+    end
+  end
+
+  defp happen({:overloaded, id}, world) do
+    with worker when worker != nil <- worker(world, id) do
+      count(world.runs, :overloaded)
+      return(world, id, worker, sets({:error, :overloaded}, id, world), false)
     end
   end
 
@@ -454,6 +473,9 @@ defmodule Shifu.World do
 
   defp tell(session, {:reset, number}),
     do: Shifu.append(session, "reset #{number}", Entry.custom_recorded("budget_reset", nil))
+
+  defp tell(session, {:again, number}),
+    do: Shifu.append(session, "again #{number}", DefaultLoop.retry_model())
 
   defp tell(session, {:compact, number}),
     do: Shifu.append(session, "compact #{number}", Compaction.compact())
