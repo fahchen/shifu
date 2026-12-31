@@ -63,9 +63,9 @@ defmodule Shifu.Tool do
   with that, as `{:error, {:plugin_crashed, plugin}}`.
 
   A call doesn't outlive its node, nor a crash of its line. Then nobody knows what it did,
-  and it is `:unknown` with `:lost`, unless the tool has `:resend`: then it runs again. What
-  takes longer than that goes on elsewhere: `run` starts it and returns how to find it, and
-  the news come in as an input or a custom entry.
+  and it is `:unknown` with `:lost`, unless the tool has `:resend`, or another try left by its
+  `:max_retries`: then it runs again. What takes longer than that goes on elsewhere: `run`
+  starts it and returns how to find it, and the news come in as an input or a custom entry.
 
   ## Trying again
 
@@ -186,7 +186,7 @@ defmodule Shifu.Tool do
   These tuples may have `assigns: %{key => value}` as a third element.
 
     * `{:rewind, to, text}` - takes the Session back, as `Shifu.rewind/3` does, and
-      leaves `text` there as an input. The Run goes on. `to` is a position on the
+      leaves `text` there as an input, which opens the next Run. `to` is a position on the
       path of the line, `{"main", 0}` for a blank start, or `:last_input`, which is right
       after the last input that no rewind has left. It waits for the other calls of the Run. If it
       can't be done, nothing goes back and the call is an `:error`: `:busy` with a

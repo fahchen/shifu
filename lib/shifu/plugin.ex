@@ -102,7 +102,7 @@ defmodule Shifu.Plugin do
 
   ## Crashes
 
-  Callbacks run outside the process that owns the Session, each in a process of its own,
+  Callbacks run outside the process of the line, each in a process of its own,
   and only one group of entries at a time. A callback that raises, exits, takes its process
   down or takes too long counts as a crash. It is asked again 0.2, 0.4, 0.8, 1.6 and 3.2
   seconds later, and the application gets `{:plugin_crashed, crash}` each time. Whatever it

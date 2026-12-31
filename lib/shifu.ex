@@ -465,7 +465,7 @@ defmodule Shifu do
 
   defp answer({:reply, reply}), do: reply
 
-  # The process that owns the Session isn't there, or has ended.
+  # The process of the line isn't there, or has ended.
   defp answer({:error, {reason, _process}}),
     do: {:error, {:no_reply, Crash.without_args(reason)}}
 
@@ -622,7 +622,7 @@ defmodule Shifu do
   Run no longer waits for it.
 
   The metadata is merged with that of the call. One that belongs there from the start
-  has `background: true`, see `call/4` and `Shifu.Tool`.
+  has `background: true`, see `push/3` and `Shifu.Tool`.
   """
   @spec background(session(), Entry.call_id(), map(), line: Entry.line()) :: reply()
   def background(session, call_id, meta \\ %{}, opts \\ []) when is_map(meta),

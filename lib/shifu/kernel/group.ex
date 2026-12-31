@@ -56,7 +56,7 @@ defmodule Shifu.Kernel.Group do
   That is an input, a call or another entry of the application, a move to the
   background, or the result of a call, with the values that the tool has `added` for
   `assigns`. Plugins are asked about it. A stop goes through
-  `Shifu.Kernel.Runtime.force/3` instead.
+  `Shifu.Kernel.Runtime.force/2` instead.
   """
   @spec take(Draft.t(), Entry.t(), [Entry.t()], Entry.kind()) :: {:ok | refusal(), Draft.t()}
   def take(%Draft{} = draft, %Entry{} = entry, added \\ [], kind \\ :call) do

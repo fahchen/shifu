@@ -37,8 +37,8 @@ The first version. Nothing is released yet.
   `Shifu.Tool.call/4` and `Shifu.Plugin.call_now/4`, and gets its outcome.
 - **A Run that is cut off goes on.** If the process of the Run or of its line breaks, or the
   Session is started again, the open Run goes on at once, and a `:run_restarted` says so, with
-  the `reason`. A call that was cut off runs again if its tool has a try left, or `:resend`.
-  Any other is `:unknown` with `:lost`, and no entry says that: it follows from
+  the `reason`. A call that was cut off runs again if its tool has a try left, or `:resend`,
+  and is in `again` of that entry. Any other is `:unknown` with `:lost`, and no entry says that: it follows from
   `:run_restarted`, see `Shifu.Plugin.lost_calls/2` for plugins and `Shifu.call_state/2` for
   applications. A call in the background that is lost gets its outcome, `:restarted`, and has
   no Run opened. After `:max_run_restarts`, 5 by default, the Run ends as `:crashed`, and the
@@ -156,11 +156,12 @@ The first version. Nothing is released yet.
 - **Every retry has a limit.** A plugin that breaks is asked again 5 times, within about 6
   seconds. The application gets `{:plugin_crashed, crash}` each time and then `{:plugin_failed,
   plugin}`. A plugin says with `use Shifu.Plugin, on_crash: :fail_run` that its Run fails then,
-  which ends with `:plugin_failed`. Without that it is skipped, so **a plugin that guards
+  which ends as `:failed` with `{:plugin_crashed, plugin}`. Without that it is skipped, so **a plugin that guards
   something has to say `on_crash: :fail_run`**. Whatever is sent meanwhile waits for that, but
   a stop and the status don't. `Shifu.append/4` and `Shifu.assign/4` wait for 5 seconds, and `{:error, {:no_reply, reason}}` says that nobody knows: send it again with the
   same ID. `Shifu.ask_again/1` cuts the pause short. `init` is asked again up to 5 times after
-  a restart. A line that crashes more than 10 times in 5 seconds is given up. A Session whose
+  a restart. A line that crashes more than 10 times in 5 seconds is given up, or more than twice
+  `:max_run_restarts` if that is more. A Session whose
   storage doesn't work for a minute ends, and says `{:session_failed, reason}` before that.
   `Shifu.monitor_session/1` monitors a whole Session, whatever it ends of.
 - **Plugins.** `Shifu.Plugin` has six callbacks, all of them optional, to propose what comes

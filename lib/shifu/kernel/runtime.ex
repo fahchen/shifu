@@ -100,7 +100,7 @@ defmodule Shifu.Kernel.Runtime do
         proposes and no call starts
       * `list` - the list of plugins and the one on the Tape that it replaces, see
         `Shifu.Kernel.Setup`
-      * `change` - of the list of plugins, or a rewind, see `change/3`
+      * `change` - of the list of plugins, or a rewind, see `put_change/1`
       * `asking` - a rewind whose plugins have yet to be got ready, see
         `Shifu.Kernel.LinePlugins`
       * `rewinding` - the call whose rewind goes on, `nil` if none
