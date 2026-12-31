@@ -475,6 +475,27 @@ defmodule Shifu.Kernel.PluginTest do
       assert send_and_wait(session, "m1", "hi") == :ok
     end
 
+    @tag :capture_log
+    test "is nobody's concern if the supervisor of the line goes before it answers", context do
+      _session = open(context, [{Brings, children: []}])
+      _state = rest(context)
+      supervisor = held_back(context)
+      thread = thread(context)
+      Process.exit(plugin(context, Brings), :kill)
+      in_question(context)
+
+      # It would end with its supervisor, maybe before it hears that nobody answers.
+      :sys.replace_state(thread, fn state ->
+        true = Process.unlink(supervisor)
+        state
+      end)
+
+      Process.exit(supervisor, :kill)
+      await(fn -> :gen_server.reqids_size(:sys.get_state(thread).asked) == 0 end)
+      assert notices() == []
+      Process.exit(thread, :kill)
+    end
+
     test "waits for the supervisor of all of them", context do
       session = open(context, [{Brings, children: []}])
       _state = rest(context)
