@@ -42,22 +42,22 @@ defmodule Shifu.CallsTest do
     end
   end
 
-  defp running(id, timeout \\ 100) do
-    assert_receive {:running, ^id, pid}, timeout
+  defp running(id) do
+    assert_receive {:running, ^id, pid}
     pid
   end
 
-  defp entry({line, number}, timeout \\ 100) do
+  defp entry({line, number}, timeout \\ 300) do
     assert_receive {:shifu, _id, {:entry, %Entry{line: ^line, number: ^number} = entry}}, timeout
     entry
   end
 
-  defp notice(kind, timeout \\ 100) do
-    assert_receive {:shifu, _id, {:notice, notice}} when elem(notice, 0) == kind, timeout
+  defp notice(kind) do
+    assert_receive {:shifu, _id, {:notice, notice}} when elem(notice, 0) == kind
     notice
   end
 
-  defp outcome(position, timeout \\ 100) do
+  defp outcome(position, timeout \\ 300) do
     assert %Entry{type: :call_finished, data: data} = entry(position, timeout)
     {data.call_id, data.outcome, data.value}
   end
@@ -582,7 +582,7 @@ defmodule Shifu.CallsTest do
       plugin = plugin(context, Shifu.Toolbox)
       Process.exit(plugin, :kill)
       assert push_and_wait(session, {:call, "lint", %{}}, id: "1") == :ok
-      send(running({"main", 3}, 300), {:return, {:ok, 1}})
+      send(running({"main", 3}), {:return, {:ok, 1}})
       await(fn -> types(context) == [:run_started, :call_requested, :call_finished] end)
       assert %{data: %{outcome: :ok}} = List.last(entries(context))
     end
@@ -1314,7 +1314,7 @@ defmodule Shifu.CallsTest do
 
       broken = start_supervised!({Agent, fn -> true end})
       session = again(context, break: fn -> if Agent.get(broken, & &1), do: raise("oops") end)
-      notice(:plugin_crashed, 300)
+      notice(:plugin_crashed)
       _state = rest(context)
       refute_received {:running, _id, _pid}
       assert Shifu.set_timeout(session, {"main", 4}, 1) == {:error, :not_running}

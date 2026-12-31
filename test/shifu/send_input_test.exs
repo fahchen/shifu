@@ -283,7 +283,7 @@ defmodule Shifu.SendInputTest do
       # though the first try has failed.
       hang_append(context)
       send(writer, :fail)
-      assert_receive {:held, writer}, 300
+      assert_receive {:held, writer}
       _state = :sys.get_state(listener)
       refute_received {:acked, "m1"}
       refute_received {:acked, "m2"}

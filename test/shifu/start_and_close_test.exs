@@ -586,7 +586,7 @@ defmodule Shifu.StartAndCloseTest do
       supervisor = session(context)
 
       for plugin <- [First, Starting], do: Process.exit(plugin(context, plugin), :kill)
-      assert_receive {:starting, two}, 300
+      assert_receive {:starting, two}
       refute_received {:init, _pid}
       assert %{state: :starting} = Shifu.status(session)
       input = Task.async(fn -> send_and_wait(session, "m1", "hi") end)
@@ -661,7 +661,7 @@ defmodule Shifu.StartAndCloseTest do
       assert_receive {:asking, pipeline}
       monitor = Process.monitor(pipeline)
       Process.exit(plugin(context, Starting), :kill)
-      assert_receive {:starting, child}, 300
+      assert_receive {:starting, child}
       assert_receive {:DOWN, ^monitor, :process, ^pipeline, _reason}
       # A stop doesn't wait, and the group doesn't start over before it is ready.
       assert Shifu.stop(session, "s1", :run) == :ok
@@ -702,7 +702,7 @@ defmodule Shifu.StartAndCloseTest do
 
       Process.exit(Names.whereis({:plugins, context.id}), :kill)
       assert_receive {:DOWN, ^monitor, :process, ^runner, _reason}
-      assert_receive {:starting, two}, 300
+      assert_receive {:starting, two}
       assert %{state: :starting, plugins: %{Starting => :starting}} = Shifu.status(session)
 
       send(two, :go_on)
@@ -843,7 +843,7 @@ defmodule Shifu.StartAndCloseTest do
       late = Process.monitor(late)
 
       Process.exit(plugin(context, Starting), :kill)
-      assert_receive {:starting, two}, 300
+      assert_receive {:starting, two}
       send(finishes, :go_on)
       Process.exit(breaks, :kill)
       # Its time limit holds while the Session starts.
@@ -905,7 +905,7 @@ defmodule Shifu.StartAndCloseTest do
       input = Task.async(fn -> send_and_wait(session, "m1", "hi") end)
       assert_receive :asking
       Process.exit(plugin(context, Starting), :kill)
-      assert_receive {:starting, child}, 300
+      assert_receive {:starting, child}
 
       # The Tape stays broken until the test says otherwise.
       up = :atomics.new(1, [])
@@ -939,7 +939,7 @@ defmodule Shifu.StartAndCloseTest do
       session = held_up(context, propose: &Shifu.StaysOpen.propose/1)
       :ok = send_and_wait(session, "m1", "hi")
       Process.exit(plugin(context, Starting), :kill)
-      assert_receive {:starting, child}, 300
+      assert_receive {:starting, child}
 
       FaultyTape.break(context.faults, :append, :error)
       assert Shifu.stop(session, "s1", :run) == {:error, :broken}

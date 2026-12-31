@@ -196,7 +196,7 @@ defmodule Shifu.Kernel.PluginTest do
       # A change waits until all of them are there, but the end of the process doesn't.
       :ok = Plugin.stop(plugin(context, Brings))
       gone(supervisor)
-      assert_receive {:starting, :hangs, again}, 300
+      assert_receive {:starting, :hangs, again}
       send(again, :go_on)
       now(session, %{Brings => :running})
     end
@@ -207,7 +207,7 @@ defmodule Shifu.Kernel.PluginTest do
       assert_receive {:starting, :hangs, supervisor}
       Process.exit(plugin(context, Brings), :kill)
       gone(supervisor)
-      assert_receive {:starting, :hangs, again}, 300
+      assert_receive {:starting, :hangs, again}
       send(again, :go_on)
       now(session, %{Brings => :running, {Brings, :later} => :running})
     end
@@ -397,7 +397,7 @@ defmodule Shifu.Kernel.PluginTest do
       assert_receive {:init, first}
       Process.exit(plugin(context, Tells), :kill)
       gone(first)
-      assert_receive {:init, second}, 300
+      assert_receive {:init, second}
       send(second, :go_on)
       assert {:ok, _session} = Task.await(starting)
     end

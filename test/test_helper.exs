@@ -1,7 +1,8 @@
-# Only a test that fails waits for this long. Some tests break a scenario after each of
-# its entries, which takes more than ExUnit's minute on a machine with much else to do.
+# Only a test that fails waits for all of `:assert_receive_timeout`. What the kernel tries
+# again comes after 200 ms at the latest.
 # `:real_model` asks a real service, see test/shifu/model/real_model_test.exs.
 ExUnit.start(
+  assert_receive_timeout: 300,
   capture_log: true,
   exclude: [:real_model],
   colors: [enabled: false]

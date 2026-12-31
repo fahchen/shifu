@@ -308,7 +308,7 @@ defmodule Shifu.PluginProcessesTest do
     refute_received :ran
 
     :ok = :sys.resume(supervisor)
-    assert_receive :ran, 300
+    assert_receive :ran
     await(fn -> rest(context).runtime.calls.open == %{} end)
     refute_received :ran
   end
