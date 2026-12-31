@@ -70,7 +70,7 @@ defmodule Shifu.Kernel.Agent do
     @typedoc """
       * `initial` - the state for an empty Tape, which the index is computed with
       * `waiter` - who waits until the plugins have said what they bring
-      * `set_up?` - they have at least once
+      * `worked` - whether they have at least once, which the next agent has to know, too
       * `lines` - the process of each line that said hello last, and its monitor
       * `handed` - who waits for the answer to each request, and of which line
       * `held` - requests that wait for the process of their line
@@ -86,7 +86,7 @@ defmodule Shifu.Kernel.Agent do
 
     field :initial, State.t(), enforce: true
     field :waiter, reference()
-    field :set_up?, boolean(), default: false
+    field :worked, :atomics.atomics_ref(), enforce: true
     field :lines, %{optional(Entry.line()) => {pid(), reference()}}, default: %{}
 
     field :handed, %{optional(reference()) => {GenServer.from(), Entry.line()}}, default: %{}
@@ -109,6 +109,7 @@ defmodule Shifu.Kernel.Agent do
     * `:id` - of the Session
     * `:request_timeout` - how many milliseconds the storage may take for one request
     * `:waiter` - an alias that is told how asking the plugins went
+    * `:worked` - an `:atomics` with a 0, which outlives this process
     * `:hibernate_after` - milliseconds without a message
   """
   @spec start_link(keyword()) :: GenServer.on_start()
@@ -127,6 +128,7 @@ defmodule Shifu.Kernel.Agent do
     agent = %__MODULE__{
       initial: State.new(config, session_id, %{}),
       waiter: opts[:waiter],
+      worked: Keyword.fetch!(opts, :worked),
       subscribers: Subscribers.new(session_id),
       requests: Requests.new(session_id),
       request_timeout: Keyword.fetch!(opts, :request_timeout)
@@ -183,12 +185,13 @@ defmodule Shifu.Kernel.Agent do
   # what a snapshot was made with. Whoever waits for `init` doesn't wait for the Tape.
   defp cast({:setup, initial}, agent) do
     if agent.waiter, do: send(agent.waiter, {agent.waiter, :ok})
-    {:noreply, %{agent | initial: initial, set_up?: true, waiter: nil}}
+    :ok = :atomics.put(agent.worked, 1, 1)
+    {:noreply, %{agent | initial: initial, waiter: nil}}
   end
 
   # A Session that never worked ends. One that did stays, and asks again.
   defp cast({:not_set_up, reason}, agent) do
-    if agent.set_up?,
+    if :atomics.get(agent.worked, 1) == 1,
       do: GenServer.cast(Names.via({:branch, agent.initial.session.id}), :retry),
       else: give_up(agent, reason)
 

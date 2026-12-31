@@ -715,7 +715,8 @@ defmodule Shifu.SessionProcessTest do
         tape: context.tape,
         snapshot_every: 100,
         max_proposals: 100,
-        request_timeout: 5_000
+        request_timeout: 5_000,
+        worked: :atomics.new(1, [])
       ]
 
       start_supervised!({Task.Supervisor, name: Names.via({:entry_pipelines, context.id})})

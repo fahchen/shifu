@@ -656,6 +656,20 @@ defmodule Shifu.StartAndCloseTest do
       assert session(context) == supervisor
     end
 
+    test "the agent and the branch, and then the Tape: the Session stays", context do
+      session = start(context)
+      supervisor = session(context)
+      # Killed before it has told the next agent that its plugins work.
+      branch = suspend(context)
+      crash_while_starting(context)
+      FaultyTape.break(context.faults, :read, :error)
+      Process.exit(branch, :kill)
+
+      await(fn -> branch(context) not in [nil, branch] end)
+      await(fn -> match?(%{state: :ready}, Shifu.status(session)) end)
+      assert session(context) == supervisor
+    end
+
     test "the process of a plugin and the branch: init of each is asked once more", context do
       plugins = [{First, init: gated(self())}, {Second, init: gated(self())}]
       starting = Task.async(fn -> Shifu.start_session(options(context, plugins)) end)
