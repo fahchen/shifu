@@ -1,6 +1,6 @@
 defmodule Shifu.Kernel.EntryPipeline do
   @moduledoc """
-  Runs code of plugins in a `Task`.
+  Runs `init` of a plugin in a `Task`.
 
   Plugins may crash, hang or be killed. None of that reaches the process that
   started the task, which learns what broke instead. Before each callback the task
@@ -16,7 +16,6 @@ defmodule Shifu.Kernel.EntryPipeline do
   alias Shifu.Kernel.Callback
   alias Shifu.Kernel.Crash
   alias Shifu.Kernel.PluginConfig
-  alias Shifu.Plugin
   alias Shifu.PluginCrash
 
   typed_structor do
@@ -32,12 +31,6 @@ defmodule Shifu.Kernel.EntryPipeline do
     field :timer, reference()
   end
 
-  @typedoc "A callback of a plugin, and the kind of entry it is asked about."
-  @type key :: {Plugin.id(), atom(), PluginCrash.about()}
-
-  @typedoc "What broke in a task before this one. It is not called again."
-  @type known :: %{optional(key()) => PluginCrash.t()}
-
   @typedoc """
     * `{:done, result, notices}` - what the function returned, and what to tell
     * `{:crash, crash}` - a plugin took the task down, or too long
@@ -47,22 +40,18 @@ defmodule Shifu.Kernel.EntryPipeline do
   @type news ::
           {:done, term(), [term()]} | {:crash, PluginCrash.t()} | {:goes_on, t()} | :none
 
-  @doc """
-  Runs the function under a `Task.Supervisor`.
-
-  For each of `watched` that worked there is a notice `{:worked, key}`.
-  """
-  @spec start(Supervisor.supervisor(), (-> term()), known(), [key()]) :: t()
-  def start(supervisor, fun, known, watched \\ []) do
+  @doc "Runs the function under a `Task.Supervisor`."
+  @spec start(Supervisor.supervisor(), (-> term())) :: t()
+  def start(supervisor, fun) do
     owner = self()
     id = make_ref()
     says = &GenServer.cast(owner, {__MODULE__, id, &1})
-    task = Task.Supervisor.async_nolink(supervisor, fn -> inside(fun, known, watched, says) end)
+    task = Task.Supervisor.async_nolink(supervisor, fn -> inside(fun, says) end)
     %__MODULE__{task: task, id: id}
   end
 
-  defp inside(fun, known, watched, says) do
-    Process.put(__MODULE__, %{known: known, watched: watched, says: says})
+  defp inside(fun, says) do
+    Process.put(__MODULE__, says)
     Callback.inside(fun)
   end
 
@@ -145,53 +134,16 @@ defmodule Shifu.Kernel.EntryPipeline do
 
   # In the task
 
-  @doc """
-  Asks a plugin, see `t:Shifu.Kernel.Draft.ask/0`.
-
-  What broke in a task before this one is not called again, and is the same crash.
-  """
+  @doc "Asks a plugin, see `Shifu.Kernel.Callback.call/4`, and says first that it does."
   @spec ask(PluginConfig.t(), atom(), [term()], Callback.check()) ::
           {:ok, term()} | {:crash, PluginCrash.t()}
   def ask(plugin, callback, args, check) do
-    about = Callback.about(args)
-
-    with :ok <- enter(plugin, callback, about),
-         {:ok, answer} <- Callback.call(plugin, callback, args, check) do
-      :ok = worked(plugin, callback, about)
-      {:ok, answer}
-    end
+    :ok = enter(plugin, callback, Callback.about(args))
+    Callback.call(plugin, callback, args, check)
   end
 
-  @doc """
-  Says that a callback of a plugin runs next, and what it is asked about.
-
-  Outside of a task there is nobody to tell.
-  """
-  @spec enter(PluginConfig.t(), atom(), PluginCrash.about()) :: :ok | {:crash, PluginCrash.t()}
-  def enter(plugin, callback, about) do
-    key = {PluginConfig.id(plugin), callback, about}
-
-    case Process.get(__MODULE__) do
-      nil ->
-        :ok
-
-      %{known: %{^key => crash}} ->
-        {:crash, crash}
-
-      %{says: says} ->
-        says.({%{plugin | opts: []}, callback, about})
-    end
-  end
-
-  @doc "Takes note that a callback worked, if somebody waits for that."
-  @spec worked(PluginConfig.t(), atom(), PluginCrash.about()) :: :ok
-  def worked(plugin, callback, about) do
-    key = {PluginConfig.id(plugin), callback, about}
-
-    with %{watched: watched} <- Process.get(__MODULE__),
-         true <- key in watched,
-         do: Callback.tell({:worked, key})
-
-    :ok
-  end
+  @doc "Says that a callback of a plugin runs next, and what it is asked about."
+  @spec enter(PluginConfig.t(), atom(), PluginCrash.about()) :: :ok
+  def enter(plugin, callback, about),
+    do: Process.get(__MODULE__).({%{plugin | opts: []}, callback, about})
 end

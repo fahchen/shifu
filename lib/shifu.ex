@@ -624,7 +624,12 @@ defmodule Shifu do
       when timeout == :infinity or (is_integer(timeout) and timeout > 0),
       do: call(session, on([line: line], {:set_timeout, call_id, timeout}))
 
-  @doc "Has the plugins asked again what to do next."
+  @doc """
+  Has the plugins asked again what to do next.
+
+  If one broke, it is tried again at once, and not after the pause. The answer doesn't wait
+  for what comes of that, see `status/1`.
+  """
   @spec ask_again(session()) :: :ok | {:error, term()}
   def ask_again(session), do: call(session, :ask_again)
 
@@ -645,8 +650,8 @@ defmodule Shifu do
     * `held` - calls that plugins propose and another plugin holds, with the reason. One
       of `call/4` isn't in there, whoever sent it has the reason.
     * `wait` - what the plugins wait for
-    * `broken` - the plugins that broke and hold something up, such as the result of a
-      call, and the ones that are skipped, as `t:Shifu.PluginCrash.t/0`
+    * `broken` - the plugin that broke last, until something has worked again, and the
+      ones that are skipped, as `t:Shifu.PluginCrash.t/0`
     * `assigns` - what the application, the plugins and the tools share
     * `forks` - the status of each fork that runs, by name. Only there while
       some do. One that doesn't answer in a second is `%{state: :starting}`.
@@ -714,7 +719,7 @@ defmodule Shifu do
 
   A `plugin` in here is its module, or `{module, alias}`, see `t:Shifu.Plugin.id/0`.
 
-    * `{:plugin_crashed, crash}` - see `Shifu.PluginCrash`
+    * `{:plugin_crashed, crash}` - once for each try, see `Shifu.PluginCrash`
     * `{:plugin_failed, plugin}` - it broke with every try. It is skipped now, or the Run
       fails, see `:on_crash` in `Shifu.Plugin`.
     * `{:session_failed, reason}` - the Session ends right after this, because its
@@ -729,9 +734,9 @@ defmodule Shifu do
     * `{:ignored_change, plugin, fields}` - its `c:Shifu.Plugin.apply_entry/2` changed
       something of the Session that only the kernel may change, such as `:run`. Only
       told the first time.
-    * `{:unchecked_result, call_id, result}` - a plugin crashed on it, and then the
-      call was stopped. The Tape says that there was a result, but not which. What the
-      tool wanted in `assigns` is dropped.
+    * `{:unchecked_result, call_id, result}` - a plugin that may not be skipped crashed on it
+      with every try, or a plugin did once the call was to stop. The Tape says that there
+      was a result, but not which. What the tool wanted in `assigns` is dropped.
     * `{:output, call_id, chunk}` - what a tool streams while it runs. None comes
       after the entry with the outcome.
     * `{:retrying, call_id, reason}` - a try of this call has failed, and there is another

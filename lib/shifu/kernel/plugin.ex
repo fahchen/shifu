@@ -396,7 +396,7 @@ defmodule Shifu.Kernel.Plugin do
     # It may fetch what it needs, and only who waits for that does.
     patient = %{plugin | timeout: plugin.init_timeout}
     fun = fn -> EntryPipeline.ask(patient, :init, [thread, patient.opts], &Setup.check/1) end
-    task = EntryPipeline.start(Names.via({:entry_pipelines, key(state)}), fun, %{})
+    task = EntryPipeline.start(Names.via({:entry_pipelines, key(state)}), fun)
     %{state | inits: [{plugin, task} | state.inits]}
   end
 

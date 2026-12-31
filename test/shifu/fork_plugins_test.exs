@@ -55,6 +55,14 @@ defmodule Shifu.ForkPluginsTest do
     def apply_entry(session, _entry), do: session
   end
 
+  defmodule Quiet do
+    @moduledoc false
+    use Shifu.Plugin
+
+    @impl Shifu.Plugin
+    def init(_thread, _opts), do: %{}
+  end
+
   defmodule Step do
     @moduledoc false
     use Shifu.Scripted, only: [:apply_entry]
@@ -421,18 +429,18 @@ defmodule Shifu.ForkPluginsTest do
     line = Names.line(context.id, first)
     test = self()
 
-    # Notes has said what it brings by then, and is told once the list is written.
+    # Quiet has said what it brings by then, and is told once the list is written.
     FaultyTape.break(context.faults, :append, fn _id, ^first, _expected, _entries, _opts ->
-      :ok = :sys.suspend(Names.whereis({:plugin, line, Notes}))
+      :ok = :sys.suspend(Names.whereis({:plugin, line, Quiet}))
       send(test, :written)
       :ok
     end)
 
-    assert Shifu.add_plugin(session, Notes, line: first) == :ok
+    assert Shifu.add_plugin(session, Quiet, line: first) == :ok
     assert_received :written
-    assert :sys.get_state(Names.whereis({:branch, line})).plugins.telling == Notes
+    assert :sys.get_state(Names.whereis({:branch, line})).plugins.telling == Quiet
     assert tag(context, session, first, :main, "t1") == "main"
-    :ok = :sys.resume(Names.whereis({:plugin, line, Notes}))
+    :ok = :sys.resume(Names.whereis({:plugin, line, Quiet}))
   end
 
   test "a fork reads its list again if the Tape can't be read", context do

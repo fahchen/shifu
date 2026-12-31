@@ -447,10 +447,13 @@ defmodule Shifu.ForkingTest do
           :ok
       end
 
-      session = open_session(context, keeper(check_entry: check))
+      session = open_session(context, keeper(on_crash: :fail_run, check_entry: check))
       script(context, [[rewind("back")]])
-      :ok = say(context, session, "m1", "look")
-      assert {:error, %PluginCrash{plugin: Gatekeeper}} = told(context, "rewind")
+      :ok = send_and_wait(session, "m1", "look")
+      await(fn -> retrying?(context) end)
+      more_tries(context)
+      :ok = over(context, session)
+      assert [{:error, %PluginCrash{plugin: Gatekeeper}}] = outcomes(context, "rewind")
       assert went_back(context) == 0
     end
 
@@ -469,11 +472,13 @@ defmodule Shifu.ForkingTest do
           :ok
       end
 
-      session = open_session(context, keeper(check_entry: check))
+      session = open_session(context, keeper(on_crash: :fail_run, check_entry: check))
       script(context, [[rewind("back")]])
       :ok = send_and_wait(session, "m1", "look")
       assert_receive :broke
-      await(fn -> outcomes(context, "rewind") != [] end)
+      await(fn -> retrying?(context) end)
+      more_tries(context)
+      :ok = over(context, session)
       assert [{:error, %PluginCrash{}}] = outcomes(context, "rewind")
       assert went_back(context) == 0
     end

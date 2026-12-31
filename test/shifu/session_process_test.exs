@@ -135,9 +135,11 @@ defmodule Shifu.SessionProcessTest do
         if Agent.get(broken, & &1), do: raise("oops"), else: :ok
       end
 
-      session = start(context, plugins: [{First, check_entry: flaky}])
+      session = start(context, plugins: [{First, on_crash: :fail_run, check_entry: flaky}])
 
-      assert {:error, %PluginCrash{plugin: First}} = send_and_wait(session, "m1", "hi")
+      {:ok, input} = Shifu.send_input(session, "m1", "hi")
+      more_tries(context)
+      assert {:error, %PluginCrash{plugin: First}} = Shifu.await_reply(input)
       Agent.update(broken, &not/1)
       assert send_and_wait(session, "m1", "hi") == :ok
     end
@@ -514,11 +516,13 @@ defmodule Shifu.SessionProcessTest do
           session = start(context, plugins: plugins)
           assert Shifu.subscribe(session) == :ok
 
+          {:ok, input} = Shifu.send_input(session, "m1", "hi")
+          more_tries(context)
+          assert Shifu.await_reply(input) == :ok
+
           for _try <- 1..6 do
-            assert {:error, %PluginCrash{}} = send_and_wait(session, "m1", "hi")
             assert_receive {:shifu, _id, {:notice, {:plugin_crashed, %PluginCrash{} = crash}}}
             assert crash.plugin == {First, :docs}
-            _state = next_try(context)
           end
 
           assert_receive {:shifu, _id, {:notice, {:plugin_failed, {First, :docs}}}}

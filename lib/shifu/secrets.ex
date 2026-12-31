@@ -76,8 +76,9 @@ defmodule Shifu.Secrets do
 
   A process keeps those values, for nothing but this. If it crashes, they are not
   taken out any more in that Run. While it is gone, a Run that has asked for a secret
-  writes nothing that plugins are asked about, as when a plugin breaks. If it crashed
-  too often, it stays gone: stop the Run, or close the Session and start it again.
+  writes nothing that plugins are asked about, and fails if that goes on for all tries, as
+  when a plugin breaks. If it crashed too often, it stays gone: close the Session and start
+  it again.
 
   Not found are:
 

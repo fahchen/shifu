@@ -723,23 +723,22 @@ defmodule Shifu.CallsTest do
         )
 
       notice(:plugin_crashed)
-      notice(:plugin_crashed)
+      await(fn -> done?(context, {"main", 4}) end)
       assert length(types(context)) == 3
 
       # Both results are here, and survive it if the storage breaks and the Session
       # is computed again.
-      FaultyTape.break(context.faults, :append, :error)
-      assert {:error, _reason} = Shifu.append(session, "a1", Entry.custom_recorded("note", nil))
-
+      :ok = GenServer.cast(branch(context), {:storage_failed, :broken})
+      notice(:plugin_crashed)
       Agent.update(broken, &not/1)
-      await(fn -> Shifu.ask_again(session) == :ok end)
+      :ok = Shifu.ask_again(session)
       await(fn -> List.last(types(context)) == :run_finished end)
       finished = for %{type: :call_finished, data: data} <- entries(context), do: data
       outcomes = Map.new(finished, &{&1.call_id, {&1.outcome, &1.value}})
       assert outcomes == %{{"main", 3} => {:ok, 1}, {"main", 4} => {:error, :timeout}}
     end
 
-    test "shows in the status as long as it waits, whatever else goes on", context do
+    test "shows in the status as long as it waits, and what is sent waits, too", context do
       broken = start_supervised!({Agent, fn -> true end})
 
       look = fn _session, entry ->
@@ -753,18 +752,18 @@ defmodule Shifu.CallsTest do
         run(context, calls, %{"a" => done, "b" => done}, plugins: [{Gate, check_entry: look}])
 
       notice(:plugin_crashed)
-      notice(:plugin_crashed)
+      note = Task.async(fn -> Shifu.append(session, "a1", Entry.custom_recorded("note", nil)) end)
 
-      # Groups that work in between: the loop is asked, and somebody writes a note.
-      for number <- 1..5 do
-        :ok = Shifu.append(session, "a#{number}", Entry.custom_recorded("note", nil))
-        _state = rest(context)
-        assert %{broken: [crash], wait: :calls} = Shifu.status(session)
+      for _try <- 1..4 do
+        _state = next_try(context)
+        assert %{broken: [crash]} = Shifu.status(session)
         assert %{plugin: Gate, callback: :check_entry} = crash
       end
 
+      assert Task.yield(note, 0) == nil
       Agent.update(broken, &not/1)
       :ok = Shifu.ask_again(session)
+      assert Task.await(note) == :ok
       await(fn -> List.last(types(context)) == :run_finished end)
       assert Shifu.status(session).broken == []
     end

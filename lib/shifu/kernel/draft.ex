@@ -13,7 +13,8 @@ defmodule Shifu.Kernel.Draft do
       draft
 
   Nothing here has happened yet. If the group can't be written, the draft is
-  dropped and the state before it still holds.
+  dropped and the state before it still holds. If a plugin crashes on it, the caller
+  gets the crash and goes on from the draft it had before.
   """
 
   use TypedStructor
@@ -41,9 +42,7 @@ defmodule Shifu.Kernel.Draft do
           (PluginConfig.t(), callback :: atom(), args :: [term()], Callback.check() ->
              {:ok, term()} | {:crash, PluginCrash.t()})
 
-  @type notice ::
-          {:plugin_crashed, PluginCrash.t()}
-          | {:invalid_proposal, Plugin.id(), reason :: term(), entry :: term()}
+  @type notice :: {:invalid_proposal, Plugin.id(), reason :: term(), entry :: term()}
 
   @doc "An empty group on top of `state`, whose plugins are asked with `ask`."
   @spec new(State.t(), DateTime.t(), ask()) :: t()
@@ -60,14 +59,14 @@ defmodule Shifu.Kernel.Draft do
     do: {line, number + 1}
 
   @doc "Adds an entry to the group, unless a plugin crashes on it, see `apply_entry/2`."
-  @spec put(t(), Entry.t()) :: {:ok, t()} | {:crash, PluginCrash.t(), t()}
+  @spec put(t(), Entry.t()) :: {:ok, t()} | {:crash, PluginCrash.t()}
   def put(%__MODULE__{} = draft, %Entry{} = entry),
     do: apply_entry(draft, Entry.put_position(entry, next_position(draft), draft.written_at))
 
   @doc """
   Applies entries that are on the Tape already, one after the other.
   """
-  @spec catch_up(t(), [State.step()]) :: {:ok, t()} | {:crash, PluginCrash.t(), t()}
+  @spec catch_up(t(), [State.step()]) :: {:ok, t()} | {:crash, PluginCrash.t()}
   def catch_up(%__MODULE__{} = draft, entries) do
     Enum.reduce_while(entries, {:ok, draft}, fn entry, {:ok, draft} ->
       case apply_entry(draft, entry) do
@@ -82,7 +81,7 @@ defmodule Shifu.Kernel.Draft do
   changes nothing of the Session, but for the number and the IDs if the line has left
   it, and only plugins that see the whole Tape are shown it.
   """
-  @spec apply_entry(t(), State.step()) :: {:ok, t()} | {:crash, PluginCrash.t(), t()}
+  @spec apply_entry(t(), State.step()) :: {:ok, t()} | {:crash, PluginCrash.t()}
   def apply_entry(%__MODULE__{} = draft, {:off, entry}) do
     draft = draft |> add(entry) |> update_session(&Session.skip(&1, entry))
     whole = draft.state.config.whole_tape
@@ -107,30 +106,11 @@ defmodule Shifu.Kernel.Draft do
   defp add(%{state: state} = draft, entry),
     do: %{draft | state: %{state | lines: Lines.add(state.lines, entry)}}
 
-  @doc """
-  Drops the group and goes back to `state`.
-
-  The notices stay.
-  """
-  @spec drop(t(), State.t()) :: t()
-  def drop(%__MODULE__{} = draft, %State{} = state),
-    do: %{draft | state: state, entries: [], requests: %{}}
-
-  @doc "Takes note of a crash."
-  @spec crashed(t(), PluginCrash.t()) :: t()
-  def crashed(%__MODULE__{} = draft, %PluginCrash{} = crash),
-    do: notify(draft, {:plugin_crashed, crash})
-
   defp apply_plugins(draft, _entry, []), do: {:ok, draft}
 
   defp apply_plugins(draft, entry, [plugin | plugins]) do
-    case State.apply_entry(draft.state, plugin, entry, draft.ask) do
-      {:ok, state} ->
-        apply_plugins(%{draft | state: state}, entry, plugins)
-
-      {:crash, crash} ->
-        {:crash, crash, crashed(draft, crash)}
-    end
+    with {:ok, state} <- State.apply_entry(draft.state, plugin, entry, draft.ask),
+         do: apply_plugins(%{draft | state: state}, entry, plugins)
   end
 
   defp finish(draft, entry) do

@@ -7,6 +7,7 @@ defmodule Shifu.SessionCase do
 
   alias Shifu.FaultyTape
   alias Shifu.Held
+  alias Shifu.Kernel.Groups
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
   alias Shifu.Model
@@ -160,13 +161,14 @@ defmodule Shifu.SessionCase do
     await(fn ->
       # First those that have something to tell the branch.
       ended? = calls_settled?(context)
+      retrying? = retrying?(context)
       %{busy: busy, jobs: jobs} = :sys.get_state(pid(context))
       state = :sys.get_state(branch(context))
       # With the setup there and no read tried, the read is still to come.
       read_due? = state.set_up? and not state.tried?
 
       if ended? and busy == nil and :queue.is_empty(jobs) and not read_due? and
-           at_rest?(state.runtime),
+           (at_rest?(state.runtime) or (retrying? and match?(%Task{}, state.runtime.group.task))),
          do: state
     end)
   end
@@ -177,6 +179,17 @@ defmodule Shifu.SessionCase do
     Enum.all?(plugins(id, "main"), fn plugin ->
       executions = :sys.get_state(plugin).executions
       Enum.all?(executions, fn {_id, %{state: state}} -> state in [:running, :waiting] end)
+    end)
+  catch
+    :exit, _gone -> false
+  end
+
+  @doc "Whether a callback of a plugin broke and waits for its next try, and a group for it."
+  @spec retrying?(%{id: String.t()}) :: boolean()
+  def retrying?(%{id: id}) do
+    Enum.any?(plugins(id, "main"), fn plugin ->
+      executions = :sys.get_state(plugin).executions
+      Enum.any?(executions, &match?({{:callback, _ref}, %{state: :waiting}}, &1))
     end)
   catch
     :exit, _gone -> false
@@ -228,22 +241,39 @@ defmodule Shifu.SessionCase do
     rest(context)
   end
 
-  @doc "The same for a branch process, without waiting for what comes of it."
-  @spec try_now(pid()) :: :ok
-  def try_now(branch) do
-    now = System.monotonic_time(:millisecond)
-    :sys.replace_state(branch, &update_in(&1.runtime.tries, fn tries -> due(tries, now) end))
-    send(branch, :ask_later)
-    # And what plugins have to catch up with, if that waits.
-    send(branch, :resume_group)
+  @doc """
+  Has what broke, or is about to, go through `count` more tries. There are 5 after the first
+  one.
+  """
+  @spec more_tries(map(), pos_integer()) :: Shifu.Kernel.Branch.t()
+  def more_tries(context, count \\ 5) do
+    _state = rest(context)
+    for(_try <- 1..count, do: next_try(context)) |> List.last()
+  end
+
+  @doc """
+  Has what breaks on a fork go through all tries it has after the first one. The context has
+  the name of its processes as the `id`.
+  """
+  @spec more_tries_on_fork(%{id: String.t()}) :: :ok
+  def more_tries_on_fork(line) do
+    for _try <- 1..5 do
+      await(fn -> retrying?(line) end)
+      :ok = try_now(branch(line))
+    end
+
     :ok
   end
 
-  defp due(tries, now) do
-    Map.new(tries, fn
-      {key, {count, _due}} -> {key, {count, now}}
-      over -> over
+  @doc "Has what broke on a line tried again now, without waiting for what comes of it."
+  @spec try_now(pid()) :: :ok
+  def try_now(branch) do
+    :sys.replace_state(branch, fn state ->
+      :ok = Groups.retry_now(state.runtime)
+      state
     end)
+
+    :ok
   end
 
   @doc "Kills the branch and waits until the next one has read the Tape."

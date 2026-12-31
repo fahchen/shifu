@@ -103,12 +103,12 @@ defmodule Shifu.Entry do
   | `:error` | `{:invalid_output, errors, returned}` | it returned something its schema doesn't allow |
   | `:unknown` | `:lost` | it was cut off by a crash or a restart, and nobody saw how it ended |
   | `:unknown` | `{:denied, reason}` | a plugin denied what the tool says about it |
-  | `:unknown` | `{:plugin_crashed, plugin}` | a plugin broke on that, then the call was stopped |
+  | `:unknown` | `{:plugin_crashed, plugin}` | a plugin broke on that with every try |
   | `:cancelled` | `nil` | it was stopped |
   | `:denied` | `:not_registered` | no tool has that name |
   | `:denied` | `{:invalid_args, errors}` | the arguments don't match the schema |
   | `:denied` | the reason of a plugin | the plugin denied the call |
-  | `:result_denied` | `%{was: :ok \| :error, reason: reason}` | a plugin denied the result, which is not written |
+  | `:result_denied` | `%{was: :ok \| :error, reason: reason}` | a plugin denied the result, which is not written. If it broke on it with every try, the reason is `{:plugin_crashed, plugin}` |
   """
 
   use TypedStructor

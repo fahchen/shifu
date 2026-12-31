@@ -9,9 +9,9 @@ defmodule Shifu.Kernel.EntryPipelineTest do
   defp enter(timeout, callback \\ :map, about \\ nil),
     do: EntryPipeline.enter(%PluginConfig{module: Enum, timeout: timeout}, callback, about)
 
-  defp start(fun, known \\ %{}) do
+  defp start(fun) do
     supervisor = start_supervised!(Task.Supervisor, id: make_ref())
-    EntryPipeline.start(supervisor, fun, known)
+    EntryPipeline.start(supervisor, fun)
   end
 
   # What a GenServer does with its messages.
@@ -64,16 +64,6 @@ defmodule Shifu.Kernel.EntryPipelineTest do
     end
   end
 
-  test "doesn't enter a callback again that broke before" do
-    crash = %PluginCrash{plugin: Enum, callback: :map, reason: :timeout}
-    known = %{{Enum, :map, nil} => crash}
-
-    task =
-      start(fn -> {enter(20), enter(20, :each), enter(20, :map, :custom_recorded)} end, known)
-
-    assert await(task) == {:done, {{:crash, crash}, :ok, :ok}, []}
-  end
-
   test "says what a crash was about" do
     task =
       start(fn ->
@@ -82,40 +72,6 @@ defmodule Shifu.Kernel.EntryPipelineTest do
       end)
 
     assert {:crash, %PluginCrash{about: {:call_requested, "lint"}}} = await(task)
-  end
-
-  test "asks a plugin, unless it broke on that before" do
-    plugin = %PluginConfig{module: Enum}
-    crash = %PluginCrash{plugin: Enum, callback: :sum, reason: :timeout}
-    good = &{:ok, &1}
-
-    asks = fn ->
-      {EntryPipeline.ask(plugin, :count, [[1, 2]], good),
-       EntryPipeline.ask(plugin, :sum, [[1, 2]], good),
-       EntryPipeline.ask(plugin, :max, [[1, 2]], fn 2 -> {:error, :two} end)}
-    end
-
-    supervisor = start_supervised!(Task.Supervisor)
-    watched = for callback <- [:count, :sum, :max], do: {Enum, callback, nil}
-    task = EntryPipeline.start(supervisor, asks, %{{Enum, :sum, nil} => crash}, watched)
-
-    # A wrong answer is not a callback that worked.
-    assert {:done, {{:ok, 2}, {:crash, ^crash}, {:crash, wrong}}, notices} = await(task)
-    assert wrong == %PluginCrash{plugin: Enum, callback: :max, reason: :two}
-    assert notices == [worked: {Enum, :count, nil}]
-  end
-
-  test "says what has worked, if somebody waits for that" do
-    supervisor = start_supervised!(Task.Supervisor)
-    plugin = %PluginConfig{module: Enum}
-
-    worked = fn ->
-      :ok = EntryPipeline.worked(plugin, :map, :custom_recorded)
-      EntryPipeline.worked(plugin, :each, nil)
-    end
-
-    task = EntryPipeline.start(supervisor, worked, %{}, [{Enum, :map, :custom_recorded}])
-    assert await(task) == {:done, :ok, [worked: {Enum, :map, :custom_recorded}]}
   end
 
   test "a crash without a plugin to blame is one of the kernel" do
@@ -157,11 +113,6 @@ defmodule Shifu.Kernel.EntryPipelineTest do
     assert_receive {:DOWN, ^monitor, :process, _pid, _reason}
     assert EntryPipeline.kill(task) == :ok
     assert Process.info(self(), :messages) == {:messages, []}
-  end
-
-  test "asks nobody outside of a task to take note" do
-    assert enter(20) == :ok
-    assert EntryPipeline.worked(%PluginConfig{module: Enum}, :map, nil) == :ok
   end
 
   test "ends the tasks whose owner is gone" do

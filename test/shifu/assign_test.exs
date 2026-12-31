@@ -223,8 +223,8 @@ defmodule Shifu.AssignTest do
         {First, prepare_entry: break, on_crash: :skip}
       ])
 
-      await(fn -> rest(context).runtime.tries != %{} end)
-      for _try <- 1..5, do: next_try(context)
+      await(fn -> retrying?(context) end)
+      more_tries(context)
       finished(context)
       assert assigns(context) == %{a: 1}
     end
@@ -322,10 +322,10 @@ defmodule Shifu.AssignTest do
                         {:notice, {:plugin_crashed, %PluginCrash{callback: ^callback} = crash}}},
                        2_000
 
-        # The list of plugins is on the Tape already, so the input waits behind that.
-        if callback == :apply_entry,
-          do: assert(crash.about == :plugins_changed and Task.shutdown(input) == nil),
-          else: assert(Task.await(input) == {:error, crash})
+        # The list of plugins is on the Tape already, and the input waits behind that.
+        about = if callback == :apply_entry, do: :plugins_changed, else: :input_received
+        assert crash.about == about
+        assert Task.shutdown(input) == nil
       end
     end
 
@@ -339,9 +339,10 @@ defmodule Shifu.AssignTest do
       end
 
       session = start(context, plugins: [{First, prepare_entry: add}])
-
-      assert {:error, %PluginCrash{reason: {:too_many_added, 100}}} =
-               send_and_wait(session, "m1", "hi")
+      :ok = Shifu.subscribe(session)
+      {:ok, _input} = Shifu.send_input(session, "m1", "hi")
+      assert_receive {:shifu, _id, {:notice, {:plugin_crashed, crash}}}, 2_000
+      assert %PluginCrash{reason: {:too_many_added, 100}} = crash
     end
   end
 

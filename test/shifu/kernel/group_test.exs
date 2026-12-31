@@ -73,8 +73,6 @@ defmodule Shifu.Kernel.GroupTest do
     for entry <- Draft.entries(draft), do: {Entry.position(entry), entry.type, entry.data}
   end
 
-  defp crashes(draft), do: for({:plugin_crashed, crash} <- draft.notices, do: crash)
-
   defp prepare(fun), do: [prepare_entry: fun]
   defp revise(fun), do: [revise_entry: fun]
 
@@ -225,7 +223,6 @@ defmodule Shifu.Kernel.GroupTest do
                  reason: {:invalid_answer, _value}
                } = crash
 
-        assert crashes(draft) == [crash]
         assert draft.entries == []
       end
     end
@@ -355,10 +352,10 @@ defmodule Shifu.Kernel.GroupTest do
       assert {{:crash, %{reason: ^crash}}, _draft} =
                take(state([{First, ping}, {Second, pong}]), @input)
 
-      # As with any other crash, a call waits.
+      # It is the same for a call that a plugin proposes.
       plugins = [{First, ping ++ propose([call("lint")])}, {Second, pong}]
 
-      assert {:idle, %{held: [%{reason: {:plugin_crashed, %{reason: ^crash}}}]}, _draft} =
+      assert {{:crash, %{reason: ^crash}}, _draft} =
                next(state(plugins))
     end
 
@@ -490,7 +487,6 @@ defmodule Shifu.Kernel.GroupTest do
 
         assert %PluginCrash{plugin: First, callback: :revise_entry} = crash
         assert {:invalid_answer, _answer} = crash.reason
-        assert crashes(draft) == [crash]
         assert draft.entries == []
       end
 
@@ -504,15 +500,13 @@ defmodule Shifu.Kernel.GroupTest do
       end
     end
 
-    test "holds a call if it breaks" do
+    test "ends the group if it breaks on a call" do
       oops = revise(fn _session, _entry -> raise "oops" end)
       plugins = [{First, oops}, {Second, propose([call("lint")])}]
 
-      assert {:idle, %{held: [%{reason: {:plugin_crashed, crash}}]}, draft} =
-               next(state(plugins))
+      assert {{:crash, crash}, %{entries: []}} = next(state(plugins))
 
       assert %PluginCrash{plugin: First, callback: :revise_entry} = crash
-      assert crashes(draft) == [crash]
     end
   end
 
@@ -572,7 +566,7 @@ defmodule Shifu.Kernel.GroupTest do
         {Watcher, propose([call("lint")])}
       ]
 
-      assert {:idle, %{held: [%{reason: 1}]}, _draft} = next(state(plugins))
+      assert {{:idle, %{held: [%{reason: 1}]}}, _draft} = next(state(plugins))
     end
 
     test "wrongly counts as a crash" do
@@ -586,18 +580,16 @@ defmodule Shifu.Kernel.GroupTest do
       end
     end
 
-    test "holds a call if a plugin crashes, even if another one denies it" do
+    test "ends the group if a plugin crashes, even if another one denies the call" do
       plugins = [
         {First, answer({:deny, :no})},
         {Second, check(fn _session, _entry -> raise "oops" end)},
         {Watcher, propose([call("lint")])}
       ]
 
-      assert {:idle, %{held: [%{reason: {:plugin_crashed, crash}}]}, draft} =
-               next(state(plugins))
+      assert {{:crash, crash}, %{entries: []}} = next(state(plugins))
 
       assert crash.reason == %RuntimeError{message: "oops"}
-      assert crashes(draft) == [crash]
     end
 
     test "counts for the entries around it, too" do
@@ -799,7 +791,6 @@ defmodule Shifu.Kernel.GroupTest do
 
       assert %PluginCrash{plugin: First, callback: :apply_entry} = crash
       assert draft.state == state
-      assert crashes(draft) == [crash]
     end
   end
 
@@ -814,7 +805,7 @@ defmodule Shifu.Kernel.GroupTest do
 
   describe "what to do next" do
     test "is nothing if every plugin passes" do
-      assert {:idle, idle, draft} = next(state([First, Second]))
+      assert {{:idle, idle}, draft} = next(state([First, Second]))
       assert idle == %{held: [], wait: nil, after: nil}
       assert draft.entries == []
     end
@@ -826,10 +817,10 @@ defmodule Shifu.Kernel.GroupTest do
         {Watcher, propose([call("lint")])}
       ]
 
-      assert {:idle, %{wait: :model, after: nil}, _draft} = next(state(plugins))
+      assert {{:idle, %{wait: :model, after: nil}}, _draft} = next(state(plugins))
 
       plugins = [{First, step(fn _session -> {:wait, :backoff, after: 50} end)}]
-      assert {:idle, %{wait: :backoff, after: 50}, _draft} = next(state(plugins))
+      assert {{:idle, %{wait: :backoff, after: 50}}, _draft} = next(state(plugins))
     end
 
     test "may be a group, in which each entry sees the ones before" do
@@ -886,7 +877,7 @@ defmodule Shifu.Kernel.GroupTest do
     test "can't be a call of the application" do
       stolen = call("lint", %{}, source: {:app, "c1"})
 
-      assert {:idle, _idle, draft} = next(state([{First, propose([stolen])}], @open))
+      assert {{:idle, _idle}, draft} = next(state([{First, propose([stolen])}], @open))
       assert draft.notices == [{:invalid_proposal, First, :not_the_application, stolen}]
     end
 
@@ -960,7 +951,7 @@ defmodule Shifu.Kernel.GroupTest do
     test "comes a moment later if the time to wait is over already" do
       for {given, wait} <- [{5, 5}, {0, 1}, {-20, 1}] do
         plugins = [{First, step(fn _session -> {:wait, :later, after: given} end)}]
-        assert {:idle, %{wait: :later, after: ^wait}, _draft} = next(state(plugins))
+        assert {{:idle, %{wait: :later, after: ^wait}}, _draft} = next(state(plugins))
       end
     end
 
@@ -968,9 +959,8 @@ defmodule Shifu.Kernel.GroupTest do
       for answer <- [fn _session -> raise "oops" end, fn _session -> {:ok, :lint} end] do
         plugins = [{First, step(answer)}, {Second, propose([call("lint")])}]
 
-        assert {:idle, _idle, draft} = next(state(plugins))
-        assert [%PluginCrash{plugin: First, callback: :propose}] = crashes(draft)
-        assert draft.state.skipped == %{}
+        assert {{:crash, crash}, %{entries: []}} = next(state(plugins))
+        assert %PluginCrash{plugin: First, callback: :propose} = crash
       end
     end
 
@@ -978,8 +968,13 @@ defmodule Shifu.Kernel.GroupTest do
       break = [apply_entry: fn _session, _entry -> :oops end]
       plugins = [{First, propose([call("lint")])}, {Second, break}]
 
-      assert {:idle, _idle, draft} = next(state(plugins))
-      assert [%PluginCrash{plugin: Second, reason: {:not_a_session, :oops}}] = crashes(draft)
+      assert {{:crash, crash}, %{entries: []}} = next(state(plugins))
+      assert %PluginCrash{plugin: Second, reason: {:not_a_session, :oops}} = crash
+
+      # What is wrong with a proposal before that is still told.
+      plugins = [{First, propose([:lint])}, {Second, step(fn _session -> raise "oops" end)}]
+      assert {{:crash, %PluginCrash{plugin: Second}}, draft} = next(state(plugins))
+      assert draft.notices == [{:invalid_proposal, First, :malformed, :lint}]
     end
   end
 
@@ -1112,8 +1107,8 @@ defmodule Shifu.Kernel.GroupTest do
       assert [{{"main", 1}, :call_requested, %{source: Second}}] = written(draft)
 
       change = [prepare_entry: fn _session, entry -> put_in(entry.data.background, :yes) end]
-      assert {:idle, _idle, draft} = next(state([{First, change ++ lint()}]))
-      assert [%PluginCrash{plugin: First, reason: {:invalid_answer, _entry}}] = crashes(draft)
+      assert {{:crash, crash}, %{entries: []}} = next(state([{First, change ++ lint()}]))
+      assert %PluginCrash{plugin: First, reason: {:invalid_answer, _entry}} = crash
     end
 
     defp lint, do: propose([call("lint")])
@@ -1123,8 +1118,8 @@ defmodule Shifu.Kernel.GroupTest do
     test "keeps the others from saying what to do next" do
       for answer <- [fn _session -> raise "oops" end, fn _session -> {:ok, :lint} end] do
         plugins = [{First, step(answer)}, {Second, propose([call("lint")])}]
-        assert {:idle, _idle, draft} = next(state(plugins))
-        assert [%PluginCrash{plugin: First, about: nil}] = crashes(draft)
+        assert {{:crash, crash}, %{entries: []}} = next(state(plugins))
+        assert %PluginCrash{plugin: First, about: nil} = crash
       end
     end
 

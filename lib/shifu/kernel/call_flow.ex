@@ -25,6 +25,7 @@ defmodule Shifu.Kernel.CallFlow do
   alias Shifu.Kernel.Plugin
   alias Shifu.Kernel.PluginList
   alias Shifu.Kernel.Runtime
+  alias Shifu.PluginCrash
   alias Shifu.Session
 
   # How often a fork that was killed as it started is started again.
@@ -69,7 +70,7 @@ defmodule Shifu.Kernel.CallFlow do
 
   @doc """
   Does what is due, and `then` what comes after it: ends the calls that are stopped,
-  starts others, and tries again to write results that a plugin held up.
+  starts others, and writes the results that had to wait.
 
   Stops if the state had to be given up in between.
   """
@@ -245,41 +246,36 @@ defmodule Shifu.Kernel.CallFlow do
     Runtime.close_output(runtime, open.id)
   end
 
-  # A plugin that breaks on a result holds it up: it is a fact that the call was
-  # made. A stop doesn't wait for that.
   defp write_result(runtime, %{result: {_entry, {:rewind, _to, _text}}} = open, then),
     do: ModelRewind.due(runtime, open, then)
 
   defp write_result(runtime, %{result: {entry, added}} = open, then) do
     Runtime.take(runtime, entry, added, fn
-      {{:error, crash}, %{kernel: %{}} = runtime} -> held_up(runtime, open, crash, then)
+      {{:error, %PluginCrash{} = crash}, runtime} -> unchecked(runtime, open, crash, then)
       {_reply, runtime} -> then.(runtime)
     end)
   end
 
-  # Nobody could check the content of a result, so only the application gets it.
-  defp held_up(runtime, %{id: id, result: {%{data: data}, _added}}, crash, then) do
+  # It is a fact that the call was made, but nobody could check the content of the result, so
+  # only the application gets that.
+  defp unchecked(runtime, %{id: id, result: {%{data: data}, _added}}, crash, then) do
     %{outcome: outcome, value: value} = data
+    entry = denied(id, outcome, {:plugin_crashed, crash.plugin})
 
-    if call(runtime, id).stopping do
-      entry = unchecked(id, outcome, {:plugin_crashed, crash.plugin})
+    Runtime.force(runtime, [entry], fn
+      {:ok, runtime} ->
+        runtime = Runtime.notify(runtime, {:unchecked_result, id, {outcome, value}})
+        # The Run fails before anything else is done for it.
+        if runtime.failing, do: Runtime.advance(runtime), else: then.(runtime)
 
-      Runtime.force(runtime, [entry], fn
-        {:ok, runtime} ->
-          then.(Runtime.notify(runtime, {:unchecked_result, id, {outcome, value}}))
-
-        {_error, runtime} ->
-          then.(runtime)
-      end)
-    else
-      calls = runtime.calls
-      then.(%{runtime | calls: Calls.put(calls, %{calls.open[id] | crash: crash})})
-    end
+      {_error, runtime} ->
+        then.(runtime)
+    end)
   end
 
-  defp unchecked(id, :unknown, reason), do: Entry.call_finished(id, :unknown, reason)
+  defp denied(id, :unknown, reason), do: Entry.call_finished(id, :unknown, reason)
 
-  defp unchecked(id, outcome, reason),
+  defp denied(id, outcome, reason),
     do: Entry.call_finished(id, :result_denied, %{was: outcome, reason: reason})
 
   # A stop only wanted that nothing goes on, and nothing does.

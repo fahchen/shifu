@@ -27,7 +27,7 @@ defmodule Shifu.Kernel.Gate do
           {:ok, Draft.t()}
           | {:hold, reason :: term(), Entry.t()}
           | {:deny, reason :: term()}
-          | {:crash, PluginCrash.t(), Draft.t()}
+          | {:crash, PluginCrash.t()}
 
   @typep verdict :: :ok | {:hold, term()} | {:deny, term()}
 
@@ -54,7 +54,7 @@ defmodule Shifu.Kernel.Gate do
          :ok <- check(draft, group) do
       put_all(draft, [prepared | background(draft, prepared) ++ rest])
     else
-      {:crash, crash} -> {:crash, crash, Draft.crashed(draft, crash)}
+      {:crash, crash} -> {:crash, crash}
       {:hold, reason, prepared} -> {:hold, reason, prepared}
       {:deny, reason, prepared} -> deny(draft, prepared, reason)
     end

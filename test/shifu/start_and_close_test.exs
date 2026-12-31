@@ -554,7 +554,7 @@ defmodule Shifu.StartAndCloseTest do
       refute_received {:running, _again}
     end
 
-    test "an entry pipeline: nothing is written, and it is asked again", context do
+    test "the task of a callback: nothing is written, and it is asked again", context do
       test = self()
       once_hangs = :counters.new(1, [])
 
@@ -570,12 +570,17 @@ defmodule Shifu.StartAndCloseTest do
 
       session = start(context, plugins: [{First, check_entry: check}])
       input = Task.async(fn -> send_and_wait(session, "m1", "hi") end)
-      assert_receive {:asking, pipeline}
-      Process.exit(pipeline, :kill)
+      assert_receive {:asking, task}
+      Process.exit(task, :kill)
 
-      assert {:error, %PluginCrash{plugin: First, reason: {:exit, :killed}}} = Task.await(input)
+      await(fn -> retrying?(context) end)
+
+      assert [%PluginCrash{plugin: First, reason: {:exit, :killed}}] =
+               Shifu.status(session).broken
+
       assert entries(context) == []
-      assert send_and_wait(session, "m1", "hi") == :ok
+      _state = next_try(context)
+      assert Task.await(input) == :ok
     end
 
     test "the agent: calls and processes go on, and init isn't asked again", context do
@@ -814,13 +819,13 @@ defmodule Shifu.StartAndCloseTest do
       assert pid(context) == pid
     end
 
-    test "a group waits while the supervisor of groups is gone", context do
+    test "a group waits while the supervisor of its task is gone", context do
       check = fn _supervisor, _entry -> :ok end
       session = start(context, plugins: [{First, check_entry: check}])
       pid = pid(context)
       supervisor = Names.whereis({:branch_supervisor, context.id})
       _state = rest(context)
-      hold(supervisor, context, :entry_pipelines)
+      hold(supervisor, context, :workers)
 
       input = Task.async(fn -> send_and_wait(session, "m1", "hi") end)
       assert Task.yield(input, 30) == nil

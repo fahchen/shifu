@@ -4,9 +4,10 @@ defmodule Shifu.Kernel.BranchSupervisor do
 
       BranchSupervisor         rest_for_one
       ├─ Branch                coordinates the line
-      ├─ EntryPipelines        ask plugins about entries, and `init`
+      ├─ EntryPipelines        ask the `init` of plugins
       ├─ Plugins               one Plugin for each, and the processes they bring along
-      ├─ Workers               one task for each try of a call, and for each replay of the Tape
+      ├─ Workers               a task for each try of a call or a callback, and one for the group
+      │                        of entries that is computed, or the replay of the Tape
       └─ Branches              one BranchSupervisor per fork of this line
 
   Every line has this, a fork as the main one. `Plugins` has only those processes that

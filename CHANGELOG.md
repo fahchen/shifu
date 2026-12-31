@@ -99,8 +99,7 @@ The first version. Nothing is released yet.
   seconds. The application gets `{:plugin_crashed, crash}` each time and then
   `{:plugin_failed, plugin}`. A plugin says with `use Shifu.Plugin, on_crash: :fail_run`
   that its Run fails then, which ends with `:plugin_failed`. Without that it is skipped.
-  If it breaks on what is on the Tape already, such as after a restart, what is sent
-  meanwhile waits for that. `Shifu.ask_again/1` cuts the pause short.
+  Whatever is sent meanwhile waits for that. `Shifu.ask_again/1` cuts the pause short.
   `init` is asked again up to 5 times after a restart. A line that crashes more than 10
   times in 5 seconds is given up. A Session whose storage doesn't work for a
   minute ends, and says `{:session_failed, reason}` before that. `Shifu.monitor_session/1`
@@ -228,6 +227,19 @@ The first version. Nothing is released yet.
   callback. The sixth time in a row the plugin is skipped, or the Session ends, as
   `:on_crash` says. That process also runs the tools of the plugin, so their calls end with
   it, those in the background too, as `{:error, {:plugin_crashed, plugin}}`.
+- **What a plugin broke on waits for its next try.**
+  - Whoever sent an input, a call or an entry used to get the crash at once, and had to send it
+    again. If the plugin works within its 6 tries, or is skipped after that, the answer is
+    `:ok`. The crash is the answer only if a plugin with `on_crash: :fail_run` is given up.
+  - That takes about 6 seconds, and `Shifu.append/4`, `Shifu.assign/4` and `Shifu.call/4` wait
+    for 5. `{:error, {:no_reply, reason}}` says that nobody knows: send it again with the same
+    ID.
+  - The other messages of the line wait as well. A stop, the status and calls that run don't.
+  - The result of a call on which such a plugin is given up is `:result_denied` right then, also
+    without a Run. It used to wait for a stop.
+  - `held` of `Shifu.status/1` has only calls that a plugin holds, not those a plugin broke on.
+  - `Shifu.ask_again/1` answers at once, and not after the plugins were asked.
+  - Each callback runs in a process of its own.
 - **Breaking: `Shifu.Model` tries a request again, not `Shifu.DefaultLoop`.**
   - `:max_retries`, `:retry_delay` and `:max_retry_delay` are options of `Shifu.Model`. The
     loop refuses them.

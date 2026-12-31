@@ -140,7 +140,7 @@ defmodule Shifu.Kernel.ModelRewind do
       {:stuck, reason, runtime} ->
         refused.(runtime, reason)
 
-      {{:error, reason}, _draft, runtime} ->
+      {{kind, reason}, _draft, runtime} when kind in [:error, :crash] ->
         refused.(runtime, reason)
 
       {answer, draft, runtime} ->
@@ -187,7 +187,7 @@ defmodule Shifu.Kernel.ModelRewind do
   end
 
   defp group(
-         %Draft{state: %State{session: session} = state} = draft,
+         %Draft{state: %State{session: session}} = draft,
          id,
          rewind,
          list,
@@ -200,12 +200,11 @@ defmodule Shifu.Kernel.ModelRewind do
          # A plugin may deny the result.
          true <- Enum.any?(left.entries, &match?(%{data: %{call_id: ^id, outcome: :ok}}, &1)),
          {:ok, said} <- Gate.put(left, rewind.proof) do
-      entries = assemble(left, said, rewind, list)
-      {{:group, entries}, Draft.drop(said, state)}
+      {{:group, assemble(left, said, rewind, list)}, draft}
     else
       false -> instead(draft, outcome)
       {:deny, reason} -> instead(draft, Entry.call_finished(id, :error, reason))
-      {:crash, crash, crashed} -> {{:error, crash}, Draft.drop(crashed, state)}
+      {:crash, crash} -> {{:crash, crash}, draft}
       {:error, reason} -> {{:error, reason}, draft}
     end
   end
@@ -213,7 +212,7 @@ defmodule Shifu.Kernel.ModelRewind do
   defp instead(draft, outcome) do
     case Gate.put(draft, outcome) do
       {:ok, written} -> {:instead, written}
-      {:crash, crash, crashed} -> {{:error, crash}, Draft.drop(crashed, draft.state)}
+      {:crash, crash} -> {{:crash, crash}, draft}
     end
   end
 

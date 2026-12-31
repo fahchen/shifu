@@ -7,7 +7,7 @@ defmodule Shifu.Kernel.OpenCall do
     * `:requested` - it is on the Tape, and has certainly not started
     * `:running` - the process of its plugin has it, or a fork
     * `:finished` - it has a result that is not on the Tape yet, for instance
-      because a plugin broke on it
+      because something else is being written
 
   ## Fields
 
@@ -15,7 +15,6 @@ defmodule Shifu.Kernel.OpenCall do
       it is there once the plugins have caught up.
     * `result` - with `:finished`, the entry to write, and what comes along with it,
       or the rewind the tool asked for
-    * `crash` - with `:finished`, how a plugin broke on the result
     * `stop?` - whoever runs it was told to end it
 
   Of a tool:
@@ -34,7 +33,6 @@ defmodule Shifu.Kernel.OpenCall do
   use TypedStructor
 
   alias Shifu.Entry
-  alias Shifu.PluginCrash
   alias Shifu.Session
 
   typed_structor do
@@ -42,7 +40,6 @@ defmodule Shifu.Kernel.OpenCall do
     field :status, :requested | :running | :finished, enforce: true
     field :request, Session.t()
     field :result, result()
-    field :crash, PluginCrash.t()
     field :stop?, boolean(), default: false
     field :plugin, {pid(), Shifu.Plugin.id()}
     field :line, String.t()

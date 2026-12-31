@@ -125,7 +125,7 @@ defmodule Shifu.Kernel.Replay do
 
     case seen |> Draft.new(DateTime.utc_now(), ask) |> Draft.catch_up(steps) do
       {:ok, draft} -> {:done, %{draft | entries: [], notices: []}}
-      {:crash, crash, _draft} -> {:crash, crash}
+      {:crash, crash} -> {:crash, crash}
     end
   end
 end

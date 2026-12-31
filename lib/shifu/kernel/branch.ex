@@ -10,8 +10,9 @@ defmodule Shifu.Kernel.Branch do
 
   Plugins run in another process, see `Shifu.Kernel.Groups`. While they are being
   asked, this one puts off whatever arrives and takes it up in the same order once
-  they have answered. It doesn't put off a stop, another time limit, a question for the
-  status, or how a call has ended, which it keeps until its turn comes.
+  they have answered. That takes a while if one breaks and is tried again. It doesn't put
+  off a stop, another time limit, a question for the status, a wish to have that try now, or
+  how a call has ended, which it keeps until its turn comes.
 
   Plugins have to say what they bring, and their processes have to be there, before
   any of them is asked and a call starts. Until then what needs them is put off. Each
@@ -81,7 +82,6 @@ defmodule Shifu.Kernel.Branch do
   alias Shifu.Kernel.Closing
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.Crash
-  alias Shifu.Kernel.EntryPipeline
   alias Shifu.Kernel.Group
   alias Shifu.Kernel.Groups
   alias Shifu.Kernel.LinePlugins
@@ -231,6 +231,13 @@ defmodule Shifu.Kernel.Branch do
     {:noreply, branch}
   end
 
+  # That is what a group may wait for.
+  def handle_cast({:request, ref, :ask_again}, branch) do
+    Runtime.reply(branch.runtime, ref, :ok)
+    :ok = Groups.retry_now(branch.runtime)
+    {:noreply, message(branch, &Runtime.advance/1)}
+  end
+
   # The plugins are asked while this goes on.
   def handle_cast({:request, ref, {:configure, change}}, branch),
     do: {:noreply, coordinate(branch, &LinePlugins.change(&1, ref, change))}
@@ -254,7 +261,14 @@ defmodule Shifu.Kernel.Branch do
   def handle_cast({:fork, pid, outcome}, branch),
     do: {:noreply, branch |> message(&CallFlow.reported(&1, pid, outcome)) |> settle()}
 
-  # What concerns the plugins. None of it waits for a group.
+  # What concerns the plugins. None of it waits for a group, which may be waiting for the next
+  # try of what broke.
+
+  def handle_cast({:plugin, _pid, _plugin, {:crashed, crash}}, branch),
+    do: {:noreply, update(branch, &Runtime.crashed(&1, crash))}
+
+  def handle_cast({:plugin, _pid, _plugin, {:notice, notice}}, branch),
+    do: {:noreply, update(branch, &Runtime.notify_once(&1, notice))}
 
   def handle_cast(:plugins_supervised, branch),
     do: {:noreply, coordinate(branch, &LinePlugins.supervised/1)}
@@ -279,8 +293,8 @@ defmodule Shifu.Kernel.Branch do
   def handle_cast(:share_again, branch),
     do: {:noreply, coordinate(branch, &LinePlugins.share_again/1)}
 
-  # From the task that asks the plugins. Some come too late.
-  def handle_cast({task, _id, _news} = message, branch) when task in [EntryPipeline, Replay],
+  # From the task that has the plugins catch up. Some come too late.
+  def handle_cast({Replay, _id, _news} = message, branch),
     do: {:noreply, arrived(branch, {:cast, message})}
 
   # Only the kernel casts to this, so that is a bug in it.
@@ -396,12 +410,26 @@ defmodule Shifu.Kernel.Branch do
   # Looks at which list of plugins the Tape has, once nothing is being written. Each step
   # may begin something, and the others then have to wait.
   defp follow_tape(branch) do
-    steps = [&ask_to_rewind/1, &conclude/1, &drain/1, &carry_on/1]
+    steps = [&fail/1, &ask_to_rewind/1, &conclude/1, &drain/1, &carry_on/1]
     Enum.reduce(steps, branch, &if(still?(&2), do: &1.(&2), else: &2))
   end
 
   defp still?(%{runtime: %{kernel: kernel, storing: storing, group: group}}),
     do: kernel != nil and storing == nil and group == nil
+
+  # Has the Run fail for which a plugin was given up. What it was about when that began may
+  # be over. Without one, nothing else would have the plugins of a fork asked again.
+  defp fail(%{runtime: %{failing: {plugin, run}}} = branch) do
+    branch = put_in(branch.runtime.failing, nil)
+
+    cond do
+      run == nil and branch.fork != nil -> close(branch, {:error, {:plugin_crashed, plugin}})
+      run == nil or run != Runtime.run_of(branch.runtime) -> branch
+      true -> stop_now(branch, Entry.stop_failed(plugin), nil)
+    end
+  end
+
+  defp fail(branch), do: branch
 
   # A fork changes no plugins, so there is nobody to ask.
   defp ask_to_rewind(
@@ -483,8 +511,8 @@ defmodule Shifu.Kernel.Branch do
 
     cond do
       runtime.kernel.reported != nil -> report(branch, runtime.kernel.reported)
-      # Something is on its way, or waits for a plugin to work again.
-      runtime.advancing? or runtime.later != nil -> branch
+      # Something is on its way.
+      runtime.advancing? -> branch
       forked_at == nil -> open(branch)
       untold?(branch) -> tell(arm(branch))
       true -> end_if_done(arm(branch))
@@ -521,7 +549,7 @@ defmodule Shifu.Kernel.Branch do
   defp told({{:rejected, reason}, runtime}),
     do: Runtime.advance(%{runtime | refused: {:error, {:rejected, reason}}})
 
-  # A plugin broke or the Tape failed, after which this is tried again.
+  # The Tape failed, after which this is tried again, or a plugin was given up.
   defp told({{:error, _reason}, runtime}), do: runtime
 
   defp told_id(branch), do: {:shifu_fork, branch.runtime.line}
@@ -760,10 +788,6 @@ defmodule Shifu.Kernel.Branch do
       else: branch |> take_up(message) |> catch_up()
   end
 
-  # A group that waits doesn't do so any longer.
-  defp arrived(branch, {:call, :ask_again, _from} = message),
-    do: branch |> put_off(message) |> update(&Groups.resume/1) |> settle()
-
   defp arrived(branch, {:call, _request, _from} = message), do: put_off(branch, message)
 
   defp arrived(branch, {_kind, content} = message) do
@@ -869,7 +893,6 @@ defmodule Shifu.Kernel.Branch do
 
   defp handle(branch, {:info, :try_again}), do: update(branch, &Runtime.advance/1)
   defp handle(branch, {:info, :wake}), do: message(branch, &Runtime.advance/1)
-  defp handle(branch, {:info, :ask_later}), do: message(branch, &Runtime.ask_again/1)
 
   # Nothing comes after what a fork has concluded with.
   defp handle(%{runtime: %{kernel: %{reported: reported}}} = branch, {:info, :advance})
@@ -878,16 +901,6 @@ defmodule Shifu.Kernel.Branch do
 
   defp handle(branch, {:info, :advance}),
     do: branch |> update(&step(%{&1 | advancing?: false})) |> follow_tape()
-
-  # What the Run was about when that began may be over. Without one, nothing else would
-  # have the plugins of a fork asked again.
-  defp handle(branch, {:info, {:plugin_failed, plugin, run}}) do
-    cond do
-      run == nil and branch.fork != nil -> close(branch, {:error, {:plugin_crashed, plugin}})
-      run == nil or run != Runtime.run_of(branch.runtime) -> branch
-      true -> stop_now(branch, Entry.stop_failed(plugin), nil)
-    end
-  end
 
   defp handle(branch, {:info, {:rewind_ready, from}}),
     do: branch |> message(&Runtime.change(&1, from, :kept)) |> follow_tape()
@@ -910,8 +923,6 @@ defmodule Shifu.Kernel.Branch do
 
   defp request({:background, call_id, meta}, runtime, then),
     do: CallFlow.background(runtime, call_id, meta, then)
-
-  defp request(:ask_again, runtime, then), do: then.({:ok, Runtime.ask_again(runtime)})
 
   defp set_up(branch, %Setup{} = setup) do
     # The state at hand may be of another list.
@@ -1020,13 +1031,16 @@ defmodule Shifu.Kernel.Branch do
     end
   end
 
+  # None of them would get another answer than the one that was given up.
+  defp ask_plugins(%{gave_up?: true} = runtime), do: runtime
+
   defp ask_plugins(%{steps: max, max_proposals: max} = runtime) do
     notice = {:too_many_steps, max}
     Runtime.notify(%{runtime | idle: %{Runtime.idle() | wait: notice}}, notice)
   end
 
   defp ask_plugins(runtime) do
-    Groups.run(%{runtime | idle: Runtime.idle()}, [:propose], &next/1, fn
+    Groups.run(%{runtime | idle: Runtime.idle()}, [:propose], &Group.next/1, fn
       {:stuck, _reason, runtime} ->
         runtime
 
@@ -1035,14 +1049,10 @@ defmodule Shifu.Kernel.Branch do
 
       {{:idle, idle}, _draft, runtime} ->
         wait(%{runtime | idle: idle}, idle.after)
-    end)
-  end
 
-  defp next(draft) do
-    case Group.next(draft) do
-      {:write, draft} -> {:write, draft}
-      {:idle, idle, draft} -> {{:idle, idle}, draft}
-    end
+      {{:crash, _crash}, _draft, runtime} ->
+        runtime
+    end)
   end
 
   defp wait(runtime, nil), do: runtime
@@ -1055,8 +1065,9 @@ defmodule Shifu.Kernel.Branch do
     %{runtime | wake: nil}
   end
 
-  # Something happened, so plugins may propose again as often as before.
-  defp message(branch, fun), do: update(branch, &fun.(%{&1 | steps: 0}))
+  # Something happened, so plugins may propose again as often as before, also after one was
+  # given up.
+  defp message(branch, fun), do: update(branch, &fun.(%{&1 | steps: 0, gave_up?: false}))
 
   defp update(branch, fun),
     do: %{branch | runtime: Crash.private(fn -> fun.(branch.runtime) end)}

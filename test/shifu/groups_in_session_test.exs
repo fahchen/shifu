@@ -6,6 +6,7 @@ defmodule Shifu.GroupsInSessionTest do
   alias Shifu.Caller
   alias Shifu.Entry
   alias Shifu.FaultyTape
+  alias Shifu.Forked
   alias Shifu.Kernel.Names
   alias Shifu.PluginCrash
 
@@ -147,24 +148,15 @@ defmodule Shifu.GroupsInSessionTest do
         crash = crash_notice()
         assert %PluginCrash{plugin: Bad, callback: unquote(callback)} = crash
 
-        # What it has to apply first is on the Tape, and the input waits for that.
-        if unquote(callback) == :apply_entry do
-          set(switch, false)
-          assert Shifu.ask_again(session) == :ok
-        end
-
-        if unquote(callback) in [:propose, :apply_entry],
-          do: assert(Task.await(input) == :ok),
-          else: assert(Task.await(input) == {:error, crash})
-
-        # Nothing was written, so it gets another chance.
+        # Nothing was written, and it gets another chance.
         set(switch, false)
-        assert send_and_wait(session, "m1", "hi") == :ok
+        _state = next_try(context)
+        assert Task.await(input) == :ok
         assert seen(context) == ["m1"]
         await(fn -> Shifu.status(session).broken == [] end)
         assert pid(context) == pid
-        groups = Names.via({:entry_pipelines, context.id})
-        await(fn -> Task.Supervisor.children(groups) == [] end)
+        tasks = Names.via({:workers, context.id})
+        await(fn -> Task.Supervisor.children(tasks) == [] end)
       end
     end
 
@@ -184,10 +176,9 @@ defmodule Shifu.GroupsInSessionTest do
     test "is told at once that it can't call its own Session", context do
       call = fn _session, _entry -> Shifu.status(Shifu.thread(context.id)) end
       session = start(context, plugins: [{Bad, check_entry: call}])
-
-      assert {:error, %PluginCrash{reason: %RuntimeError{message: message}}} =
-               send_and_wait(session, "m1", "hi")
-
+      :ok = Shifu.subscribe(session)
+      {:ok, _ref} = Shifu.send_input(session, "m1", "hi")
+      assert %PluginCrash{reason: %RuntimeError{message: message}} = crash_notice()
       assert message =~ "waits for it"
     end
 
@@ -200,13 +191,11 @@ defmodule Shifu.GroupsInSessionTest do
         session =
           start(context, plugins: [{Bad, [on_crash: :skip, timeout: timeout(way)] ++ script}])
 
-        for n <- 1..6 do
-          _answer = send_and_wait(session, "m#{n}", "hi")
-          _state = next_try(context)
-        end
-
+        {:ok, input} = Shifu.send_input(session, "m1", "hi")
+        more_tries(context)
         assert [%PluginCrash{plugin: Bad}] = Shifu.status(session).broken
-        assert send_and_wait(session, "m7", "hi") == :ok
+        assert Shifu.await_reply(input) == :ok
+        assert seen(context) == ["m1"]
       end
     end
 
@@ -318,7 +307,7 @@ defmodule Shifu.GroupsInSessionTest do
       :ok = Shifu.subscribe(session)
       _state = rest(context)
 
-      groups = Names.whereis({:entry_pipelines, id})
+      groups = Names.whereis({:workers, id})
       1 = :erlang.trace(groups, true, [:procs])
       :ok = send_and_wait(session, "m1", "hi")
       assert_receive {:shifu, ^id, {:entry, %Entry{number: 2}}}, 2_000
@@ -339,14 +328,14 @@ defmodule Shifu.GroupsInSessionTest do
     end
 
     test "is started only if one has something to say", context do
-      # One for the input, one for what to do next.
-      assert processes(context, [Bad]) == 2
-      assert processes(context, [Preparer]) == 1
-      assert processes(context, [Reviser]) == 1
-      assert processes(context, [Checker]) == 1
-      assert processes(context, [Keeper]) == 1
-      assert processes(context, [Proposer]) == 1
-      assert processes(context, [Checker, Keeper, Proposer]) == 2
+      # One for the input with one for each callback, and the same for what to do next.
+      assert processes(context, [Bad]) == 5 + 2
+      assert processes(context, [Preparer]) == 2
+      assert processes(context, [Reviser]) == 2
+      assert processes(context, [Checker]) == 2
+      assert processes(context, [Keeper]) == 2
+      assert processes(context, [Proposer]) == 2
+      assert processes(context, [Checker, Keeper, Proposer]) == 3 + 2
       # The plugin that brings the tools is always there.
       assert processes(context, []) == 0
     end
@@ -355,19 +344,107 @@ defmodule Shifu.GroupsInSessionTest do
       check = fn _session, _entry -> raise "oops" end
       session = start(context, plugins: [{Checker, on_crash: :skip, check_entry: check}])
 
-      for _try <- 1..6 do
-        {:error, %PluginCrash{}} = send_and_wait(session, "m1", "hi")
-        _state = next_try(context)
-      end
-
-      :ok = send_and_wait(session, "m1", "hi")
-      groups = Names.whereis({:entry_pipelines, context.id})
+      {:ok, input} = Shifu.send_input(session, "m1", "hi")
+      more_tries(context)
+      assert Shifu.await_reply(input) == :ok
+      groups = Names.whereis({:workers, context.id})
       1 = :erlang.trace(groups, true, [:procs])
       :ok = send_and_wait(session, "m2", "hi")
       _delivered = :erlang.trace_delivered(groups)
       assert_receive {:trace_delivered, ^groups, _ref}
       assert spawned(0) == 0
       assert seen(context) == ["m1", "m2"]
+    end
+  end
+
+  describe "while a group waits for a plugin" do
+    test "the other lines write, and the application can have it asked again", context do
+      switch = switch(true)
+
+      check = fn %{line: line}, entry ->
+        if line == "main" and entry.type == :custom_recorded and on?(switch), do: raise("oops")
+        :ok
+      end
+
+      session =
+        start(context,
+          plugins: [{Bad, check_entry: check} | Forked.plugins()],
+          toolbox: Forked.toolbox(self())
+        )
+
+      :ok = Shifu.fork(session, "wait here", id: "f1")
+      assert_receive {:waiting, "here", _model, _context}, 2_000
+      _state = rest(context)
+
+      note = Task.async(fn -> Shifu.append(session, "a1", custom("note", 1)) end)
+      # Then the next pause is longer than an answer may take.
+      await(fn -> retrying?(context) end)
+      more_tries(context, 4)
+      assert [%PluginCrash{plugin: Bad}] = Shifu.status(session).broken
+
+      fork = Forked.name(context, "f1")
+      assert Shifu.append(session, "a2", custom("note", 2), line: fork) == :ok
+      assert Task.yield(note, 0) == nil
+
+      set(switch, false)
+      assert Shifu.ask_again(session) == :ok
+      assert Task.await(note) == :ok
+      assert Shifu.status(session).broken == []
+    end
+
+    test "whose process breaks, it is asked anew", context do
+      hang = hangs(self(), &(&1.type == :input_received))
+
+      check = fn _session, entry ->
+        hang.(entry)
+        :ok
+      end
+
+      session = start(context, plugins: [{Bad, check_entry: check}])
+      :ok = Shifu.subscribe(session)
+      {:ok, input} = Shifu.send_input(session, "m1", "hi")
+      first = hanging()
+      _next = crash_plugin(context, Bad)
+      assert %PluginCrash{callback: nil} = crash_notice()
+      await(fn -> not Process.alive?(first) end)
+      send(hanging(), :go_on)
+      assert Shifu.await_reply(input) == :ok
+    end
+
+    test "whose process keeps breaking, it goes on without that one", context do
+      hang = hangs(self(), &(&1.type == :input_received))
+
+      check = fn _session, entry ->
+        hang.(entry)
+        :ok
+      end
+
+      session = start(context, plugins: [{Bad, on_crash: :skip, check_entry: check}])
+      {:ok, input} = Shifu.send_input(session, "m1", "hi")
+      hanging()
+      :ok = last_try(context, Bad)
+      Process.exit(plugin(context, Bad), :kill)
+      assert Shifu.await_reply(input) == :ok
+      assert [%PluginCrash{plugin: Bad, callback: nil}] = Shifu.status(session).broken
+    end
+
+    test "nobody is blamed if the supervisor of the tasks is gone for a moment", context do
+      hang = hangs(self(), &(&1.type == :input_received))
+
+      check = fn _session, entry ->
+        hang.(entry)
+        :ok
+      end
+
+      session = start(context, plugins: [{Bad, check_entry: check}])
+      :ok = Shifu.subscribe(session)
+      {:ok, input} = Shifu.send_input(session, "m1", "hi")
+      first = hanging()
+      :ok = Supervisor.stop(Names.whereis({:workers, context.id}), :shutdown)
+      refute Process.alive?(first)
+      send(hanging(), :go_on)
+      assert Shifu.await_reply(input) == :ok
+      refute_received {:shifu, _id, {:notice, {:plugin_crashed, _crash}}}
     end
   end
 
@@ -394,7 +471,7 @@ defmodule Shifu.GroupsInSessionTest do
       # Nothing asks the plugin here.
       assert Shifu.stop(session, "s1", :run) == :ok
       assert types(context) == [:input_received, :stop_requested]
-      refute Process.alive?(first)
+      await(fn -> not Process.alive?(first) end)
 
       # It has seen the stop by now.
       send(hanging(), :go_on)
@@ -420,7 +497,7 @@ defmodule Shifu.GroupsInSessionTest do
       input = Task.async(fn -> send_and_wait(session, "m2", "") end)
       first = hanging()
       assert Shifu.stop(session, "s1", :run) == :ok
-      refute Process.alive?(first)
+      await(fn -> not Process.alive?(first) end)
       assert types(context) == [:input_received, :stop_requested]
 
       send(hanging(), :go_on)
@@ -536,7 +613,7 @@ defmodule Shifu.GroupsInSessionTest do
       await(fn -> put_off(context) != before end)
 
       assert Shifu.stop(session, "s1", :run) == :ok
-      refute Process.alive?(group)
+      await(fn -> not Process.alive?(group) end)
       send(hanging(), :go_on)
       await(fn -> :run_finished in types(context) end)
       finished = for %{type: :call_finished, data: data} <- entries(context), do: data
@@ -593,7 +670,7 @@ defmodule Shifu.GroupsInSessionTest do
       first = hanging()
       crash(context)
       assert %{position: {"main", 1}} = Shifu.status(session)
-      refute Process.alive?(first)
+      await(fn -> not Process.alive?(first) end)
       refute_received {:hanging, _pid}
     end
 
@@ -729,12 +806,12 @@ defmodule Shifu.GroupsInSessionTest do
       apply = fn session, _entry -> if on?(broken), do: raise("oops"), else: session end
       session = start(context, plugins: [{Bad, apply_entry: apply}])
       # Then the next pause is longer than this test may take.
-      _state = rest(context)
-      for _try <- 1..4, do: next_try(context)
+      more_tries(context, 4)
       set(broken, false)
-      {microseconds, :ok} = :timer.tc(fn -> Shifu.ask_again(session) end)
-      assert microseconds < 2_000_000
-      assert %{behind: 0, broken: []} = Shifu.status(session)
+      asked = System.monotonic_time(:millisecond)
+      assert Shifu.ask_again(session) == :ok
+      await(fn -> match?(%{behind: 0, broken: []}, Shifu.status(session)) end)
+      assert System.monotonic_time(:millisecond) - asked < 2_000
     end
 
     test "nobody is blamed if the supervisor of the tasks is gone for a moment", context do
@@ -753,7 +830,7 @@ defmodule Shifu.GroupsInSessionTest do
       :ok = Shifu.subscribe(session)
       first = hanging()
       :ok = Supervisor.stop(Names.whereis({:workers, context.id}), :shutdown)
-      refute Process.alive?(first)
+      await(fn -> not Process.alive?(first) end)
       send(hanging(), :go_on)
       await(fn -> match?(%{state: :ready, behind: 0}, Shifu.status(session)) end)
       refute_received {:shifu, _id, {:notice, {:plugin_crashed, _crash}}}
@@ -768,7 +845,7 @@ defmodule Shifu.GroupsInSessionTest do
     first = hanging()
     FaultyTape.break(context.faults, :append, :error)
     assert Shifu.stop(session, "s1", :run) == {:error, :broken}
-    refute Process.alive?(first)
+    await(fn -> not Process.alive?(first) end)
     await(fn -> types(context) == [:input_received, :stop_requested, :run_finished] end)
     assert Shifu.stop(session, "s1", :run) == :ok
     refute_received {:hanging, _pid}

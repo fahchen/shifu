@@ -187,11 +187,12 @@ defmodule Shifu.AppCallTest do
     end
 
     test "that breaks on it keeps it from starting", context do
-      session = open(context, [{Gate, prepare_entry: fn _session, _entry -> raise "oops" end}])
-
-      assert {:error, %Shifu.PluginCrash{plugin: Gate}} =
-               Shifu.call(session, "deploy", %{env: "prod"}, id: "d_1")
-
+      break = fn _session, _entry -> raise "oops" end
+      session = open(context, [{Gate, on_crash: :fail_run, prepare_entry: break}])
+      call = Task.async(fn -> Shifu.call(session, "deploy", %{env: "prod"}, id: "d_1") end)
+      await(fn -> retrying?(context) end)
+      more_tries(context)
+      assert {:error, %Shifu.PluginCrash{plugin: Gate}} = Task.await(call)
       assert entries(context) == []
     end
   end

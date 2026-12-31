@@ -539,7 +539,6 @@ defmodule Shifu.World do
 
     settled? and not runtime.advancing? and runtime.group == nil and runtime.storing == nil and
       runtime.kernel != nil and
-      runtime.later == nil and
       Enum.all?(runtime.calls.open, fn {_id, open} -> open.status == :running end)
   catch
     :exit, _gone -> false
