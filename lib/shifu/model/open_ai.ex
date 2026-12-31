@@ -202,11 +202,21 @@ defmodule Shifu.Model.OpenAI do
   defp result({:error, reason, state}, secrets) do
     case Answer.finish(state.answer) do
       {:error, :cut_off} -> {:error, Request.reason(reason, secrets)}
-      result -> result
+      result -> hidden(result, secrets)
     end
   end
 
   defp result({:ok, %{error: nil, seen?: false}}, _secrets), do: {:error, :not_a_stream}
-  defp result({:ok, %{error: nil, answer: answer}}, _secrets), do: Answer.finish(answer)
+
+  defp result({:ok, %{error: nil, answer: answer}}, secrets),
+    do: answer |> Answer.finish() |> hidden(secrets)
+
   defp result({:ok, %{error: error}}, _secrets), do: {:error, error}
+
+  defp hidden({:error, {:invalid_tool_call, name, arguments}}, secrets),
+    do:
+      {:error,
+       {:invalid_tool_call, Request.hide(name, secrets), Request.hide(arguments, secrets)}}
+
+  defp hidden(result, _secrets), do: result
 end

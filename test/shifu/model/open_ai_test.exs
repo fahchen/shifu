@@ -236,6 +236,23 @@ defmodule Shifu.Model.OpenAITest do
       assert String.length(text) == 2_000
     end
 
+    test "is arguments that can't be read, which hold no secret and aren't endless either" do
+      arguments = "#{@key} " <> String.duplicate("a", 5_000)
+      function = %{"name" => "f", "arguments" => arguments}
+      call = %{"index" => 0, "id" => "c1", "function" => function}
+      choice = %{"delta" => %{"tool_calls" => [call]}, "finish_reason" => "tool_calls"}
+      event = "data: #{JSON.encode!(%{"choices" => [choice]})}\n\n"
+
+      for ending <- [{:send, @done}, {:error, :closed}] do
+        service = FakeService.start([[@events, {:send, event}, ending]])
+
+        assert {:error, {:invalid_tool_call, "f", "[secret] a" <> _more = shown}} =
+                 request(%{}, service, api_key: fn -> @key end)
+
+        assert String.length(shown) == 2_000
+      end
+    end
+
     test "leaves a placeholder for a key alone" do
       service = FakeService.start([[{:response, 404, []}, {:send, "try ollama pull"}]])
 
