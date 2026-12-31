@@ -286,6 +286,19 @@ defmodule Shifu.RestartTest do
     assert Shifu.call_state(session, id) == {:ok, {:ok, 1}}
   end
 
+  test "a call is as it is on its own line, whatever a fork makes of it", context do
+    session = open(context, %{"a" => blocks(self())}, [{"a", %{}, []}])
+    :ok = send_and_wait(session, "m1", "hi")
+    assert_receive {:runs, id, pid}
+    :ok = fork_and_wait(session, "go", id: "f1", from: id)
+    cancelled? = &match?(%{type: :call_finished, data: %{call_id: ^id, value: :forked}}, &1)
+    await(fn -> Enum.any?(all_entries(context), cancelled?) end)
+    assert Shifu.call_state(session, id) == {:ok, :running}
+    send(pid, {:ok, 1})
+    await(fn -> outcomes(context) != [] end)
+    assert Shifu.call_state(session, id) == {:ok, {:ok, 1}}
+  end
+
   test "needs a number that makes sense", context do
     for max <- [-1, :infinity, "1"] do
       options = [id: context.id, tape: context.storage, plugins: [], max_run_restarts: max]

@@ -225,8 +225,14 @@ defmodule Shifu.Kernel.Storage do
     {found(entry, session.calls[id], found, id), State.record(state, entry)}
   end
 
-  defp found(%{type: :call_finished, data: %{call_id: id} = data}, _call, _found, id),
-    do: {data.outcome, data.value}
+  # One that goes on elsewhere lays down for itself how the call has ended.
+  defp found(
+         %{type: :call_finished, line: line, data: %{call_id: {line, _number} = id} = data},
+         _call,
+         _found,
+         id
+       ),
+       do: {data.outcome, data.value}
 
   defp found(%{type: :call_requested} = entry, _call, found, id),
     do: if(Entry.position(entry) == id, do: :running, else: found)
