@@ -11,6 +11,9 @@ defmodule Shifu.Tape.JsonlTest do
 
   use Shifu.TapeContract
 
+  alias Shifu.Tape.Jsonl.Disk
+  alias Shifu.Traced
+
   # What is in the directory, with the content of the files.
   defp files(dir) do
     for path <- dir |> Path.join("**") |> Path.wildcard(match_dot: true), into: %{} do
@@ -64,6 +67,26 @@ defmodule Shifu.Tape.JsonlTest do
     assert Tape.read(tape) == {:error, :enoent}
     assert Tape.save_snapshot(tape, "main", %{number: 0}) == {:error, :enoent}
     assert Tape.load_snapshot(tape, "main") == {:error, :enoent}
+  end
+
+  test "the first group of a line makes sure of the directory, whoever made that", context do
+    %{tape: tape, tmp_dir: dir} = context
+    directory = Path.join(dir, "s_1")
+    # By a writer that was ended before it could sync.
+    File.mkdir!(directory)
+
+    synced = fn line, expected ->
+      append = fn ->
+        :ok = Tape.append(tape, line, expected, [entry(line, expected + 1, "a")])
+      end
+
+      for [path] <- Traced.calls({Disk, :sync_directory, 1}, append), do: path
+    end
+
+    assert directory in synced.("main", 0)
+    assert directory in synced.("2", 0)
+    # By now it is safe.
+    assert synced.("main", 1) == []
   end
 
   test "a group that isn't the first one creates nothing", %{tape: tape, tmp_dir: dir} do

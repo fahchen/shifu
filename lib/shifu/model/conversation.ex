@@ -116,12 +116,20 @@ defmodule Shifu.Model.Conversation do
   end
 
   # Services may leave out the ID, and the results refer to it.
-  # They take letters, digits, `_` and `-`, and there is a `/` in the name of some lines.
+  # They take letters, digits, `_` and `-`, and some no more than 40 of them. There is a
+  # `/` in the name of some lines, which is longer the more forks they are in.
   defp with_ids(tools, position) do
-    place = with {line, number} <- position, do: "#{String.replace(line, "/", "-")}_#{number}_"
+    place = with {line, number} <- position, do: "#{short(line)}_#{number}_"
 
     for {tool, index} <- Enum.with_index(tools, 1),
         do: Map.put_new(tool, :id, "call_#{place}#{index}")
+  end
+
+  defp short(line) when byte_size(line) <= 16, do: String.replace(line, "/", "-")
+
+  defp short(line) do
+    hash = line |> :erlang.md5() |> Base.encode16(case: :lower)
+    "x" <> binary_part(hash, 0, 15)
   end
 
   defp content(text) when is_binary(text), do: text(text)

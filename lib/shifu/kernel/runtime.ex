@@ -640,6 +640,10 @@ defmodule Shifu.Kernel.Runtime do
        when kernel == nil or stops == [],
        do: then.(runtime)
 
+  # Nothing comes after what a fork has concluded with.
+  defp write_stops(%{kernel: %{reported: reported}} = runtime, then) when reported != nil,
+    do: runtime |> stopped({:rejected, :fork_finished}) |> write_stops(then)
+
   defp write_stops(%{stops: [{entry, _froms} | _later]} = runtime, then) do
     case Rules.check(runtime.kernel.session, entry) do
       :ok ->

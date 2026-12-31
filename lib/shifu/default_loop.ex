@@ -307,6 +307,8 @@ defmodule Shifu.DefaultLoop do
   #   :todo       calls the model asked for that are not created yet
   #   :news       positions of the entries the model has not seen
   #   :seen       position of the last request that succeeded
+  #   :inputs     position of each input that has an ID, by that. `ids` of the Session
+  #               has those of its own line only.
   #   :retracted  positions of inputs to remove once no request is running
   #   :failures   how many requests failed in a row
   #   :failed_at  when the last one did
@@ -323,6 +325,7 @@ defmodule Shifu.DefaultLoop do
       todo: [],
       news: [],
       seen: @start,
+      inputs: %{},
       retracted: [],
       failures: 0,
       failed_at: nil,
@@ -349,6 +352,7 @@ defmodule Shifu.DefaultLoop do
   def apply_entry(session, %{type: :input_received, data: data} = entry) do
     session
     |> say(entry, %{role: :user, content: data.content})
+    |> note_input(data.input_id, entry)
     |> add_news(entry)
     |> put_private(:repeats, %{})
   end
@@ -422,7 +426,7 @@ defmodule Shifu.DefaultLoop do
         type: :custom_recorded,
         data: %{name: @retract_input, data: %{input_id: id}}
       }) do
-    case session.ids[{:input_received, id}] do
+    case session.private.inputs[id] do
       nil ->
         session
 
@@ -770,4 +774,12 @@ defmodule Shifu.DefaultLoop do
 
   defp add_news(session, entry),
     do: put_private(session, :news, [Entry.position(entry) | session.private.news])
+
+  # To find it again when the application takes it back.
+  defp note_input(session, nil, _entry), do: session
+
+  defp note_input(session, id, entry) do
+    inputs = Map.put(session.private.inputs, id, Entry.position(entry))
+    put_private(session, :inputs, inputs)
+  end
 end

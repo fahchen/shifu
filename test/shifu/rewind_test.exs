@@ -648,9 +648,9 @@ defmodule Shifu.RewindTest do
       }
 
       entry = Entry.call_finished({"main", 1}, :ok, %{text: "done", tools: []})
-      assert SlackBridge.apply_entry(session, entry).private.queue == []
-      main = %{session | line: "main"}
-      assert SlackBridge.apply_entry(main, entry).private.queue == [{"done", 0}]
+      session = SlackBridge.apply_entry(session, entry)
+      assert SlackBridge.propose(session) == :pass
+      assert {:ok, [%{type: :call_requested}]} = SlackBridge.propose(%{session | line: "main"})
     end
   end
 end

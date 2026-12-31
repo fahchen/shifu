@@ -201,6 +201,45 @@ defmodule Shifu.Examples.CompactionTest do
     assert List.last(asked(:model)) == ["all until found 2", "answer 3", "found 3"]
   end
 
+  test "as many stay if several are of one entry, such as the end of a stop" do
+    opts = [summarize: &World.summarize/1, max_tokens: 10, keep: 5]
+    plugins = [{Compaction, opts}, DefaultLoop]
+    request = Entry.call_requested("model", %{}, source: DefaultLoop)
+    tools = for number <- 1..5, do: %{name: "t#{number}", args: %{}}
+
+    session =
+      Fold.apply_entries(Fold.new(plugins), plugins, [
+        Entry.input_received(nil, String.duplicate("old ", 100)),
+        request,
+        Entry.call_finished({"main", 2}, :ok, %{text: "one", tools: []}),
+        Entry.run_finished(:done),
+        Entry.input_received(nil, "use five tools"),
+        request,
+        Entry.call_finished({"main", 6}, :ok, %{text: "five", tools: tools}),
+        # None of them has started, so this is what the model hears of all five.
+        Entry.stop_requested(:run, "s1"),
+        Entry.run_finished(:stopped),
+        Entry.input_received(nil, "go on"),
+        request,
+        Entry.call_finished({"main", 11}, :ok, %{text: "fine", tools: []}),
+        Entry.run_finished(:done),
+        Entry.input_received(nil, "next")
+      ])
+
+    assert {:ok, [%{data: %{tool: "compact", args: %{upto: upto}}}]} =
+             session |> Session.view(Compaction) |> Compaction.propose()
+
+    {_old, stay} = DefaultLoop.split_messages(session, upto)
+    results = for _tool <- tools, do: {:tool, {"main", 8}}
+
+    # The five last ones have two of the results, which don't go without the others, nor
+    # those without the answer that asked for them.
+    assert Enum.map(stay, &{&1.role, &1.position}) ==
+             [{:assistant, {"main", 7}}] ++
+               results ++
+               [{:user, {"main", 10}}, {:assistant, {"main", 12}}, {:user, {"main", 14}}]
+  end
+
   test "what the model counted is better than an estimate", context do
     short = %{usage: %{"total_tokens" => 10}}
     {session, _options} = start_with(context, [max_tokens: 200], [], short)

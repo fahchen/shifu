@@ -408,6 +408,26 @@ defmodule Shifu.SessionProcessTest do
       refute_received {:shifu, _id, {:entry, _entry}}
     end
 
+    test "has to say what it has with a number for each line", context do
+      session = start(context)
+
+      for seen <- [
+            %{"main" => -1},
+            %{"main" => nil},
+            %{"main" => "3"},
+            %{main: 3},
+            %{"main" => 1, {"main", 2} => 3}
+          ] do
+        assert_raise ArgumentError, ~r/the last number that is known of each line/, fn ->
+          Shifu.subscribe(session, seen)
+        end
+      end
+
+      # None of them is one.
+      assert :sys.get_state(pid(context)).subscribers.seen == %{}
+      assert Shifu.subscribe(session, %{"main" => 0, "7" => 3}) == :ok
+    end
+
     test "that is gone is forgotten", context do
       session = start(context)
       task = Task.async(fn -> Shifu.subscribe(session) end)

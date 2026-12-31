@@ -147,12 +147,16 @@ defmodule Shifu.Examples.Compaction do
 
   # Without what the model hasn't seen: an input may still be taken back.
   defp upto(%{private: private} = session) do
-    old = session |> messages() |> Enum.drop(-private.opts.keep)
+    messages = messages(session)
+    {old, kept} = Enum.split(messages, max(length(messages) - private.opts.keep, 0))
 
+    # Several messages may be of one entry, such as the results of all that a stop ended.
     last =
-      Enum.reduce(old, @start, fn %{position: position}, last ->
-        if later?(session, position, last), do: position, else: last
-      end)
+      for %{position: position} <- old,
+          Enum.all?(kept, &later?(session, &1.position, position)),
+          reduce: @start do
+        last -> if later?(session, position, last), do: position, else: last
+      end
 
     if later?(session, last, private.seen), do: private.seen, else: last
   end

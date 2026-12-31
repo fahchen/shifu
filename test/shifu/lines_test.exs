@@ -143,9 +143,9 @@ defmodule Shifu.LinesTest do
     test "go on from its last one" do
       lines = all(written([{{"main", 1}, note()}, {{"main", 2}, note()}, {{"2", 1}, note()}]))
 
-      assert {Lines.last(lines, "main"), Lines.next_number(lines, "main")} == {2, 3}
-      assert {Lines.last(lines, "2"), Lines.next_number(lines, "2")} == {1, 2}
-      assert {Lines.last(lines, "9"), Lines.next_number(lines, "9")} == {0, 1}
+      assert Lines.last(lines, "main") == 2
+      assert Lines.last(lines, "2") == 1
+      assert Lines.last(lines, "9") == 0
       assert Lines.tip(lines, "main") == {"main", 2}
       assert Lines.tip(lines, "9") == {"9", 0}
     end
@@ -235,6 +235,67 @@ defmodule Shifu.LinesTest do
                {"main", 3},
                {"1", 3}
              ]
+    end
+
+    # The main line, and forks from it whose clock was so early that all of them wait.
+    defp waiting_forks(count) do
+      main = written(for number <- 1..count, do: {{"main", number}, note()})
+      early = DateTime.add(@at, -3_600)
+
+      forks =
+        for number <- 1..count, own <- 1..2 do
+          entry = if own == 1, do: Entry.fork_started({"main", number}), else: note()
+          Entry.put_position(entry, {"#{number}", own}, early)
+        end
+
+      by_line(main ++ forks)
+    end
+
+    test "has each of many forks right after what it waits for" do
+      {:ok, merged} = Lines.merge(%Lines{}, waiting_forks(300))
+
+      assert positions(merged) ==
+               for(
+                 number <- 1..300,
+                 at <- [{"main", number}, {"#{number}", 1}, {"#{number}", 2}],
+                 do: at
+               )
+    end
+
+    test "has forks that wait for the same entry after that, in the order of their names" do
+      entries =
+        written([
+          {{"main", 1}, note()},
+          {{"main", 2}, note()},
+          {{"main", 3}, note()}
+        ])
+
+      forks =
+        for line <- ["9", "8", "7"],
+            do: Entry.put_position(Entry.fork_started({"main", 2}), {line, 1}, @at)
+
+      assert merged(entries ++ forks) ==
+               main(1..2) ++ for(line <- ["7", "8", "9"], do: {line, 1}) ++ main(3..3)
+    end
+
+    # Each fork is looked at when what it waits for is there, not at each entry before.
+    test "takes no more work for each fork the more there are" do
+      [few, many] = for count <- [500, 2_000], do: work(waiting_forks(count))
+      # With four times as many it would be sixteen times as much.
+      assert many < 8 * few
+    end
+
+    # In reductions, which don't depend on what else the machine does.
+    defp work(lines) do
+      task =
+        Task.async(fn ->
+          {:reductions, before} = Process.info(self(), :reductions)
+          {:ok, _merged} = Lines.merge(%Lines{}, lines)
+          {:reductions, later} = Process.info(self(), :reductions)
+          later - before
+        end)
+
+      Task.await(task)
     end
 
     test "keeps that of each line, also if its clock went back" do
@@ -563,6 +624,34 @@ defmodule Shifu.LinesTest do
     assert received == [1, 2]
 
     await(fn -> send_and_wait(session, "m2", "hi") == :ok end)
+  end
+
+  test "what is written while the index is forgotten is written, and sent once", context do
+    session = start(context)
+    :ok = send_and_wait(session, "m1", "hi")
+    _state = rest(context)
+    :ok = Shifu.subscribe(session, %{"main" => 2})
+    test = self()
+    agent = pid(context)
+
+    FaultyTape.break(context.faults, :append, fn _id, _line, _expected, _entries, _opts ->
+      send(test, {:writing, self()})
+      receive(do: (:go -> :ok))
+    end)
+
+    input = Task.async(fn -> send_and_wait(session, "m2", "hi") end)
+    assert_receive {:writing, writer}
+    :ok = GenServer.cast(agent, {:not_the_end, "main", 99})
+    assert :sys.get_state(agent).index == nil
+    send(writer, :go)
+
+    assert Task.await(input) == :ok
+    # The Tape is read first.
+    await(fn -> send_and_wait(session, "m3", "hi") == :ok end)
+    assert_receive {:shifu, _id, {:entry, %{number: 4, data: %{input_id: "m3"}}}}
+    assert_received {:shifu, _id, {:entry, %{number: 3, data: %{input_id: "m2"}}}}
+    refute_received {:shifu, _id, {:entry, _again}}
+    assert pid(context) == agent
   end
 
   test "whoever wants only what comes from now on waits until the index is there", context do

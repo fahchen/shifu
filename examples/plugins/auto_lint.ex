@@ -49,7 +49,8 @@ defmodule Shifu.Examples.AutoLint do
     |> put_private(:latest, Entry.position(entry))
   end
 
-  # The call was open where a line goes on from. What became of it is another entry.
+  # The call was open where a line goes on from. If something becomes of
+  # it, that is another entry.
   def apply_entry(session, %{type: :call_finished, data: %{outcome: :cancelled, value: left}})
       when left in [:forked, :rewound],
       do: session
@@ -68,7 +69,7 @@ defmodule Shifu.Examples.AutoLint do
       "edit_file" ->
         need_lint(session)
 
-      # Interrupted by a stop or a rewind, or its node went down. It only reads, so
+      # Interrupted by a stop, or its node went down. It only reads, so
       # another one does no harm.
       "lint" when interrupted? or data.outcome in [:cancelled, :unknown] ->
         need_lint(session)

@@ -50,6 +50,10 @@ defmodule Shifu.Examples.SlackBridge do
   def apply_entry(session, %{type: :stop_requested, data: %{target: :run}}),
     do: put_private(session, :queue, [])
 
+  # What is still to be posted is posted by the line this one goes on from.
+  def apply_entry(session, %{type: :fork_started}),
+    do: session |> put_private(:queue, []) |> put_private(:sending, nil)
+
   def apply_entry(session, %{type: :call_finished, data: %{call_id: id} = data}) do
     call = session.calls[id]
 
@@ -57,16 +61,16 @@ defmodule Shifu.Examples.SlackBridge do
       {^id, text, tries} ->
         sent(session, call, failed?(data), {text, tries})
 
-      # The answer of a fork is for the line that opened it.
       _other ->
-        if session.line == "main" and answer?(call, data),
+        if answer?(call, data),
           do: enqueue(session, data.value.text),
           else: session
     end
   end
 
+  # The answer of a fork is for the line that opened it.
   @impl Shifu.Plugin
-  def propose(%{private: %{sending: nil, queue: [{text, _tries} | _rest]}}),
+  def propose(%{line: "main", private: %{sending: nil, queue: [{text, _tries} | _rest]}}),
     do: {:ok, [call("slack_post", %{"text" => text}, wake: false)]}
 
   def propose(_session), do: :pass

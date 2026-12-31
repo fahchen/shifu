@@ -119,8 +119,8 @@ defmodule Shifu.Examples.Builds.Watcher do
   defp handle(%{type: :call_requested, data: %{tool: "start_build"}} = entry, _id, state),
     do: %{state | starting: MapSet.put(state.starting, Entry.position(entry))}
 
-  # The line has left the call, which is not to say that the build should end. What becomes
-  # of the call is another entry.
+  # The line has left the call, which is not to say that the build should end. If
+  # something becomes of the call, that is another entry.
   defp handle(%{type: :call_finished, data: %{outcome: :cancelled, value: left}}, _id, state)
        when left in [:forked, :rewound],
        do: state

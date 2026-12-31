@@ -6,6 +6,8 @@ defmodule Shifu.Tape.Jsonl.FormatTest do
   alias Shifu.Awkward
   alias Shifu.Entry
   alias Shifu.Tape.Jsonl.Format
+  alias Shifu.Tape.Jsonl.Limit
+  alias Shifu.Traced
 
   setup_all do
     %{
@@ -234,6 +236,17 @@ defmodule Shifu.Tape.Jsonl.FormatTest do
     assert entries(Format.header()) == []
     assert entries(file) == first ++ second
     assert {:ok, [%{first: 1, last: 2}, %{first: 3, last: 3}]} = groups(file)
+  end
+
+  test "a long file is looked through in many steps, each with the time for itself" do
+    # 100 groups of three lines.
+    groups = for first <- 1..300//3, do: for(number <- first..(first + 2), do: entry(number, "a"))
+    file = add(Format.header(), groups)
+
+    steps = Traced.calls({Limit, :further, 0}, fn -> {:ok, [_first | _more]} = groups(file) end)
+
+    # One for each line, and one for each group.
+    assert length(steps) == 300 + 100
   end
 
   test "the last group is found from the end", %{first: first, second: second} do

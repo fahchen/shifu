@@ -12,17 +12,17 @@ defmodule Shifu.Kernel.PluginManager do
   call the agent while they start. So it, the agent and the branch only send messages to
   each other, and none waits for another.
 
-  ## Branches
+  ## Forks
 
-  Every line has a manager of its own, for the list on its path. That of a branch
-  that isn't opened yet is the list of the line it is from, or the plugins the fork
+  Every line has a manager of its own, for the list on its path. That of a fork
+  that isn't opened yet is the list of the line it is from, or the plugins the call
   names. A plugin that is as the parent's manager has it, module, alias and options,
-  is not asked again: the branch takes over what it brought and shares its processes.
-  Only for the others it asks `init`, with the agent as the branch sees it, and
+  is not asked again: the fork takes over what it brought and shares its processes.
+  Only for the others it asks `init`, with the agent as the fork sees it, and
   starts processes.
 
-  The parent's manager notes what each branch shares, and refuses a change that would
-  end or restart such processes while that branch isn't done.
+  The parent's manager notes what each fork shares, and refuses a change that would
+  end or restart such processes while that fork isn't done.
 
   ## Changes
 
@@ -41,7 +41,7 @@ defmodule Shifu.Kernel.PluginManager do
   more, so one that breaks then is asked again, 5 times in all, and the application
   hears of each. After that `:on_crash` of the plugin counts: the line goes on without
   it, or is given up. For the main line that is the Session, see `Shifu.Kernel.Agent`,
-  and for a branch the call that opened it. A Tape that can't be read doesn't count for
+  and for a fork the call that opened it. A Tape that can't be read doesn't count for
   that: the agent knows how long that goes on.
   """
 
@@ -82,7 +82,7 @@ defmodule Shifu.Kernel.PluginManager do
 
   @typedoc """
   The ID of the Session, and for the main line what returns what the application has
-  given, for a branch its name and what returns the arguments of its fork.
+  given, for a fork its name and what returns the arguments of its fork.
   """
   @type arg ::
           {String.t(), (-> PluginList.given() | nil) | {:branch, String.t(), (-> map())}}
@@ -97,7 +97,7 @@ defmodule Shifu.Kernel.PluginManager do
       * `parent` - the monitor of the manager of the line it is from
       * `inherited` - the plugins of that line and what they brought
       * `shared` - the plugins whose processes are those of that line
-      * `sharers` - what the branches of this line share of it
+      * `sharers` - what the forks of this line share of it
       * `keys` - that processes started here have registered, see
         `Shifu.Kernel.LineName`
       * `given` - by the application, see `Shifu.Kernel.PluginList.given/1`
@@ -408,7 +408,7 @@ defmodule Shifu.Kernel.PluginManager do
 
   defp on_tape(state, {:error, reason}), do: started(state, {:error, reason})
 
-  # What the line a branch is from has, which may take until that one is ready.
+  # What the line a fork is from has, which may take until that one is ready.
   defp inherit(state, on_tape) do
     case share(state) do
       {:ok, pid, data, inherited} ->
@@ -453,7 +453,7 @@ defmodule Shifu.Kernel.PluginManager do
   defp cast_parent(state, message),
     do: GenServer.cast(Names.via({:plugin_manager, parent_line(state)}), message)
 
-  # What this line and its branches have of the processes further up.
+  # What this line and its forks have of the processes further up.
   defp tell_parent(state) do
     held = Enum.concat([state.shared | Map.values(state.sharers)])
     cast_parent(state, {:shares, self(), Enum.uniq(held) -- Map.keys(state.started)})
@@ -608,7 +608,7 @@ defmodule Shifu.Kernel.PluginManager do
     next_change(state)
   end
 
-  # A rewind waits for the branches to be done, so what they still hold doesn't count.
+  # A rewind waits for the forks to be done, so what they still hold doesn't count.
   defp ends_shared?(_state, {_ref, _rewind}, _setup), do: false
 
   defp ends_shared?(state, _from, setup) do
@@ -644,7 +644,7 @@ defmodule Shifu.Kernel.PluginManager do
         tell_agent(state, message)
         next_change(state)
 
-      # A branch that is on the Tape goes on asking, as a Session does that worked.
+      # A fork that is on the Tape goes on asking, as a Session does that worked.
       {:error, _reason} when state.line != @main and state.base != nil ->
         retry(state)
 
@@ -731,7 +731,7 @@ defmodule Shifu.Kernel.PluginManager do
     state |> publish() |> start_next()
   end
 
-  # Beside the name of a branch's manager, what `Shifu.Kernel.LineName` goes by.
+  # Beside the name of a fork's manager, what `Shifu.Kernel.LineName` goes by.
   defp publish(%{line: @main} = state), do: state
 
   defp publish(state) do
@@ -881,7 +881,7 @@ defmodule Shifu.Kernel.PluginManager do
   defp tell_agent(%{line: @main} = state, message),
     do: GenServer.cast(Names.via({:agent, state.id}), message)
 
-  defp tell_agent(_of_a_branch, _message), do: :ok
+  defp tell_agent(_of_a_fork, _message), do: :ok
 
   defp tell_branch(state, message),
     do: GenServer.cast(Names.via({:branch, line(state)}), message)

@@ -418,6 +418,8 @@ defmodule Shifu.Kernel.Agent do
   end
 
   # What waits for a fork that is finished now gets its answer.
+  defp refuse_finished(%{index: nil} = agent), do: agent
+
   defp refuse_finished(agent) do
     finished? = fn {line, _ref, _request} -> agent.index.lines.forks[line] == :finished end
     {gone, held} = agent.held |> :queue.to_list() |> Enum.split_with(finished?)
@@ -532,7 +534,9 @@ defmodule Shifu.Kernel.Agent do
   # The subscribers get the entries before the lines hear that they are written.
   defp done(agent, {:write, line, ref, entries}, :ok) do
     subscribers = Subscribers.send_entries(agent.subscribers, entries)
-    agent = %{agent | subscribers: subscribers, index: Index.add(agent.index, entries)}
+    # A line may have found meanwhile that the index is out of date.
+    index = agent.index && Index.add(agent.index, entries)
+    agent = %{agent | subscribers: subscribers, index: index}
     pass_on(agent, line, entries)
     answer_line(agent, line, ref, :ok)
     refuse_finished(%{agent | down: nil})

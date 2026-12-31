@@ -69,6 +69,32 @@ defmodule Shifu.Model.ConversationTest do
                Conversation.messages([message])
     end
 
+    test "make IDs that are short enough, however many forks a line is in" do
+      line = fn depth, last ->
+        Enum.map_join(1..depth, "/", fn _fork -> "123" end) <> "/#{last}"
+      end
+
+      lines = for depth <- 1..40, last <- [4, 5], do: line.(depth, last)
+      tools = for name <- ["a", "b"], do: tool(name)
+
+      ids =
+        for line <- lines, number <- [7, 123_456] do
+          message = %{
+            role: :assistant,
+            position: {line, number},
+            request: {line, number - 1},
+            content: %{text: nil, tools: tools}
+          }
+
+          [{:assistant, %{tools: tools}, _results}] = Conversation.messages([message])
+          for %{id: id} <- tools, do: id
+        end
+
+      ids = Enum.concat(ids)
+      assert Enum.reject(ids, &(&1 =~ ~r/^[a-zA-Z0-9_-]{1,40}$/)) == []
+      assert ids == Enum.uniq(ids)
+    end
+
     test "take what another line wrote for seen, whatever its number" do
       # A fork: 5 of the main line came before all of it.
       messages = [

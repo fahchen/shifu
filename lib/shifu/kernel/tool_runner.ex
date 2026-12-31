@@ -27,7 +27,7 @@ defmodule Shifu.Kernel.ToolRunner do
   alias Shifu.Kernel.Names
 
   @typedoc """
-    * `branch` - gets `{:result, pid, result}` as a cast
+    * `owner` - gets `{:result, pid, result}` as a cast
     * `name` - of the call
     * `run` - does the work
     * `deadline` - when it has taken too long, in monotonic milliseconds
@@ -131,12 +131,12 @@ defmodule Shifu.Kernel.ToolRunner do
     {:noreply, {:done, job.owner, result}}
   end
 
-  def handle_cast({__MODULE__, :report}, {:done, branch, result} = state) do
-    report(branch, result)
+  def handle_cast({__MODULE__, :report}, {:done, owner, result} = state) do
+    report(owner, result)
     {:noreply, state}
   end
 
-  def handle_cast({__MODULE__, :written}, {:done, _branch, _result} = state),
+  def handle_cast({__MODULE__, :written}, {:done, _owner, _result} = state),
     do: {:stop, :normal, state}
 
   def handle_cast(_other, state), do: {:noreply, state}
@@ -145,7 +145,7 @@ defmodule Shifu.Kernel.ToolRunner do
   # which has a result to keep.
 
   @impl GenServer
-  def handle_call({__MODULE__, :result}, _from, {:done, _branch, result} = state),
+  def handle_call({__MODULE__, :result}, _from, {:done, _owner, result} = state),
     do: {:reply, result, state}
 
   def handle_call(_request, _from, state), do: {:noreply, state}
@@ -164,7 +164,7 @@ defmodule Shifu.Kernel.ToolRunner do
   end
 
   # A cast doesn't mind that the branch is restarting.
-  defp report(branch, result), do: GenServer.cast(branch, {:result, self(), result})
+  defp report(owner, result), do: GenServer.cast(owner, {:result, self(), result})
 
   defp at(job, stage) do
     {_new, _old} =

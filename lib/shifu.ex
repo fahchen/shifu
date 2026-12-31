@@ -716,8 +716,18 @@ defmodule Shifu do
   """
   @spec subscribe(session(), %{optional(Entry.line()) => non_neg_integer()}) ::
           :ok | {:error, term()}
-  def subscribe(session, seen \\ %{}) when is_map(seen),
-    do: call(session, {:subscribe, self(), seen, :start})
+  def subscribe(session, seen \\ %{}) when is_map(seen) do
+    unless Enum.all?(seen, &last_number?/1) do
+      raise ArgumentError,
+            "expected the last number that is known of each line, such as " <>
+              "%{\"main\" => 12}, got: #{inspect(seen)}"
+    end
+
+    call(session, {:subscribe, self(), seen, :start})
+  end
+
+  defp last_number?({line, number}),
+    do: is_binary(line) and is_integer(number) and number >= 0
 
   # The request as one for the line of `:line`.
   defp on(opts, request) do

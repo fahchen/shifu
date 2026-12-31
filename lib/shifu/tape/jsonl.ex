@@ -66,8 +66,9 @@ defmodule Shifu.Tape.Jsonl do
 
   In the name of a directory or a file, everything but `a-z`, `0-9`, `-` and `_` is
   percent-encoded, so that IDs stay apart where file names ignore case. The fork `"21/3"`
-  has the file `21%2F3.jsonl`, and the ID `""` the directory `%`. An ID whose name gets too long for the file system is an
-  error.
+  has the file `21%2F3.jsonl`, and the ID `""` the directory `%`. An ID whose name gets too
+  long for the file system is an error. So is a fork whose name does, which takes about
+  forty of them, each in the one before.
 
   Before there were lines, a Tape was a single file, `<id>.jsonl`. Such a one is not
   read: it is `{:error, :unknown_format}`, and nothing is written next to it.
@@ -84,7 +85,7 @@ defmodule Shifu.Tape.Jsonl do
   @impl Shifu.Tape
   def append(session_id, line, expected, entries, opts) do
     in_time(session_id, opts, fn directory ->
-      with :ok <- create(directory, expected),
+      with :ok <- make_directory(directory, expected),
            do: directory |> file(line) |> Log.append(expected, entries) |> of_line(line)
     end)
   end
@@ -111,7 +112,7 @@ defmodule Shifu.Tape.Jsonl do
   @impl Shifu.Tape
   def save_snapshot(session_id, line, snapshot, opts) do
     in_time(session_id, opts, fn directory ->
-      with :ok <- create(directory, 0),
+      with :ok <- make_directory(directory),
            do: directory |> file(line) |> Log.save_snapshot(snapshot) |> of_line(line)
     end)
   end
@@ -127,6 +128,14 @@ defmodule Shifu.Tape.Jsonl do
 
   defp no_snapshot(directory), do: with(:ok <- Disk.parent(directory), do: {:ok, nil})
 
+  # The first group of a line may be the first one of the Session. The directory may be there
+  # and not be safe from a power loss yet, if whoever made it was ended.
+  defp make_directory(directory, 0), do: Disk.make_directory(directory)
+  defp make_directory(_directory, _last), do: :ok
+
+  defp make_directory(directory),
+    do: if(File.dir?(directory), do: :ok, else: Disk.make_directory(directory))
+
   defp in_time(session_id, opts, fun) do
     directory = opts |> Keyword.fetch!(:dir) |> Path.join(encode(session_id))
 
@@ -136,19 +145,6 @@ defmodule Shifu.Tape.Jsonl do
         else: fun.(directory)
     end)
   end
-
-  # The first group of a line may be the first one of the Session.
-  defp create(directory, 0) do
-    with false <- File.dir?(directory),
-         :ok <- Disk.make_directory(directory) do
-      :ok
-    else
-      true -> :ok
-      error -> error
-    end
-  end
-
-  defp create(_directory, _expected), do: :ok
 
   defp lines(directory) do
     case File.ls(directory) do

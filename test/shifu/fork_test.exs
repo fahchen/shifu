@@ -5,6 +5,7 @@ defmodule Shifu.ForkTest do
 
   import Shifu.Forked
 
+  alias Shifu.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Examples.AutoLint
   alias Shifu.Examples.Budget
@@ -38,7 +39,12 @@ defmodule Shifu.ForkTest do
 
   defmodule Slack do
     @moduledoc false
-    def listen(_channel), do: :ok
+    def listen(_test), do: :ok
+
+    def post(test, text) do
+      send(Shifu.Held.pid(test), {:posted, text})
+      {:ok, nil}
+    end
   end
 
   @env "SHIFU_FORK_TEST_SECRET"
@@ -186,7 +192,7 @@ defmodule Shifu.ForkTest do
     :ok = send_and_wait(session, "m1", "hi")
     at_rest(context, session)
     {tool, _held, _first} = running(context, session, "a")
-    assert %{run: nil} = Shifu.status(session)
+    await(fn -> match?(%{run: nil}, Shifu.status(session)) end)
 
     send(tool, {:say, "found"})
     ended(context, "a")
@@ -259,6 +265,35 @@ defmodule Shifu.ForkTest do
     await(fn -> :queue.len(:sys.get_state(fork).put_off) == 1 end)
     send(reader, :go)
     passed_on_once(context, session, first, line(context, first))
+  end
+
+  test "a stop that comes while a fork reports is refused, and the report stays last", context do
+    {session, tool, first} = concluding(context)
+    test = self()
+    # Its answer and the end of its Run come before the report.
+    FaultyTape.after_group(context.faults, 2, fn -> :ok end)
+
+    FaultyTape.break(context.faults, :append, fn _id, line, _expected, entries, _opts ->
+      send(test, {:reporting, self(), line, Enum.map(entries, & &1.type)})
+      receive(do: (:go -> :ok))
+    end)
+
+    send(tool, {:say, "found"})
+    assert_receive {:reporting, writer, ^first, [:fork_reported]}
+    stop = Task.async(fn -> Shifu.stop(session, "s1", :run, %{}, line: first) end)
+    fork = Names.whereis({:branch, Names.line(context.id, first)})
+    await(fn -> :sys.get_state(fork).runtime.stops != [] end)
+    send(writer, :go)
+
+    assert Task.await(stop) == {:rejected, :fork_finished}
+    assert ended(context, "a") == {:ok, "found"}
+    at_rest(context, session)
+    assert %{type: :fork_reported} = last = List.last(line(context, first))
+    refute Enum.any?(line(context, first), &match?(%{data: %{stop_id: "s1"}}, &1))
+
+    :ok = Shifu.rewind(session, "r1", Entry.position(last))
+    %{runtime: %{kernel: %{session: state}}} = rest(context)
+    assert ["hi", _answer, "wait a", %{text: "found"}] = said(%{session: state})
   end
 
   test "a fork in a fork passes its conclusion on once, too", context do
@@ -541,7 +576,7 @@ defmodule Shifu.ForkTest do
   end
 
   test "the Slack bridge doesn't post what a fork answers", context do
-    session = open(context, plugins: [{SlackBridge, channel: "#dev", slack: Slack}])
+    session = open(context, plugins: [{SlackBridge, channel: context.owner, slack: Slack}])
     :ok = Shifu.fork(session, "try", id: "a", meta: %{wake: false})
     ended(context, "a")
     at_rest(context, session)
@@ -550,6 +585,65 @@ defmodule Shifu.ForkTest do
              tape(context),
              &match?(%{type: :call_requested, data: %{tool: "slack_post"}}, &1)
            )
+  end
+
+  test "a fork can be opened after the Slack bridge has posted, and posts nothing", context do
+    bridge = {SlackBridge, channel: context.owner, slack: Slack}
+    session = open(context, plugins: [bridge])
+    :ok = send_and_wait(session, "m1", "hi")
+    assert_receive {:posted, "done: \"hi\""}
+    at_rest(context, session)
+
+    :ok = Shifu.fork(session, "try", id: "a", meta: %{wake: false})
+    assert ended(context, "a") == {:ok, "done: \"try\""}
+    at_rest(context, session)
+    assert %{broken: []} = Shifu.status(session)
+    refute_received {:posted, _text}
+
+    assert [%{line: "main"}] =
+             for(
+               %{type: :call_requested, data: %{tool: "slack_post"}} = e <- tape(context),
+               do: e
+             )
+
+    # The main line goes on posting.
+    :ok = send_and_wait(session, "m2", "bye")
+    assert_receive {:posted, "done: \"bye\""}
+  end
+
+  describe "an input that was taken back" do
+    # From a snapshot of the main line, or from the start of the Tape.
+    for every <- [1, 100] do
+      test "isn't in a fork, with a snapshot every #{every} entries", context do
+        session = open(context, snapshot_every: unquote(every))
+        :ok = send_and_wait(session, "m1", "wait one")
+        {tool, _held} = waiting("one")
+        :ok = send_and_wait(session, "m2", "a typo")
+        :ok = Shifu.append(session, "r1", DefaultLoop.retract_input("m2"))
+        send(tool, {:say, "fine"})
+        at_rest(context, session)
+
+        {_tool, held, _first} = running(context, session, "a")
+        assert said(held) == ["wait one", %{text: "fine", tools: []}, "wait a"]
+      end
+
+      test "in a fork alone stays on the main line, snapshot every #{every}", context do
+        session = open(context, snapshot_every: unquote(every))
+        :ok = send_and_wait(session, "m1", "wait one")
+        {main, _held} = waiting("one")
+        :ok = send_and_wait(session, "m2", "wait two")
+        {fork, held, first} = running(context, session, "a")
+        assert said(held) == ["wait one", "wait two", "wait a"]
+
+        :ok = Shifu.append(session, "r1", DefaultLoop.retract_input("m2"), line: first)
+        # The model hasn't seen it if its request fails.
+        for tool <- [fork, main], do: send(tool, {:return, {:error, :overloaded}})
+        {_fork, held} = waiting("a")
+        assert said(held) == ["wait one", "wait a"]
+        {_main, held} = waiting("two")
+        assert said(held) == ["wait one", "wait two"]
+      end
+    end
   end
 
   test "a status doesn't wait long for a fork that doesn't answer", context do

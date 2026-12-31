@@ -7,9 +7,9 @@ defmodule Shifu.Kernel.BranchSupervisor do
       ├─ EntryPipelines        ask plugins about entries, and `init`
       ├─ Plugins               the processes that plugins bring along
       ├─ ToolRunners           run calls
-      └─ Branches              one BranchSupervisor per branch of this line
+      └─ Branches              one BranchSupervisor per fork of this line
 
-  Every line has this, a branch as the main one. `Plugins` holds only the processes
+  Every line has this, a fork as the main one. `Plugins` holds only the processes
   of plugins that the line doesn't share with the one it was opened from.
 
   They start in that order and end in the reverse one. Each is started again alone,
@@ -38,7 +38,7 @@ defmodule Shifu.Kernel.BranchSupervisor do
   @spec start_link(keyword()) :: Supervisor.on_start()
   def start_link(opts) do
     line = line(opts)
-    # Its branches first, as when it closes.
+    # Its forks first, as when it closes.
     parts = [:branches, :tool_runners, :plugins, :entry_pipelines, :branch]
     for part <- parts, do: gone(Names.whereis({part, line}))
     name = Names.via({:branch_supervisor, line})

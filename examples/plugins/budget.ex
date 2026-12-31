@@ -55,7 +55,8 @@ defmodule Shifu.Examples.Budget do
     end
   end
 
-  # The call was open where a line goes on from. What became of it is another entry.
+  # The call was open where a line goes on from. If something becomes of
+  # it, that is another entry.
   def apply_entry(session, %{type: :call_finished, data: %{outcome: :cancelled, value: left}})
       when left in [:forked, :rewound],
       do: session

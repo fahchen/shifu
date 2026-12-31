@@ -233,8 +233,8 @@ defmodule Shifu.Secrets do
   @doc """
   The value a reference stands for, right now.
 
-  A tool passes its `t:Shifu.Tool.Context.t/0`, a process that a plugin brings along
-  the name of the Session. It reads by a call of its own and returns when that is
+  A tool passes its `t:Shifu.Tool.Context.t/0`, and a process that a plugin brings along
+  the `t:Shifu.thread/0` that `init` got. It reads by a call of its own and returns when that is
   done. The read of a call in the background is in the background as well.
 
   It can't be used in a callback of a plugin, `init` included: those must not call

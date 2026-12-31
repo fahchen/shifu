@@ -66,6 +66,7 @@ defmodule Shifu.Tape.Jsonl.Format do
   """
 
   alias Shifu.Entry
+  alias Shifu.Tape.Jsonl.Limit
 
   @header ~s({"format":"shifu.tape","version":2}\n)
 
@@ -232,6 +233,8 @@ defmodule Shifu.Tape.Jsonl.Format do
       lines
       |> :binary.matches("\n")
       |> Enum.flat_map_reduce(0, fn {position, 1}, line ->
+        # A long Tape takes long to look through.
+        Limit.further()
         stop = position + 1
 
         case lines |> binary_part(line, stop - line) |> last_commit() do
@@ -254,6 +257,7 @@ defmodule Shifu.Tape.Jsonl.Format do
   # line, if the line feed before it was damaged.
   defp group(lines, start, {_line, stop, %{group: nil} = commit}, free)
        when (commit.offset - start) in free..(stop - 1)//1 do
+    Limit.further()
     from = commit.offset - start
     bytes = binary_part(lines, from, stop - from)
 

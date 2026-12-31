@@ -36,12 +36,17 @@ defmodule Shifu.Fold do
   def apply_entries(session, plugins, entries, at \\ @at) do
     Enum.reduce(entries, session, fn entry, session ->
       entry = Entry.put_position(entry, {session.line, session.number + 1}, at)
-
-      plugins
-      |> Enum.filter(&(&1 |> parts() |> elem(0) |> has?(:apply_entry)))
-      |> Enum.reduce(Session.record(session, entry), &apply_plugin(&2, &1, entry))
-      |> Session.prune(entry)
+      apply_written(session, plugins, entry)
     end)
+  end
+
+  @doc "Applies an entry that has a position, of the line itself or of one it goes on from."
+  @spec apply_written(Session.t(), [Plugin.spec()], Entry.t()) :: Session.t()
+  def apply_written(session, plugins, entry) do
+    plugins
+    |> Enum.filter(&(&1 |> parts() |> elem(0) |> has?(:apply_entry)))
+    |> Enum.reduce(Session.record(session, entry), &apply_plugin(&2, &1, entry))
+    |> Session.prune(entry)
   end
 
   defp apply_plugin(session, spec, entry) do

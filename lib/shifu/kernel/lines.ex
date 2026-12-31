@@ -75,9 +75,11 @@ defmodule Shifu.Kernel.Lines do
   @doc "Takes the next entry of a line."
   @spec add(t(), Entry.t()) :: t()
   def add(%__MODULE__{} = lines, %Entry{line: line, number: number} = entry) do
-    if number != next_number(lines, line) do
+    next = last(lines, line) + 1
+
+    if number != next do
       raise ArgumentError,
-            "expected the entry #{next_number(lines, line)} of the line #{inspect(line)}, " <>
+            "expected the entry #{next} of the line #{inspect(line)}, " <>
               "got: #{inspect(number)}"
     end
 
@@ -147,10 +149,6 @@ defmodule Shifu.Kernel.Lines do
   @doc "Whether a call is of a fork that is finished."
   @spec finished?(t(), Entry.call_id()) :: boolean()
   def finished?(%__MODULE__{forks: forks}, {line, _number}), do: forks[line] == :finished
-
-  @doc "The number the next entry of a line gets."
-  @spec next_number(t(), Entry.line()) :: Entry.line_number()
-  def next_number(%__MODULE__{} = lines, line), do: last(lines, line) + 1
 
   @doc "The last number of a line, 0 if it has none."
   @spec last(t(), Entry.line()) :: non_neg_integer()
@@ -230,7 +228,7 @@ defmodule Shifu.Kernel.Lines do
   end
 
   # `next` has the lines whose next entry can be taken, `waiting` those that go on from
-  # something that hasn't been taken yet, by the line of that.
+  # something that hasn't been taken yet, by the position of that.
   defp merge({last, next, waiting, done}) do
     if :gb_sets.is_empty(next) do
       case waiting |> Map.values() |> Enum.concat() do
@@ -239,7 +237,7 @@ defmodule Shifu.Kernel.Lines do
       end
     else
       {{_at, line, [entry | later]}, next} = :gb_sets.take_smallest(next)
-      {woken, waiting} = Map.pop(waiting, line, [])
+      {woken, waiting} = Map.pop(waiting, Entry.position(entry), [])
       state = {Map.put(last, line, entry.number), next, waiting, [entry | done]}
       state = Enum.reduce(woken, state, &line_up/2)
       merge(if(later == [], do: state, else: line_up(later, state)))
@@ -251,8 +249,7 @@ defmodule Shifu.Kernel.Lines do
       at = DateTime.to_unix(entry.written_at, :microsecond)
       {last, :gb_sets.add({at, entry.line, list}, next), waiting, done}
     else
-      %{data: %{from: {line, _number}}} = entry
-      {last, next, Map.update(waiting, line, [list], &[list | &1]), done}
+      {last, next, Map.update(waiting, entry.data.from, [list], &[list | &1]), done}
     end
   end
 
