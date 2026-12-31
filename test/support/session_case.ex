@@ -28,13 +28,21 @@ defmodule Shifu.SessionCase do
   end
 
   setup context do
-    faults = start_supervised!(FaultyTape)
-    server = start_supervised!(Tape.Memory)
+    # ExUnit stops supervised children before running on_exit callbacks.
+    faults = start_storage(FaultyTape)
+    server = start_storage(Tape.Memory)
     id = "#{context.module}.#{context.test}"
     storage = {FaultyTape, server: server, faults: faults}
 
     on_exit(fn -> Shifu.close_session(id) end)
     %{id: id, faults: faults, storage: storage, tape: Tape.new(id, storage)}
+  end
+
+  defp start_storage(module) do
+    {:ok, pid} = module.start_link([])
+    Process.unlink(pid)
+    on_exit(fn -> Agent.stop(pid) end)
+    pid
   end
 
   @doc """
