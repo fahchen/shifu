@@ -3,15 +3,13 @@ defmodule Shifu.Kernel.Index do
   What the `Shifu.Kernel.Agent` knows of the Tape: its lines, and the calls that may
   still stream output.
 
-  It is small, so that the agent doesn't hold the Session. The
-  `Shifu.Kernel.TapeWriter` computes it from the Tape.
+  It is small, so that the agent doesn't hold the Session.
   """
 
   use TypedStructor
 
   alias Shifu.Entry
   alias Shifu.Kernel.Lines
-  alias Shifu.Kernel.State
 
   typed_structor do
     @typedoc """
@@ -23,9 +21,9 @@ defmodule Shifu.Kernel.Index do
     field :open, %{optional(Entry.call_id()) => non_neg_integer() | :over}, enforce: true
   end
 
-  @doc "The index of a Tape that leads to this state."
-  @spec of(State.t()) :: t()
-  def of(%State{lines: lines}), do: %__MODULE__{lines: lines, open: Map.new(lines.open, &{&1, 0})}
+  @doc "The index of a Tape with these lines."
+  @spec of(Lines.t()) :: t()
+  def of(%Lines{} = lines), do: %__MODULE__{lines: lines, open: Map.new(lines.open, &{&1, 0})}
 
   @doc "The index once these entries are written too."
   @spec add(t(), [Entry.t()]) :: t()

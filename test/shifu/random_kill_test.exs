@@ -177,11 +177,11 @@ defmodule Shifu.RandomKillTest do
     assert Enum.sort(inputs) == Enum.to_list(1..@forks), message
   end
 
-  # The supervisor of the Session gives up after more than 3 restarts in 5 seconds, of the
-  # agent and the writer together, and that of a line after more than 10. A plugin is
+  # The supervisor of the Session gives up after more than 3 restarts of the agent in 5
+  # seconds, and that of a line after more than 10. A plugin is
   # started again up to 5 times in a row.
   defp kill_at_random(context, kills) do
-    [:agent, :agent, :tape_writer, :branch, :branch, :branch, :plugin, :plugin]
+    [:agent, :agent, :agent, :branch, :branch, :branch, :plugin, :plugin]
     |> Enum.shuffle()
     |> Enum.take(kills)
     |> Enum.each(fn part ->
@@ -256,7 +256,7 @@ defmodule Shifu.RandomKillTest do
   # enough to find out why.
   defp diagnosis(context, session) do
     parts =
-      for part <- [:agent, :branch, :plugins, :tape_writer], into: %{} do
+      for part <- [:agent, :branch, :plugins], into: %{} do
         pid = Names.whereis({part, context.id})
         {part, pid && {Process.info(pid, [:message_queue_len, :current_stacktrace]), look(pid)}}
       end

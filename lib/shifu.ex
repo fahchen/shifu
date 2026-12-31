@@ -229,7 +229,7 @@ defmodule Shifu do
   start then, and until they are up nothing is proposed and no call starts, see
   `status/1`. Other things go on, so its callbacks may be asked before.
 
-  Changes are made one after the other. `{:error, :rebuilding}`, `{:error, :restarted}`
+  Changes are made one after the other. `{:error, :storage_down}`, `{:error, :restarted}`
   and `{:error, {:no_reply, reason}}` say that nobody knows: the list may be on the
   Tape or not, and `status/1` doesn't say either. Making the change again is safe, it
   is an error then if it was there, such as `{:duplicate_plugin, plugin}`.
@@ -577,9 +577,8 @@ defmodule Shifu do
   stop starts the next Run.
 
   With an error the stop isn't on the Tape yet, or nobody can tell. The processes are
-  killed all the same, and it is written once the storage works again. Only a Session
-  that has just started and couldn't read the Tape so far kills those of a Run later,
-  once it knows them. If its process crashes before the stop is written, it is
+  killed all the same, and it is written once the storage works again, or once a Session
+  that is `:starting` has read its Tape. If its process crashes before the stop is written, it is
   forgotten, so send it again until the answer is `:ok`. With the same ID it is
   written once.
 
@@ -617,8 +616,8 @@ defmodule Shifu do
     * `{:rejected, :not_open}` if it has ended, or there is none of that ID
     * `{:rejected, :fork}` for the call of a fork, which has the `:timeout` of `fork/3`
     * `{:rejected, :fork_finished}` for a call on a fork that has finished
-    * `{:error, :not_running}` if it is on the Tape and hasn't started. Try again.
-    * `{:error, :rebuilding}` as long as nobody knows, because the Tape can't be read
+    * `{:error, :not_running}` if it is on the Tape and hasn't started, or if the Session has
+      yet to read the Tape. Try again.
   """
   @spec set_timeout(session(), Entry.call_id(), timeout()) :: reply()
   def set_timeout(session, {line, _number} = call_id, timeout)
@@ -637,9 +636,9 @@ defmodule Shifu do
   @doc """
   What the Session is doing.
 
-    * `state` - `:starting` until plugins are ready, then `:ready`, or `:rebuilding`
-      as long as the Tape can't be read. Besides `plugins`, the other keys are only
-      there when it is `:ready`.
+    * `state` - `:starting` until plugins are ready, then `:ready`, or `:storage_down`
+      as long as the Tape can't be read or written. Besides `plugins`, the other keys aren't
+      there while it is `:starting`, or if the Tape was never read.
     * `plugins` - how the processes of each are doing: `:no_processes`, `:starting`,
       `:running` or `:stopped`
     * `position` - of the last entry of the line

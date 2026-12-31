@@ -148,7 +148,7 @@ defmodule Shifu.ForkFailureTest do
     Process.monitor(model)
 
     break(context, session, [:main])
-    assert Shifu.stop(session, "s1", :run) == {:error, :rebuilding}
+    assert Shifu.stop(session, "s1", :run) == {:error, :storage_down}
     ends(model)
 
     cut(context, [])
@@ -182,7 +182,7 @@ defmodule Shifu.ForkFailureTest do
     Enum.each([model, below], &Process.monitor/1)
 
     break(context, session, [:main, :fork], line: line)
-    assert Shifu.stop(session, "s1", :run, %{}, line: line) == {:error, :rebuilding}
+    assert Shifu.stop(session, "s1", :run, %{}, line: line) == {:error, :storage_down}
     ends(model)
     ends(below)
 

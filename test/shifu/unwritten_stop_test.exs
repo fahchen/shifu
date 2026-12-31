@@ -38,7 +38,7 @@ defmodule Shifu.UnwrittenStopTest do
     FaultyTape.break(context.faults, :append, :error)
     for _time <- 1..reads, do: FaultyTape.break(context.faults, :read, :error)
     assert {:error, _reason} = Shifu.append(session, "a1", Entry.custom_recorded("note", nil))
-    assert %{state: :rebuilding} = Shifu.status(session)
+    assert %{state: :storage_down} = Shifu.status(session)
   end
 
   defp outcomes(context) do
@@ -78,11 +78,11 @@ defmodule Shifu.UnwrittenStopTest do
     session = run(context, ["a"])
     worker = running({"main", 3})
     break(context, session)
-    assert Shifu.stop(session, "s1", :run) == {:error, :rebuilding}
+    assert Shifu.stop(session, "s1", :run) == {:error, :storage_down}
     await(fn -> not Process.alive?(worker) end)
 
     # Asked again and again, as an application should.
-    assert Shifu.stop(session, "s1", :run) == {:error, :rebuilding}
+    assert Shifu.stop(session, "s1", :run) == {:error, :storage_down}
     finished(context)
     assert [%{stop_id: "s1", target: :run}] = stops(context)
     assert outcomes(context) == %{{"main", 3} => {:cancelled, nil}}
@@ -103,7 +103,7 @@ defmodule Shifu.UnwrittenStopTest do
     session = run(context, ["a"])
     running({"main", 3})
     break(context, session)
-    for _time <- 1..3, do: assert(Shifu.stop(session, nil, :run) == {:error, :rebuilding})
+    for _time <- 1..3, do: assert(Shifu.stop(session, nil, :run) == {:error, :storage_down})
     finished(context)
     assert [_once] = stops(context)
   end
@@ -113,7 +113,7 @@ defmodule Shifu.UnwrittenStopTest do
     server = running({"main", 3})
     worker = running({"main", 5})
     break(context, session)
-    assert Shifu.stop(session, "s1", :run) == {:error, :rebuilding}
+    assert Shifu.stop(session, "s1", :run) == {:error, :storage_down}
     await(fn -> not Process.alive?(worker) end)
     assert Process.alive?(server)
     finished(context)
@@ -129,7 +129,7 @@ defmodule Shifu.UnwrittenStopTest do
     for _time <- 1..3, do: FaultyTape.break(context.faults, :read, :error)
     FaultyTape.break(context.faults, :append, :lost_answer)
     assert {:error, _reason} = Shifu.background(session, {"main", 3})
-    assert Shifu.stop(session, "s1", :run) == {:error, :rebuilding}
+    assert Shifu.stop(session, "s1", :run) == {:error, :storage_down}
     await(fn -> not Process.alive?(worker) end)
     finished(context)
     send(moved, {:return, {:ok, 1}})
@@ -144,7 +144,7 @@ defmodule Shifu.UnwrittenStopTest do
     worker = running({"main", 3})
     other = running({"main", 4})
     break(context, session)
-    assert Shifu.stop(session, "s1", {"main", 3}) == {:error, :rebuilding}
+    assert Shifu.stop(session, "s1", {"main", 3}) == {:error, :storage_down}
     await(fn -> not Process.alive?(worker) end)
     send(other, {:return, {:ok, 1}})
     finished(context)
@@ -159,7 +159,7 @@ defmodule Shifu.UnwrittenStopTest do
     break(context, session)
     send(worker, {:return, {:ok, 1, assigns: %{a: 1}}})
     await(fn -> done?(context, {"main", 3}) end)
-    assert Shifu.stop(session, "s1", :run) == {:error, :rebuilding}
+    assert Shifu.stop(session, "s1", :run) == {:error, :storage_down}
     await(fn -> not Process.alive?(other) end)
     finished(context)
     assert outcomes(context) == %{{"main", 3} => {:ok, 1}, {"main", 4} => {:cancelled, nil}}
@@ -171,8 +171,8 @@ defmodule Shifu.UnwrittenStopTest do
     running({"main", 3})
     running({"main", 4})
     break(context, session, 2)
-    assert Shifu.stop(session, "s1", {"main", 3}) == {:error, :rebuilding}
-    assert Shifu.stop(session, "s2", :run) == {:error, :rebuilding}
+    assert Shifu.stop(session, "s1", {"main", 3}) == {:error, :storage_down}
+    assert Shifu.stop(session, "s2", :run) == {:error, :storage_down}
     # Those are the first two tries to write them.
     for _time <- 1..2, do: FaultyTape.break(context.faults, :append, :error)
     finished(context)
@@ -188,7 +188,7 @@ defmodule Shifu.UnwrittenStopTest do
     session = run(context, ["a"])
     running({"main", 3})
     break(context, session)
-    assert Shifu.stop(session, "s1", :run) == {:error, :rebuilding}
+    assert Shifu.stop(session, "s1", :run) == {:error, :storage_down}
     crash(context)
     # Nobody knows any more that this was wanted, only how the call ended.
     await(fn -> outcomes(context) == %{{"main", 3} => {:cancelled, nil}} end)
@@ -196,18 +196,17 @@ defmodule Shifu.UnwrittenStopTest do
     assert [%{stop_id: "s1"}] = stops(context)
   end
 
-  test "an agent that never read the Tape ends one call at once, and a Run later", context do
+  test "it ends what it covers at once also if a new agent can't read the Tape", context do
     session = run(context, ["a", "b"])
     worker = running({"main", 3})
     other = running({"main", 4})
     for _time <- 1..5, do: FaultyTape.break(context.faults, :read, :error)
     crash(context)
-    assert Shifu.stop(session, "s1", {"main", 3}) == {:error, :rebuilding}
+    assert Shifu.stop(session, "s1", {"main", 3}) == {:error, :storage_down}
     await(fn -> not Process.alive?(worker) end)
-    assert Shifu.stop(session, "s2", :run) == {:error, :rebuilding}
-    assert Process.alive?(other)
-    finished(context)
+    assert Shifu.stop(session, "s2", :run) == {:error, :storage_down}
     await(fn -> not Process.alive?(other) end)
+    finished(context)
 
     assert outcomes(context) == %{
              {"main", 3} => {:cancelled, nil},

@@ -252,13 +252,15 @@ defmodule Shifu.ForkTest do
   test "what is sent to a fork that reads that it has reported is refused", context do
     {session, tool, first} = concluding(context)
     test = self()
+    # The first read is for the list of plugins.
+    FaultyTape.break(context.faults, :read, fn _id, _seen, _opts -> :ok end)
 
     FaultyTape.break(context.faults, :read, fn _id, _seen, _opts ->
       send(test, {:reading, self()})
       receive(do: (:go -> :ok))
     end)
 
-    report(context, tool, first, :lost_answer)
+    report(context, tool, first, {:after, fn -> Process.exit(self(), :kill) end})
     assert_receive {:reading, reader}
     fork = Names.whereis({:branch, Names.line(context.id, first)})
     :ok = GenServer.cast(fork, {:request, make_ref(), {:rewind, "r", {"main", 0}, %{}}})
@@ -268,7 +270,7 @@ defmodule Shifu.ForkTest do
     passed_on_once(context, session, first, line(context, first))
   end
 
-  test "a stop that comes while a fork reports is refused, and the report stays last", context do
+  test "what comes while a fork reports is refused, and the report stays last", context do
     {session, tool, first} = concluding(context)
     test = self()
     # Its answer and the end of its Run come before the report.
@@ -282,11 +284,12 @@ defmodule Shifu.ForkTest do
     send(tool, {:say, "found"})
     assert_receive {:reporting, writer, ^first, [:fork_reported]}
     stop = Task.async(fn -> Shifu.stop(session, "s1", :run, %{}, line: first) end)
-    fork = Names.whereis({:branch, Names.line(context.id, first)})
-    await(fn -> :sys.get_state(fork).runtime.stops != [] end)
+    {:ok, input} = Shifu.send_input(session, "m2", "more", %{}, line: first)
+    await_mail(writer, 2)
     send(writer, :go)
 
     assert Task.await(stop) == {:rejected, :fork_finished}
+    assert Shifu.await_reply(input) == {:rejected, :fork_finished}
     assert ended(context, "a") == {:ok, "found"}
     at_rest(context, session)
     assert %{type: :fork_reported} = last = List.last(line(context, first))

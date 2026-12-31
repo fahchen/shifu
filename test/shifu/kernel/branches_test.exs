@@ -307,7 +307,8 @@ defmodule Shifu.Kernel.BranchesTest do
     fork = process(context, :branch, name(context, "f1"))
     main = process(context, :branch, "main")
     :ok = :sys.suspend(main)
-    :ok = GenServer.cast(main, {:storage_failed, :broken})
+    # It reads its state again for the next agent.
+    Process.exit(pid(context), :kill)
     send(tool, {:say, "found"})
     await(fn -> :sys.get_state(fork).reported != nil end)
     :ok = :sys.resume(main)
@@ -776,7 +777,8 @@ defmodule Shifu.Kernel.BranchesTest do
     missed = Entry.assigns_changed(%{missed: true})
     entry = Entry.put_position(missed, {"main", last + 1}, DateTime.utc_now())
     :ok = Tape.append(context.tape, "main", last, [entry])
-    :sys.replace_state(pid(context), &%{&1 | index: nil})
+    crash(context)
+    assert %{assigns: %{missed: true}} = Shifu.status(session)
 
     _refused = on(session, first, {:take, Entry.assigns_changed(%{a: 1})})
     # One of them may still be reading.
@@ -789,10 +791,13 @@ defmodule Shifu.Kernel.BranchesTest do
     :ok = fork(session, "f1", "wait a")
     waiting("a")
     rest(context)
-    :sys.replace_state(pid(context), &%{&1 | index: nil})
-    FaultyTape.break(context.faults, :read, :error)
-
-    assert status(session, name(context, "f1")) == {:error, :broken}
+    fork = name(context, "f1")
+    # Neither of the two lines can read it for the next agent.
+    for _time <- 1..4, do: FaultyTape.break(context.faults, :read, :error)
+    old = pid(context)
+    Process.exit(old, :kill)
+    await(fn -> pid(context) not in [nil, old] end)
+    assert status(session, fork) == {:error, :storage_down}
   end
 
   test "a time limit for a call that is over says nothing", context do
@@ -808,6 +813,7 @@ defmodule Shifu.Kernel.BranchesTest do
 
     opts = [
       id: context.id,
+      tape: context.tape,
       line: "77",
       fork: %{parent: context.id, call: {"main", 77}, args: args},
       given: fn -> %{} end,

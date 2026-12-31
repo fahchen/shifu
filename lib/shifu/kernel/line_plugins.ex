@@ -69,11 +69,12 @@ defmodule Shifu.Kernel.LinePlugins do
   alias Shifu.Kernel.PluginList
   alias Shifu.Kernel.PluginState
   alias Shifu.Kernel.Plugins
-  alias Shifu.Kernel.Requests
   alias Shifu.Kernel.Runtime
   alias Shifu.Kernel.Setup
   alias Shifu.Kernel.State
+  alias Shifu.Kernel.Storage
   alias Shifu.PluginCrash
+  alias Shifu.Tape
 
   @main Lines.main()
 
@@ -162,6 +163,7 @@ defmodule Shifu.Kernel.LinePlugins do
       * `base` - the list on the Tape when that was read
       * `worked?` - the line has had a setup, maybe with another process than this one
       * `error` - why there is none, while the line decides about that
+      * `reading` - the task that reads the list
       * `unread?` - the Tape couldn't be read the last time
       * `tries` - how often what went wrong did: the `init` of each plugin, `:setup` for
         what they bring together, `:tape` for the Tape
@@ -188,7 +190,8 @@ defmodule Shifu.Kernel.LinePlugins do
     field :hibernate_after, timeout(), enforce: true
     field :args, (-> map())
     field :given, PluginList.given()
-    field :requests, Requests.t(), enforce: true
+    field :tape, Tape.t(), enforce: true
+    field :reading, reference()
 
     field :at,
           :supervisor | :list | {:parent, PluginList.t() | nil} | :pause,
@@ -242,7 +245,7 @@ defmodule Shifu.Kernel.LinePlugins do
       hibernate_after: Keyword.get(opts, :hibernate_after, :infinity),
       args: fork && fork.args,
       given: opts[:given] && opts[:given].(),
-      requests: Requests.new(opts[:id])
+      tape: opts[:tape]
     )
   end
 
@@ -429,15 +432,13 @@ defmodule Shifu.Kernel.LinePlugins do
   defp monitored?({_id, {:leaving, monitor}}, monitor), do: true
   defp monitored?(_another, _monitor), do: false
 
-  defp answer(plugins, message) do
-    case Requests.answer(plugins.requests, message) do
-      {:ok, :plugin_list, answer, requests} ->
-        {:ok, on_tape(%{plugins | requests: requests}, answer)}
-
-      :none ->
-        :none
-    end
+  defp answer(%{reading: ref} = plugins, {ref, answer}) when ref != nil do
+    Process.demonitor(ref, [:flush])
+    unread? = match?({:error, _reason}, answer)
+    {:ok, decide(%{plugins | at: nil, reading: nil, unread?: unread?}, answer)}
   end
+
+  defp answer(_plugins, _message), do: :none
 
   # What this has sent itself
   defp due(%{at: :pause} = plugins, :read_again), do: read(plugins)
@@ -468,16 +469,13 @@ defmodule Shifu.Kernel.LinePlugins do
     %{plugins | job: nil, asking: nil, change: nil} |> event(:over_again) |> read() |> publish()
   end
 
-  defp read(plugins) do
-    requests = Requests.ask(plugins.requests, {:plugin_list, plugins.line}, :plugin_list)
-    %{plugins | at: :list, error: nil, requests: requests}
+  # One that is still going on is too old by then.
+  defp read(%{tape: tape, line: line} = plugins) do
+    %Task{ref: ref} =
+      Task.async(fn -> Crash.private(fn -> Storage.plugin_list(tape, line) end) end)
+
+    %{plugins | at: :list, error: nil, reading: ref}
   end
-
-  defp on_tape(%{at: :list} = plugins, answer),
-    do: decide(%{plugins | at: nil, unread?: match?({:error, _reason}, answer)}, answer)
-
-  # It was asked again since, or waits before it does.
-  defp on_tape(plugins, _late), do: plugins
 
   defp decide(plugins, {:error, reason}), do: failed(plugins, reason)
 

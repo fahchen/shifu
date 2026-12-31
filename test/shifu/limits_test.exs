@@ -497,7 +497,7 @@ defmodule Shifu.LimitsTest do
           refute_received {:shifu, _id, {:notice, {:session_failed, _reason}}}
 
           _down = earlier(context, 1_000)
-          await(fn -> send_and_wait(session, "m1", "hi") not in [{:error, :rebuilding}] end)
+          await(fn -> send_and_wait(session, "m1", "hi") not in [{:error, :storage_down}] end)
           assert_receive {:shifu, _id, {:notice, {:session_failed, {:storage, :broken}}}}, 2_000
           assert_receive {:DOWN, ^ref, :process, _pid, :shutdown}, 2_000
         end)

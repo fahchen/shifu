@@ -30,6 +30,7 @@ defmodule Shifu.Kernel.ModelRewind do
   alias Shifu.Kernel.Runtime
   alias Shifu.Kernel.Setup
   alias Shifu.Kernel.State
+  alias Shifu.Kernel.Storage
   alias Shifu.Plugin
   alias Shifu.Session
 
@@ -50,14 +51,15 @@ defmodule Shifu.Kernel.ModelRewind do
   def from_outside?(%Entry{}), do: false
 
   @doc """
-  Takes the result of a call that wants to go back, and `then` what comes after it.
+  Takes the result of a call that wants to go back, and `then` what comes after it, unless
+  the Tape is read for it: then that follows once it is known what the line has there.
   """
   @spec due(Runtime.t(), OpenCall.t(), (Runtime.t() -> Runtime.t())) :: Runtime.t()
   def due(%Runtime{rewinding: id} = runtime, %OpenCall{id: id}, then), do: then.(runtime)
 
   def due(%Runtime{} = runtime, %OpenCall{id: id, result: {_entry, wanted}}, then) do
     case may_go(runtime, id, wanted) do
-      :go -> look(%{runtime | rewinding: id}, id, wanted, then)
+      :go -> look(%{runtime | rewinding: id}, id, wanted)
       :wait -> then.(look_again(runtime, id))
       {:error, reason} -> then.(fail(runtime, id, reason))
     end
@@ -137,9 +139,6 @@ defmodule Shifu.Kernel.ModelRewind do
     job = &group(&1, id, rewind, list, runtime.new_input?)
 
     Groups.run(runtime, @asked, job, fn
-      {:stuck, reason, runtime} ->
-        refused.(runtime, reason)
-
       {{kind, reason}, _draft, runtime} when kind in [:error, :crash] ->
         refused.(runtime, reason)
 
@@ -154,37 +153,32 @@ defmodule Shifu.Kernel.ModelRewind do
 
   # Nothing goes back: only what became of the call is written.
   defp put(runtime, :instead, draft),
-    do: Runtime.write(%{runtime | rewinding: nil}, draft, &elem(&1, 1))
+    do: %{runtime | rewinding: nil} |> Runtime.write(draft) |> elem(1)
 
-  defp look(runtime, id, {:rewind, to, text}, then) do
-    Runtime.inputs(%{runtime | new_input?: false}, id, fn
-      {:ok, _last, true}, runtime ->
-        then.(fail(runtime, id, :new_input))
-
-      {:ok, nil, _new?}, runtime when to == :last_input ->
-        then.(fail(runtime, id, :no_input))
-
-      {:ok, last, _new?}, runtime ->
-        position = if to == :last_input, do: last, else: to
-        look_at(runtime, id, position, text, then)
-
-      {:error, reason}, runtime ->
-        then.(fail(runtime, id, reason))
+  defp look(%{tape: tape, initial: initial} = runtime, id, {:rewind, to, _text} = wanted) do
+    Runtime.read(%{runtime | new_input?: false}, {:model_rewind, id, wanted}, fn ->
+      with {:ok, last, new?} <- Storage.inputs(tape, id),
+           {:ok, position} <- position(to, last, new?),
+           do: Storage.target(tape, initial, position)
     end)
   end
 
-  defp look_at(runtime, id, position, text, then) do
-    Runtime.target(runtime, position, fn
-      {:ok, target}, runtime ->
-        rewound = Entry.thread_rewound(target.from, nil)
-        input = Entry.input_received({:rewind, id}, text, %{rewound_to: target.from})
-        rewind = Map.merge(target, %{entry: rewound, proof: input})
-        then.(%{runtime | asking: {{{:call, id}, rewind}, target.list}})
+  defp position(_to, _last, true), do: {:error, :new_input}
+  defp position(:last_input, nil, false), do: {:error, :no_input}
+  defp position(:last_input, last, false), do: {:ok, last}
+  defp position(to, _last, false), do: {:ok, to}
 
-      {:error, reason}, runtime ->
-        then.(fail(runtime, id, reason))
-    end)
+  @doc "Goes on once it is known what the line has at the position it goes back to."
+  @spec looked(Runtime.t(), Entry.call_id(), wanted(), {:ok, map()} | {:error, term()}) ::
+          Runtime.t()
+  def looked(%Runtime{} = runtime, id, {:rewind, _to, text}, {:ok, target}) do
+    rewound = Entry.thread_rewound(target.from, nil)
+    input = Entry.input_received({:rewind, id}, text, %{rewound_to: target.from})
+    rewind = Map.merge(target, %{entry: rewound, proof: input})
+    %{runtime | asking: {{{:call, id}, rewind}, target.list}}
   end
+
+  def looked(%Runtime{} = runtime, id, _wanted, {:error, reason}), do: fail(runtime, id, reason)
 
   defp group(
          %Draft{state: %State{session: session}} = draft,

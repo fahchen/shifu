@@ -205,10 +205,10 @@ defmodule Shifu.SessionProcessTest do
       for _try <- 1..20, do: FaultyTape.break(context.faults, :read, :error)
       FaultyTape.break(context.faults, :append, :error)
       assert {:error, _reason} = send_and_wait(session, "m1", "hi")
-      await(fn -> match?(%{state: :rebuilding}, Shifu.status(session)) end)
+      await(fn -> match?(%{state: :storage_down}, Shifu.status(session)) end)
 
       status = inspect(:sys.get_status(pid(context)), limit: :infinity)
-      assert status =~ "last: :rebuilding"
+      assert status =~ ~s(last: %{"main" => 1})
       refute status =~ "secret"
     end
   end
@@ -595,8 +595,8 @@ defmodule Shifu.SessionProcessTest do
       session = start(context)
       pid = pid(context)
       assert Shifu.subscribe(session) == :ok
-      await(fn -> match?(%{state: :rebuilding}, Shifu.status(session)) end)
-      assert send_and_wait(session, "m1", "hi") == {:error, :rebuilding}
+      await(fn -> match?(%{state: :storage_down}, Shifu.status(session)) end)
+      assert send_and_wait(session, "m1", "hi") == {:error, :storage_down}
       # Left over from before the storage failed.
       send(branch(context), :advance)
 
@@ -617,8 +617,8 @@ defmodule Shifu.SessionProcessTest do
       log =
         capture_log(fn ->
           session = start(context)
-          assert %{state: :rebuilding} = Shifu.status(session)
-          assert send_and_wait(session, "m2", "hi") == {:error, :rebuilding}
+          assert %{state: :storage_down} = Shifu.status(session)
+          assert send_and_wait(session, "m2", "hi") == {:error, :storage_down}
         end)
 
       assert log =~ "can't read the Tape"
@@ -725,7 +725,6 @@ defmodule Shifu.SessionProcessTest do
 
       start_supervised!({Task.Supervisor, name: Names.via({:workers, context.id})})
       start_supervised!({Shifu.Kernel.Agent, [hibernate_after: 50] ++ options})
-      start_supervised!({Shifu.Kernel.TapeWriter, options})
 
       branch = [hibernate_after: 50, line: "main", given: fn -> given end] ++ options
       pid = start_supervised!({Shifu.Kernel.Branch, branch})

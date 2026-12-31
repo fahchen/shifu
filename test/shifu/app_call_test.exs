@@ -147,9 +147,11 @@ defmodule Shifu.AppCallTest do
       assert {:error, _reason} = Shifu.call(session, "deploy", %{env: "prod"}, id: "d_1")
       await(fn -> Shifu.call(session, "deploy", %{env: "prod"}, id: "d_1") == :ok end)
 
-      # It was written. As nobody can tell whether it had started, it doesn't now.
+      # It was written, and runs once the line has found that out.
       await(fn -> length(entries(context)) == 2 end)
-      assert [%{type: :call_requested}, %{data: %{outcome: :unknown}}] = entries(context)
+      assert [%{type: :call_requested}, %{data: %{outcome: :ok}}] = entries(context)
+      assert_received {:deployed, {"main", 2}, _args}
+      refute_received {:deployed, _call_id, _args}
     end
   end
 

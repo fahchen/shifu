@@ -4,7 +4,6 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
       SessionSupervisor        one_for_one
       ├─ Agent                 coordinates the Session
-      ├─ TapeWriter            reads and writes the Tape
       └─ BranchSupervisor      the line of the Session
 
   They start in that order and end in the reverse one, so what is ended first is
@@ -24,7 +23,6 @@ defmodule Shifu.Kernel.SessionSupervisor do
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginList
-  alias Shifu.Kernel.TapeWriter
   alias Shifu.Tape
 
   @defaults [
@@ -159,17 +157,17 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
     agent = [
       id: id,
+      tape: tape,
       request_timeout: Keyword.get(tape.opts, :timeout, 5_000),
       waiter: opts[:waiter],
       worked: :atomics.new(1, []),
       hibernate_after: @hibernate_after
     ]
 
-    writer = [id: id, tape: tape, hibernate_after: @hibernate_after]
-
     # A function, so that no log of a supervisor shows the options of the plugins.
     branch = [
       id: id,
+      tape: tape,
       line: Lines.main(),
       given: fn -> given end,
       snapshot_every: opts[:snapshot_every],
@@ -177,7 +175,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
       hibernate_after: @hibernate_after
     ]
 
-    children = [{Agent, agent}, {TapeWriter, writer}, {BranchSupervisor, branch}]
+    children = [{Agent, agent}, {BranchSupervisor, branch}]
 
     Supervisor.init(children, strategy: :one_for_one)
   end

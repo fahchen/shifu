@@ -99,9 +99,8 @@ defmodule Shifu.SendInputTest do
     session = start(context)
     hang_append(context)
     {:ok, ref} = Shifu.send_input(session, "m1", "hi")
-    assert_receive {:held, writer}
-    kill(:tape_writer, context)
-    refute Process.alive?(writer)
+    assert_receive {:held, line}
+    send(line, :fail)
     assert {:error, _reason} = answered_once(session, ref)
 
     ready(session)

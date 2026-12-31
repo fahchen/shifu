@@ -43,13 +43,13 @@ defmodule Shifu.Kernel.ConfigTest do
       {:ok, _owner} = Registry.register(Shifu.Registry, {:agent, id}, nil)
       server = start_supervised!(Shifu.Tape.Memory, id: {:tapes, id})
       tape = Shifu.Tape.new(id, {Shifu.Tape.Memory, server: server})
-      start_supervised!({Shifu.Kernel.TapeWriter, id: id, tape: tape}, id: {:writer, id})
 
       {:ok, given} = Shifu.Kernel.PluginList.given(plugins: plugins, tools: tools)
       given = Shifu.Held.name(given)
 
       line = [
         id: id,
+        tape: tape,
         line: "main",
         given: fn -> given end,
         snapshot_every: 100,
@@ -61,15 +61,18 @@ defmodule Shifu.Kernel.ConfigTest do
       # A child that names no module is looked for on the whole code path, which takes
       # seconds while the other tests keep the code server busy.
       receive do
-        {:"$gen_cast", {:setup, state}} -> {:ok, state, children(id)}
-        {:"$gen_cast", {:not_set_up, reason}} -> {:error, reason}
+        {:"$gen_cast", :set_up} ->
+          with(setup <- brought(id), do: {:ok, setup.state, setup.children})
+
+        {:"$gen_cast", {:not_set_up, reason}} ->
+          {:error, reason}
       after
         10_000 -> flunk("nothing from the line\n#{diagnosis(id)}")
       end
     end
   end
 
-  defp children(id), do: :sys.get_state(Names.whereis({:branch, id})).plugins.setup.children
+  defp brought(id), do: :sys.get_state(Names.whereis({:branch, id})).plugins.setup
 
   # Where the line and those it may wait for are, so that one failure is enough to tell
   # whether the search is slow or a message was lost.

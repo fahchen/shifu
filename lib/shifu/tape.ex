@@ -21,7 +21,10 @@ defmodule Shifu.Tape do
       check and the write are one atomic step.
     * Several lines of one Session may be appended to at the same time. For a database,
       the Session, the line and the number together are the primary key.
-    * No callback may take forever: whoever writes waits for it. An adapter ends what
+    * `c:read/3` may be called while lines are appended to. It gives whole groups only.
+      What it gives of two lines needn't be of one moment.
+    * No callback may take forever: a line waits while it writes, and answers neither a stop
+      nor a question for its status. An adapter ends what
       takes too long by itself, and answers `{:error, :timeout}`. Those that come with
       Shifu have the option `:timeout` for that. The kernel looks at an option of this
       name, too, 5_000 milliseconds without one: after a failure, storage that is quiet

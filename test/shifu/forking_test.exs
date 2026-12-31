@@ -561,14 +561,6 @@ defmodule Shifu.ForkingTest do
       assert users(context) == ["look", "back"]
     end
 
-    test "are asked again after the Tape failed meanwhile", context do
-      held_text(context)
-      :ok = GenServer.cast(branch(context), {:storage_failed, :broken})
-      let_go()
-      over(context, Shifu.thread(context.id))
-      assert went_back(context) == 1
-    end
-
     test "are asked again after the process of a plugin is gone, and it goes back once",
          context do
       %{session: session} = held_text(context)

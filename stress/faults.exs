@@ -22,8 +22,8 @@ defmodule Stress.Faults do
   alias Shifu.Kernel.Names
   alias Stress.Workload
 
-  # The first three are of the Session, each line has the others.
-  @of_session [:session, :agent, :tape_writer]
+  # The first two are of the Session, each line has the others.
+  @of_session [:session, :agent]
 
   @kinds @of_session ++
            [

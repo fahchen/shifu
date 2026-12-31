@@ -7,10 +7,11 @@ defmodule Shifu.TapeContract do
   """
 
   alias Shifu.Entry
+  alias Shifu.Tape
 
   defmacro __using__(_opts) do
     quote do
-      import Shifu.TapeContract, only: [entry: 2, entry: 3]
+      import Shifu.TapeContract, only: [entry: 2, entry: 3, read_until: 2, write_groups: 2]
 
       alias Shifu.Tape
 
@@ -144,6 +145,12 @@ defmodule Shifu.TapeContract do
         assert Tape.load_snapshot(tape, "2") == {:ok, fork}
       end
 
+      test "a read while a line is written gives whole groups", %{tape: tape} do
+        writer = Task.async(fn -> write_groups(tape, 30) end)
+        assert read_until(tape, 90) == :ok
+        Task.await(writer)
+      end
+
       test "Sessions don't see each other", %{tape: tape, storage: storage} do
         other = Tape.new("s_2", storage)
 
@@ -155,6 +162,27 @@ defmodule Shifu.TapeContract do
         assert Tape.append(other, "main", 0, [entry(1, "b")]) == :ok
         assert Tape.read(tape) == {:ok, %{"main" => [entry(1, "a")]}}
       end
+    end
+  end
+
+  @doc "Writes that many groups of three entries to the main line."
+  @spec write_groups(Tape.t(), pos_integer()) :: :ok
+  def write_groups(tape, count) do
+    Enum.each(1..count, fn group ->
+      last = 3 * group
+      :ok = Tape.append(tape, "main", last - 3, for(n <- 2..0//-1, do: entry(last - n, "x")))
+    end)
+  end
+
+  @doc "Reads until the main line has that many entries, or part of a group is there."
+  @spec read_until(Tape.t(), pos_integer()) :: :ok | {:part_of_a_group, pos_integer()}
+  def read_until(tape, count) do
+    {:ok, lines} = Tape.read(tape)
+
+    case length(Map.get(lines, "main", [])) do
+      ^count -> :ok
+      length when rem(length, 3) == 0 -> read_until(tape, count)
+      length -> {:part_of_a_group, length}
     end
   end
 

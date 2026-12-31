@@ -8,7 +8,6 @@ defmodule Shifu.ExampleCase do
   alias Shifu.FaultyTape
   alias Shifu.Flaky
   alias Shifu.Invariants
-  alias Shifu.Kernel.Names
   alias Shifu.SessionCase
   alias Shifu.Tape
   alias Shifu.World
@@ -80,17 +79,11 @@ defmodule Shifu.ExampleCase do
   defp plan(faults, id, {what, group}),
     do: FaultyTape.after_group(faults, group, fn -> strike(what, id) end)
 
-  # Runs in the writer, while the agent waits for its answer.
+  # Runs in the main line, as it writes.
   defp strike(:kill_agent, _id), do: SessionCase.die(:agent)
   defp strike(:kill_session, _id), do: SessionCase.die(:session)
 
-  # The stop is there before the agent hears that the group is written. It can't be
-  # answered before that, so this doesn't wait for the answer.
-  defp strike(:stop, id) do
-    spawn(fn -> Shifu.stop(Shifu.thread(id), "right now", :run) end)
-    arrived(Names.whereis({:branch, id}))
-  end
-
-  defp arrived(branch),
-    do: SessionCase.await(fn -> :sys.get_state(branch).runtime.stops != [] end)
+  # The stop is there before anything comes of the group. It isn't answered before that.
+  defp strike(:stop, id),
+    do: SessionCase.meanwhile(fn -> Shifu.stop(Shifu.thread(id), "right now", :run) end)
 end

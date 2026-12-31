@@ -303,8 +303,7 @@ defmodule Shifu.CallsTest do
 
       # The stop arrives while the request is being written.
       stop = fn _id, _line, _expected, _entries, _opts ->
-        Task.start(fn -> Shifu.stop(session, "s1", :run) end)
-        await(fn -> :sys.get_state(branch(context)).runtime.stops != [] end)
+        meanwhile(fn -> Shifu.stop(session, "s1", :run) end)
       end
 
       FaultyTape.break(context.faults, :append, fn _id, _line, _expected, _entries, _opts ->
@@ -598,8 +597,8 @@ defmodule Shifu.CallsTest do
       FaultyTape.break(context.faults, :append, :error)
       for _time <- 1..4, do: FaultyTape.break(context.faults, :read, :error)
       assert {:error, _reason} = Shifu.append(session, "a1", Entry.custom_recorded("note", nil))
-      assert %{state: :rebuilding} = Shifu.status(session)
-      assert Shifu.set_timeout(session, {"main", 9}, 1) == {:error, :rebuilding}
+      assert %{state: :storage_down} = Shifu.status(session)
+      assert Shifu.set_timeout(session, {"main", 9}, 1) == {:rejected, :not_open}
       assert Shifu.set_timeout(session, {"main", 3}, 1) == :ok
       await(fn -> not Process.alive?(worker) end)
       assert outcome({"main", 4}) == {{"main", 3}, :error, :timeout}
@@ -728,9 +727,9 @@ defmodule Shifu.CallsTest do
       await(fn -> done?(context, {"main", 4}) end)
       assert length(types(context)) == 3
 
-      # Both results are here, and survive it if the storage breaks and the Session
-      # is computed again.
-      :ok = GenServer.cast(branch(context), {:storage_failed, :broken})
+      # Both results are here, and survive it if the Session is computed again.
+      crash(context)
+      :ok = Shifu.subscribe(session, %{"main" => 4})
       notice(:plugin_crashed)
       Agent.update(broken, &not/1)
       :ok = Shifu.ask_again(session)
@@ -1421,7 +1420,7 @@ defmodule Shifu.CallsTest do
     note = Task.async(fn -> Shifu.append(session, "a1", Entry.custom_recorded("note", nil)) end)
     assert_receive {:held, writer}
     for {worker, number} <- Enum.with_index(workers), do: send(worker, {:return, {:ok, number}})
-    await(fn -> Enum.all?(3..4, &done?(context, {"main", &1})) end)
+    await_mail(writer, 2)
     send(writer, :go_on)
 
     assert Task.await(note) == :ok
@@ -1454,7 +1453,7 @@ defmodule Shifu.CallsTest do
     # The stop comes while that result is written, with the other call still to see to.
     assert_receive {:held, writer}
     stopping = Task.async(fn -> Shifu.stop(session, "s1", second) end)
-    await(fn -> :sys.get_state(branch).runtime.stops != [] end)
+    await_mail(writer)
     send(writer, :go_on)
 
     assert Task.await(stopping) == :ok

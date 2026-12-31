@@ -598,8 +598,7 @@ defmodule Shifu.LinesTest do
     assert %{forks: %{"22" => %{run: %{started_at: {"22", 6}}}}} = Shifu.status(session)
   end
 
-  test "what was read for a subscriber is sent, though the index is forgotten meanwhile",
-       context do
+  test "whoever wants only what comes from now on waits until the lines are known", context do
     session = start(context)
     :ok = send_and_wait(session, "m1", "hi")
     _state = rest(context)
@@ -610,57 +609,17 @@ defmodule Shifu.LinesTest do
       receive(do: (:go -> :ok))
     end)
 
-    subscriber =
-      Task.async(fn ->
-        :ok = Shifu.subscribe(session)
-        for _entry <- 1..2, do: assert_receive({:shifu, _id, {:entry, _written}})
-      end)
-
-    assert_receive {:reading, writer}
-    :ok = GenServer.cast(pid(context), {:not_the_end, "main", 99})
-    assert :sys.get_state(pid(context)).index == nil
-    send(writer, :go)
-
-    received = for {:shifu, _id, {:entry, entry}} <- Task.await(subscriber), do: entry.number
-    assert received == [1, 2]
-
-    await(fn -> send_and_wait(session, "m2", "hi") == :ok end)
-  end
-
-  test "what is written while the index is forgotten is written, and sent once", context do
-    session = start(context)
-    :ok = send_and_wait(session, "m1", "hi")
-    _state = rest(context)
-    :ok = Shifu.subscribe(session, %{"main" => 2})
-    test = self()
+    # The next agent knows of no line until the first one has read the Tape.
     agent = pid(context)
-
-    FaultyTape.break(context.faults, :append, fn _id, _line, _expected, _entries, _opts ->
-      send(test, {:writing, self()})
-      receive(do: (:go -> :ok))
-    end)
-
-    input = Task.async(fn -> send_and_wait(session, "m2", "hi") end)
-    assert_receive {:writing, writer}
-    :ok = GenServer.cast(agent, {:not_the_end, "main", 99})
-    assert :sys.get_state(agent).index == nil
-    send(writer, :go)
-
-    assert Task.await(input) == :ok
-    # The Tape is read first.
-    await(fn -> send_and_wait(session, "m3", "hi") == :ok end)
-    assert_receive {:shifu, _id, {:entry, %{number: 4, data: %{input_id: "m3"}}}}
-    assert_received {:shifu, _id, {:entry, %{number: 3, data: %{input_id: "m2"}}}}
-    refute_received {:shifu, _id, {:entry, _again}}
-    assert pid(context) == agent
-  end
-
-  test "whoever wants only what comes from now on waits until the index is there", context do
-    session = start(context)
-    :ok = send_and_wait(session, "m1", "hi")
-    _state = rest(context)
-    :ok = GenServer.cast(pid(context), {:not_the_end, "main", 99})
-    assert GenServer.call(pid(context), {:subscribe, self(), %{}, :now}) == :ok
+    Process.exit(agent, :kill)
+    assert_receive {:reading, reader}
+    agent = await(fn -> pid(context) not in [nil, agent] && pid(context) end)
+    from_now = Task.async(fn -> GenServer.call(agent, {:subscribe, test, %{}, :now}) end)
+    # From an entry on it needs none.
+    assert Shifu.subscribe(session, %{"main" => 2}) == :ok
+    assert Task.yield(from_now, 0) == nil
+    send(reader, :go)
+    assert Task.await(from_now) == :ok
 
     :ok = send_and_wait(session, "m2", "hi")
     assert_receive {:shifu, _id, {:entry, %{number: 3, data: %{input_id: "m2"}}}}

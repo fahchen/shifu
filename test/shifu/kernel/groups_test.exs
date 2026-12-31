@@ -20,6 +20,7 @@ defmodule Shifu.Kernel.GroupsTest do
     {:ok, setup} = SetupHelper.new(id: id, plugins: plugins, tools: %{})
 
     %Runtime{
+      tape: Shifu.Tape.new(id, Shifu.Tape.Memory),
       line: "main",
       initial: setup.state,
       kernel: setup.state,
@@ -79,6 +80,8 @@ defmodule Shifu.Kernel.GroupsTest do
     runtime = runtime([{Counter, apply_entry: fn session, _entry -> session end}])
     never = fn _nothing -> flunk("nobody can be asked") end
     waits(Groups.run(runtime, [:apply_entry], never, never))
+    # Also if there is nobody to ask: without that supervisor the Session may be closing.
+    waits(Groups.run(runtime(), [:apply_entry], never, never))
 
     seen = Entry.put_position(Entry.input_received("m1", "hi"), {"main", 1}, DateTime.utc_now())
     behind = %{runtime | behind: {runtime.kernel, [seen]}}

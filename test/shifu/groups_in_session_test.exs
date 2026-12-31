@@ -637,8 +637,7 @@ defmodule Shifu.GroupsInSessionTest do
 
       # The input arrives while the call is being written.
       send_input = fn _id, _line, _expected, _entries, _opts ->
-        spawn(fn -> send_and_wait(session, "m2", "hi") end)
-        await(fn -> put_off(context) == 1 end)
+        meanwhile(fn -> send_and_wait(session, "m2", "hi") end)
       end
 
       FaultyTape.break(context.faults, :append, fn _id, _line, _expected, _entries, _opts ->
@@ -674,7 +673,7 @@ defmodule Shifu.GroupsInSessionTest do
       refute_received {:hanging, _pid}
     end
 
-    test "the Tape may fail, and then nothing comes of it", context do
+    test "the Tape may fail, and then it starts over once that works", context do
       hang = hangs(self(), &(&1.data[:input_id] == "m2"))
 
       check = fn _session, entry ->
@@ -689,10 +688,12 @@ defmodule Shifu.GroupsInSessionTest do
       hanging()
       FaultyTape.break(context.faults, :append, :error)
       assert Shifu.stop(session, "s1", :run) == {:error, :broken}
-      assert Task.await(input) == {:error, :rebuilding}
+      send(hanging(), :go_on)
+      assert Task.await(input) == :ok
 
-      await(fn -> Shifu.stop(session, "s1", :run) == :ok end)
+      assert Shifu.stop(session, "s1", :run) == :ok
       await(fn -> List.last(types(context)) == :run_finished end)
+      assert [:input_received, :stop_requested | _later] = types(context)
     end
   end
 
@@ -779,7 +780,7 @@ defmodule Shifu.GroupsInSessionTest do
 
       :persistent_term.put({context.id, :hang}, false)
       assert Shifu.stop(session, "s1", :run) == :ok
-      assert Task.await(input) in [:ok, {:error, :rebuilding}]
+      assert Task.await(input) in [:ok, {:error, :storage_down}]
       await(fn -> :run_finished in types(context) end)
       await(fn -> Shifu.status(session).assigns == %{seen: length(types(context)) + 1} end)
     end

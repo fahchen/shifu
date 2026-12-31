@@ -191,7 +191,7 @@ defmodule Shifu.PluginChangeTest do
       for _time <- 1..3, do: FaultyTape.break(context.faults, :read, :error)
       FaultyTape.break(context.faults, :append, :error)
       assert {:error, _reason} = send_and_wait(session, "m1", "hi")
-      assert Shifu.add_plugin(session, Counter) == {:error, :rebuilding}
+      assert Shifu.add_plugin(session, Counter) == {:error, :storage_down}
       await(fn -> match?(%{state: :ready}, Shifu.status(session)) end)
       assert lists(context) == [[]]
     end
@@ -243,7 +243,7 @@ defmodule Shifu.PluginChangeTest do
       call = Task.async(fn -> Shifu.call(session, "a", %{}, id: "1") end)
       assert_receive {:writing, writer}
       remove = Task.async(fn -> Shifu.remove_plugin(session, Toolbox) end)
-      await(fn -> :queue.len(:sys.get_state(branch(context)).put_off) == 1 end)
+      await_mail(writer)
       send(writer, :go_on)
 
       assert Task.await(call) == :ok

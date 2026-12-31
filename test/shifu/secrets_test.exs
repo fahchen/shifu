@@ -640,9 +640,11 @@ defmodule Shifu.SecretsTest do
         end
       end)
 
-      :ok = GenServer.cast(branch(context), {:storage_failed, :broken})
+      Shifu.FaultyTape.break(context.faults, :append, :error)
+      note = Shifu.Entry.custom_recorded("note", nil)
+      assert Shifu.append(session, "n", note) == {:error, :broken}
       assert_receive {:reading, writer}
-      assert_receive {:trace, _pid, :receive, {_tag, %{state: :rebuilding}}}
+      assert_receive {:trace, _pid, :receive, {_tag, %{state: :storage_down}}}
       :erlang.trace(task.pid, false, [:receive])
       send(writer, :read)
       send(asking, {:answer, {:ok, "made-up-slow"}})

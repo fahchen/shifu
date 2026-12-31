@@ -9,12 +9,12 @@ defmodule Shifu.Kernel.Status do
 
   @doc "The status, also while a group is going on."
   @spec of(Runtime.t(), %{optional(Plugin.id()) => PluginState.t()}) :: map()
-  def of(%Runtime{starting?: true}, plugins), do: starting(plugins)
-  def of(%Runtime{kernel: nil}, plugins), do: %{state: :rebuilding, plugins: plugins}
+  def of(%Runtime{down: nil, starting?: true}, plugins), do: starting(plugins)
+  def of(%Runtime{kernel: nil}, plugins), do: %{state: :storage_down, plugins: plugins}
 
   def of(%Runtime{kernel: %{session: session} = kernel} = runtime, plugins) do
     %{
-      state: :ready,
+      state: if(runtime.down, do: :storage_down, else: :ready),
       position: {session.line, session.number},
       behind: behind(runtime.behind),
       run: session.run,

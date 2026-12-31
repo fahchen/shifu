@@ -13,8 +13,10 @@ defmodule Shifu.Kernel.Groups do
   A group that has no plugin to ask needs no process, and is over right away.
 
   A group that can't be asked about now waits without a task, and starts over from there:
-  while the Session isn't ready, while the process of a plugin isn't there, and while the
-  supervisor of the tasks is being restarted.
+  while the Session isn't ready, while the Tape can't be written, while the process of a
+  plugin isn't there, and while the supervisor of the tasks isn't. A Session that is closed
+  ends that one first, before any process of a plugin. So plugins that were asked had all
+  their processes, and nothing else is written while they end.
 
   ## Plugins that break
 
@@ -71,12 +73,10 @@ defmodule Shifu.Kernel.Groups do
 
   If its draft has no entries, the runtime has taken over its state already.
   Otherwise this has to write it. The answer `{:crash, crash}` means that a plugin was
-  given up, or had its one try. `:stuck` means that nothing came of the group, because the
-  Tape failed meanwhile or a plugin can't catch up with it.
+  given up, or had its one try, or can't catch up with the Tape.
   """
   @type then :: (result() -> Runtime.t())
-  @type result ::
-          {answer :: term(), Draft.t(), Runtime.t()} | {:stuck, reason :: term(), Runtime.t()}
+  @type result :: {answer :: term(), Draft.t(), Runtime.t()}
 
   @doc """
   Runs a group, and `then` what comes after it.
@@ -96,9 +96,10 @@ defmodule Shifu.Kernel.Groups do
       again: &run(&1, callbacks, job, then, once?)
     }
 
-    if Enum.all?(callbacks, &(State.plugins(runtime.kernel, &1) == [])),
-      do: finish(runtime, group, job.(draft(runtime, group))),
-      else: attempt(runtime, group)
+    if Names.whereis({:workers, Runtime.line(runtime)}) != nil and
+         Enum.all?(callbacks, &(State.plugins(runtime.kernel, &1) == [])),
+       do: finish(runtime, group, job.(draft(runtime, group))),
+       else: attempt(runtime, group)
   end
 
   def run(%Runtime{group: nil, behind: {seen, steps}} = runtime, callbacks, job, then, once?) do
@@ -197,18 +198,10 @@ defmodule Shifu.Kernel.Groups do
     :ok
   end
 
-  @doc """
-  Starts a group over that waits without a task, also before its time. It comes to nothing
-  if the Tape failed meanwhile.
-  """
+  @doc "Starts a group over that waits without a task, also before its time."
   @spec resume(Runtime.t()) :: Runtime.t()
-  def resume(%Runtime{group: %__MODULE__{task: nil} = group} = runtime) do
-    runtime = %{park(runtime) | group: nil}
-
-    if runtime.kernel,
-      do: group.again.(runtime),
-      else: group.then.({:stuck, :rebuilding, runtime})
-  end
+  def resume(%Runtime{group: %__MODULE__{task: nil} = group} = runtime),
+    do: group.again.(%{park(runtime) | group: nil})
 
   def resume(%Runtime{} = runtime), do: runtime
 
@@ -267,22 +260,29 @@ defmodule Shifu.Kernel.Groups do
   defp broke(runtime, group, crash) do
     case Runtime.replay_broke(runtime, crash) do
       {:again, delay, runtime} -> wait(runtime, group, delay)
-      {:over, runtime} -> group.then.({:stuck, crash, runtime})
+      {:over, runtime} -> crashed(runtime, group, crash, draft(runtime, group))
     end
   end
 
-  @doc "Stops while a group goes on. Whoever asked for that gets the answer from here."
+  @doc """
+  Writes a stop, also while a group goes on, which starts over after that. If the stop
+  can't be written now, the group waits until the Tape works.
+  """
   @spec stop(Runtime.t(), Entry.t(), Runtime.from()) :: Runtime.t()
-  def stop(%Runtime{group: %__MODULE__{} = group} = runtime, entry, from) do
-    go_on = fn
-      %{kernel: nil} = runtime -> group.then.({:stuck, :rebuilding, runtime})
-      runtime -> group.again.(runtime)
-    end
+  def stop(%Runtime{group: nil} = runtime, entry, from),
+    do: Runtime.stop(%{runtime | steps: 0}, entry, from)
 
-    Runtime.stop(%{park(runtime) | group: nil}, entry, from, fn
-      %{kernel: nil} = runtime -> go_on.(runtime)
-      runtime -> CallFlow.end_stopped(runtime, go_on)
-    end)
+  def stop(%Runtime{} = runtime, entry, from) do
+    %{group: group} = runtime = park(runtime)
+
+    runtime =
+      %{runtime | group: nil}
+      |> Runtime.stop(entry, from)
+      |> Runtime.if_current(&CallFlow.end_stopped/1)
+
+    if Runtime.current?(runtime),
+      do: group.again.(runtime),
+      else: %{runtime | group: group}
   end
 
   defp finish(runtime, %{once?: false} = group, {{:crash, crash}, draft}) do

@@ -1,6 +1,6 @@
 defmodule Shifu.Kernel.Storage do
   @moduledoc """
-  What the kernel does with a Tape.
+  What the kernel does with a Tape. A line writes in its own process, and has a task read.
 
   An adapter that crashes is the same as one that answers with an error, such as that it
   took too long: whether something was written is unknown. The log has the stacktrace,
@@ -223,7 +223,27 @@ defmodule Shifu.Kernel.Storage do
     end)
   end
 
-  @doc "Writes the group of a draft."
+  @doc """
+  What a rewind to a position, or a fork from there, needs to know of the line of `initial`
+  there: whether a Run is open, which calls are, and the list of plugins.
+  """
+  @spec target(Tape.t(), State.t(), Entry.from()) :: {:ok, map()} | {:error, term()}
+  def target(%Tape{} = tape, %State{} = initial, from) do
+    with {:ok, state, steps, _last} <- load(tape, initial, from) do
+      %{session: session} = Enum.reduce(steps, state, &State.record(&2, &1))
+      calls = for {id, %{outcome: nil}} <- session.calls, do: id
+      list = session.configured
+      {:ok, %{from: from, run?: session.run != nil, calls: Enum.sort(calls), list: list}}
+    end
+  end
+
+  @doc "What a line has after the entries in `last`."
+  @spec after_last(Tape.t(), Entry.line(), Tape.seen()) :: {:ok, [Entry.t()]} | {:error, term()}
+  def after_last(%Tape{} = tape, line, last) do
+    with {:ok, lines} <- lines(tape, last), do: {:ok, Map.get(lines, line, [])}
+  end
+
+  @doc "Writes a group."
   @spec append(Tape.t(), Entry.line(), non_neg_integer(), [Entry.t(), ...]) ::
           :ok | {:error, term()}
   def append(%Tape{} = tape, line, expected, entries),

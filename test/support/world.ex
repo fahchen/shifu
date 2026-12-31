@@ -44,6 +44,7 @@ defmodule Shifu.World do
   alias Shifu.Examples.Compaction
   alias Shifu.Held
   alias Shifu.Kernel.Names
+  alias Shifu.Kernel.Runtime
   alias Shifu.Session.Call
   alias Shifu.Tape
   alias Shifu.Toolbox
@@ -557,8 +558,7 @@ defmodule Shifu.World do
   defp branch_quiet?(id) do
     %{runtime: runtime} = :sys.get_state(Names.whereis({:branch, id}))
 
-    not runtime.advancing? and runtime.group == nil and runtime.storing == nil and
-      runtime.kernel != nil and
+    not runtime.advancing? and runtime.group == nil and Runtime.current?(runtime) and
       Enum.all?(runtime.calls.open, fn {_id, open} -> open.status == :running end)
   catch
     :exit, _gone -> false

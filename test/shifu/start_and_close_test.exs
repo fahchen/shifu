@@ -93,7 +93,6 @@ defmodule Shifu.StartAndCloseTest do
 
     assert Enum.reverse(started) == [
              {Shifu.Kernel.Agent, pid(context), :permanent},
-             {Shifu.Kernel.TapeWriter, Names.whereis({:tape_writer, context.id}), :permanent},
              {Shifu.Kernel.BranchSupervisor, Names.whereis({:branch_supervisor, context.id}),
               :permanent}
            ]
@@ -349,7 +348,7 @@ defmodule Shifu.StartAndCloseTest do
       input = Task.async(fn -> send_and_wait(session, "m2", "hi") end)
       await(fn -> put_off(session) == 1 end)
 
-      assert Shifu.stop(session, "s1", :run) == {:error, :rebuilding}
+      assert Shifu.stop(session, "s1", :run) == {:error, :starting}
       assert types(context) == [:input_received]
 
       answer(init)
@@ -454,7 +453,8 @@ defmodule Shifu.StartAndCloseTest do
 
             receive do
               {:EXIT, _supervisor, _reason} ->
-                send(test, {:said, send_and_wait(session, "last", "words")})
+                {:ok, ref} = Shifu.send_input(session, "last", "words")
+                send(test, {:said, Shifu.await_reply(ref, 50)})
             end
           end)
 
@@ -464,7 +464,7 @@ defmodule Shifu.StartAndCloseTest do
       start(context, plugins: [{Starting, fun: last_words}])
       :ok = send_and_wait(session, "m1", "hi")
       assert Shifu.close_session(context.id) == :ok
-      assert_receive {:said, {:error, :rebuilding}}
+      assert_receive {:said, {:error, :timeout}}
       assert types(context) == [:input_received]
     end
 
@@ -781,12 +781,15 @@ defmodule Shifu.StartAndCloseTest do
       end)
 
       assert Shifu.call(session, "wait", %{}, id: "c1") == :ok
-      assert send_and_wait(session, "m1", "hi") == {:error, :rebuilding}
-      assert %{state: :rebuilding} = Shifu.status(session)
+      input = Task.async(fn -> send_and_wait(session, "m1", "hi") end)
+      assert Task.yield(input, 30) == nil
+      assert length(entries(context)) == 1
       refute_received :ran
 
       :ok = :sys.resume(supervisor)
-      await(fn -> length(entries(context)) == 2 end)
+      assert Task.await(input) == :ok
+      assert_receive :ran
+      await(fn -> length(entries(context)) == 3 end)
       assert session |> Shifu.thread() |> GenServer.whereis() |> Process.alive?()
     end
 
@@ -923,7 +926,7 @@ defmodule Shifu.StartAndCloseTest do
       assert %{state: :ready, plugins: %{First => :no_processes}} = Shifu.status(session)
     end
 
-    test "the Tape, while a group waits: the group comes to nothing", context do
+    test "the Tape, while a group waits: the group goes on after that", context do
       test = self()
       asked_once = :counters.new(1, [])
 
@@ -948,17 +951,17 @@ defmodule Shifu.StartAndCloseTest do
       # The Tape stays broken until the test says otherwise.
       up = :atomics.new(1, [])
       FaultyTape.break(context.faults, :read, down(context.faults, up))
-      # A subscriber that is behind has the Tape read.
-      assert Shifu.subscribe(session) == :ok
+      FaultyTape.break(context.faults, :append, :error)
+      assert Shifu.stop(session, "s1", :run) == {:error, :broken}
 
       send(child, :go_on)
-      assert Task.await(input) == {:error, :rebuilding}
-      assert %{state: :rebuilding} = Shifu.status(session)
+      assert Task.yield(input, 30) == nil
+      assert %{state: :storage_down} = Shifu.status(session)
       assert pid(context) == pid
 
       :atomics.put(up, 1, 1)
+      assert Task.await(input) == :ok
       await(fn -> match?(%{state: :ready}, Shifu.status(session)) end)
-      assert send_and_wait(session, "m1", "hi") == :ok
       assert pid(context) == pid
     end
 

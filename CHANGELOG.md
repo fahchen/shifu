@@ -74,11 +74,16 @@ The first version. Nothing is released yet.
   running. A crash of the former ends the tools, forks and plugins of its line, which goes
   on from the Tape: a tool that ran is `:unknown`, a request to the model is sent again,
   and forks are opened again.
-- **Storage that hangs holds up nothing but writing.** The Tape is read and written by
-  a process of its own, so a stop still ends tools and `Shifu.status/1` still answers.
-  Each adapter ends what takes too long itself, after its own `:timeout`, 5 seconds by
-  default, and answers `{:error, :timeout}`. In a JSONL Tape each step has that long, so
-  one that takes long to read is read all the same.
+- **Storage that hangs holds up only the line that writes.** Each line writes its own part of
+  the Tape and waits for that, so while the storage hangs, its status and a stop are
+  answered once the adapter gives up. A long Tape is read beside that. Each adapter ends what
+  takes too long itself, after its own `:timeout`, 5 seconds by default, and answers
+  `{:error, :timeout}`. In a JSONL Tape each step has that long, so one that takes long to
+  read is read all the same. An adapter of your own has to allow reads during appends.
+- **Storage that fails loses nothing.** While it is down the state in `Shifu.status/1` is
+  `:storage_down`, with what is known so far, tools go on, and what is sent is refused with
+  `{:error, :storage_down}`. Then the line looks at the Tape: a group whose answer got lost
+  counts as written, so a call that is there runs, and any other one is computed again.
 - **Tapes.** `Shifu.Tape.Jsonl` keeps a Tape in a directory with a file of JSON lines for
   each line of the Session, and `Shifu.Tape.Memory` in memory. A group of entries is
   written as a whole or not at all. A Tape with an entry in a version that Shifu doesn't know is refused, and

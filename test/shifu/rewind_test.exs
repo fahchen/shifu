@@ -430,8 +430,8 @@ defmodule Shifu.RewindTest do
   end
 
   describe "a rewind of which a part is killed" do
-    for step <- [:init, :handed_back, :handed_to_agent, :written, :rebuilding],
-        part <- [:agent, :branch, :plugin, :tape_writer] do
+    for step <- [:init, :handed_back, :handed_to_agent, :written, :storage_down],
+        part <- [:agent, :branch, :plugin] do
       test "goes through or not at all: #{part} at #{step}", context do
         %{session: session, position: position, answer: answer} = with_fragile(context)
         rewind = fn -> Shifu.rewind(session, "r1", position) end
@@ -493,7 +493,7 @@ defmodule Shifu.RewindTest do
       hold_at_fault(rewind)
     end
 
-    defp hold(:rebuilding, context, _answer, rewind) do
+    defp hold(:storage_down, context, _answer, rewind) do
       wait = waiting()
 
       read = fn ->

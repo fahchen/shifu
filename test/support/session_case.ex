@@ -10,6 +10,7 @@ defmodule Shifu.SessionCase do
   alias Shifu.Kernel.Groups
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
+  alias Shifu.Kernel.Runtime
   alias Shifu.Model
   alias Shifu.Tape
   alias Shifu.Toolbox
@@ -48,7 +49,7 @@ defmodule Shifu.SessionCase do
 
     # Nor has it written its list of plugins, which a fault set up after this mustn't
     # hit.
-    await(fn -> listed?(context) or match?(%{state: :rebuilding}, Shifu.status(session)) end)
+    await(fn -> listed?(context) or match?(%{state: :storage_down}, Shifu.status(session)) end)
     session
   end
 
@@ -162,12 +163,10 @@ defmodule Shifu.SessionCase do
       # First those that have something to tell the branch.
       ended? = calls_settled?(context)
       retrying? = retrying?(context)
-      %{busy: busy, jobs: jobs} = :sys.get_state(pid(context))
       state = :sys.get_state(branch(context))
-      # With the setup there and no read tried, the read is still to come.
-      read_due? = state.set_up? and not state.tried?
+      %{reading: reading, jobs: jobs} = :sys.get_state(pid(context))
 
-      if ended? and busy == nil and :queue.is_empty(jobs) and not read_due? and
+      if ended? and reading == nil and :queue.is_empty(jobs) and
            (at_rest?(state.runtime) or (retrying? and match?(%Task{}, state.runtime.group.task))),
          do: state
     end)
@@ -195,9 +194,8 @@ defmodule Shifu.SessionCase do
     :exit, _gone -> false
   end
 
-  # A snapshot is saved without the branch waiting for it, so that is looked at, too.
-  defp at_rest?(%{group: nil, storing: nil, advancing?: false, requests: requests}),
-    do: :gen_server.reqids_size(requests.asked) == 0
+  defp at_rest?(%{group: nil, advancing?: false} = runtime),
+    do: Runtime.current?(runtime) or not runtime.set_up?
 
   # It has tried to catch up with the Tape, and does so again after a while.
   defp at_rest?(%{replays: tries, group: %{task: nil, timer: timer}})
@@ -225,7 +223,7 @@ defmodule Shifu.SessionCase do
     # The branch has read the Tape for the new agent, or found that it can't.
     await(fn ->
       %{runtime: runtime} = :sys.get_state(branch(context))
-      runtime.kernel != nil or runtime.failures > 0
+      (runtime.agent == pid(context) and Runtime.current?(runtime)) or runtime.failures > 0
     end)
 
     :ok
@@ -285,27 +283,45 @@ defmodule Shifu.SessionCase do
 
     await(fn ->
       %{runtime: runtime} = :sys.get_state(branch(context))
-      runtime.kernel != nil and not runtime.starting?
+      Runtime.current?(runtime) and not runtime.starting?
     end)
   end
 
   @doc """
-  Kills the agent, or everything in its Session. It is called by the writer, which
-  dies with the latter, and doesn't answer the agent before that.
+  Kills the agent, or everything in its Session. It is called by a line as it writes, which goes on in the first case, though nobody hears of it.
 
   The supervisor goes first. One that hears that the agent died while it is still
   alive starts the next agent, which may lose a call of its own before it dies, too.
   """
   @spec die(:agent | :session) :: nil | :ok
   def die(what) do
-    # The supervisor of the Session.
-    [tree | _others] = Process.get(:"$ancestors")
-    [{:tape_writer, id}] = Registry.keys(Shifu.Registry, self())
-    agent = Names.whereis({:agent, id})
-    if what == :session, do: Process.exit(tree, :kill)
-    Process.exit(agent, :kill)
-    # The writer must not go on: the group would be answered for.
+    [{:branch, line}] = Registry.keys(Shifu.Registry, self())
+    id = with {session_id, _fork} <- line, do: session_id
+    if what == :session, do: Process.exit(Names.whereis({:session, id}), :kill)
+    Process.exit(Names.whereis({:agent, id}), :kill)
     if what == :session, do: Process.sleep(:infinity)
+  end
+
+  @doc """
+  Has something sent to the line that is writing right now, which calls this, and waits until
+  it is there.
+  """
+  @spec meanwhile((-> term())) :: :ok
+  def meanwhile(fun) do
+    {:message_queue_len, before} = Process.info(self(), :message_queue_len)
+    spawn(fun)
+    await_mail(self(), before + 1)
+  end
+
+  @doc "Waits until a process that is writing has that many messages to take after that."
+  @spec await_mail(pid(), pos_integer()) :: :ok
+  def await_mail(pid, count \\ 1) do
+    await(fn ->
+      {:message_queue_len, length} = Process.info(pid, :message_queue_len)
+      length >= count
+    end)
+
+    :ok
   end
 
   @doc """
