@@ -72,7 +72,7 @@ run: fn %{"title" => title}, context ->
 end
 ```
 
-`fetch` 是普通函数。（已定）它在里面[调用另一个工具](tools.md#在工具里再调用工具)：`Shifu.Secrets` 带来的内部工具 `read_secret` 或 `read_variable`，等它读完再返回。这次调用不排队，算在当前的 Run 里，不然要它的工具和 Run 会互相等。（提案）模型看不到这两个工具。
+`fetch` 是普通函数。（已定）它在里面[调用另一个工具](tools.md#在工具里再调用工具)：`Shifu.Secrets` 带来的内部工具 `read_secret` 或 `read_variable`，等它读完再返回。这次调用不排队，和要它的调用属于同一个 Run，不然要它的工具和 Run 会互相等。（提案）模型看不到这两个工具。
 
 - **`required_tools`。** 要用密钥的插件写上 `"read_secret"`，没配 `Shifu.Secrets` 就启动失败。
 - **插件自带的进程没有 `context`，** 用 `Shifu.Secrets.fetch(thread, ref)`。

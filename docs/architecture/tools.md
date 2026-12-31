@@ -60,7 +60,7 @@ context.emit          # 先给人看一段输出，不写 Tape
 
 ## 在工具里再调用工具
 
-工具跑到一半，还要跑另一个工具时，用 `Shifu.Tool.call(context, tool, args)`。它是一次真的调用：问插件、写进 Tape、能停止。它不排队，马上跑，算在当前的 Run 里，`source` 是 `{:call, 发起它的调用 ID}`。返回的是那次调用的结局。插件自带的进程用 `Shifu.Plugin.call_now(thread, tool, args)`，没有 Run 时开一个 `:call` 的 Run。（提案）
+工具跑到一半，还要跑另一个工具时，用 `Shifu.Tool.call(context, tool, args)`。它是一次真的调用：问插件、写进 Tape、能停止。它不排队，马上跑，和发起它的调用属于同一个 Run，`source` 是 `{:call, 发起它的调用 ID}`。返回的是那次调用的结局。插件自带的进程用 `Shifu.Plugin.call_now(thread, tool, args)`，没有 Run 时开一个 `:call` 的 Run。（提案）
 
 ## 参数和结果的检查
 

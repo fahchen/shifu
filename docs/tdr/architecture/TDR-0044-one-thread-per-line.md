@@ -3,7 +3,7 @@ id: TDR-0044
 title: 一条线一个 Thread，协调、保存状态和写 Tape 合在一起
 status: accepted
 date: 2026-12-31
-summary: 每条线一个 SessionSupervisor，rest_for_one，依次是 Thread、Plugins、Workers 和 Forks。Thread 对外、保存 Session、写自己的线。Run 和 Task 都是 Workers 下的临时进程。Thread 崩溃时，后面的全部停掉，从 Tape 重来。代价是正在跑的工具会被打断，写 Tape 时 Thread 停着等。
+summary: 每条线一个 SessionSupervisor，rest_for_one，依次是 Thread、Plugins、Workers 和 Forks。Thread 对外、保存 Session、写自己的线。Run 和 Task 都放在 Workers 下，坏了不自动重启。Thread 崩溃时，后面的全部停掉，从 Tape 重来。代价是正在跑的工具会被打断，写 Tape 时 Thread 停着等。
 ---
 
 取代 [TDR-0013](../calls/TDR-0013-local-tasks-survive-the-agent.md)、[TDR-0038](TDR-0038-coordinate-or-work.md) 和 [TDR-0039](TDR-0039-a-supervisor-per-line.md)。每条线自带一整套进程，这一点没有变。
@@ -29,7 +29,7 @@ summary: 每条线一个 SessionSupervisor，rest_for_one，依次是 Thread、P
 
 **Run 和 Task 放哪里**
 
-1. **放在同一个 `Workers` 下。** 对 supervisor 来说两种都一样：临时开，干完就没，坏了不自动重启。
+1. **放在同一个 `Workers` 下。** 对 supervisor 来说都一样：坏了不自动重启。
 2. **各一个 supervisor。** 一眼分得清。但多一层，没有别的用处。
 
 **谁重启插件**

@@ -3,7 +3,7 @@ id: TDR-0051
 title: 没结束的 Run 接着跑，连续崩溃才放弃
 status: accepted
 date: 2026-12-31
-summary: 崩溃时不写 run_finished，重启时不补结局。Tape 上有开始、没有结束的 Run 就是还没跑完，写一条 run_restarted，还是它接着跑。连续崩溃 5 次后记 :crashed，Session 空闲着等新的输入。代价是有的调用在 Tape 上一直没有结局，要由内核算出来。
+summary: 崩溃时不写 run_finished，重启时不补结局。Tape 上有开始、没有结束的 Run 就是还没跑完，写一条 run_restarted，还是它接着跑。正常关闭不算崩溃。连续崩溃 5 次后记 :crashed，Session 空闲着等新的输入。代价是有的调用在 Tape 上一直没有结局，要由内核算出来。
 ---
 
 ## Context
@@ -29,6 +29,11 @@ summary: 崩溃时不写 run_finished，重启时不补结局。Tape 上有开�
 1. **每次接着跑写一条 `run_restarted`，数连续的。** 节点重启后也数得出来。
 2. **只靠 supervisor 的重启次数。** 不用写 Tape。但节点一重启就从 0 数起，每次都弄垮节点的 Run 会一直重来。
 
+**正常关闭算不算一次**
+
+1. **不算，关闭时在 Tape 上记一笔。** 等批准的 Run，一天发几次新版本也没关系。代价是关闭时要写一次 Tape。
+2. **算。** 不用多记。但什么都没坏，Run 却会变成 `:crashed`，等着的批准也没了。
+
 **什么时候清零**
 
 1. **有一个 Run 正常跑完。** 说明这条线又好了。
@@ -47,7 +52,8 @@ summary: 崩溃时不写 run_finished，重启时不补结局。Tape 上有开�
 
 ## Consequences
 
-- 工具被打断，算一次失败，写了 `max_retries` 的才再跑。没写的算 `unknown`，由模型决定（提案）。
+- 关闭时记的是一条 `closed`，只在有没做完的事时写（提案）。没来得及写就被杀掉的，算崩溃（提案）。
+- 工具被崩溃打断，算一次失败，写了 `max_retries` 的才再跑。没写的算 `unknown`，由模型决定（提案）。
 - 请求模型会重新发，可能多付一次费用（提案）。
 - `SessionSupervisor` 允许的次数要比这个上限多，不然整个 Session 先被放弃（提案）。
-- 空闲时丢了的后台调用、正常关闭算不算、两次之间等多久，[还没有答案](../../architecture/kernel.md#还没有答案的)。
+- 崩溃时丢了的后台调用记在哪里、两次之间等多久，[还没有答案](../../architecture/kernel.md#还没有答案的)。

@@ -1,8 +1,10 @@
 # Run 和输入
 
-外面来的都用 `Shifu.push` 推进来，排队，下一个 Run 开始时一起拿走。一个 Run 是一次模型请求加上它要的工具，在 Tape 上有一条开始和一条结束。
+外面来的都用 `Shifu.push` 推进来，排队，下一个 Run 开始时一起拿走。一个 Run 是一次模型请求加上它要的工具，在 Tape 上有一条开始和一条结束。另有一个常驻的 [background Run](#background-run) 管后台的调用。
 
 ## Run
+
+这里说的都是前台的 Run。没有特别说明时，Run 就是它。
 
 从开始，到相关的工具都有了结局为止。（已定，[TDR-0047](../tdr/calls/TDR-0047-one-model-request-per-run.md)）工具跑完再请求模型，是下一个 Run：
 
@@ -14,7 +16,7 @@ Run 3  带着结果请求模型 → “修好了”
 空闲
 ```
 
-- **每条线同时最多一个 Run。** 所以 Entry 不用记自己属于哪个 Run，看它在哪对开始和结束之间就行。后台调用的结局可能晚到，靠 `call_id` 对上原来的调用。（已定）
+- **每条线同时最多一个前台 Run，** 和一个 background Run。（已定）所以 Entry 不用记自己属于哪个 Run，看它在哪对开始和结束之间就行。后台调用的结局可能晚到，靠 `call_id` 对上原来的调用。（已定）
 - **整件事没有名字。** 从你说话到“修好了”是几个 Run，Shifu 只在最后通知一次空闲。（已定）
 
 ### 开始和结束
@@ -32,7 +34,7 @@ Run 3  带着结果请求模型 → “修好了”
 | `:completed` | 正常跑完 | `nil` |
 | `:cancelled` | 有人要求停止 | `:stopped`。换到别的地方接着写时是 `:forked` 或 `:rewound`，见 [fork 和 rewind](forks.md) |
 | `:failed` | 出错了 | 比如 `{:model_failed, reason}`，或 `{:plugin_crashed, plugin}` |
-| `:crashed` | 一直崩溃，不再试了，见[崩溃以后接着跑](#崩溃以后接着跑) | 最后一次的，`:run_crashed` 或 `:thread_restarted` |
+| `:crashed` | 一直崩溃，不再试了，见[崩溃以后接着跑](#崩溃以后接着跑) | 最后一次崩溃的，`:run_crashed` 或 `:thread_restarted` |
 
 三种 `kind` 和四种 `status` 已定，`reason` 的写法是（提案）。
 
@@ -84,12 +86,14 @@ main 23  run_finished   run: {"main", 19}, status: :completed
 
 不管是 Run 自己的进程崩溃，还是 `Thread` 或节点重启，没结束的 Run 都接着跑，不另外开一个。（已定，[TDR-0051](../tdr/calls/TDR-0051-an-unfinished-run-goes-on.md)）
 
-1. `Thread` 写一条 `run_restarted`。
-2. 已经有结局的调用不重跑。没有结局的，见[没有结局的](calls.md#没有结局的)。
-3. 照[里面怎样走](#里面怎样走)从现在的状态继续：该请求模型就请求，模型要了还没创建的工具接着创建，等批准的接着等。
+1. 它的工具都已经停了：`Thread` 崩溃时跟着停，只有 Run 崩溃时，各个 `Plugin` 发现它没了，就结束属于它的 Task。（已定，[TDR-0052](../tdr/calls/TDR-0052-every-task-belongs-to-a-run.md)）后台的属于 background Run，照跑。都停了，`Thread` 才往下做，不然同一个工具会有两份在跑。（提案）
+2. `Thread` 写一条 `run_restarted`。
+3. 已经有结局的调用不重跑。没有结局的，见[没有结局的](calls.md#没有结局的)。
+4. 照[里面怎样走](#里面怎样走)从现在的状态继续：该请求模型就请求，模型要了还没创建的工具接着创建，等批准的接着等。
 
-- **`run_restarted` 用来数次数。**（已定）`reason` 是 `:run_crashed`，或 `:thread_restarted`：前一种只有 Run 的进程没了，后一种在跑的全没了。（提案）
-- **连续崩溃有上限，默认 5 次。** 数的是最近一个 `:completed` 或 `:crashed` 的 Run 之后，这条线上有几条 `run_restarted`。中间某个工具成功了不清零。（已定）选项叫 `max_run_restarts`。（提案）
+- **`run_restarted` 用来数次数。**（已定）`reason` 是 `:run_crashed`，只有 Run 的进程没了；`:thread_restarted`，`Thread` 或节点崩溃了；或 `:closed`，[正常关闭](processes.md#关闭)以后重开。（提案）
+- **正常关闭不算一次。** 比如发新版本。Run 照样接着跑，等批准的接着等。（已定）
+- **连续崩溃有上限，默认 5 次。** 数的是最近一个 `:completed` 或 `:crashed` 的 Run 之后，这条线上有几条 `run_restarted`，不数 `:closed` 的。中间某个工具成功了不清零。（已定）选项叫 `max_run_restarts`。（提案）
 - **超过上限，** 写 `run_finished`，`status` 是 `:crashed`，订阅的人收到它和空闲的通知。Session 不关，也不自动开新的 Run。有了新的输入就开，从 0 数起。（已定）
 - **已经要求停止的不接着跑。** Tape 上有停这个 Run 的 `stop_requested`，就直接写 `run_finished`，`status` 是 `:cancelled`。（提案）
 - **崩溃时不写 `run_finished`。** 只有正常跑完、失败、要求停止或超过上限才写。（已定）
@@ -104,11 +108,29 @@ main 23  run_finished   run: {"main", 19}, status: :completed
 20  run_restarted   B            ← 又从 1 开始
 ```
 
+### background Run
+
+每条线有一个，管这条线上所有的后台调用：把它们交给 `Plugin`，等结局，过一遍插件写进 Tape。（已定，[TDR-0052](../tdr/calls/TDR-0052-every-task-belongs-to-a-run.md)）
+
+```text
+r2          请求模型 → 跑 deploy 和截图
+            deploy 转到后台                → 交给 background Run
+r2          崩溃                           → 截图停掉，deploy 照跑
+r2          run_restarted，接着跑
+background  deploy 完成，写下结局
+```
+
+- **常驻，只有一个。** 它负责调度，不会做完。（已定）和 `Thread` 一起启动，一起停。它自己不写 `run_started` 和 `run_finished`，每个后台调用有自己的 Entry。（提案）
+- **每次工具调用的 Task 恰好属于一个 Run。** 转到后台，就是从前台 Run 交给它；转到前台，就是交回去。Task 不重启。（提案）
+- **它崩溃时，** 它的 Task 都停掉，`Thread` 重新开一个。（已定）前台的 Run 不受影响。最多再试 5 次，间隔和 `Plugin` 一样，还不行就放弃这条线。（提案）
+- **停止前台的 Run，不影响它。** 后台的一个一个单独停。（已定）
+- **它不问 `propose`，也不请求模型。** 要不要告诉模型，见[谁要的结果就告诉谁](#谁要的结果就告诉谁)。（提案）
+
 ### 空闲
 
-没有 Run 要跑了，订阅的人收到 `{:idle, line}`。（已定）通知的写法是（提案）。
+没有前台 Run 要跑了，订阅的人收到 `{:idle, line}`。（已定）通知的写法是（提案）。
 
-- **后台调用还在跑，也算空闲。** 不然只要有一个一直开着的服务，就永远等不到空闲。（已定）
+- **后台调用还在跑，也算空闲。** background Run 一直开着，不看它。不然只要有一个一直开着的服务，就永远等不到空闲。（已定）
 - **密钥遮到空闲为止。** 后台调用读过的，遮到它有结局。见[遮](secrets.md#遮)。（已定）
 - **fork 要空闲，后台调用也都有了结局，** 才算做完，见[带回结论](forks.md#带回结论)。（已定）
 
@@ -197,12 +219,13 @@ end
 后台的调用能再转到前台，意思是“等它”：（已定）
 
 ```text
-deploy 在后台跑，空闲
-应用：把 deploy 转到前台   → Run 2 开始，kind 是 :wait，只等 deploy，不请求模型
+deploy 在后台跑，属于 background Run，空闲
+应用：把 deploy 转到前台   → Run 2 开始，kind 是 :wait，deploy 交给它。只等，不请求模型
 用户：部署好了吗？         → 排队
 deploy 完成                → Run 2 结束
 Run 3 开始                 → 模型拿到 deploy 的结果和用户的话，回答“部署好了”
 ```
 
-- **有 Run 在跑，** 就由那个 Run 等它。（已定）写一条 `call_awaited`。（提案）
-- **又转回后台，** `:wait` 的 Run 就结束，排队的马上开始下一个。（已定）
+- **有前台 Run 在跑，** 就交给那个 Run。（已定）写一条 `call_awaited`。（提案）
+- **又转回后台，** 交回 background Run，`:wait` 的 Run 就结束，排队的马上开始下一个。（已定）
+- **在前台时，它跟着那个 Run。** 那个 Run 停止或崩溃，它也停掉。（已定）

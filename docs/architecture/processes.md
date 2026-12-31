@@ -1,6 +1,6 @@
 # 进程
 
-每个 Session 有自己的一棵监督树。`Thread` 协调一条线，`Run` 编排一次模型请求和它要的工具，`Plugin` 管每一次执行，`Task` 真正干活。主线和 fork 用同一套结构。代码还没有跟上，见[实现的顺序](README.md#实现的顺序)。
+每个 Session 有自己的一棵监督树。`Thread` 协调一条线，`Run` 编排一次模型请求和它要的工具，后台的由常驻的 background Run 管，`Plugin` 管每一次执行，`Task` 真正干活。主线和 fork 用同一套结构。代码还没有跟上，见[实现的顺序](README.md#实现的顺序)。
 
 ## 监督树
 
@@ -14,7 +14,8 @@ Shifu.Supervisor                rest_for_one
         │   ├─ Plugin           每个插件一个
         │   └─ PluginChildren   每个带进程的插件一个，里面是插件自带的进程
         ├─ Workers              DynamicSupervisor
-        │   ├─ Run              同时最多一个
+        │   ├─ Run              前台的，同时最多一个
+        │   ├─ Run              background Run，常驻，只有一个
         │   └─ Task             一次执行一个
         └─ Forks                DynamicSupervisor
             └─ SessionSupervisor   每个 fork 一个，里面和主线一样
@@ -24,7 +25,7 @@ Shifu.Supervisor                rest_for_one
 
 - **按 Session 组织。** 外面只放所有 Session 共用的：`Registry`，和装 Session 的 `Shifu.Sessions`。关掉一个 Session，它的 Run、Task、插件和 fork 都跟着停。（已定）
 - **一条线一个 `SessionSupervisor`。** 主线的直接放在 `Shifu.Sessions` 下，fork 的放在开它的那条线的 `Forks` 下，所以停一条线只停一棵子树。（已定）
-- **Run 和 Task 放在一起。** 对 supervisor 来说两种都一样：临时开，干完就没，坏了不自动重启。（已定）
+- **Run 和 Task 放在一起。** 对 supervisor 来说都一样：坏了不自动重启，由监视它的进程处理。（已定）background Run 虽然常驻，也放在这里，由 `Thread` 在插件都试过一次以后开。（提案）
 - **名字。** 只装一堆同类进程的，用复数。管一套不同的进程，才叫 Supervisor。（已定）
 
 ## 谁做什么
@@ -33,7 +34,8 @@ Shifu.Supervisor                rest_for_one
 | --- | --- | --- |
 | `Thread` | 对外的接口，保存这条线的 Session，写这条线的 Tape，启动和重启插件，排队，开 Run | 不跑插件的代码 |
 | `Run` | 编排一次模型请求和它要的工具，决定下一步交给谁，等结果 | 不管超时和重试 |
-| `Plugin` | 开 Task，记下每次执行的状态，管超时、重试和放弃，前台和后台的切换 | 不在自己的进程里跑慢的代码 |
+| background Run | 管这条线上所有的后台调用：交给 `Plugin`，等结果，写下结局 | 不问下一步，不请求模型 |
+| `Plugin` | 开 Task，记下每次执行的状态，管超时、重试和放弃，换它属于哪个 Run，那个 Run 没了就结束它 | 不在自己的进程里跑慢的代码 |
 | `Task` | 真正干活：一次工具调用，或一次回调 | 不记状态，干完就没 |
 
 （已定，[TDR-0045](../tdr/plugins/TDR-0045-the-plugin-runs-every-execution.md)）
@@ -68,15 +70,16 @@ Run 怎样开始和结束、消息怎样排队，见 [Run 和输入](runs.md)。
 ```text
 调用     Run → Plugin → Task，有时限就开 timer
 登记     Run 让 Thread 写 call_requested，Thread 记下调用 ID → 插件
+归谁     Plugin 记着每个 Task 属于哪个 Run，监视那个 Run，它没了就结束它的 Task
 改时限   应用 → Thread → Plugin，换 timer
-转后台   应用 → Thread → Plugin → 告诉 Run：不用等了
-转前台   应用 → Thread → Plugin → 告诉当前的 Run：等它。没有 Run 就开一个
-结果     有 Run 在等就给 Run，没有就给 Thread
+转后台   应用 → Thread → Plugin，改成属于 background Run → 告诉前台的 Run：不用等了
+转前台   应用 → Thread → Plugin，改成属于前台的 Run → 告诉它：等它。没有就开一个
+结果     给它属于的那个 Run
 ```
 
 （已定）`Thread` 直接找 `Plugin`，不经过 Run，因为转到后台以后，原来的 Run 可能已经结束了。
 
-- **从里面发起的调用。** 工具或插件的进程在跑的过程中又要的调用，比如取密钥，不排队，马上跑，算在当前的 Run 里。不然 Run 等工具，工具等排队，谁也动不了。（提案）怎样写，见[工具](tools.md#在工具里再调用工具)。
+- **从里面发起的调用。** 工具或插件的进程在跑的过程中又要的调用，比如取密钥，不排队，马上跑，和要它的那个调用属于同一个 Run，那个调用转到后台，它也跟着转。不然 Run 等工具，工具等排队，谁也动不了。插件自带的进程要的，属于前台的 Run。（提案）怎样写，见[工具](tools.md#在工具里再调用工具)。
 
 ## 失败和重试
 
@@ -99,7 +102,7 @@ Run 怎样开始和结束、消息怎样排队，见 [Run 和输入](runs.md)。
 1. `Thread` 启动，读这条线的 Tape，得到[插件列表](plugin-list.md)和状态。（已定）
 2. 按列表的顺序，让 `Plugins` 逐个开 `Plugin`。（已定）
 3. 每个 `Plugin` 在 Task 里跑自己的 `init`，需要的话再开 `PluginChildren`。（已定）
-4. 都试过一次，`Thread` 从 `:starting` 变成 `:ready`，开始处理排队的消息。（已定）
+4. 都试过一次，`Thread` 开 background Run（提案），从 `:starting` 变成 `:ready`，开始处理排队的消息。（已定）
 
 - **就绪之前。** 发来的输入先排队，`status` 和停止一直能用。（已定）
 - **`start_session` 等到问完所有的 `init`。** 有一个失败，就返回那个错误，Session 不启动。不等插件自带的进程。（已定）等的是调用它的进程，不是监督树，所以慢的插件挡不住别的 Session。
@@ -120,9 +123,15 @@ Run 怎样开始和结束、消息怎样排队，见 [Run 和输入](runs.md)。
 
 监督树按启动的反序停：fork → Run 和 Task → 插件和它们的进程 → `Thread`。先停的总是没人再用的。（已定）
 
-- **关闭不是停止。** 什么都不写。重开时从 Tape 恢复，和节点重启一样，见[恢复](kernel.md#恢复)。（已定）
+- **关闭不是停止。** 重开时从 Tape 恢复，没结束的 Run 接着跑，见[恢复](kernel.md#恢复)。（已定）
+- **正常关闭要在 Tape 上记一笔，** 重开后才知道不是崩溃，不算进[连续崩溃的次数](runs.md#崩溃以后接着跑)。（已定）
+  - 每条线的 `Thread` 最后停，停之前写一条 `closed`。只在有没结束的 Run 或调用时才写，所以空闲的 Session 反复开关，Tape 不会变长。（提案）
+  - 重开后的 `run_restarted`，`reason` 是 `:closed`。（提案）
+  - 存储坏了写不进去，或系统没等它关完就杀掉，就按崩溃算。supervisor 等 `Thread` 的时间要比适配器的时限长。（提案）
+  - 开 fork 的那条线崩溃时，fork 跟着被关掉，它自己没有坏，所以也写 `closed`。（提案）
+  - [放弃 Session](#放弃-session) 不是正常关闭，不写。（提案）
 - **`Thread` 先分清是关闭还是坏了。** Run、Task 或插件没了，光看退出原因分不出来。所以先发消息问 `SessionSupervisor`：它照常回答，就是坏了。它正在关闭，就不会回答，那就什么都不记。（已定）
-- **插件开始停了，就不再写任何 Entry。** 不然去密钥的插件已经不在，密钥会写进 Tape。所以插件的进程在退出时发的，发送的人会收到错误。（已定）
+- **插件开始停了，就不再写 Entry，** 只有 `closed` 例外，因为它没有内容。不然去密钥的插件已经不在，密钥会写进 Tape。所以插件的进程在退出时发的，发送的人会收到错误。（已定）
 - **由调用 `close_session` 的进程自己做，** 慢的不拖住别的 Session。同一个 ID 马上再启动，会等旧的完全停下。放在应用自己的 supervisor 下的，回 `{:error, :not_found}`。（已定）
 
 ## 谁坏了会怎样
@@ -130,12 +139,13 @@ Run 怎样开始和结束、消息怎样排队，见 [Run 和输入](runs.md)。
 | 什么坏了 | 结果 |
 | --- | --- |
 | `Task` | `Plugin` 收到 `:DOWN`，按[失败和重试](#失败和重试)再试或放弃（已定） |
-| `Plugin` | `Thread` 重启它，最多再试 5 次，间隔和回调一样（已定）。它的 Task 和自带的进程一起停，等着的 Run 收到失败（提案） |
+| `Plugin` | `Thread` 重启它，最多再试 5 次，间隔和回调一样（已定）。它启动的 Task 全部结束，前台和后台的都一样，只限这条线上的这个插件（已定）。自带的进程一起停，等着的 Run 收到失败（提案） |
 | 插件自带的一个进程 | 按它自己写的方式重启。5 秒内超过 3 次就放弃，记 `:stopped`，通知应用（已定） |
-| `Run` | `Thread` 收到 `:DOWN`，写 `run_restarted`，让同一个 Run [接着跑](runs.md#崩溃以后接着跑)（已定）。工具的 Task 不受影响，接着跑的 Run 继续等它们（提案） |
+| 前台的 `Run` | 各个 `Plugin` 结束属于它的 Task，后台的不受影响。`Thread` 写 `run_restarted`，让同一个 Run [接着跑](runs.md#崩溃以后接着跑)（已定） |
+| background Run | 各个 `Plugin` 结束属于它的 Task，也就是所有后台的，前台的不受影响（已定）。`Thread` 重新开一个，最多再试 5 次（提案） |
 | `Thread` | 后面的全部停掉，再从 Tape [恢复](kernel.md#恢复)。没结束的 Run 接着跑，开起来的 fork 接着做（已定）。正在跑的调用见[没有结局的](calls.md#没有结局的) |
 | `Plugins` | `Workers` 和 `Forks` 一起重来。`Thread` 还在，像每个 `Plugin` 都崩溃了一样：正在跑的调用记 `error`，重新启动插件，Run 接着跑，fork 开回来（提案） |
-| `Workers` | `Forks` 一起重来。`Plugin` 还在，像每个 Task 都崩溃了一样，再试或记 `error`。Run 接着跑，fork 开回来（提案） |
+| `Workers` | `Forks` 一起重来。`Plugin` 还在，像两个 Run 都崩溃了一样（提案） |
 | `Forks` | fork 开回来接着做，别的不受影响（提案） |
 | 写不进 Tape | `Thread` 隔一会儿再试，满 1 分钟放弃整个 Session，见[写入失败](kernel.md#写入失败)（已定） |
 | `Registry` | 这个节点上的 Session 全停，由应用重新启动（已定） |
@@ -157,7 +167,8 @@ Run 怎样开始和结束、消息怎样排队，见 [Run 和输入](runs.md)。
 | `Plugin` 崩溃，或启动以后 `init` 出错 | `Thread` | 再试 5 次，约 6 秒 | 照插件的标记：不带它接着跑，或放弃这条线 |
 | 插件自带的进程 | 它的 `PluginChildren` | 5 秒内超过 3 次 | 记 `:stopped`，通知应用 |
 | fork 开不起来 | 不再试 | | 开它的调用记 `error` 和原因 |
-| Run 崩溃，或被 `Thread` 的崩溃打断 | `Thread` | 连续 5 次，跑完一个 Run 才清零 | Run 记 `:crashed`，空闲，等新的输入 |
+| 前台的 Run 崩溃，或被 `Thread` 的崩溃打断 | `Thread` | 连续 5 次，跑完一个 Run 才清零 | Run 记 `:crashed`，空闲，等新的输入 |
+| background Run | `Thread` | 再试 5 次，约 6 秒 | 放弃这条线（提案） |
 | `Thread` | `SessionSupervisor` | 5 秒内超过 10 次 | 放弃这条线 |
 
 - **为什么不全交给 supervisor。** 它立刻重启，几毫秒就用完次数。所以由监视的进程隔一会儿再试。

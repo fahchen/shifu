@@ -128,7 +128,7 @@ Tape 上有意图就代表已经放行，没有意图就肯定没启动过。等
 | 结局是 `unknown` 的结果 | 不允许 | 仍记 `unknown`，内容换成 `{:denied, reason}` |
 | 其他提议 | 不允许 | 这组提议都不写，接着问下一个插件 |
 
-- **`cancelled` 由内核直接写，不问插件。**（已定）[没有结局的](calls.md#没有结局的)由内核算出来，不写，也不问。插件在 `apply_entry` 里处理 `run_restarted` 和 `run_finished` 时，从 `session.calls` 看到。（提案）
+- **`cancelled` 由内核直接写，不问插件。**（已定）被打断的 `unknown` 也一样，不管是当场写的，还是[算出来的](calls.md#没有结局的)。插件在 `apply_entry` 里处理 `run_restarted` 和 `run_finished` 时，从 `session.calls` 看到。（提案）
 - **漏掉的情况会放行。** 插件写了 `prepare_entry`、`revise_entry`、`check_entry` 或 `apply_entry`，`use Shifu.Plugin` 就给它自动补上最后一条兜底的子句，分别是原样返回、放行和不改状态。所以插件只写自己关心的，别人附加的也不会让它崩溃。（已定）做安全检查的插件要自己写全，包括 `assigned`。
 - **只管写进 Tape 的内容。** 工具用 `emit` 发的流式输出直接发给应用，日志里的异常说明也不经过它。被拒绝的调用，如果是模型或插件要的，它的参数仍在 Tape 上，要求它的那条模型回答也在。所以要去掉参数里的密钥，得在两遍修改里改掉模型的回答和参数，不能只靠拒绝。
 - **去密钥的插件两遍都写。** `prepare_entry` 先清一遍，后面的插件就看不到密钥。`revise_entry` 最后再清一遍，包括别的插件改进去的。`assigned` 里也可能有密钥，每种 Entry 的 `meta` 里也是，一样要清。用户或应用的停止不问插件，所以它的 `meta` 清不到，不要把密钥放进去。第二遍不能附加，所以那时才清掉的不会留下记录。

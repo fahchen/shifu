@@ -1,6 +1,6 @@
 # 内核
 
-内核在每条线上只有三种进程：`Thread`、`Run` 和 `Plugin`。它们都是普通的 GenServer，没有手写的 `receive`，彼此只发消息。可能慢或会崩溃的代码都在 `Task` 里跑。整棵树见[进程](processes.md)。
+内核在每条线上只有三种进程：`Thread`、`Run` 和 `Plugin`。`Run` 有两个：前台的，和常驻的 background Run。它们都是普通的 GenServer，没有手写的 `receive`，彼此只发消息。可能慢或会崩溃的代码都在 `Task` 里跑。整棵树见[进程](processes.md)。
 
 ## 写一组 Entry
 
@@ -23,10 +23,10 @@ Run 拿到一条，和这条线现在的 Session
 - **一条消息，一组写入。** 要么全写，要么都不写，中间没有任何外部动作。（已定，[TDR-0003](../tdr/tape/TDR-0003-log-of-facts-without-cursor.md)）
 - **先在草稿上算。** 没写成就整个丢掉，外面看不到。（已定）
 - **算好之后这条线又写了别的，就重算。** 比如中间来了停止，或后台的结局。`Thread` 拒绝过期的那一组，重新算一遍。别的线写了什么不影响。（已定）
-- **没有 Run 时也能写。** 后台的结局、`append` 和 `assign` 可能在没有 Run 时到。`Thread` 开一个 Task，走同样的几步。`Thread` 自己不跑插件的代码。（提案）
+- **没有前台 Run 时也能写。** 后台的结局由 background Run 走同样的几步。`append` 和 `assign` 不属于哪个 Run，`Thread` 开一个 Task 来走。`Thread` 自己不跑插件的代码。（提案）
 - **先写意图，再启动。** 调用先写进 Tape，再交给 `Plugin`。（已定，[TDR-0010](../tdr/calls/TDR-0010-ask-before-writing-the-intent.md)）
 - **停止不走这条路。** 不问插件，见[停止](calls.md#停止)。（已定）
-- **内核自己写的，只走 `apply_entry`。** 停止、`run_started`、`run_finished`、`forked`、`rewound`、`fork_finished` 和 `configured`。（已定）
+- **内核自己写的，只走 `apply_entry`。** 停止、`run_started`、`run_finished`、`forked`、`rewound`、`fork_finished` 和 `configured`。（已定）`closed` 连 `apply_entry` 也不走，因为写它时插件已经停了；下次重放时插件看得到它。（提案）
 
 `Thread` 一次只处理一条消息，只在写 Tape 时停着等。Run 在跑、插件在答时，它照样回应 `status` 和停止。
 
@@ -49,15 +49,14 @@ Run 拿到一条，和这条线现在的 Session
 2. 启动插件，把没做完的 fork 开回来，它们各自恢复。（已定）
 3. 有没结束的 Run，就写一条 `run_restarted`，让它[接着跑](runs.md#崩溃以后接着跑)。没有就照平时看要不要[开下一个](runs.md#什么时候开)。（已定）
 
-- **没有结局的调用，不写结局。** 进程已经没了的，算 `unknown`，由内核在 Session 里算出来，见[没有结局的](calls.md#没有结局的)。（提案）
+- **没有结局的调用，不写结局。** `Thread` 启动时，之前在跑的都没了，算 `unknown`，由内核在 Session 里算出来，见[没有结局的](calls.md#没有结局的)。（提案）
 - **内容要写全。** fork 的结论和交代的话是内容，不是结局，所以还没写的照样写，见 [fork](forks.md#带回结论)。（已定）
 - **重放由一个 Task 做，** 按顺序跑完所有插件的 `apply_entry`，不为每条 Entry 每个插件各开一个。不然一条长的 Tape 要复制几十万次 Session。（提案）
 - **还没写进 Tape 的都没了。** 排队的输入由发送的人重发，见[排队](runs.md#排队)。插件定的等待时间重新问。
 
 ### 还没有答案的
 
-- **空闲时丢了后台调用。** 没有 Run，就没有 `run_restarted`，Tape 上看不出它是哪一次丢的。所以每次重开，模型都可能再被告诉一遍；写了 `max_retries` 的，也数不出已经重跑过几次。
-- **正常关闭算不算一次崩溃。** 关闭时什么都不写，重开后和崩溃分不出来。一个 Run 开着等批准时，部署 6 次新版本，就会超过上限。
+- **崩溃时丢了的后台调用，记在哪里。** 它属于 background Run，而 background Run 不写 `run_restarted`，Tape 上看不出它是哪一次丢的。所以每次重开，模型都可能再被告诉一遍；写了 `max_retries` 的，也数不出已经重跑过几次。正常关闭时有 `closed`，看得出来。
 - **两次之间等多久。** supervisor 马上重启，外面的服务只断一秒，也可能用完全部次数。
 
 ## 旁边的事

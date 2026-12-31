@@ -48,7 +48,7 @@ Session 从这条线的路径算出来，rewind 以后 `assigns`、`private`、`
 
 ## 内核的字段
 
-- **`run`。** 当前的 Run：ID、`kind`、是不是正在停。写下 `run_started` 就有，写下 `run_finished` 就是 `nil`，`run_restarted` 不改它。插件用 `stopping?(session)` 问是不是正在停。（已定）
+- **`run`。** 当前的前台 Run：ID、`kind`、是不是正在停。写下 `run_started` 就有，写下 `run_finished` 就是 `nil`，`run_restarted` 不改它。插件用 `stopping?(session)` 问是不是正在停。（已定）background Run 不在这里，它管的是 `calls` 里 `mode: :background` 的那些。（提案）
 - **`calls`。** 没结束的调用，以及当前 Run 里已经结束的。还在跑的，`outcome` 是 `nil`。（已定）进程没了、Tape 上没有结局的，内核填上[算出来的](calls.md#没有结局的)。（提案）参数也在里面，因为启动要用。（已定）
 - **`ids`。** 见[去重](tape.md#去重)。
 - **`configured`。** Tape 上最新的[插件列表](plugin-list.md)，连同选项。和别的状态一样从 Tape 算出来。

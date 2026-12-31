@@ -8,11 +8,14 @@ fork 或 rewind 从调用还没结束的地方接着写时，新的路径上记 
 
 ## 前台和后台
 
-调用默认在前台，当前的 Run 等它。写入 `call_deferred` 后转到后台，Run 不再等，任务本身不重启。（已定，[TDR-0011](../tdr/calls/TDR-0011-foreground-and-background.md)）
+调用默认在前台，属于当前的 Run，由它等着。写入 `call_deferred` 后转到后台，交给常驻的 [background Run](runs.md#background-run)，原来的 Run 不再等，任务本身不重启。（已定，[TDR-0011](../tdr/calls/TDR-0011-foreground-and-background.md)，[TDR-0052](../tdr/calls/TDR-0052-every-task-belongs-to-a-run.md)）
 
 | 发生什么 | 前台调用 | 后台调用 |
 | --- | --- | --- |
 | 停止 Run | 取消 | 继续跑（已定） |
+| 前台的 Run 崩溃 | 停掉，见[没有结局的](#没有结局的)（已定） | 继续跑（已定） |
+| background Run 崩溃 | 继续跑 | 停掉，同左（已定） |
+| 它的插件崩溃 | 停掉，记 `error`（已定） | 同左（已定） |
 | 单独停这个调用 | 可以，Run 继续 | 可以，没有 Run 时也行 |
 | Run 要结束 | 等它有了结局 | 不等它 |
 | 跑完 | Run 接着走 | 结局一到就写进 Tape，见[谁要的结果就告诉谁](runs.md#谁要的结果就告诉谁) |
@@ -46,7 +49,8 @@ fork 或 rewind 从调用还没结束的地方接着写时，新的路径上记 
 | 返回不认识的东西 | `error` | `{:invalid_output, errors, returned}`，保留原来的返回值 |
 | 崩溃 | `error` | `{:exit, text}` |
 | 超过 `timeout`，被结束 | `error` | `:timeout` |
-| 管它的 `Plugin` 崩溃了 | `error` | `{:plugin_crashed, plugin}`（提案） |
+| 管它的 `Plugin` 崩溃了，它跟着被结束 | `error` | `{:plugin_crashed, plugin}`（提案） |
+| 它的 Run 崩溃了，它跟着被结束，不再跑 | `unknown` | `:lost`（提案） |
 | 返回 `{:unknown, reason}` | `unknown` | `reason` |
 | 返回 `{:unknown, reason}`，但插件拒绝它 | `unknown` | `{:denied, reason}`，是插件的原因 |
 | 停止，进程被结束 | `cancelled` | 无 |
@@ -60,21 +64,22 @@ fork 或 rewind 从调用还没结束的地方接着写时，新的路径上记 
 
 ### 没有结局的
 
-`call_finished` 只在当时写：Task 或 `Plugin` 崩溃时，`Thread` 还在，就尽量写下来。`Thread` 自己崩溃或节点没了，就没有人写，重启以后也不补。（已定）
+`call_finished` 只在当时写：Task、`Plugin` 或 Run 崩溃时，`Thread` 还在，就尽量写下来。`Thread` 自己崩溃或节点没了，就没有人写，重启以后也不补。（已定）
 
-所以 Tape 上可能有调用一直没有结局。它的进程还在，就是还在跑，只有 Run 自己崩溃时是这样，接着跑的 Run 继续等它。进程没了，由内核算出来：（提案）
+所以 Tape 上可能有调用一直没有结局。调用被 Run 或 `Thread` 的崩溃打断时，这样处理：（提案）
 
-| 哪种调用 | 恢复以后 |
+| 哪种调用 | 打断以后 |
 | --- | --- |
 | 请求模型 | 重新发，还是同一个调用，不算进它的 `max_retries` |
-| 写了 `max_retries` 的工具 | 这次中断算一次失败，没用完就再跑，还是同一个调用 |
+| 写了 `max_retries` 的工具 | 这次中断算一次失败，没用完就再跑，还是同一个调用。正常关闭的不算 |
 | 别的工具 | 不重跑，算 `unknown`，内容是 `:lost` |
 | 正在停止的 | 算 `cancelled` |
-| 已经开起来的 fork | 不算丢，[接着做](forks.md#带回结论) |
+| 已经开起来的 fork | 不停，也不算丢，[接着做](forks.md#带回结论) |
 
+- **什么时候写。** 只有 Run 崩溃时，`Thread` 还在，不再跑的当场写下 `unknown` 或 `cancelled`，和 `run_restarted` 一组。`Thread` 崩溃以后不写，由内核算出来，结果一样。
 - **算出来的不写进 Tape。** `session.calls` 里照样有 `outcome`，插件和模型看到的和写下来的一样。
-- **怎么算，只看 Tape。** `:thread_restarted` 的那条 `run_restarted` 之前要的、到那里还没有结局的，就是中断过一次。前台调用的 Run 已经结束，它还没有结局，也算 `unknown`。后来写下了结局，以写下的为准。只有空闲时丢了的后台调用，从 Tape 上看不出来，[还没有答案](kernel.md#还没有答案的)。
-- **崩溃前试过几次，Tape 上没有，** 所以不算在内。
+- **怎么算，只看 Tape。** 前台调用：`run_restarted` 之前要的、到那里还没有结局的，就是中断过一次；它的 Run 已经结束，它还没有结局，也算 `unknown`。后台调用：[`closed`](tape.md#entry-有哪些) 之前要的、到那里还没有结局的，就是断在那里。后来写下了结局，以写下的为准。只有崩溃时丢了的后台调用，从 Tape 上看不出来，[还没有答案](kernel.md#还没有答案的)。
+- **打断前试过几次，** 只有 Run 崩溃时，`Plugin` 还记得，接着数。`Thread` 崩溃就没了，Tape 上也没有，所以不算在内。
 - **请求模型怎样认。** 内核不认识模型，看工具上的 `resend: true`，`Shifu.Model` 的工具写了它。
 - **应用不要自己从 Tape 上猜。** 用 `Shifu.call_state(session, call_id)` 问，回答是 `:running`、`{:ok, value}`、`{:unknown, :lost}` 这样的。
 - **写下意图之后、启动之前崩溃，** 分不清启动过没有，也这样算。
