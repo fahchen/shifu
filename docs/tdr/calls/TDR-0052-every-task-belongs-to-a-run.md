@@ -3,7 +3,7 @@ id: TDR-0052
 title: 工具的 Task 属于一个 Run，后台的归常驻的 background Run
 status: accepted
 date: 2026-12-31
-summary: 每条线最多一个前台的 Run，另有一个常驻的 background Run 管所有后台调用。Run 或插件崩溃，属于它的 Task 就停掉。前台的 Run 崩溃，后台的照跑。代价是 background Run 崩溃时，后台的一起停。
+summary: 每条线最多一个前台的 Run，另有一个常驻的 background Run 管所有后台调用。Run 或插件崩溃，属于它的 Task 就停掉。前台的 Run 崩溃，后台的照跑。断电丢了的后台调用，重启后补一条 unknown，只补一次。代价是 background Run 崩溃时，后台的一起停。
 ---
 
 改了 [TDR-0011](TDR-0011-foreground-and-background.md) 里的一点：后台调用原来不属于任何 Run。
@@ -27,6 +27,11 @@ summary: 每条线最多一个前台的 Run，另有一个常驻的 background R
 2. **每个后台调用一个 Run。** 互不影响。但一条线上会有很多个 Run，只为了等。
 3. **`Thread`。** 不用多一个进程。但 `Thread` 要多管一种事。
 
+**节点没了，后台的调用没有结局**
+
+1. **重启后补一条 `unknown`，只补一次。** 以后重启不再提。代价是这一条不是当时写的。
+2. **不补，每次由内核算出来。** 和前台一样。但后台的没有自己的 Run 说明它断在哪一次，每次重启都会再告诉应用一遍，永远不停，还越攒越多。
+
 **插件崩溃时，它启动的 Task**
 
 1. **全部停掉，前台和后台的都一样。** 没有人管的 Task 不留下。
@@ -39,12 +44,14 @@ summary: 每条线最多一个前台的 Run，另有一个常驻的 background R
 - 每条线同时最多一个前台的 Run，和一个 background Run。background Run 负责调度，常驻。
 - `Plugin` 知道自己的每个 Task 属于哪个 Run，那个 Run 没了就停掉。
 - 插件崩溃只影响这条线上的这个插件。
+- 补的那一条由 background Run 写，通知应用，不为它开新的 Run，模型在下一个 Run 里看到。写了 `max_retries` 的照规则重跑，不补。
 
 见 [background Run](../../architecture/runs.md#background-run) 和[谁坏了会怎样](../../architecture/processes.md#谁坏了会怎样)。
 
 ## Consequences
 
 - 转到后台或前台，就是把 Task 从一个 Run 交给另一个，Task 不重启（提案）。
-- background Run 在 Tape 上没有自己的开始和结束（提案）。崩溃时丢了的后台调用记在哪里，[还没有答案](../../architecture/kernel.md#还没有答案的)。
+- background Run 在 Tape 上没有自己的开始和结束（提案）。所以后台调用重跑过几次数不出来，[还没有答案](../../architecture/kernel.md#还没有答案的)。
+- 模型要的后台调用断在重启时，用户不说话，模型就不知道。应用收到通知，可以自己推一条输入。
 - 转到前台的调用跟着前台的 Run，那个 Run 停止或崩溃，它也停。
 - fork 不是 Task，进度在自己的线上，等它的 Run 崩溃时不停（提案）。

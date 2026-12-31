@@ -41,22 +41,23 @@ Run 拿到一条，和这条线现在的 Session
 
 ## 恢复
 
-恢复就是接着做，不把缺的补上。有 `run_started`、没有 `run_finished`，说明这个 Run 还没结束，所以还是它，接着跑。（已定，[TDR-0051](../tdr/calls/TDR-0051-an-unfinished-run-goes-on.md)）
+恢复就是接着做，不把缺的补上，只有断掉的后台调用例外。有 `run_started`、没有 `run_finished`，说明这个 Run 还没结束，所以还是它，接着跑。（已定，[TDR-0051](../tdr/calls/TDR-0051-an-unfinished-run-goes-on.md)）
 
 `Thread` 每次启动都这样做，不管是第一次、崩溃以后，还是节点重启：
 
 1. 读出 Tape，从 Snapshot 或开头重放这条线的[路径](tape.md#几条线)，得到 Session。
 2. 启动插件，把没做完的 fork 开回来，它们各自恢复。（已定）
 3. 有没结束的 Run，就写一条 `run_restarted`，让它[接着跑](runs.md#崩溃以后接着跑)。没有就照平时看要不要[开下一个](runs.md#什么时候开)。（已定）
+4. 开 background Run。它给断掉的后台调用各补一条结局，每个只补一次。（已定）写了 `max_retries` 的重跑。
 
-- **没有结局的调用，不写结局。** `Thread` 启动时，之前在跑的都没了，算 `unknown`，由内核在 Session 里算出来，见[没有结局的](calls.md#没有结局的)。（提案）
+- **没有结局的前台调用，不写结局。** `Thread` 启动时，之前在跑的都没了，算 `unknown`，由内核在 Session 里算出来，见[没有结局的](calls.md#没有结局的)。（提案）
 - **内容要写全。** fork 的结论和交代的话是内容，不是结局，所以还没写的照样写，见 [fork](forks.md#带回结论)。（已定）
 - **重放由一个 Task 做，** 按顺序跑完所有插件的 `apply_entry`，不为每条 Entry 每个插件各开一个。不然一条长的 Tape 要复制几十万次 Session。（提案）
 - **还没写进 Tape 的都没了。** 排队的输入由发送的人重发，见[排队](runs.md#排队)。插件定的等待时间重新问。
 
 ### 还没有答案的
 
-- **崩溃时丢了的后台调用，记在哪里。** 它属于 background Run，而 background Run 不写 `run_restarted`，Tape 上看不出它是哪一次丢的。所以每次重开，模型都可能再被告诉一遍；写了 `max_retries` 的，也数不出已经重跑过几次。正常关闭时有 `closed`，看得出来。
+- **后台调用重跑过几次，记在哪里。** 写了 `max_retries` 的后台工具，节点崩溃后会重跑，但 background Run 不写 `run_restarted`，Tape 上数不出次数。比如一个测试每次都用光内存、弄垮节点，就会一直重跑下去。
 - **两次之间等多久。** supervisor 马上重启，外面的服务只断一秒，也可能用完全部次数。
 
 ## 旁边的事

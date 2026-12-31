@@ -105,10 +105,10 @@
 
 | 编号 | 写入 | 这里崩溃，恢复后 |
 | --- | --- | --- |
-| 6、7 | `call_requested` 跑完整测试，`call_deferred` 6，同一组 | 测试丢了，6 算 `unknown`。Run 2 结束，下一个 Run 里模型决定要不要再跑 |
-| 8 | `run_finished` `:completed` | 没有断掉的 Run。6 算 `unknown`，开一个 Run 告诉模型 |
+| 6、7 | `call_requested` 跑完整测试，`call_deferred` 6，同一组 | 测试断了，给 6 补一条 `unknown`。Run 2 结束，不为它开新的 Run，通知应用 |
+| 8 | `run_finished` `:completed` | 没有断掉的 Run。给 6 补一条 `unknown`，通知应用。空闲，用户下次说话时模型会看到 |
 | 9 到 12 | 下一个 Run：模型回答“测试在跑” | 同 6、7 |
-| | 空闲，测试还在跑，属于 background Run | 同 8。每次重开怎样不重复告诉，[还没有答案](kernel.md#还没有答案的) |
+| | 空闲，测试还在跑，属于 background Run | 同 8。只补一次，以后重启不再提 |
 | 13 | `call_finished` 6，2 个测试失败 | 模型没看过 13，开一个 Run |
 | 14 到 16 | `run_started`，`call_requested` 模型，内容含 13，回答 | 同正常的 Run |
 

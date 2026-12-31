@@ -35,7 +35,7 @@ summary: 默认 Loop 从状态判断下一步：有输入、工具结果或后�
 
 - 工具都有了结局，还有模型没看过的，就开下一个 Run 去请求，2026-12-31 确定，见 [TDR-0047](../calls/TDR-0047-one-model-request-per-run.md)。
 - 请求期间用户说的话在排队，不在 Tape 上，下一个 Run 一起拿走，见 [TDR-0048](../calls/TDR-0048-one-way-in.md)。
-- 被单独停掉的、注明 `wake: false` 的、应用自己要的后台调用，不会开始新的 Run。
+- 被单独停掉的、注明 `wake: false` 的、应用自己要的、断在重启时的后台调用，不会开始新的 Run。最后一种 2026-12-31 确定，见 [TDR-0052](../calls/TDR-0052-every-task-belongs-to-a-run.md)。
 
 顺序见[下一步做什么](../../architecture/default-loop.md#下一步做什么)。
 

@@ -3,7 +3,7 @@ id: TDR-0051
 title: 没结束的 Run 接着跑，连续崩溃才放弃
 status: accepted
 date: 2026-12-31
-summary: 崩溃时不写 run_finished，重启时不补结局。Tape 上有开始、没有结束的 Run 就是还没跑完，写一条 run_restarted，还是它接着跑。正常关闭不算崩溃。连续崩溃 5 次后记 :crashed，Session 空闲着等新的输入。代价是有的调用在 Tape 上一直没有结局，要由内核算出来。
+summary: 崩溃时不写 run_finished，重启时不补前台调用的结局。Tape 上有开始、没有结束的 Run 就是还没跑完，写一条 run_restarted，还是它接着跑。正常关闭不算崩溃。连续崩溃 5 次后记 :crashed，Session 空闲着等新的输入。代价是有的调用在 Tape 上一直没有结局，要由内核算出来。
 ---
 
 ## Context
@@ -19,7 +19,7 @@ summary: 崩溃时不写 run_finished，重启时不补结局。Tape 上有开�
 1. **同一个 Run 接着跑。** Tape 上写着没结束，就是没结束。已经做完的不重做，模型要了还没创建的工具接着创建，批准过的仍然有效。
 2. **写上结束，再开一个新的。** 每个 Run 都不跨重启。但结束是重启后写的，不是当时发生的，还没创建的工具也丢了，模型要重新要求一次。
 
-**没有结局的调用怎么办**
+**没有结局的前台调用怎么办**
 
 1. **不写，由内核算出来。** Tape 上只有当时知道的事。代价是不能只看 Tape 上的 `call_finished`，要问 Shifu。
 2. **重启时写上 `unknown`。** 看 Tape 就够了。但写下的是猜测，而且要和真的结局分开。
@@ -44,7 +44,7 @@ summary: 崩溃时不写 run_finished，重启时不补结局。Tape 上有开�
 都选 1，2026-12-31 确定。
 
 - `run_finished` 只在正常跑完、失败、要求停止或超过上限时写。
-- `call_finished` 在崩溃的当时尽量写，重启时不写。
+- `call_finished` 在崩溃的当时尽量写，重启时不写。后台的例外，补一条，见 [TDR-0052](TDR-0052-every-task-belongs-to-a-run.md)。
 - 上限默认 5 次。超过后记 `:crashed`，通知应用，Session 不关，空闲着。有新的输入才开新的 Run，从 0 数起。
 - fork 的结论和交代的话是内容，重启后照样写。
 
@@ -56,4 +56,4 @@ summary: 崩溃时不写 run_finished，重启时不补结局。Tape 上有开�
 - 工具被崩溃打断，算一次失败，写了 `max_retries` 的才再跑。没写的算 `unknown`，由模型决定（提案）。
 - 请求模型会重新发，可能多付一次费用（提案）。
 - `SessionSupervisor` 允许的次数要比这个上限多，不然整个 Session 先被放弃（提案）。
-- 崩溃时丢了的后台调用记在哪里、两次之间等多久，[还没有答案](../../architecture/kernel.md#还没有答案的)。
+- 后台调用重跑过几次记在哪里、两次之间等多久，[还没有答案](../../architecture/kernel.md#还没有答案的)。
