@@ -560,6 +560,21 @@ defmodule Shifu.Kernel.BranchesTest do
     assert run_of(context, "f1") == {:error, :timeout}
   end
 
+  test "a fork that is to end twice reports why it was first", context do
+    session = open(context)
+    :ok = fork(session, "f1", "wait a")
+    waiting("a")
+    branch = process(context, :branch, name(context, "f1"))
+    # So the fork is still there for the second one, however fast it reports.
+    main = suspend(context)
+    send(branch, :fork_timeout)
+    :ok = GenServer.cast(branch, {:close, {:cancelled, nil}})
+    await(fn -> :sys.get_state(branch).reported end)
+
+    :ok = :sys.resume(main)
+    assert run_of(context, "f1") == {:error, :timeout}
+  end
+
   test "the Loop says what a fork concludes with", context do
     propose = fn state ->
       if state.line != "main" and state.run != nil,

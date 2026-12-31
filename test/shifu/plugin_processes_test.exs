@@ -280,6 +280,30 @@ defmodule Shifu.PluginProcessesTest do
     refute_received {:starting, _another}
   end
 
+  test "are waited for by a call that comes while they are gone", context do
+    test = self()
+    run = fn _args, _context -> {:ok, send(test, :ran)} end
+    session = start(context, toolbox: %{"note" => [run: run]})
+    _state = rest(context)
+    # Until this one answers, the line doesn't know whether the plugin broke, and asks for
+    # no other process.
+    supervisor = Names.whereis({:branch_supervisor, context.id})
+    :ok = :sys.suspend(supervisor)
+    Process.exit(plugin(context, Shifu.Toolbox), :kill)
+    await(fn -> plugin(context, Shifu.Toolbox) == nil end)
+
+    :ok = Shifu.call(session, "note", %{}, id: "c1")
+    # By then the line has tried to start it.
+    %{runtime: runtime} = rest(context)
+    assert [%{status: :requested}] = Map.values(runtime.calls.open)
+    refute_received :ran
+
+    :ok = :sys.resume(supervisor)
+    assert_receive :ran, 2_000
+    await(fn -> rest(context).runtime.calls.open == %{} end)
+    refute_received :ran
+  end
+
   test "that nobody is there for any more end when the next branch looks", context do
     session = start(context, plugins: [Echo])
     # Killed with the branch, so nobody sees to it.
