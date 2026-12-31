@@ -99,6 +99,8 @@ The first version. Nothing is released yet.
   seconds. The application gets `{:plugin_crashed, crash}` each time and then
   `{:plugin_failed, plugin}`. A plugin says with `use Shifu.Plugin, on_crash: :fail_run`
   that its Run fails then, which ends with `:plugin_failed`. Without that it is skipped.
+  If it breaks on what is on the Tape already, such as after a restart, what is sent
+  meanwhile waits for that. `Shifu.ask_again/1` cuts the pause short.
   `init` is asked again up to 5 times after a restart. A line that crashes more than 10
   times in 5 seconds is given up. A Session whose storage doesn't work for a
   minute ends, and says `{:session_failed, reason}` before that. `Shifu.monitor_session/1`

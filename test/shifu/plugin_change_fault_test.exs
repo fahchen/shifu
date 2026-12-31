@@ -357,13 +357,15 @@ defmodule Shifu.PluginChangeFaultTest do
       state
     end
 
-    session = running(context, [Held.name({Step, apply_entry: break})])
+    session = running(context, [Held.name({Step, on_crash: :fail_run, apply_entry: break})])
     :ok = send_and_wait(session, "m1", "hi")
     :counters.add(broken, 1, 1)
     kill(context, :branch)
     await(fn -> match?(%{broken: [_one]}, Shifu.status(session)) end)
 
-    assert {:error, %PluginCrash{plugin: Step}} = Shifu.add_plugin(session, Counter)
+    adding = Task.async(fn -> Shifu.add_plugin(session, Counter) end)
+    for _try <- 1..5, do: next_try(context)
+    assert {:error, %PluginCrash{plugin: Step}} = Task.await(adding)
     assert lists(context) == [[Step]]
   end
 

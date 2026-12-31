@@ -521,25 +521,17 @@ defmodule Shifu.ForkPluginsTest do
       :ok = Shifu.stop(session, "s1", held.call_id, %{}, line: second)
       fork = Names.whereis({:branch, Names.line(context.id, second)})
 
-      # Once the call has ended and nothing else is to be done, it isn't tried again by
-      # itself. So it is the change that it hangs on.
-      await(fn ->
-        :sys.replace_state(fork, fn %{runtime: runtime} = branch ->
-          with %{later: {timer, _due}, advancing?: false, group: nil} <- runtime,
-               false <- is_map_key(runtime.calls.open, held.call_id),
-               left when is_integer(left) <- Process.cancel_timer(timer) do
-            :ok = :counters.put(mood, 1, 1)
-            %{branch | runtime: %{runtime | later: nil}}
-          else
-            _not_now -> branch
-          end
-        end)
+      # It breaks on that stop, and hangs with the next try, which the change waits behind.
+      await(fn -> :sys.get_state(fork).runtime.replays > 0 end)
+      :ok = :counters.put(mood, 1, 1)
+      adding = Task.async(fn -> Shifu.add_plugin(session, Notes, line: second) end)
+      assert_receive :hangs, 2_000
 
-        :counters.get(mood, 1) == 1
+      await(fn ->
+        put_off = :queue.to_list(:sys.get_state(fork).put_off)
+        Enum.any?(put_off, &match?({:change, _change}, &1))
       end)
 
-      adding = Task.async(fn -> Shifu.add_plugin(session, Notes, line: second) end)
-      assert_receive :hangs
       crash_plugin(context, {Tagged, :main})
       assert Task.await(adding) == {:error, :restarted}
       await(fn -> match?(%{state: :ready, behind: 0}, Shifu.status(session, line: second)) end)

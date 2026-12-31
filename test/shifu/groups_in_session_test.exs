@@ -143,13 +143,19 @@ defmodule Shifu.GroupsInSessionTest do
         pid = pid(context)
         :ok = Shifu.subscribe(session)
 
-        first = send_and_wait(session, "m1", "hi")
+        input = Task.async(fn -> send_and_wait(session, "m1", "hi") end)
         crash = crash_notice()
         assert %PluginCrash{plugin: Bad, callback: unquote(callback)} = crash
 
-        if unquote(callback) == :propose,
-          do: assert(first == :ok),
-          else: assert(first == {:error, crash})
+        # What it has to apply first is on the Tape, and the input waits for that.
+        if unquote(callback) == :apply_entry do
+          set(switch, false)
+          assert Shifu.ask_again(session) == :ok
+        end
+
+        if unquote(callback) in [:propose, :apply_entry],
+          do: assert(Task.await(input) == :ok),
+          else: assert(Task.await(input) == {:error, crash})
 
         # Nothing was written, so it gets another chance.
         set(switch, false)
@@ -224,15 +230,16 @@ defmodule Shifu.GroupsInSessionTest do
         )
       end)
 
-      assert {:error, %PluginCrash{}} = send_and_wait(session, "m2", "hi")
+      input = Task.async(fn -> send_and_wait(session, "m2", "hi") end)
       assert Shifu.stop(session, "s2", :run) == :ok
       assert Shifu.status(session).assigns == %{seen: 2}
+      assert Task.yield(input, 0) == nil
 
       # Nothing happens, it is just asked again after a while.
       set(broken, false)
-      await(fn -> Shifu.status(session).assigns == %{seen: 5} end)
-      assert Shifu.status(session).broken == []
-      assert send_and_wait(session, "m2", "hi") == :ok
+      assert Task.await(input) == :ok
+      assert %{assigns: %{seen: 6}, behind: 0, broken: []} = Shifu.status(session)
+      assert Enum.take(types(context), -2) == [:stop_requested, :input_received]
     end
 
     test "is asked again by itself, wherever it broke", context do
@@ -711,6 +718,45 @@ defmodule Shifu.GroupsInSessionTest do
       await(fn -> match?([%PluginCrash{plugin: Bad}], Shifu.status(session).broken) end)
       assert Shifu.stop(session, "s1", :run) == :ok
       await(fn -> types(context) == [:input_received, :stop_requested, :run_finished] end)
+    end
+
+    test "a plugin that broke is asked again at once if the application says so", context do
+      session = start(context)
+      :ok = send_and_wait(session, "m1", "hi")
+      :ok = Shifu.close_session(context.id)
+
+      broken = switch(true)
+      apply = fn session, _entry -> if on?(broken), do: raise("oops"), else: session end
+      session = start(context, plugins: [{Bad, apply_entry: apply}])
+      # Then the next pause is longer than this test may take.
+      _state = rest(context)
+      for _try <- 1..4, do: next_try(context)
+      set(broken, false)
+      {microseconds, :ok} = :timer.tc(fn -> Shifu.ask_again(session) end)
+      assert microseconds < 2_000_000
+      assert %{behind: 0, broken: []} = Shifu.status(session)
+    end
+
+    test "nobody is blamed if the supervisor of the tasks is gone for a moment", context do
+      session = start(context)
+      :ok = send_and_wait(session, "m1", "hi")
+      :ok = Shifu.close_session(context.id)
+
+      hang = hangs(self(), &(&1.type == :input_received))
+
+      apply = fn session, entry ->
+        hang.(entry)
+        session
+      end
+
+      session = start(context, plugins: [{Bad, apply_entry: apply}])
+      :ok = Shifu.subscribe(session)
+      first = hanging()
+      :ok = Supervisor.stop(Names.whereis({:workers, context.id}), :shutdown)
+      refute Process.alive?(first)
+      send(hanging(), :go_on)
+      await(fn -> match?(%{state: :ready, behind: 0}, Shifu.status(session)) end)
+      refute_received {:shifu, _id, {:notice, {:plugin_crashed, _crash}}}
     end
   end
 

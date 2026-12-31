@@ -253,6 +253,41 @@ defmodule Shifu.LimitsTest do
       assert send_and_wait(session, "m2", "hi") == :ok
     end
 
+    test "on what is on the Tape already makes the Run fail, if it guards something", context do
+      input =
+        Entry.put_position(Entry.input_received("m1", "hi"), {"main", 1}, DateTime.utc_now())
+
+      :ok = Tape.append(context.tape, "main", 0, [input])
+      switch = switch(true)
+
+      apply = fn session, entry ->
+        if input?(entry) and Agent.get(switch, & &1), do: raise("oops"), else: session
+      end
+
+      session = start(context, plugins: [{Guard, on_crash: :fail_run, apply_entry: apply}])
+      :ok = Shifu.subscribe(session)
+      _state = rest(context)
+      # What is sent meanwhile waits.
+      input = Task.async(fn -> send_and_wait(session, "m2", "hi") end)
+      for _try <- 1..4, do: next_try(context)
+      assert [%PluginCrash{callback: :apply_entry}] = Shifu.status(session).broken
+      assert types(context) == [:input_received]
+      assert Task.yield(input, 0) == nil
+
+      :ok = try_now(branch(context))
+      assert {:error, %PluginCrash{plugin: Guard}} = Task.await(input)
+      await(fn -> match?([%{reason: :plugin_failed}], ended(context)) end)
+      _state = rest(context)
+      assert %{run: nil, position: {"main", 4}, behind: 4} = Shifu.status(session)
+      assert Enum.count(notices(), &(&1 == {:plugin_failed, Guard})) == 1
+
+      # It has one try for each thing that happens, and nobody waits for more.
+      assert {:error, %PluginCrash{}} = send_and_wait(session, "m3", "hi")
+      set(switch, false)
+      assert send_and_wait(session, "m4", "hi") == :ok
+      assert %{behind: 0, broken: []} = Shifu.status(session)
+    end
+
     test "stays skipped when the Tape is read again, until it is configured anew", context do
       switch = switch(true)
       session = guarded(context, :skip, switch, &input?/1)

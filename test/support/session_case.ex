@@ -186,6 +186,11 @@ defmodule Shifu.SessionCase do
   defp at_rest?(%{group: nil, storing: nil, advancing?: false, requests: requests}),
     do: :gen_server.reqids_size(requests.asked) == 0
 
+  # It has tried to catch up with the Tape, and does so again after a while.
+  defp at_rest?(%{replays: tries, group: %{task: nil, timer: timer}})
+       when tries > 0 and timer != nil,
+       do: true
+
   defp at_rest?(_runtime), do: false
 
   @doc "Suspends the branch once it rests, so what comes after that stays in its mailbox."
@@ -229,6 +234,8 @@ defmodule Shifu.SessionCase do
     now = System.monotonic_time(:millisecond)
     :sys.replace_state(branch, &update_in(&1.runtime.tries, fn tries -> due(tries, now) end))
     send(branch, :ask_later)
+    # And what plugins have to catch up with, if that waits.
+    send(branch, :resume_group)
     :ok
   end
 

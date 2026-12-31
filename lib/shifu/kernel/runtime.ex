@@ -40,6 +40,10 @@ defmodule Shifu.Kernel.Runtime do
   catch up. The next group starts with that. After a restart that is the whole
   Tape, and a stop doesn't have to wait for it.
 
+  A plugin that breaks on that is tried again after a while, too, up to 5 times. The group
+  waits for it, and nothing but a stop is written meanwhile. What is being stopped waits
+  for no plugin: until that has ended, the group comes to nothing right away.
+
   ## Plugins may break
 
   Then nothing is written, and they are asked again: when something happens, and
@@ -70,6 +74,7 @@ defmodule Shifu.Kernel.Runtime do
   alias Shifu.Kernel.Rules
   alias Shifu.Kernel.Setup
   alias Shifu.Kernel.State
+  alias Shifu.Plugin
   alias Shifu.PluginCrash
   alias Shifu.Session
 
@@ -103,6 +108,7 @@ defmodule Shifu.Kernel.Runtime do
       * `new_input?` - an input was written since that rewind began
       * `kernel` - the state now, `nil` as long as the Tape can't be read
       * `behind` - `nil`, or the state plugins have last seen and the entries since
+      * `replays` - how often in a row plugins broke as they were to catch up with that
       * `crash` - how a plugin broke in the last group, `nil` if none did
       * `later` - a timer, until plugins are asked again after a crash, and when it is
         due in monotonic milliseconds
@@ -142,6 +148,7 @@ defmodule Shifu.Kernel.Runtime do
     field :snapshot_every, pos_integer(), enforce: true
     field :max_proposals, pos_integer() | :infinity, enforce: true
     field :behind, {State.t(), [Entry.t()]}
+    field :replays, non_neg_integer(), default: 0
     field :crash, PluginCrash.t()
     field :later, {reference(), integer()}
     field :group, Groups.t()
@@ -288,7 +295,7 @@ defmodule Shifu.Kernel.Runtime do
 
     calls = %{runtime.calls | config: state.config}
     list = data && {data, base}
-    %{runtime | initial: state, kernel: kernel, calls: calls, list: list, tries: %{}}
+    %{runtime | initial: state, kernel: kernel, calls: calls, list: list, tries: %{}, replays: 0}
   end
 
   @doc """
@@ -860,7 +867,7 @@ defmodule Shifu.Kernel.Runtime do
   """
   @spec keep(t(), Draft.t()) :: t()
   def keep(%__MODULE__{} = runtime, %Draft{} = draft) do
-    runtime = noted(%{runtime | kernel: draft.state, behind: nil}, draft)
+    runtime = noted(%{runtime | kernel: draft.state, behind: nil, replays: 0}, draft)
 
     # A call that runs again has waited for that.
     case Calls.sessions(runtime.calls, draft.requests) do
@@ -869,10 +876,38 @@ defmodule Shifu.Kernel.Runtime do
     end
   end
 
-  @doc "Takes note of a draft in which a plugin broke on what is on the Tape."
-  @spec stay_behind(t(), Draft.t()) :: t()
-  def stay_behind(%__MODULE__{behind: {_seen, entries}} = runtime, %Draft{state: seen} = draft),
-    do: noted(%{runtime | behind: {seen, entries}}, draft)
+  @doc """
+  Takes note that a plugin broke on what is on the Tape. Says after how many milliseconds
+  they are to try again to catch up, and that they stay behind once a plugin is given up that
+  can't be left out.
+
+  After that there is one try for whatever happens, and nobody waits for more. That goes
+  as well while something is being stopped, and such a try isn't counted.
+  """
+  @spec replay_broke(t(), PluginCrash.t()) ::
+          {:again, delay :: non_neg_integer(), t()} | {:over, t()}
+  def replay_broke(%__MODULE__{replays: broke} = runtime, %PluginCrash{} = crash) do
+    runtime = notify(%{runtime | crash: crash}, {:plugin_crashed, crash})
+
+    cond do
+      broke > @retries or stops?(runtime.kernel.session) -> {:over, runtime}
+      broke < @retries -> {:again, pause(broke + 1), %{runtime | replays: broke + 1}}
+      true -> given_up(over(%{runtime | replays: broke + 1}, crash), crash)
+    end
+  end
+
+  # Whether the Run or a call is about to end because of a stop.
+  defp stops?(%Session{calls: calls} = session) do
+    Plugin.stopping?(session) or
+      Enum.any?(calls, fn {_id, call} -> call.stopping and call.outcome == nil end)
+  end
+
+  # The others have all of their tries.
+  defp given_up(%{initial: %{skipped: skipped}} = runtime, %{plugin: id})
+       when is_map_key(skipped, id),
+       do: {:again, 0, runtime}
+
+  defp given_up(runtime, _crash), do: {:over, runtime}
 
   defp noted(runtime, %Draft{notices: notices}) do
     runtime = notices |> Enum.reverse() |> Enum.reduce(runtime, &notify(&2, &1))
@@ -903,12 +938,15 @@ defmodule Shifu.Kernel.Runtime do
   defp count(crash, runtime, count) when count < @retries,
     do: try_later(runtime, crash, count + 1)
 
-  defp count(crash, runtime, _all), do: over(runtime, crash)
+  defp count(crash, runtime, _all),
+    do: over(put_in(runtime.tries[key_of(crash)], :over), crash)
 
   defp try_later(runtime, crash, count) do
-    due = monotonic() + @first_retry * Integer.pow(2, count - 1)
+    due = monotonic() + pause(count)
     later(put_in(runtime.tries[key_of(crash)], {count, due}), due)
   end
+
+  defp pause(count), do: @first_retry * Integer.pow(2, count - 1)
 
   defp later(%{later: {_timer, earlier}} = runtime, due) when earlier <= due, do: runtime
 
@@ -931,7 +969,7 @@ defmodule Shifu.Kernel.Runtime do
   defp fails?(_runtime), do: false
 
   defp over(%{initial: %{config: config}} = runtime, %{plugin: id} = crash) do
-    runtime = notify(put_in(runtime.tries[key_of(crash)], :over), {:plugin_failed, id})
+    runtime = notify(runtime, {:plugin_failed, id})
 
     case Enum.find(config.plugins, &(PluginConfig.id(&1) == id)) do
       %{on_crash: :skip} -> without(runtime, crash)
@@ -969,6 +1007,7 @@ defmodule Shifu.Kernel.Runtime do
         kernel: State.skip(kernel, crash),
         behind: behind,
         tries: left,
+        replays: 0,
         crash: nil
     })
   end
@@ -1039,6 +1078,7 @@ defmodule Shifu.Kernel.Runtime do
       | kernel: nil,
         last: if(runtime.kernel, do: runtime.kernel.session, else: runtime.last),
         behind: nil,
+        replays: 0,
         rewinding: nil
     }
   end

@@ -132,6 +132,9 @@ defmodule Shifu.Plugin do
   until it works again. So a plugin that breaks on every `delete_files` is given up,
   also while everything else works.
 
+  A plugin that breaks on what is on the Tape already, such as after a restart, has the
+  same pauses. Whatever is sent meanwhile waits until it works or is given up.
+
   Shifu has a process for each plugin, which runs `c:init/2` and the tools it brings, and
   starts the processes in `:children`. If that one breaks, the calls of those tools end as
   an error. It is started again after the same pauses, with what `init` brought before, and

@@ -9,9 +9,11 @@ defmodule Shifu.Kernel.PluginTest do
   import ExUnit.CaptureLog
 
   alias Shifu.Held
+  alias Shifu.Kernel.Callback
   alias Shifu.Kernel.Closing
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.Plugin
+  alias Shifu.Kernel.PluginConfig
   alias Shifu.PluginCrash
 
   defmodule Child do
@@ -596,6 +598,187 @@ defmodule Shifu.Kernel.PluginTest do
 
       assert log =~ "bad call: Shifu.Kernel.Plugin"
       refute log =~ "whisper to the plugin"
+    end
+  end
+
+  describe "a callback that is asked for" do
+    defmodule Asked do
+      @moduledoc "Not a real plugin, but its callback is called the same way."
+
+      def answer(function), do: function.()
+    end
+
+    # A plugin of a line that isn't there otherwise. The test hears what it tells the line,
+    # and says that the line isn't closing.
+    setup context do
+      line = {context.id, "asked"}
+      workers = start_supervised!({Task.Supervisor, name: Names.via({:workers, line})})
+      supervisor = {Task.Supervisor, name: Names.via({:branch_supervisor, line})}
+      start_supervised!(supervisor, id: :branch_supervisor)
+
+      arg = %{
+        session_id: context.id,
+        line: "asked",
+        id: Asked,
+        owner: self(),
+        hibernate_after: :infinity
+      }
+
+      %{asked: start_supervised!({Plugin, arg}), workers: workers}
+    end
+
+    defp job(function, fields \\ %{}) do
+      plugin = %PluginConfig{module: Asked, timeout: 5_000}
+
+      check = fn
+        :wrong -> {:error, :wrong_answer}
+        answer -> {:ok, {:checked, answer}}
+      end
+
+      Map.merge(Callback.job(plugin, :answer, [function], check), fields)
+    end
+
+    defp ask(plugin, function, fields \\ %{}),
+      do: Task.async(fn -> Plugin.ask(plugin, job(function, fields)) end)
+
+    defp crashed(plugin) do
+      assert_receive {:"$gen_cast", {:plugin, ^plugin, Asked, {:crashed, crash}}}
+      crash
+    end
+
+    # Each try says that it runs, and does then what the test says.
+    defp tries(test) do
+      fn ->
+        send(test, {:runs, self()})
+        receive(do: (function when is_function(function) -> function.()))
+      end
+    end
+
+    defp trying do
+      assert_receive {:runs, task}
+      task
+    end
+
+    defp waiting(plugin) do
+      await(fn ->
+        executions = :sys.get_state(plugin).executions
+        executions != %{} and Enum.all?(executions, &match?({_id, %{state: :waiting}}, &1))
+      end)
+    end
+
+    defp idle?(plugin) do
+      %{executions: executions, askers: askers} = :sys.get_state(plugin)
+      executions == %{} and askers == %{}
+    end
+
+    test "is answered, and has six tries with growing pauses", %{asked: plugin} do
+      assert %{max_retries: 5, retry_delay: 200, timeout: 5_000} = job(fn -> 1 end)
+      assert Plugin.ask(plugin, job(fn -> 1 end)) == {:ok, {:checked, 1}}
+      refute_received {:"$gen_cast", _news}
+      assert idle?(plugin)
+    end
+
+    test "is asked again if it breaks, and the line hears of each time", %{asked: plugin} do
+      asker = ask(plugin, tries(self()), %{retry_delay: 0})
+      send(trying(), fn -> raise "oops" end)
+      assert %{plugin: Asked, callback: :answer, reason: %{message: "oops"}} = crashed(plugin)
+      send(trying(), fn -> :wrong end)
+      assert crashed(plugin).reason == :wrong_answer
+      Process.exit(trying(), :kill)
+      assert crashed(plugin).reason == {:exit, :killed}
+      send(trying(), fn -> :fine end)
+      assert Task.await(asker) == {:ok, {:checked, :fine}}
+      refute_received {:"$gen_cast", _news}
+      assert idle?(plugin)
+    end
+
+    test "that has failed for the last time is the crash", %{asked: plugin} do
+      hangs = fn -> Process.sleep(:infinity) end
+      asker = ask(plugin, hangs, %{max_retries: 1, retry_delay: 0, timeout: 20})
+      assert %PluginCrash{reason: :timeout} = crashed(plugin)
+      assert %PluginCrash{reason: :timeout} = crash = crashed(plugin)
+      assert Task.await(asker) == {:crash, crash}
+      assert idle?(plugin)
+    end
+
+    test "has the line hear of what it shouldn't do", %{asked: plugin} do
+      links = fn ->
+        spawn_link(fn -> Process.sleep(:infinity) end)
+        :linked
+      end
+
+      assert Plugin.ask(plugin, job(links)) == {:ok, {:checked, :linked}}
+
+      assert_received {:"$gen_cast",
+                       {:plugin, ^plugin, Asked, {:notice, {:left_processes, Asked, :answer}}}}
+    end
+
+    test "is tried again at once if the line says so, but no call is", %{asked: plugin} do
+      call = %{
+        id: {"asked", 1},
+        run: fn _try -> {:error, :no, []} end,
+        timeout: :infinity,
+        max_retries: 1,
+        retry_delay: 60_000,
+        max_retry_delay: 60_000
+      }
+
+      asker = ask(plugin, tries(self()), %{retry_delay: 60_000})
+      send(trying(), fn -> raise "oops" end)
+      :ok = Plugin.run(plugin, call)
+      waiting(plugin)
+
+      :ok = Plugin.retry_now(plugin)
+      send(trying(), fn -> :fine end)
+      assert Task.await(asker) == {:ok, {:checked, :fine}}
+      assert %{{"asked", 1} => %{state: :waiting}} = :sys.get_state(plugin).executions
+    end
+
+    test "ends with whoever asked for it", %{asked: plugin} do
+      # While it runs, and while it waits.
+      for break? <- [false, true] do
+        asker = ask(plugin, tries(self()), %{retry_delay: 60_000})
+        task = trying()
+
+        if break? do
+          send(task, fn -> raise "oops" end)
+          waiting(plugin)
+          crashed(plugin)
+        end
+
+        _none = Task.shutdown(asker, :brutal_kill)
+        gone(task)
+        await(fn -> idle?(plugin) end)
+        refute_received {:"$gen_cast", _news}
+      end
+    end
+
+    # As if the supervisor of all tasks was gone, with the one that asks.
+    test "blames nobody if whoever asked for it is gone as well", context do
+      %{asked: plugin} = context
+      closing = Names.whereis({:branch_supervisor, {context.id, "asked"}})
+      :ok = :sys.suspend(closing)
+      asker = ask(plugin, tries(self()))
+      Process.exit(trying(), :kill)
+      await(fn -> :gen_server.reqids_size(:sys.get_state(plugin).asked) == 1 end)
+      _none = Task.shutdown(asker, :brutal_kill)
+      await(fn -> idle?(plugin) end)
+
+      :ok = :sys.resume(closing)
+      await(fn -> :gen_server.reqids_size(:sys.get_state(plugin).asked) == 0 end)
+      refute_received {:"$gen_cast", _news}
+    end
+
+    test "ends with the process of the plugin", %{asked: plugin} do
+      test = self()
+
+      asker =
+        Task.async(fn -> catch_exit(Plugin.ask(plugin, job(tries(test)))) end)
+
+      task = trying()
+      :ok = Plugin.stop(plugin)
+      assert {:normal, _call} = Task.await(asker)
+      gone(task)
     end
   end
 end

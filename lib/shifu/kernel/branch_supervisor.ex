@@ -6,7 +6,7 @@ defmodule Shifu.Kernel.BranchSupervisor do
       ├─ Branch                coordinates the line
       ├─ EntryPipelines        ask plugins about entries, and `init`
       ├─ Plugins               one Plugin for each, and the processes they bring along
-      ├─ Workers               one task for each try of a call
+      ├─ Workers               one task for each try of a call, and for each replay of the Tape
       └─ Branches              one BranchSupervisor per fork of this line
 
   Every line has this, a fork as the main one. `Plugins` has only those processes that

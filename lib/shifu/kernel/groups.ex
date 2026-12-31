@@ -18,6 +18,10 @@ defmodule Shifu.Kernel.Groups do
   If a plugin takes the task down, the group also starts over, and that callback
   isn't asked about an entry of that kind again. So a hard crash ends up in the same
   place as an exception.
+
+  Before a group, plugins catch up with what is on the Tape, see `Shifu.Kernel.Replay`.
+  That goes on in the place of the group, which starts over from there. If a plugin breaks
+  on it, all of it is tried again after a while, and the group waits.
   """
 
   use TypedStructor
@@ -27,6 +31,7 @@ defmodule Shifu.Kernel.Groups do
   alias Shifu.Kernel.Draft
   alias Shifu.Kernel.EntryPipeline
   alias Shifu.Kernel.Names
+  alias Shifu.Kernel.Replay
   alias Shifu.Kernel.Runtime
   alias Shifu.Kernel.State
 
@@ -34,16 +39,23 @@ defmodule Shifu.Kernel.Groups do
     @typedoc """
     A group that goes on.
 
+      * `task` - what asks the plugins, `nil` while the group waits
+      * `timer` - until it starts over by itself
+      * `job` - `:replay` while plugins catch up
       * `known` - what broke in it before
-      * `again` - starts it over after a stop
+      * `again` - starts it over
     """
 
-    field :task, EntryPipeline.t()
-    field :job, job(), enforce: true
+    field :task, EntryPipeline.t() | Replay.t()
+    field :timer, reference()
+    field :job, job() | :replay, enforce: true
     field :known, EntryPipeline.known(), default: %{}
     field :then, then(), enforce: true
     field :again, (Runtime.t() -> Runtime.t()), enforce: true
   end
+
+  # In milliseconds, until a task is started again for which there was no supervisor.
+  @soon 10
 
   @typedoc "What a group is about. It gets an empty draft once plugins have caught up."
   @type job :: (Draft.t() -> {answer :: term(), Draft.t()})
@@ -66,85 +78,76 @@ defmodule Shifu.Kernel.Groups do
   them, it asks nobody.
   """
   @spec run(Runtime.t(), [atom()], job(), then()) :: Runtime.t()
-  def run(%Runtime{group: nil} = runtime, callbacks, job, then) do
-    again = &run(&1, callbacks, job, then)
+  def run(%Runtime{group: nil, behind: nil} = runtime, callbacks, job, then) do
+    group = %__MODULE__{job: job, then: then, again: &run(&1, callbacks, job, then)}
 
-    if runtime.behind do
-      {_seen, entries} = runtime.behind
-
-      # Plugins may be behind once more after a stop, so this starts over then.
-      go_on = fn
-        {:caught_up, _draft, runtime} -> again.(runtime)
-        stuck -> then.(stuck)
-      end
-
-      start(runtime, [:apply_entry], %__MODULE__{
-        job: catch_up(entries),
-        then: go_on,
-        again: again
-      })
-    else
-      start(runtime, callbacks, %__MODULE__{job: job, then: then, again: again})
-    end
-  end
-
-  defp start(%{kernel: state} = runtime, callbacks, group) do
-    if Enum.all?(callbacks, &(State.plugins(state, &1) == [])),
-      do: finish(runtime, group, group.job.(draft(runtime))),
+    if Enum.all?(callbacks, &(State.plugins(runtime.kernel, &1) == [])),
+      do: finish(runtime, group, job.(draft(runtime))),
       else: attempt(runtime, group)
   end
 
-  # Plugins catch up from the state they have last seen, not from the one of the kernel.
-  defp draft(%{behind: {seen, _entries}}), do: draft_on(seen)
-  defp draft(%{kernel: state}), do: draft_on(state)
+  def run(%Runtime{group: nil, behind: {seen, steps}} = runtime, callbacks, job, then) do
+    group = %__MODULE__{job: :replay, then: then, again: &run(&1, callbacks, job, then)}
 
-  defp draft_on(state), do: Draft.new(state, Runtime.now(), &EntryPipeline.ask/4)
-
-  defp catch_up(entries) do
-    fn %{state: state} = draft ->
-      case Draft.catch_up(draft, entries) do
-        {:ok, draft} -> {:caught_up, %{draft | entries: []}}
-        {:crash, crash, draft} -> {{:stuck, crash}, Draft.drop(draft, state)}
-      end
-    end
+    if State.plugins(runtime.kernel, :apply_entry) == [],
+      do: caught_up(runtime, group, Replay.without_plugins(seen, steps)),
+      else: attempt(runtime, group)
   end
+
+  defp caught_up(runtime, group, draft), do: group.again.(Runtime.keep(runtime, draft))
+
+  defp draft(%{kernel: state}), do: Draft.new(state, Runtime.now(), &EntryPipeline.ask/4)
 
   defp attempt(%{starting?: true} = runtime, group),
     do: %{runtime | group: %{group | task: nil}}
 
-  # The task gets a copy of what its function refers to, so not the whole group.
-  defp attempt(runtime, %{job: job} = group) do
-    draft = draft(runtime)
-    supervisor = Names.via({:entry_pipelines, Runtime.line(runtime)})
-    watched = Map.keys(runtime.tries)
-    task = EntryPipeline.start(supervisor, fn -> job.(draft) end, group.known, watched)
-    %{runtime | group: %{group | task: task}}
+  defp attempt(runtime, group) do
+    %{runtime | group: %{group | task: start(runtime, group.job, group.known)}}
   catch
     # The supervisor of the tasks isn't there.
-    :exit, _reason ->
-      Process.send_after(self(), :resume_group, 10)
-      %{runtime | group: %{group | task: nil}}
+    :exit, _reason -> wait(runtime, group, @soon)
+  end
+
+  defp start(%{behind: {seen, steps}} = runtime, :replay, _known),
+    do: Replay.start(Names.via({:workers, Runtime.line(runtime)}), seen, steps)
+
+  # The task gets a copy of what its function refers to, so not the whole group.
+  defp start(runtime, job, known) do
+    draft = draft(runtime)
+    supervisor = Names.via({:entry_pipelines, Runtime.line(runtime)})
+    EntryPipeline.start(supervisor, fn -> job.(draft) end, known, Map.keys(runtime.tries))
+  end
+
+  defp wait(runtime, group, delay) do
+    timer = Process.send_after(self(), :resume_group, delay)
+    %{runtime | group: %{group | task: nil, timer: timer}}
   end
 
   @doc "Ends the task of the group that goes on, which starts over with `resume/1`."
   @spec park(Runtime.t()) :: Runtime.t()
-  def park(%Runtime{group: %__MODULE__{task: task} = group} = runtime) when task != nil do
-    :ok = EntryPipeline.kill(task)
-    %{runtime | group: %{group | task: nil}}
+  def park(%Runtime{group: %__MODULE__{task: task, timer: timer} = group} = runtime) do
+    if task, do: :ok = kill(task)
+    if timer, do: Process.cancel_timer(timer)
+    %{runtime | group: %{group | task: nil, timer: nil}}
   end
 
   def park(%Runtime{} = runtime), do: runtime
 
+  defp kill(%Replay{} = replay), do: Replay.kill(replay)
+  defp kill(%EntryPipeline{} = task), do: EntryPipeline.kill(task)
+
   @doc """
-  Starts a group over that waits without a task. It comes to nothing if the Tape
-  failed meanwhile.
+  Starts a group over that waits without a task, also before its time. It comes to nothing
+  if the Tape failed meanwhile.
   """
   @spec resume(Runtime.t()) :: Runtime.t()
-  def resume(%Runtime{kernel: nil, group: %__MODULE__{task: nil} = group} = runtime),
-    do: group.then.({:stuck, :rebuilding, %{runtime | group: nil}})
+  def resume(%Runtime{group: %__MODULE__{task: nil} = group} = runtime) do
+    runtime = %{park(runtime) | group: nil}
 
-  def resume(%Runtime{group: %__MODULE__{task: nil, again: again}} = runtime),
-    do: again.(%{runtime | group: nil})
+    if runtime.kernel,
+      do: group.again.(runtime),
+      else: group.then.({:stuck, :rebuilding, runtime})
+  end
 
   def resume(%Runtime{} = runtime), do: runtime
 
@@ -156,11 +159,22 @@ defmodule Shifu.Kernel.Groups do
   """
   @spec news(Runtime.t(), message :: term()) :: {:ok, Runtime.t()} | :none
   def news(
-        %Runtime{group: %__MODULE__{task: %{at: nil, task: %{ref: ref}}} = group} = runtime,
+        %Runtime{group: %__MODULE__{task: %EntryPipeline{at: nil, task: %{ref: ref}}} = group} =
+          runtime,
         {:DOWN, ref, :process, _pid, reason}
       )
       when reason in [:killed, :shutdown],
       do: {:ok, attempt(runtime, group)}
+
+  def news(%Runtime{group: %__MODULE__{task: %Replay{} = replay} = group} = runtime, message) do
+    case Replay.news(replay, message) do
+      {:done, draft} -> {:ok, caught_up(%{runtime | group: nil}, group, draft)}
+      {:crash, crash} -> {:ok, broke(%{runtime | group: nil}, group, crash)}
+      :ended -> {:ok, attempt(runtime, group)}
+      {:goes_on, replay} -> {:ok, %{runtime | group: %{group | task: replay}}}
+      :none -> :none
+    end
+  end
 
   def news(%Runtime{group: %__MODULE__{task: task} = group} = runtime, message)
       when task != nil do
@@ -168,7 +182,8 @@ defmodule Shifu.Kernel.Groups do
       {:done, result, notices} ->
         {worked, notices} = Enum.split_with(notices, &match?({:worked, _key}, &1))
         runtime = Runtime.worked(%{runtime | group: nil}, worked(worked, result))
-        {:ok, runtime |> tell(result, notices) |> finish(group, result)}
+        runtime = Enum.reduce(notices, runtime, &Runtime.notify_once(&2, &1))
+        {:ok, finish(runtime, group, result)}
 
       {:crash, crash} ->
         known = Map.put(group.known, {crash.plugin, crash.callback, crash.about}, crash)
@@ -182,6 +197,15 @@ defmodule Shifu.Kernel.Groups do
     end
   end
 
+  def news(%Runtime{}, _message), do: :none
+
+  defp broke(runtime, group, crash) do
+    case Runtime.replay_broke(runtime, crash) do
+      {:again, delay, runtime} -> wait(runtime, group, delay)
+      {:over, runtime} -> group.then.({:stuck, crash, runtime})
+    end
+  end
+
   # Not if it broke in the same group, on another entry of the kind.
   defp worked(notices, {_answer, draft}) do
     broke =
@@ -190,12 +214,6 @@ defmodule Shifu.Kernel.Groups do
 
     for({:worked, key} <- notices, do: key) -- broke
   end
-
-  # These entries are old. What a plugin does with them has been told before.
-  defp tell(runtime, {:caught_up, _draft}, _notices), do: runtime
-
-  defp tell(runtime, _result, notices),
-    do: Enum.reduce(notices, runtime, &Runtime.notify_once(&2, &1))
 
   @doc "Stops while a group goes on. Whoever asked for that gets the answer from here."
   @spec stop(Runtime.t(), Entry.t(), Runtime.from()) :: Runtime.t()
@@ -210,9 +228,6 @@ defmodule Shifu.Kernel.Groups do
       runtime -> CallFlow.end_stopped(runtime, go_on)
     end)
   end
-
-  defp finish(runtime, group, {{:stuck, crash}, draft}),
-    do: group.then.({:stuck, crash, Runtime.stay_behind(runtime, draft)})
 
   defp finish(runtime, group, {answer, %Draft{entries: []} = draft}),
     do: group.then.({answer, draft, Runtime.keep(runtime, draft)})

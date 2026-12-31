@@ -1,7 +1,7 @@
 defmodule Shifu.Kernel.Execution do
   @moduledoc """
-  Something of a plugin that is run in a task, such as a call of one of its tools, with all
-  tries it takes.
+  Something of a plugin that is run in a task, a call of one of its tools or a callback,
+  with all tries it takes.
 
   The `Shifu.Kernel.Plugin` that has it run keeps this in its state, and shows it the
   messages it gets with `news/2`. It never waits for the task, not even to end it.
@@ -30,6 +30,7 @@ defmodule Shifu.Kernel.Execution do
 
   alias Shifu.Entry
   alias Shifu.Kernel.Crash
+  alias Shifu.PluginCrash
 
   # In milliseconds, until a task is started again for which there was no supervisor.
   @soon 10
@@ -41,20 +42,26 @@ defmodule Shifu.Kernel.Execution do
     * `retry_delay` - before the second try, twice as long before each after that
     * `max_retry_delay` - the longest wait, unless `retry_delay` is longer. If the reason
       asks for more, there is no other try.
+    * `blame` - only of a callback: the crash it is if it takes too long or its task breaks,
+      without the reason
   """
   @type job :: %{
-          id: term(),
-          run: (pos_integer() -> outcome()),
-          timeout: timeout(),
-          max_retries: non_neg_integer(),
-          retry_delay: non_neg_integer(),
-          max_retry_delay: non_neg_integer()
+          required(:id) => term(),
+          required(:run) => (pos_integer() -> outcome()),
+          required(:timeout) => timeout(),
+          required(:max_retries) => non_neg_integer(),
+          required(:retry_delay) => non_neg_integer(),
+          required(:max_retry_delay) => non_neg_integer(),
+          optional(:blame) => PluginCrash.t()
         }
 
-  @typedoc "How it ended, and what to write along with that or to do instead."
+  @typedoc """
+  How it ended, and what to write along with that or to do instead. For a callback that is
+  the answer or the crash, and what to tell the application.
+  """
   @type outcome ::
           {:ok | :error | :unknown | :cancelled, term(),
-           added :: [Entry.t()] | Shifu.Kernel.ModelRewind.wanted()}
+           added :: [Entry.t()] | Shifu.Kernel.ModelRewind.wanted() | [notice :: term()]}
 
   @typedoc """
     * `{:done, outcome}` - that was it
@@ -116,7 +123,7 @@ defmodule Shifu.Kernel.Execution do
     execution = %{execution | timer: nil}
 
     if execution.state == :running,
-      do: {:goes_on, kill(execution, {:error, :timeout, []})},
+      do: {:goes_on, kill(execution, too_long(execution))},
       else: {:goes_on, attempt(execution)}
   end
 
@@ -125,7 +132,15 @@ defmodule Shifu.Kernel.Execution do
   @doc "Goes on with a task that broke, for the reason that `:gone` gave."
   @spec broke(t(), term()) :: news()
   def broke(%__MODULE__{state: :in_question} = execution, reason),
-    do: judge(execution, crashed(reason))
+    do: judge(execution, taken_down(execution, reason))
+
+  defp too_long(%{job: %{blame: blame}}), do: {:error, %{blame | reason: :timeout}, []}
+  defp too_long(_of_a_call), do: {:error, :timeout, []}
+
+  defp taken_down(%{job: %{blame: blame}}, reason),
+    do: {:error, %{blame | reason: {:exit, Crash.without_args(reason)}}, []}
+
+  defp taken_down(_of_a_call, reason), do: crashed(reason)
 
   @doc "What becomes of a process that ended with `reason`."
   @spec crashed(term()) :: outcome()
@@ -152,6 +167,11 @@ defmodule Shifu.Kernel.Execution do
     execution = put_in(execution.job.timeout, timeout)
     if execution.state == :running, do: time(no_timer(execution)), else: execution
   end
+
+  @doc "Has one that waits for its next try begin with that now."
+  @spec retry_now(t()) :: t()
+  def retry_now(%__MODULE__{state: :waiting} = execution), do: attempt(no_timer(execution))
+  def retry_now(%__MODULE__{} = execution), do: execution
 
   @doc "Ends it at once. Nobody hears of that."
   @spec kill(t()) :: :ok

@@ -16,8 +16,12 @@ defmodule Shifu.Kernel.Plugin do
   that, so nothing is kept here. Nobody but this process waits for a call, so while one
   tool waits for another one of the same plugin, that one runs.
 
-  Subscribers hear from here that something is tried again, before the next try may show any
+  Subscribers hear from here that a call is tried again, before the next try may show any
   output.
+
+  A callback is an execution as well, see `ask/2`. It belongs to the process that asks and
+  waits for the answer: if that is gone, the callback is ended, and nobody hears of it. The
+  line gets to know of each try that fails right away, not only of the last one.
 
   ## The processes of the plugin
 
@@ -66,6 +70,8 @@ defmodule Shifu.Kernel.Plugin do
   What this process tells the line.
 
     * `{:result, id, outcome}` - how a call ended
+    * `{:crashed, crash}` - a try of a callback has failed, whether or not there is another
+    * `{:notice, notice}` - what a callback did that it shouldn't
     * `{:init, plugin, result}` - what `init` brought with that configuration
     * `{:started, keys}` - the processes run, and what those of the line are registered as
     * `{:failed, reason}` - one of them didn't start, so none runs
@@ -73,10 +79,15 @@ defmodule Shifu.Kernel.Plugin do
   """
   @type news ::
           {:result, Entry.call_id(), Execution.outcome()}
+          | {:crashed, PluginCrash.t()}
+          | {:notice, term()}
           | {:init, PluginConfig.t(), {:ok, Setup.part()} | {:crash, PluginCrash.t()}}
           | {:started, [term()]}
           | {:failed, term()}
           | :ended
+
+  # A callback that somebody has asked for.
+  @typep callback :: {:callback, reference()}
 
   # A process as `init` names it, and as it was started.
   @typep child :: {term(), Supervisor.child_spec()}
@@ -84,7 +95,8 @@ defmodule Shifu.Kernel.Plugin do
   typed_structor do
     @typedoc """
       * `inits` - that are being asked, each with a configuration
-      * `executions` - the calls that go on
+      * `executions` - the calls and callbacks that go on
+      * `askers` - who waits for each callback, and a monitor of that process
       * `asked` - about those whose task is gone
       * `starting` - the task that starts processes, and the timer for all of it
       * `supervisor` - of the processes, and its monitor
@@ -96,7 +108,8 @@ defmodule Shifu.Kernel.Plugin do
     field :id, Plugin.id(), enforce: true
     field :owner, pid(), enforce: true
     field :inits, [{PluginConfig.t(), EntryPipeline.t()}], default: []
-    field :executions, %{optional(Entry.call_id()) => Execution.t()}, default: %{}
+    field :executions, %{optional(Entry.call_id() | callback()) => Execution.t()}, default: %{}
+    field :askers, %{optional(callback()) => {GenServer.from(), reference()}}, default: %{}
     field :asked, Closing.t(), enforce: true
     field :starting, {Task.t(), reference() | nil}
     field :supervisor, {pid(), reference()}
@@ -130,6 +143,17 @@ defmodule Shifu.Kernel.Plugin do
   def run(pid, job), do: GenServer.cast(pid, {:run, job})
 
   @doc """
+  Has it run a callback, a `Shifu.Kernel.Callback.job/4`, and waits for the answer or the crash
+  of the last try. Exits if this process ends before that.
+  """
+  @spec ask(pid(), Execution.job()) :: {:ok, term()} | {:crash, PluginCrash.t()}
+  def ask(pid, %{id: {:callback, _ref}} = job), do: GenServer.call(pid, {:ask, job}, :infinity)
+
+  @doc "Has the callbacks that wait for their next try begin with it now."
+  @spec retry_now(pid()) :: :ok
+  def retry_now(pid), do: GenServer.cast(pid, :retry_now)
+
+  @doc """
   Has it end a call at once. The line still hears how that ended: as `:cancelled`, or with
   what was there first.
   """
@@ -159,9 +183,17 @@ defmodule Shifu.Kernel.Plugin do
       else: {:noreply, start_init(state, plugin)}
   end
 
-  def handle_cast({:run, job}, state) do
-    execution = Execution.start(Names.via({:workers, key(state)}), job)
-    {:noreply, put_in(state.executions[job.id], execution)}
+  def handle_cast({:run, job}, state), do: {:noreply, execute(state, job)}
+
+  # Calls that wait go on waiting: their tools have said for how long.
+  def handle_cast(:retry_now, state) do
+    executions =
+      Map.new(state.executions, fn
+        {{:callback, _ref} = id, execution} -> {id, Execution.retry_now(execution)}
+        call -> call
+      end)
+
+    {:noreply, %{state | executions: executions}}
   end
 
   # What became of one that isn't there any more is on its way to the line.
@@ -196,6 +228,11 @@ defmodule Shifu.Kernel.Plugin do
   def handle_cast(_unknown, state), do: {:stop, {:bad_cast, __MODULE__}, state}
 
   @impl GenServer
+  def handle_call({:ask, job}, {pid, _tag} = from, state) do
+    asker = {from, Process.monitor(pid)}
+    {:noreply, execute(put_in(state.askers[job.id], asker), job)}
+  end
+
   def handle_call(_unknown, _from, state), do: {:stop, {:bad_call, __MODULE__}, state}
 
   @impl GenServer
@@ -228,13 +265,13 @@ defmodule Shifu.Kernel.Plugin do
 
   # Among others the exits of tasks that are linked.
   def handle_info(message, state) do
-    with :none <- call_news(state, message),
+    with :none <- asker_gone(state, message),
+         :none <- execution_news(state, message),
          :none <- Closing.answer(state.asked, message) do
       {:noreply, init_news(state, message)}
     else
       {:broke, {id, reason}, asked} ->
-        execution = state.executions[id]
-        {:noreply, went(%{state | asked: asked}, id, Execution.broke(execution, reason))}
+        {:noreply, broke(%{state | asked: asked}, id, reason)}
 
       {:closing, asked} ->
         {:noreply, %{state | asked: asked}}
@@ -268,9 +305,14 @@ defmodule Shifu.Kernel.Plugin do
   defp tell(state, news),
     do: GenServer.cast(state.owner, {:plugin, self(), state.id, news})
 
-  # Calls
+  # Calls and callbacks
 
-  defp call_news(state, message) do
+  defp execute(state, job) do
+    execution = Execution.start(Names.via({:workers, key(state)}), job)
+    put_in(state.executions[job.id], execution)
+  end
+
+  defp execution_news(state, message) do
     Enum.find_value(state.executions, :none, fn {id, execution} ->
       case Execution.news(execution, message) do
         :none -> nil
@@ -279,12 +321,43 @@ defmodule Shifu.Kernel.Plugin do
     end)
   end
 
+  defp broke(state, id, reason) do
+    case state.executions do
+      %{^id => execution} -> went(state, id, Execution.broke(execution, reason))
+      # Whoever asked for it went meanwhile, and nobody is to blame for that.
+      _forgotten -> state
+    end
+  end
+
+  defp went(state, {:callback, _ref} = id, {:done, {kind, result, notices}}) do
+    for notice <- notices, do: tell(state, {:notice, notice})
+
+    answer =
+      case kind do
+        :ok ->
+          {:ok, result}
+
+        :error ->
+          tell(state, {:crashed, result})
+          {:crash, result}
+      end
+
+    {from, _monitor} = state.askers[id]
+    GenServer.reply(from, answer)
+    forget(state, id)
+  end
+
   defp went(state, id, {:done, outcome}) do
     tell(state, {:result, id, outcome})
     %{state | executions: Map.delete(state.executions, id)}
   end
 
   defp went(state, id, {:goes_on, execution}), do: put_in(state.executions[id], execution)
+
+  defp went(state, {:callback, _ref} = id, {:retrying, crash, execution}) do
+    tell(state, {:crashed, crash})
+    put_in(state.executions[id], execution)
+  end
 
   # Nobody could check the reason, so only the subscribers get it.
   defp went(state, id, {:retrying, reason, execution}) do
@@ -297,6 +370,23 @@ defmodule Shifu.Kernel.Plugin do
   defp went(state, id, {:gone, reason, execution}) do
     state = %{state | asked: Closing.ask(state.asked, key(state), {id, reason})}
     put_in(state.executions[id], execution)
+  end
+
+  defp asker_gone(state, {:DOWN, monitor, :process, _pid, _reason}) do
+    Enum.find_value(state.askers, :none, fn {id, {_from, asked}} ->
+      if asked == monitor do
+        :ok = Execution.kill(state.executions[id])
+        forget(state, id)
+      end
+    end)
+  end
+
+  defp asker_gone(_state, _message), do: :none
+
+  defp forget(state, id) do
+    {{_from, monitor}, askers} = Map.pop!(state.askers, id)
+    Process.demonitor(monitor, [:flush])
+    %{state | askers: askers, executions: Map.delete(state.executions, id)}
   end
 
   # `init`

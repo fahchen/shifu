@@ -315,7 +315,17 @@ defmodule Shifu.AssignTest do
         context = %{context | id: "#{context.id} #{callback}"}
         on_exit(fn -> Shifu.close_session(context.id) end)
         session = start(context, plugins: [{First, [{callback, answer}]}])
-        assert {:error, %PluginCrash{callback: ^callback}} = send_and_wait(session, "m1", "hi")
+        :ok = Shifu.subscribe(session)
+        input = Task.async(fn -> send_and_wait(session, "m1", "hi") end)
+
+        assert_receive {:shifu, _id,
+                        {:notice, {:plugin_crashed, %PluginCrash{callback: ^callback} = crash}}},
+                       2_000
+
+        # The list of plugins is on the Tape already, so the input waits behind that.
+        if callback == :apply_entry,
+          do: assert(crash.about == :plugins_changed and Task.shutdown(input) == nil),
+          else: assert(Task.await(input) == {:error, crash})
       end
     end
 

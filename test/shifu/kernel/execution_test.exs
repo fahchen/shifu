@@ -3,6 +3,7 @@ defmodule Shifu.Kernel.ExecutionTest do
 
   alias Shifu.Kernel.Execution
   alias Shifu.Kernel.Names
+  alias Shifu.PluginCrash
 
   @moduletag :capture_log
 
@@ -322,6 +323,35 @@ defmodule Shifu.Kernel.ExecutionTest do
     assert {:retrying, :one, execution} = ends(execution, 1, {:error, :one, []})
     assert Execution.kill(execution) == :ok
     assert Process.read_timer(execution.timer) == false
+  end
+
+  describe "a callback" do
+    @blame %PluginCrash{plugin: Enum, callback: :map, about: :input_received, reason: nil}
+
+    test "that takes too long is the crash of its plugin", %{supervisor: supervisor} do
+      execution = start(supervisor, timeout: 20, blame: @blame)
+      assert {:goes_on, execution} = news(execution)
+      assert news(execution) == {:done, {:error, %{@blame | reason: :timeout}, []}}
+    end
+
+    test "that takes its task down is that, too", %{supervisor: supervisor} do
+      execution = start(supervisor, max_retries: 1, blame: @blame)
+      Process.exit(trying(1), :kill)
+      assert {:gone, :killed, execution} = news(execution)
+      crash = %{@blame | reason: {:exit, :killed}}
+      assert {:retrying, ^crash, execution} = Execution.broke(execution, :killed)
+      assert {:goes_on, execution} = news(execution)
+      assert ends(execution, 2, {:ok, 2, []}) == {:done, {:ok, 2, []}}
+    end
+  end
+
+  test "can begin with the next try before its time", %{supervisor: supervisor} do
+    execution = start(supervisor, max_retries: 1, retry_delay: 60_000)
+    assert Execution.retry_now(execution) == execution
+    assert {:retrying, :one, waits} = ends(execution, 1, {:error, :one, []})
+    execution = Execution.retry_now(waits)
+    assert Process.read_timer(waits.timer) == false
+    assert ends(execution, 2, {:error, :two, []}) == {:done, {:error, :two, []}}
   end
 
   test "tells why a process ended" do

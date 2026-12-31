@@ -87,6 +87,7 @@ defmodule Shifu.Kernel.Branch do
   alias Shifu.Kernel.LinePlugins
   alias Shifu.Kernel.ModelRewind
   alias Shifu.Kernel.Names
+  alias Shifu.Kernel.Replay
   alias Shifu.Kernel.Requests
   alias Shifu.Kernel.Rules
   alias Shifu.Kernel.Runtime
@@ -279,7 +280,7 @@ defmodule Shifu.Kernel.Branch do
     do: {:noreply, coordinate(branch, &LinePlugins.share_again/1)}
 
   # From the task that asks the plugins. Some come too late.
-  def handle_cast({EntryPipeline, _id, _news} = message, branch),
+  def handle_cast({task, _id, _news} = message, branch) when task in [EntryPipeline, Replay],
     do: {:noreply, arrived(branch, {:cast, message})}
 
   # Only the kernel casts to this, so that is a bug in it.
@@ -758,6 +759,10 @@ defmodule Shifu.Kernel.Branch do
       do: put_off(branch, message),
       else: branch |> take_up(message) |> catch_up()
   end
+
+  # A group that waits doesn't do so any longer.
+  defp arrived(branch, {:call, :ask_again, _from} = message),
+    do: branch |> put_off(message) |> update(&Groups.resume/1) |> settle()
 
   defp arrived(branch, {:call, _request, _from} = message), do: put_off(branch, message)
 
