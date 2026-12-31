@@ -111,7 +111,8 @@ defmodule Shifu.Kernel.Groups do
     foreground? =
       case Job.call_id(job) do
         nil -> job.about == :look
-        id -> session.calls[id].mode == :foreground
+        # It may be over: a rewind is asked for again if the Tape failed meanwhile.
+        id -> match?(%{^id => %{mode: :foreground}}, session.calls)
       end
 
     if foreground? and match?(%{stopping: false}, session.run), do: :run, else: :task

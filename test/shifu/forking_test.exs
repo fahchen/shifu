@@ -402,6 +402,42 @@ defmodule Shifu.ForkingTest do
   end
 
   describe "plugins" do
+    test "goes back once, also if the Tape failed while its plugins were got ready", context do
+      test = self()
+      wait? = :atomics.new(1, [])
+
+      init = fn _thread ->
+        if :atomics.get(wait?, 1) == 1 do
+          send(test, {:init, self()})
+          receive(do: (:go -> :ok))
+        end
+
+        %{}
+      end
+
+      session = open_session(context, [{Late, init: init}, Forking, DefaultLoop])
+      script(context, [[{"back", %{"summary" => "again"}}]])
+      :ok = send_and_wait(session, "m1", "look")
+      assert_receive {:back, "again", tool}
+      :ok = Shifu.remove_plugin(session, Late)
+      :atomics.put(wait?, 1, 1)
+      line = thread(context)
+      send(tool, :go)
+      assert_receive {:init, first}
+
+      FaultyTape.break(context.faults, :append, :error)
+      note = Entry.custom_recorded("note", nil)
+      assert {:error, _reason} = Shifu.append(session, "n1", note)
+      await(fn -> Shifu.append(session, "n2", note) == :ok end)
+      :atomics.put(wait?, 1, 0)
+      send(first, :go)
+      await(fn -> went_back(context) == 1 end)
+      :ok = over(context, session)
+      assert went_back(context) == 1
+      assert users(context) == ["look", "again"]
+      assert thread(context) == line
+    end
+
     defp keeper(opts), do: [{Gatekeeper, opts}, Forking, DefaultLoop]
 
     test "can deny the call", context do
