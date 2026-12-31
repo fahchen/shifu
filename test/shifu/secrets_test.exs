@@ -552,7 +552,7 @@ defmodule Shifu.SecretsTest do
     end
 
     defp stop_keeper(context),
-      do: Supervisor.stop(Names.whereis({:plugin, context.id, Secrets}))
+      do: Supervisor.stop(Names.whereis({:plugin_children, context.id, Secrets}))
 
     test "what else the Session answers is passed on", context do
       start(context, plugins: [{Secrets, secrets: %{"a" => {:env, @env}}}])
@@ -640,9 +640,9 @@ defmodule Shifu.SecretsTest do
         end
       end)
 
-      Process.exit(branch(context), :kill)
+      :ok = GenServer.cast(branch(context), {:storage_failed, :broken})
       assert_receive {:reading, writer}
-      assert_receive {:trace, _pid, :receive, {_tag, %{state: :starting}}}
+      assert_receive {:trace, _pid, :receive, {_tag, %{state: :rebuilding}}}
       :erlang.trace(task.pid, false, [:receive])
       send(writer, :read)
       send(asking, {:answer, {:ok, "made-up-slow"}})
@@ -654,7 +654,8 @@ defmodule Shifu.SecretsTest do
       keeper = keeper(context)
 
       :ok = Secrets.Keeper.expect(keeper, :mine)
-      :ok = deliver_and_end(keeper, :mine, "made-up")
+      :ok = deliver(keeper, :mine, "made-up")
+      written(keeper, {"main", 2}, :ok)
 
       other =
         Task.async(fn ->
@@ -670,50 +671,56 @@ defmodule Shifu.SecretsTest do
     test "hears of the value once the read is on the Tape", context do
       keeper = keeper(context)
       :ok = Secrets.Keeper.expect(keeper, :mine)
-      test = self()
-
-      reader =
-        spawn(fn ->
-          :ok = Secrets.Keeper.deliver(keeper, :mine, {:ok, fn -> "made-up" end}, nil)
-          send(test, :delivered)
-
-          receive do
-            :written -> :ok
-          end
-        end)
-
-      assert_receive :delivered
+      :ok = deliver(keeper, :mine, "made-up")
       assert Secrets.Keeper.await(keeper, :mine) == :pending
-      send(reader, :written)
-      await(fn -> :sys.get_state(keeper).waiting.mine.reader == nil end)
+      assert Secrets.Keeper.take(keeper, :mine) == :pending
+      # Of another read, and then of this one.
+      written(keeper, {"main", 3}, :ok)
+      assert Secrets.Keeper.await(keeper, :mine) == :pending
+      written(keeper, {"main", 2}, :ok)
       assert {:ok, _value} = Secrets.Keeper.await(keeper, :mine)
+      # There is nothing left to follow the Session for.
+      assert :sys.get_state(keeper).follower == nil
     end
 
-    test "gets nothing from a read that was ended on the way", context do
+    test "hears of it as it is written", context do
       keeper = keeper(context)
-      :ok = Secrets.Keeper.expect(keeper, :mine)
       test = self()
 
-      reader =
-        spawn(fn ->
-          :ok = Secrets.Keeper.deliver(keeper, :mine, {:ok, fn -> "made-up" end}, nil)
-          send(test, :delivered)
-          Process.sleep(:infinity)
+      waiting =
+        Task.async(fn ->
+          :ok = Secrets.Keeper.expect(keeper, :mine)
+          :ok = deliver(keeper, :mine, "made-up")
+          send(test, :waits)
+
+          answers = Stream.repeatedly(fn -> Secrets.Keeper.await(keeper, :mine) end)
+          Enum.find(answers, &(&1 != :pending))
         end)
 
-      assert_receive :delivered
-      Process.exit(reader, :kill)
-      await(fn -> :sys.get_state(keeper).waiting.mine.reader == nil end)
-      assert Secrets.Keeper.take(keeper, :mine) == :none
+      assert_receive :waits
+      await(fn -> :sys.get_state(keeper).waiting.mine.from != nil end)
+      written(keeper, {"main", 2}, :ok)
+      assert {:ok, _value} = Task.await(waiting)
     end
 
-    defp deliver_and_end(keeper, key, value) do
-      task =
-        Task.async(fn -> Secrets.Keeper.deliver(keeper, key, {:ok, fn -> value end}, nil) end)
+    for outcome <- [:cancelled, :unknown] do
+      test "gets nothing from a read that ends as #{outcome}", context do
+        keeper = keeper(context)
+        :ok = Secrets.Keeper.expect(keeper, :mine)
+        :ok = deliver(keeper, :mine, "made-up")
+        written(keeper, {"main", 2}, unquote(outcome))
+        assert Secrets.Keeper.take(keeper, :mine) == :none
+      end
+    end
 
-      :ok = Task.await(task)
-      await(fn -> :sys.get_state(keeper).waiting[key].reader == nil end)
-      :ok
+    defp deliver(keeper, key, value),
+      do: Secrets.Keeper.deliver(keeper, key, {"main", 2}, {:ok, fn -> value end}, nil)
+
+    # As its follower says it.
+    defp written(keeper, id, outcome) do
+      entry = Entry.call_finished(id, outcome, nil)
+      entry = Entry.put_position(entry, {"main", 4}, DateTime.utc_now())
+      send(keeper, {:written, :sys.get_state(keeper).follower, entry})
     end
 
     test "is forgotten when gone", context do
@@ -723,8 +730,9 @@ defmodule Shifu.SecretsTest do
 
       assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
       await(fn -> :sys.get_state(keeper).waiting == %{} end)
-      assert Secrets.Keeper.deliver(keeper, :mine, {:ok, fn -> "made-up" end}, nil) == :ok
-      assert :sys.get_state(keeper).waiting == %{}
+      assert deliver(keeper, :mine, "made-up") == :ok
+      assert %{waiting: waiting, follower: nil} = :sys.get_state(keeper)
+      assert waiting == %{}
       # A tick for a wait that is over says nothing.
       send(keeper, {:tick, :mine, :over})
       assert :sys.get_state(keeper).waiting == %{}

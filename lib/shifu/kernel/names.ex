@@ -22,12 +22,10 @@ defmodule Shifu.Kernel.Names do
           | {:branch, line()}
           | {:branches, line()}
           | {:plugins, line()}
-          | {:plugin_manager, line()}
           | {:plugin, line(), Plugin.id()}
+          | {:plugin_children, line(), Plugin.id()}
           | {:child, line(), term()}
-          | {:tool_runners, line()}
-          | {:entry_pipelines, line()}
-          | {:call, String.t(), Entry.call_id()}
+          | {:workers, line()}
 
   @doc "The line of a Session."
   @spec line(String.t(), Entry.line()) :: line()
@@ -44,10 +42,6 @@ defmodule Shifu.Kernel.Names do
   @doc "The name to register a process under, and to call it by."
   @spec via(key()) :: {:via, Registry, {Shifu.Registry, key()}}
   def via(key), do: {:via, Registry, {Shifu.Registry, key}}
-
-  @doc "The same, with a value beside the name that `lookup/1` returns."
-  @spec via(key(), term()) :: {:via, Registry, {Shifu.Registry, key(), term()}}
-  def via(key, value), do: {:via, Registry, {Shifu.Registry, key, value}}
 
   @doc "The process with that name right now."
   @spec whereis(key()) :: pid() | nil

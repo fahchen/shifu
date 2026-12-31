@@ -264,9 +264,9 @@ defmodule Shifu.SecretsModelTest do
     key = vault({:error, :unavailable})
     service = FakeService.start([says("hi")])
 
-    # The source is back once the first request has failed.
+    # The source is back once the first read has failed.
     back = fn _session, entry ->
-      with %{type: :call_finished, data: %{value: {:secret_unavailable, _name}}} <- entry do
+      with %{type: :call_finished, data: %{outcome: :error}} <- entry do
         send(test, :failed)
         change(key, {:ok, @key})
       end
@@ -280,8 +280,10 @@ defmodule Shifu.SecretsModelTest do
       model(service, api_key: Shifu.secret("key"))
     ]
 
-    assert [%{outcome: :error}, %{outcome: :ok}] = run(context, plugins)
+    assert [%{outcome: :ok}] = run(context, plugins)
     assert_received :failed
+    unavailable = {:secret_unavailable, "key"}
+    assert_received {:shifu, _id, {:notice, {:retrying, _call_id, ^unavailable}}}
   end
 
   test "has the reason of a plugin that denies or holds the read", context do

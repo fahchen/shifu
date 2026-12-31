@@ -2,6 +2,7 @@ defmodule Shifu.Tape.Jsonl.KernelTest do
   use ExUnit.Case, async: true
 
   alias Shifu.Entry
+  alias Shifu.Kernel.Callback
   alias Shifu.Kernel.Draft
   alias Shifu.Kernel.Storage
   alias Shifu.SetupHelper
@@ -30,13 +31,13 @@ defmodule Shifu.Tape.Jsonl.KernelTest do
   defp start(tape, version) do
     {:ok, setup} = SetupHelper.new(id: "s_1", plugins: [{Inputs, version: version}], tools: %{})
     {:ok, state, entries, _last} = Storage.load(tape, setup.state)
-    {:ok, draft} = state |> Draft.new(@at) |> Draft.catch_up(entries)
+    {:ok, draft} = state |> Draft.new(@at, &Callback.call/4) |> Draft.catch_up(entries)
     {draft.state, length(entries)}
   end
 
   defp write(tape, state) do
     input = Entry.input_received("m#{state.session.number}", Base.encode64(:rand.bytes(300)))
-    {:ok, draft} = state |> Draft.new(@at) |> Draft.put(input)
+    {:ok, draft} = state |> Draft.new(@at, &Callback.call/4) |> Draft.put(input)
     :ok = Storage.append(tape, "main", state.session.number, Draft.entries(draft))
     :ok = Storage.save_snapshot(tape, draft.state)
     draft.state

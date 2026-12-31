@@ -24,6 +24,12 @@ defmodule Shifu.PluginProcessesTest do
   # Besides those of the test there is the one that `start/2` adds.
   defp same?(some, plugins), do: Map.take(plugins, Map.keys(some)) == some
 
+  defp kill_branch(context) do
+    old = branch(context)
+    Process.exit(old, :kill)
+    await(fn -> branch(context) not in [nil, old] end)
+  end
+
   defp now(session, some),
     do: await(fn -> same?(some, Shifu.status(session).plugins) end)
 
@@ -42,20 +48,19 @@ defmodule Shifu.PluginProcessesTest do
       assert_receive {:ending, ^old}
     end
 
-    test "is waited for by the manager of a new supervisor of plugins", context do
+    test "is waited for under a new supervisor of plugins", context do
       %{session: session, old: old} = slow(context)
       end_it(old, :plugins, context)
 
+      # The next supervisor is there, and no process of the plugin until this one is gone.
+      await(fn -> Names.whereis({:plugins, context.id}) end)
       await(fn -> match?(%{state: :starting}, Shifu.status(session)) end)
-      manager = Names.whereis({:plugin_manager, context.id})
-      await(fn -> :sys.get_state(manager).awaited != nil end)
       refute_received {:started, _new}
 
       send(old, :end)
-      assert_receive {:started, new}
+      assert_receive {:started, new}, 2_000
       assert new != old
       now(session, %{Shifu.SlowToEnd => :running})
-      assert Names.whereis({:plugin_manager, context.id}) == manager
     end
 
     test "is waited for before the line is started again", context do
@@ -116,7 +121,7 @@ defmodule Shifu.PluginProcessesTest do
     assert_receive {:shifu, _id, {:notice, {:plugin_processes_failed, Starting, :no_network}}}
     # Not one of them is left.
     assert_receive {:DOWN, ^monitor, :process, ^first, _reason}
-    assert Names.whereis({:plugin, context.id, Starting}) == nil
+    assert Names.whereis({:plugin_children, context.id, Starting}) == nil
 
     stopped = %{Finisher => :no_processes, Echo => :running, Starting => :stopped}
     # The notice may come before the Tape is read.
@@ -125,8 +130,10 @@ defmodule Shifu.PluginProcessesTest do
     assert send_and_wait(session, "m1", "hi") == :ok
     await(fn -> types(context) == [:input_received, :run_finished] end)
 
-    # The next agent knows as well.
-    crash(context)
+    # The next branch tries again.
+    kill_branch(context)
+    assert_receive {:starting, one}
+    send(one, {:fail, :no_network})
     now(session, stopped)
   end
 
@@ -150,7 +157,7 @@ defmodule Shifu.PluginProcessesTest do
   test "that crash over and over only stop their plugin", context do
     session = start(context, plugins: [Echo, {Echo, as: :docs}])
     assert Shifu.subscribe(session) == :ok
-    supervisor = Names.whereis({:plugin, context.id, Echo})
+    supervisor = Names.whereis({:plugin_children, context.id, Echo})
     monitor = Process.monitor(supervisor)
 
     for _time <- 1..4 do
@@ -165,9 +172,9 @@ defmodule Shifu.PluginProcessesTest do
     assert send_and_wait(session, "m1", "hi") == :ok
     refute_received {:shifu, _id, {:notice, _notice}}
 
-    # The next agent is told that they started, and finds out.
-    crash(context)
-    now(session, %{Echo => :stopped, {Echo, :docs} => :running})
+    # The next branch tries again.
+    crash_branch(context)
+    now(session, %{Echo => :running, {Echo, :docs} => :running})
   end
 
   defp child_of(supervisor) do
@@ -189,7 +196,7 @@ defmodule Shifu.PluginProcessesTest do
       )
 
     assert_receive {:starting, one}
-    supervisor = Names.whereis({:plugin, context.id, Starting})
+    supervisor = Names.whereis({:plugin_children, context.id, Starting})
     Process.exit(supervisor, :kill)
     now(session, %{Starting => :stopped})
     send(one, :go_on)
@@ -238,37 +245,77 @@ defmodule Shifu.PluginProcessesTest do
     refute log =~ "whisper of a child"
   end
 
-  test "are ended and started anew by a manager that starts again", context do
+  test "end with the branch, and the next one starts them", context do
+    plugins = [Echo, {Starting, fun: fn -> {:error, :no_network} end}, Finisher]
+    states = %{Echo => :running, Starting => :stopped, Finisher => :no_processes}
+    session = start(context, plugins: plugins)
+    now(session, states)
+    process = plugin(context, Echo)
+    children = Names.whereis({:plugin_children, context.id, Echo})
+    ended = for pid <- [process, children, child_of(children)], do: Process.monitor(pid)
+
+    crash_branch(context)
+    for monitor <- ended, do: assert_receive({:DOWN, ^monitor, :process, _pid, _reason})
+    now(session, states)
+    assert plugin(context, Echo) not in [nil, process]
+    assert Names.whereis({:plugin_children, context.id, Echo}) not in [nil, children]
+    assert send_and_wait(session, "m1", "hi") == :ok
+  end
+
+  test "end with the branch also while they start", context do
+    options = [
+      id: context.id,
+      tape: context.storage,
+      plugins: Shifu.Held.name([{Starting, fun: Starting.waits(self())}, Echo])
+    ]
+
+    {:ok, session} = Shifu.start_session(options)
+    assert_receive {:starting, one}
+    monitor = Process.monitor(one)
+    kill_branch(context)
+    assert_receive {:DOWN, ^monitor, :process, ^one, _reason}
+    assert_receive {:starting, two}
+    send(two, :go_on)
+    now(session, %{Starting => :running, Echo => :running})
+    refute_received {:starting, _another}
+  end
+
+  test "are waited for by a call that comes while they are gone", context do
+    test = self()
+    run = fn _args, _context -> {:ok, send(test, :ran)} end
+    session = start(context, toolbox: %{"note" => [run: run]})
+    _state = rest(context)
+    # Until this one answers, the line doesn't know whether the plugin broke, and asks for
+    # no other process.
+    supervisor = Names.whereis({:branch_supervisor, context.id})
+    :ok = :sys.suspend(supervisor)
+    Process.exit(plugin(context, Shifu.Toolbox), :kill)
+    await(fn -> plugin(context, Shifu.Toolbox) == nil end)
+
+    :ok = Shifu.call(session, "note", %{}, id: "c1")
+    # By then the line has tried to start it.
+    %{runtime: runtime} = rest(context)
+    assert [%{status: :requested}] = Map.values(runtime.calls.open)
+    refute_received :ran
+
+    :ok = :sys.resume(supervisor)
+    assert_receive :ran, 2_000
+    await(fn -> rest(context).runtime.calls.open == %{} end)
+    refute_received :ran
+  end
+
+  test "that nobody is there for any more end when the next branch looks", context do
     session = start(context, plugins: [Echo])
-    before = Names.whereis({:plugin, context.id, Echo})
-    Process.exit(Names.whereis({:plugin_manager, context.id}), :kill)
+    # Killed with the branch, so nobody sees to it.
+    supervisor = Names.whereis({:branch_supervisor, context.id})
+    children = Names.whereis({:plugin_children, context.id, Echo})
+    monitor = Process.monitor(children)
+    :ok = :sys.suspend(supervisor)
+    for pid <- [branch(context), plugin(context, Echo)], do: Process.exit(pid, :kill)
+    :ok = :sys.resume(supervisor)
 
-    await(fn -> Names.whereis({:plugin, context.id, Echo}) not in [nil, before] end)
-    refute Process.alive?(before)
+    assert_receive {:DOWN, ^monitor, :process, ^children, _reason}, 2_000
     now(session, %{Echo => :running})
-  end
-
-  test "are kept out of the log if the manager breaks", context do
-    start(context, plugins: [{Echo, key: "whisper to the manager"}])
-    manager = Names.whereis({:plugin_manager, context.id})
-    monitor = Process.monitor(manager)
-
-    log =
-      capture_log(fn ->
-        # It takes no calls.
-        assert catch_exit(GenServer.call(manager, :unknown))
-        assert_receive {:DOWN, ^monitor, :process, ^manager, _reason}
-        await(fn -> Names.whereis({:plugin_manager, context.id}) end)
-      end)
-
-    assert log =~ "Shifu.Kernel.PluginManager"
-    refute log =~ "whisper to the manager"
-  end
-
-  test "are looked at in the log without the options", context do
-    start(context, plugins: [{Echo, key: "secret option"}])
-    manager = Names.whereis({:plugin_manager, context.id})
-    assert inspect(:sys.get_status(manager), limit: :infinity) =~ context.id
-    refute inspect(:sys.get_status(manager), limit: :infinity) =~ "secret"
+    assert Names.whereis({:plugin_children, context.id, Echo}) != children
   end
 end

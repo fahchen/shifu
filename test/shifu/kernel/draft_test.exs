@@ -4,6 +4,7 @@ defmodule Shifu.Kernel.DraftTest do
   import Shifu.Plugin, only: [assign: 3]
 
   alias Shifu.Entry
+  alias Shifu.Kernel.Callback
   alias Shifu.Kernel.Draft
   alias Shifu.Kernel.State
   alias Shifu.PluginCrash
@@ -24,7 +25,7 @@ defmodule Shifu.Kernel.DraftTest do
 
   defp draft(plugins) do
     {:ok, setup} = SetupHelper.new(id: "s_1", plugins: plugins, tools: %{})
-    Draft.new(setup.state, @at)
+    Draft.new(setup.state, @at, &Callback.call/4)
   end
 
   defp count(session, _entry),
@@ -74,18 +75,17 @@ defmodule Shifu.Kernel.DraftTest do
   test "a crash keeps an entry out" do
     draft = draft([{Counter, apply_entry: &oops/2}])
 
-    assert {:crash, %PluginCrash{plugin: Counter} = crash, crashed} = Draft.put(draft, @input)
-    assert crashed.notices == [plugin_crashed: crash]
-    assert Draft.drop(crashed, draft.state).state == draft.state
+    assert {:crash, %PluginCrash{plugin: Counter, reason: %RuntimeError{message: "oops"}}} =
+             Draft.put(draft, @input)
   end
 
   test "a plugin that is skipped doesn't see an entry" do
     draft = draft([{Watcher, apply_entry: &not_a_session/2}])
 
-    assert {:crash, %PluginCrash{reason: {:not_a_session, :oops}} = crash, _draft} =
+    assert {:crash, %PluginCrash{reason: {:not_a_session, :oops}} = crash} =
              Draft.put(draft, @input)
 
-    skipped = Draft.new(State.skip(draft.state, crash), draft.written_at)
+    skipped = Draft.new(State.skip(draft.state, crash), draft.written_at, &Callback.call/4)
     assert {:ok, %Draft{notices: []}} = Draft.put(skipped, @input)
   end
 
@@ -98,6 +98,6 @@ defmodule Shifu.Kernel.DraftTest do
     assert Draft.entries(caught_up) == entries
 
     draft = draft([{Counter, apply_entry: &oops/2}])
-    assert {:crash, %PluginCrash{}, %Draft{notices: [_only_one]}} = Draft.catch_up(draft, entries)
+    assert {:crash, %PluginCrash{about: :input_received}} = Draft.catch_up(draft, entries)
   end
 end

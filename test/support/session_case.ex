@@ -5,11 +5,12 @@ defmodule Shifu.SessionCase do
 
   use ExUnit.CaseTemplate
 
-  alias Shifu.DefaultLoop
   alias Shifu.FaultyTape
   alias Shifu.Held
+  alias Shifu.Kernel.Groups
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
+  alias Shifu.Model
   alias Shifu.Tape
   alias Shifu.Toolbox
 
@@ -73,12 +74,11 @@ defmodule Shifu.SessionCase do
     Shifu.await_reply(ref)
   end
 
-  @doc "The plugins, with a loop that sends a failed request again at once by default."
+  @doc "The plugins, with a model that sends a failed request again at once by default."
   @spec without_delay([Shifu.Plugin.spec()]) :: [Shifu.Plugin.spec()]
   def without_delay(plugins) do
     Enum.map(plugins, fn
-      DefaultLoop -> {DefaultLoop, retry_delay: 0}
-      {DefaultLoop, opts} -> {DefaultLoop, Keyword.put_new(opts, :retry_delay, 0)}
+      {Model, opts} -> {Model, Keyword.put_new(opts, :retry_delay, 0)}
       other -> other
     end)
   end
@@ -99,6 +99,57 @@ defmodule Shifu.SessionCase do
   @spec branch(map()) :: pid() | nil
   def branch(context), do: Names.whereis({:branch, context.id})
 
+  @doc "The process that runs the code of a plugin of the main line."
+  @spec plugin(map(), Shifu.Plugin.id()) :: pid() | nil
+  def plugin(context, id), do: Names.whereis({:plugin, context.id, id})
+
+  @doc """
+  The task that runs a call right now, `nil` if none does.
+
+  Besides the context of a test it takes whatever else has the `id` of the Session.
+  """
+  @spec worker(%{id: String.t()}, Shifu.Entry.call_id()) :: pid() | nil
+  def worker(%{id: id}, {line, _number} = call_id) do
+    Enum.find_value(plugins(id, line), fn plugin ->
+      case :sys.get_state(plugin).executions do
+        %{^call_id => %{task: %Task{pid: pid}}} -> pid
+        _not_here -> nil
+      end
+    end)
+  catch
+    # One of them is gone meanwhile.
+    :exit, _reason -> nil
+  end
+
+  @doc "Whether a call has its result, and that isn't written yet."
+  @spec done?(map(), Shifu.Entry.call_id()) :: boolean()
+  def done?(context, call_id) do
+    open = :sys.get_state(branch(context)).runtime.calls.open
+    match?(%{^call_id => %{status: :finished}}, open)
+  end
+
+  # The process of each plugin of a line.
+  defp plugins(id, line) do
+    children = DynamicSupervisor.which_children(Names.via({:plugins, Names.line(id, line)}))
+    for {:undefined, pid, :worker, [Shifu.Kernel.Plugin]} <- children, do: pid
+  end
+
+  @doc "Kills that one and waits for the next."
+  @spec crash_plugin(map(), Shifu.Plugin.id()) :: pid()
+  def crash_plugin(context, id) do
+    pid = plugin(context, id)
+    Process.exit(pid, :kill)
+    await(fn -> with next when next != pid <- plugin(context, id), do: next end)
+  end
+
+  @doc "As if the process of a plugin had broken five times in a row, just now."
+  @spec last_try(map(), Shifu.Plugin.id()) :: :ok
+  def last_try(context, id) do
+    now = System.monotonic_time(:millisecond)
+    :sys.replace_state(branch(context), &put_in(&1.plugins.crashes[id], {5, now}))
+    :ok
+  end
+
   @doc """
   Waits until the Session has nothing left to do, and returns the state of its
   branch.
@@ -108,19 +159,50 @@ defmodule Shifu.SessionCase do
   @spec rest(map()) :: Shifu.Kernel.Branch.t()
   def rest(context) do
     await(fn ->
+      # First those that have something to tell the branch.
+      ended? = calls_settled?(context)
+      retrying? = retrying?(context)
       %{busy: busy, jobs: jobs} = :sys.get_state(pid(context))
       state = :sys.get_state(branch(context))
       # With the setup there and no read tried, the read is still to come.
       read_due? = state.set_up? and not state.tried?
 
-      if busy == nil and :queue.is_empty(jobs) and not read_due? and at_rest?(state.runtime),
-        do: state
+      if ended? and busy == nil and :queue.is_empty(jobs) and not read_due? and
+           (at_rest?(state.runtime) or (retrying? and match?(%Task{}, state.runtime.group.task))),
+         do: state
     end)
   end
 
+  @doc "Whether every call of the main line that was started runs, or waits to run again."
+  @spec calls_settled?(%{id: String.t()}) :: boolean()
+  def calls_settled?(%{id: id}) do
+    Enum.all?(plugins(id, "main"), fn plugin ->
+      executions = :sys.get_state(plugin).executions
+      Enum.all?(executions, fn {_id, %{state: state}} -> state in [:running, :waiting] end)
+    end)
+  catch
+    :exit, _gone -> false
+  end
+
+  @doc "Whether a callback of a plugin broke and waits for its next try, and a group for it."
+  @spec retrying?(%{id: String.t()}) :: boolean()
+  def retrying?(%{id: id}) do
+    Enum.any?(plugins(id, "main"), fn plugin ->
+      executions = :sys.get_state(plugin).executions
+      Enum.any?(executions, &match?({{:callback, _ref}, %{state: :waiting}}, &1))
+    end)
+  catch
+    :exit, _gone -> false
+  end
+
   # A snapshot is saved without the branch waiting for it, so that is looked at, too.
-  defp at_rest?(%{round: nil, storing: nil, advancing?: false, requests: requests}),
+  defp at_rest?(%{group: nil, storing: nil, advancing?: false, requests: requests}),
     do: :gen_server.reqids_size(requests.asked) == 0
+
+  # It has tried to catch up with the Tape, and does so again after a while.
+  defp at_rest?(%{replays: tries, group: %{task: nil, timer: timer}})
+       when tries > 0 and timer != nil,
+       do: true
 
   defp at_rest?(_runtime), do: false
 
@@ -159,20 +241,39 @@ defmodule Shifu.SessionCase do
     rest(context)
   end
 
-  @doc "The same for a branch process, without waiting for what comes of it."
-  @spec try_now(pid()) :: :ok
-  def try_now(branch) do
-    now = System.monotonic_time(:millisecond)
-    :sys.replace_state(branch, &update_in(&1.runtime.tries, fn tries -> due(tries, now) end))
-    send(branch, :ask_later)
+  @doc """
+  Has what broke, or is about to, go through `count` more tries. There are 5 after the first
+  one.
+  """
+  @spec more_tries(map(), pos_integer()) :: Shifu.Kernel.Branch.t()
+  def more_tries(context, count \\ 5) do
+    _state = rest(context)
+    for(_try <- 1..count, do: next_try(context)) |> List.last()
+  end
+
+  @doc """
+  Has what breaks on a fork go through all tries it has after the first one. The context has
+  the name of its processes as the `id`.
+  """
+  @spec more_tries_on_fork(%{id: String.t()}) :: :ok
+  def more_tries_on_fork(line) do
+    for _try <- 1..5 do
+      await(fn -> retrying?(line) end)
+      :ok = try_now(branch(line))
+    end
+
     :ok
   end
 
-  defp due(tries, now) do
-    Map.new(tries, fn
-      {key, {count, _due}} -> {key, {count, now}}
-      over -> over
+  @doc "Has what broke on a line tried again now, without waiting for what comes of it."
+  @spec try_now(pid()) :: :ok
+  def try_now(branch) do
+    :sys.replace_state(branch, fn state ->
+      :ok = Groups.retry_now(state.runtime)
+      state
     end)
+
+    :ok
   end
 
   @doc "Kills the branch and waits until the next one has read the Tape."

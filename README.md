@@ -91,7 +91,7 @@ List.last(Shifu.status(session).assigns.messages).content.text
 
 The last line is the answer. If `receive` returns something else than `:ok`, there is
 none, and that is what the Session waits for. After `:model_failed`, which means that
-Shifu gave up on the model, `flush()` shows why.
+Shifu gave up on the model after up to 4 tries, `flush()` shows why.
 
 `start_session` waits for what `init` of each plugin answers, not for the processes a
 plugin brings along. Until they have started, `Shifu.status/1` says `:starting`, and

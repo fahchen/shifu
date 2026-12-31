@@ -1,4 +1,4 @@
-defmodule Shifu.RoundsTest do
+defmodule Shifu.GroupsInSessionTest do
   use Shifu.SessionCase, async: true
 
   import Shifu.Plugin, only: [assign: 3, call: 1, custom: 2]
@@ -6,6 +6,7 @@ defmodule Shifu.RoundsTest do
   alias Shifu.Caller
   alias Shifu.Entry
   alias Shifu.FaultyTape
+  alias Shifu.Forked
   alias Shifu.Kernel.Names
   alias Shifu.PluginCrash
 
@@ -143,22 +144,19 @@ defmodule Shifu.RoundsTest do
         pid = pid(context)
         :ok = Shifu.subscribe(session)
 
-        first = send_and_wait(session, "m1", "hi")
+        input = Task.async(fn -> send_and_wait(session, "m1", "hi") end)
         crash = crash_notice()
         assert %PluginCrash{plugin: Bad, callback: unquote(callback)} = crash
 
-        if unquote(callback) == :propose,
-          do: assert(first == :ok),
-          else: assert(first == {:error, crash})
-
-        # Nothing was written, so it gets another chance.
+        # Nothing was written, and it gets another chance.
         set(switch, false)
-        assert send_and_wait(session, "m1", "hi") == :ok
+        _state = next_try(context)
+        assert Task.await(input) == :ok
         assert seen(context) == ["m1"]
         await(fn -> Shifu.status(session).broken == [] end)
         assert pid(context) == pid
-        rounds = Names.via({:entry_pipelines, context.id})
-        await(fn -> Task.Supervisor.children(rounds) == [] end)
+        tasks = Names.via({:workers, context.id})
+        await(fn -> Task.Supervisor.children(tasks) == [] end)
       end
     end
 
@@ -178,10 +176,9 @@ defmodule Shifu.RoundsTest do
     test "is told at once that it can't call its own Session", context do
       call = fn _session, _entry -> Shifu.status(Shifu.thread(context.id)) end
       session = start(context, plugins: [{Bad, check_entry: call}])
-
-      assert {:error, %PluginCrash{reason: %RuntimeError{message: message}}} =
-               send_and_wait(session, "m1", "hi")
-
+      :ok = Shifu.subscribe(session)
+      {:ok, _ref} = Shifu.send_input(session, "m1", "hi")
+      assert %PluginCrash{reason: %RuntimeError{message: message}} = crash_notice()
       assert message =~ "waits for it"
     end
 
@@ -194,13 +191,11 @@ defmodule Shifu.RoundsTest do
         session =
           start(context, plugins: [{Bad, [on_crash: :skip, timeout: timeout(way)] ++ script}])
 
-        for n <- 1..6 do
-          _answer = send_and_wait(session, "m#{n}", "hi")
-          _state = next_try(context)
-        end
-
+        {:ok, input} = Shifu.send_input(session, "m1", "hi")
+        more_tries(context)
         assert [%PluginCrash{plugin: Bad}] = Shifu.status(session).broken
-        assert send_and_wait(session, "m7", "hi") == :ok
+        assert Shifu.await_reply(input) == :ok
+        assert seen(context) == ["m1"]
       end
     end
 
@@ -224,15 +219,16 @@ defmodule Shifu.RoundsTest do
         )
       end)
 
-      assert {:error, %PluginCrash{}} = send_and_wait(session, "m2", "hi")
+      input = Task.async(fn -> send_and_wait(session, "m2", "hi") end)
       assert Shifu.stop(session, "s2", :run) == :ok
       assert Shifu.status(session).assigns == %{seen: 2}
+      assert Task.yield(input, 0) == nil
 
       # Nothing happens, it is just asked again after a while.
       set(broken, false)
-      await(fn -> Shifu.status(session).assigns == %{seen: 5} end)
-      assert Shifu.status(session).broken == []
-      assert send_and_wait(session, "m2", "hi") == :ok
+      assert Task.await(input) == :ok
+      assert %{assigns: %{seen: 6}, behind: 0, broken: []} = Shifu.status(session)
+      assert Enum.take(types(context), -2) == [:stop_requested, :input_received]
     end
 
     test "is asked again by itself, wherever it broke", context do
@@ -311,14 +307,14 @@ defmodule Shifu.RoundsTest do
       :ok = Shifu.subscribe(session)
       _state = rest(context)
 
-      rounds = Names.whereis({:entry_pipelines, id})
-      1 = :erlang.trace(rounds, true, [:procs])
+      groups = Names.whereis({:workers, id})
+      1 = :erlang.trace(groups, true, [:procs])
       :ok = send_and_wait(session, "m1", "hi")
       assert_receive {:shifu, ^id, {:entry, %Entry{number: 2}}}, 2_000
       _state = rest(context)
-      1 = :erlang.trace(rounds, false, [:procs])
-      _delivered = :erlang.trace_delivered(rounds)
-      assert_receive {:trace_delivered, ^rounds, _ref}
+      1 = :erlang.trace(groups, false, [:procs])
+      _delivered = :erlang.trace_delivered(groups)
+      assert_receive {:trace_delivered, ^groups, _ref}
       spawned(0)
     end
 
@@ -332,14 +328,14 @@ defmodule Shifu.RoundsTest do
     end
 
     test "is started only if one has something to say", context do
-      # One for the input, one for what to do next.
-      assert processes(context, [Bad]) == 2
-      assert processes(context, [Preparer]) == 1
-      assert processes(context, [Reviser]) == 1
-      assert processes(context, [Checker]) == 1
-      assert processes(context, [Keeper]) == 1
-      assert processes(context, [Proposer]) == 1
-      assert processes(context, [Checker, Keeper, Proposer]) == 2
+      # One for the input with one for each callback, and the same for what to do next.
+      assert processes(context, [Bad]) == 5 + 2
+      assert processes(context, [Preparer]) == 2
+      assert processes(context, [Reviser]) == 2
+      assert processes(context, [Checker]) == 2
+      assert processes(context, [Keeper]) == 2
+      assert processes(context, [Proposer]) == 2
+      assert processes(context, [Checker, Keeper, Proposer]) == 3 + 2
       # The plugin that brings the tools is always there.
       assert processes(context, []) == 0
     end
@@ -348,23 +344,111 @@ defmodule Shifu.RoundsTest do
       check = fn _session, _entry -> raise "oops" end
       session = start(context, plugins: [{Checker, on_crash: :skip, check_entry: check}])
 
-      for _try <- 1..6 do
-        {:error, %PluginCrash{}} = send_and_wait(session, "m1", "hi")
-        _state = next_try(context)
-      end
-
-      :ok = send_and_wait(session, "m1", "hi")
-      rounds = Names.whereis({:entry_pipelines, context.id})
-      1 = :erlang.trace(rounds, true, [:procs])
+      {:ok, input} = Shifu.send_input(session, "m1", "hi")
+      more_tries(context)
+      assert Shifu.await_reply(input) == :ok
+      groups = Names.whereis({:workers, context.id})
+      1 = :erlang.trace(groups, true, [:procs])
       :ok = send_and_wait(session, "m2", "hi")
-      _delivered = :erlang.trace_delivered(rounds)
-      assert_receive {:trace_delivered, ^rounds, _ref}
+      _delivered = :erlang.trace_delivered(groups)
+      assert_receive {:trace_delivered, ^groups, _ref}
       assert spawned(0) == 0
       assert seen(context) == ["m1", "m2"]
     end
   end
 
-  describe "while a round goes on" do
+  describe "while a group waits for a plugin" do
+    test "the other lines write, and the application can have it asked again", context do
+      switch = switch(true)
+
+      check = fn %{line: line}, entry ->
+        if line == "main" and entry.type == :custom_recorded and on?(switch), do: raise("oops")
+        :ok
+      end
+
+      session =
+        start(context,
+          plugins: [{Bad, check_entry: check} | Forked.plugins()],
+          toolbox: Forked.toolbox(self())
+        )
+
+      :ok = Shifu.fork(session, "wait here", id: "f1")
+      assert_receive {:waiting, "here", _model, _context}, 2_000
+      _state = rest(context)
+
+      note = Task.async(fn -> Shifu.append(session, "a1", custom("note", 1)) end)
+      # Then the next pause is longer than an answer may take.
+      await(fn -> retrying?(context) end)
+      more_tries(context, 4)
+      assert [%PluginCrash{plugin: Bad}] = Shifu.status(session).broken
+
+      fork = Forked.name(context, "f1")
+      assert Shifu.append(session, "a2", custom("note", 2), line: fork) == :ok
+      assert Task.yield(note, 0) == nil
+
+      set(switch, false)
+      assert Shifu.ask_again(session) == :ok
+      assert Task.await(note) == :ok
+      assert Shifu.status(session).broken == []
+    end
+
+    test "whose process breaks, it is asked anew", context do
+      hang = hangs(self(), &(&1.type == :input_received))
+
+      check = fn _session, entry ->
+        hang.(entry)
+        :ok
+      end
+
+      session = start(context, plugins: [{Bad, check_entry: check}])
+      :ok = Shifu.subscribe(session)
+      {:ok, input} = Shifu.send_input(session, "m1", "hi")
+      first = hanging()
+      _next = crash_plugin(context, Bad)
+      assert %PluginCrash{callback: nil} = crash_notice()
+      await(fn -> not Process.alive?(first) end)
+      send(hanging(), :go_on)
+      assert Shifu.await_reply(input) == :ok
+    end
+
+    test "whose process keeps breaking, it goes on without that one", context do
+      hang = hangs(self(), &(&1.type == :input_received))
+
+      check = fn _session, entry ->
+        hang.(entry)
+        :ok
+      end
+
+      session = start(context, plugins: [{Bad, on_crash: :skip, check_entry: check}])
+      {:ok, input} = Shifu.send_input(session, "m1", "hi")
+      hanging()
+      :ok = last_try(context, Bad)
+      Process.exit(plugin(context, Bad), :kill)
+      assert Shifu.await_reply(input) == :ok
+      assert [%PluginCrash{plugin: Bad, callback: nil}] = Shifu.status(session).broken
+    end
+
+    test "nobody is blamed if the supervisor of the tasks is gone for a moment", context do
+      hang = hangs(self(), &(&1.type == :input_received))
+
+      check = fn _session, entry ->
+        hang.(entry)
+        :ok
+      end
+
+      session = start(context, plugins: [{Bad, check_entry: check}])
+      :ok = Shifu.subscribe(session)
+      {:ok, input} = Shifu.send_input(session, "m1", "hi")
+      first = hanging()
+      :ok = Supervisor.stop(Names.whereis({:workers, context.id}), :shutdown)
+      refute Process.alive?(first)
+      send(hanging(), :go_on)
+      assert Shifu.await_reply(input) == :ok
+      refute_received {:shifu, _id, {:notice, {:plugin_crashed, _crash}}}
+    end
+  end
+
+  describe "while a group goes on" do
     test "a stop and the status don't wait, and the message is asked about again", context do
       test = self()
       hang = hangs(test, &(&1.data[:input_id] == "m2"))
@@ -387,7 +471,7 @@ defmodule Shifu.RoundsTest do
       # Nothing asks the plugin here.
       assert Shifu.stop(session, "s1", :run) == :ok
       assert types(context) == [:input_received, :stop_requested]
-      refute Process.alive?(first)
+      await(fn -> not Process.alive?(first) end)
 
       # It has seen the stop by now.
       send(hanging(), :go_on)
@@ -413,7 +497,7 @@ defmodule Shifu.RoundsTest do
       input = Task.async(fn -> send_and_wait(session, "m2", "") end)
       first = hanging()
       assert Shifu.stop(session, "s1", :run) == :ok
-      refute Process.alive?(first)
+      await(fn -> not Process.alive?(first) end)
       assert types(context) == [:input_received, :stop_requested]
 
       send(hanging(), :go_on)
@@ -450,8 +534,8 @@ defmodule Shifu.RoundsTest do
           task
         end
 
-      assert_received {:first, round}
-      send(round, :go_on)
+      assert_received {:first, group}
+      send(group, :go_on)
       assert Task.await_many(inputs) == List.duplicate(:ok, 5)
       assert seen(context) == [1, 2, 3, 4, 5]
     end
@@ -497,7 +581,7 @@ defmodule Shifu.RoundsTest do
                %{call_id: {"main", 3}, outcome: :cancelled},
                %{call_id: {"main", 4}, outcome: :ok, value: "b"}
              ] =
-               finished
+               Enum.sort_by(finished, & &1.call_id)
     end
 
     test "a stop takes a result that waits for its turn", context do
@@ -523,50 +607,13 @@ defmodule Shifu.RoundsTest do
       :ok = send_and_wait(session, "m1", "hi")
       assert_receive {:tool, a}
       spawn(fn -> send_and_wait(session, "m2", "hi") end)
-      round = hanging()
+      group = hanging()
       before = put_off(context)
       send(a, {:ok, "a"})
       await(fn -> put_off(context) != before end)
 
       assert Shifu.stop(session, "s1", :run) == :ok
-      refute Process.alive?(round)
-      send(hanging(), :go_on)
-      await(fn -> :run_finished in types(context) end)
-      finished = for %{type: :call_finished, data: data} <- entries(context), do: data
-      assert [%{call_id: {"main", 3}, outcome: :ok, value: "a"}] = finished
-    end
-
-    test "a result is not lost either if its worker is gone when the stop comes", context do
-      test = self()
-      hang = hangs(test, &(&1.data[:input_id] == "m2"))
-
-      check = fn _session, entry ->
-        hang.(entry)
-        :ok
-      end
-
-      wait = fn _args, _context ->
-        send(test, {:tool, self()})
-        receive(do: (result -> result))
-      end
-
-      session =
-        start(context,
-          plugins: [{Bad, check_entry: check}, {Caller, calls: [{"a", %{}, []}]}],
-          toolbox: %{"a" => [run: wait]}
-        )
-
-      :ok = send_and_wait(session, "m1", "hi")
-      assert_receive {:tool, a}
-      spawn(fn -> send_and_wait(session, "m2", "hi") end)
-      hanging()
-      before = put_off(context)
-      send(a, {:ok, "a"})
-      await(fn -> put_off(context) == before + 1 end)
-      Process.exit(a, :kill)
-      await(fn -> put_off(context) == before + 2 end)
-
-      assert Shifu.stop(session, "s1", :run) == :ok
+      await(fn -> not Process.alive?(group) end)
       send(hanging(), :go_on)
       await(fn -> :run_finished in types(context) end)
       finished = for %{type: :call_finished, data: data} <- entries(context), do: data
@@ -623,7 +670,7 @@ defmodule Shifu.RoundsTest do
       first = hanging()
       crash(context)
       assert %{position: {"main", 1}} = Shifu.status(session)
-      refute Process.alive?(first)
+      await(fn -> not Process.alive?(first) end)
       refute_received {:hanging, _pid}
     end
 
@@ -689,30 +736,20 @@ defmodule Shifu.RoundsTest do
       assert_receive {:shifu, _id, {:notice, {:unchecked_result, {"main", 3}, {:ok, "secret"}}}}
     end
 
-    defp with_hanging(fun) do
-      receive do
-        {:hanging, pid} -> fun.(pid)
-      after
-        100 -> :ok
-      end
-    end
-
     test "tries that again if the Tape fails", context do
       broken = switch(true)
       session = check_result(context, context.id, returns({:ok, "secret"}), broken)
       assert Shifu.stop(session, "s1", :run) == :ok
-      round = hanging()
+      group = hanging()
 
       FaultyTape.break(context.faults, :append, :error)
       FaultyTape.break(context.faults, :read, fn _id, _seen, _opts -> set(broken, false) end)
 
-      send(round, :go_on)
+      send(group, :go_on)
 
-      # By then the worker may have been ended without another look at its result.
-      await(fn -> List.last(types(context)) == :stop_requested end)
-      with_hanging(&send(&1, :go_on))
-      assert [{outcome, _value}] = ended(context)
-      assert outcome in [:ok, :cancelled]
+      # The result was there first, so it is still known.
+      send(hanging(), :go_on)
+      assert ended(context) == [ok: "secret"]
     end
   end
 
@@ -759,9 +796,48 @@ defmodule Shifu.RoundsTest do
       assert Shifu.stop(session, "s1", :run) == :ok
       await(fn -> types(context) == [:input_received, :stop_requested, :run_finished] end)
     end
+
+    test "a plugin that broke is asked again at once if the application says so", context do
+      session = start(context)
+      :ok = send_and_wait(session, "m1", "hi")
+      :ok = Shifu.close_session(context.id)
+
+      broken = switch(true)
+      apply = fn session, _entry -> if on?(broken), do: raise("oops"), else: session end
+      session = start(context, plugins: [{Bad, apply_entry: apply}])
+      # Then the next pause is longer than this test may take.
+      more_tries(context, 4)
+      set(broken, false)
+      asked = System.monotonic_time(:millisecond)
+      assert Shifu.ask_again(session) == :ok
+      await(fn -> match?(%{behind: 0, broken: []}, Shifu.status(session)) end)
+      assert System.monotonic_time(:millisecond) - asked < 2_000
+    end
+
+    test "nobody is blamed if the supervisor of the tasks is gone for a moment", context do
+      session = start(context)
+      :ok = send_and_wait(session, "m1", "hi")
+      :ok = Shifu.close_session(context.id)
+
+      hang = hangs(self(), &(&1.type == :input_received))
+
+      apply = fn session, entry ->
+        hang.(entry)
+        session
+      end
+
+      session = start(context, plugins: [{Bad, apply_entry: apply}])
+      :ok = Shifu.subscribe(session)
+      first = hanging()
+      :ok = Supervisor.stop(Names.whereis({:workers, context.id}), :shutdown)
+      await(fn -> not Process.alive?(first) end)
+      send(hanging(), :go_on)
+      await(fn -> match?(%{state: :ready, behind: 0}, Shifu.status(session)) end)
+      refute_received {:shifu, _id, {:notice, {:plugin_crashed, _crash}}}
+    end
   end
 
-  test "a stop that can't be written ends the round, too", context do
+  test "a stop that can't be written ends the group, too", context do
     hang = hangs(self(), fn _session -> true end)
     propose = fn state -> if state.run, do: hang.(state), else: :pass end
     session = start(context, plugins: [{Bad, propose: propose}])
@@ -769,13 +845,13 @@ defmodule Shifu.RoundsTest do
     first = hanging()
     FaultyTape.break(context.faults, :append, :error)
     assert Shifu.stop(session, "s1", :run) == {:error, :broken}
-    refute Process.alive?(first)
+    await(fn -> not Process.alive?(first) end)
     await(fn -> types(context) == [:input_received, :stop_requested, :run_finished] end)
     assert Shifu.stop(session, "s1", :run) == :ok
     refute_received {:hanging, _pid}
   end
 
-  test "a round that writes comes back to what was asked after a stop", context do
+  test "a group that writes comes back to what was asked after a stop", context do
     hang = hangs(self(), &(&1.type == :custom_recorded))
 
     prepare = fn _session, entry ->

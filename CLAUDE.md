@@ -6,7 +6,8 @@ Event-sourced agent runtime for Elixir/OTP.
 
 Elixir and Erlang versions are in `mise.toml`. Run `mise install` to get them.
 
-Run `mix precommit` before every commit. It runs:
+While you write code, run only the tests that the change touches. Once the feature is
+written, run `mix precommit` once before you push. It runs:
 
 - `compile --warnings-as-errors`
 - `deps.unlock --unused`
@@ -15,7 +16,7 @@ Run `mix precommit` before every commit. It runs:
 - `dialyzer`
 - `test --cover` (coverage threshold is 100%, so an uncovered branch fails the build)
 
-Do not commit if `mix precommit` fails. Fix all issues first.
+Do not push if `mix precommit` fails. Fix all issues first.
 
 If a check can't run in your environment, run the others and name the one that didn't run in the commit message and the PR.
 

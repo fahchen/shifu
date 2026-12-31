@@ -70,8 +70,10 @@ The first version. Nothing is released yet.
   `:starting`, and what is sent to it waits. `Shifu.status/1` says how the processes of
   each plugin are doing. Closing a Session ends its calls first, then the processes of
   plugins, and holds up no other Session. What a Session does is decided by a process
-  apart from the one that applications talk to, so a crash of either leaves the other
-  and the tools running.
+  apart from the one that applications talk to, so a crash of the latter leaves the tools
+  running. A crash of the former ends the tools, forks and plugins of its line, which goes
+  on from the Tape: a tool that ran is `:unknown`, a request to the model is sent again,
+  and forks are opened again.
 - **Storage that hangs holds up nothing but writing.** The Tape is read and written by
   a process of its own, so a stop still ends tools and `Shifu.status/1` still answers.
   Each adapter ends what takes too long itself, after its own `:timeout`, 5 seconds by
@@ -84,12 +86,22 @@ The first version. Nothing is released yet.
 - **Calls.** Each call has one outcome on the Tape. Calls go on when the agent crashes,
   and can be in the background, where they outlive a Run: every call of a tool, or a
   single one. `Shifu.call/4` lets the application start a tool the way a model or a
-  plugin does. Nothing is run a second time without being asked for.
+  plugin does. Nothing is run a second time unless its tool says so.
+- **Tools that are tried again.** A `Shifu.Tool` that is safe to run twice can have
+  `:max_retries`, with `:retry_delay` and `:max_retry_delay`. All tries are one call with one
+  outcome, `:timeout` is for each of them, and a stop ends the wait at once. Subscribers get
+  `{:retrying, call_id, reason}`. The reason of an error may say that it is no use, or how
+  long to wait, see `t:Shifu.Tool.failure/0`. With `:resend` a call that was cut off by a
+  crash or a restart runs again, which is for requests that change nothing.
+- **`Shifu.set_timeout/3`** changes the time limit of a call that runs, to a shorter or a
+  longer one.
 - **Every retry has a limit.** A plugin that breaks is asked again 5 times, within about 6
   seconds. The application gets `{:plugin_crashed, crash}` each time and then
   `{:plugin_failed, plugin}`. A plugin says with `use Shifu.Plugin, on_crash: :fail_run`
   that its Run fails then, which ends with `:plugin_failed`. Without that it is skipped.
-  `init` is tried 5 times after a restart. A Session whose storage doesn't work for a
+  Whatever is sent meanwhile waits for that. `Shifu.ask_again/1` cuts the pause short.
+  `init` is asked again up to 5 times after a restart. A line that crashes more than 10
+  times in 5 seconds is given up. A Session whose storage doesn't work for a
   minute ends, and says `{:session_failed, reason}` before that. `Shifu.monitor_session/1`
   monitors a whole Session, whatever it ends of.
 - **Plugins.** `Shifu.Plugin` has six callbacks, all of them optional, to propose what
@@ -100,10 +112,11 @@ The first version. Nothing is released yet.
   results, which the kernel checks. It can show output while it runs, and set values
   in `assigns`.
 - **The default loop.** `Shifu.DefaultLoop` asks the model whenever there is something it
-  hasn't seen. A request that failed is sent again if that can help, after 2, 4 and 8
-  seconds. A long conversation can be replaced with a summary.
+  hasn't seen. If a request has failed, it waits for the application. A long conversation
+  can be replaced with a summary.
 - **Models.** `Shifu.Model` asks services with the chat completions API of OpenAI, the
-  Responses API of OpenAI and the Messages API of Anthropic. Answers are streamed.
+  Responses API of OpenAI and the Messages API of Anthropic. Answers are streamed. A
+  request that failed is sent again if that can help, after 2, 4 and 8 seconds.
 - **Examples.** Plugins for approval, pausing, budgets, redaction, compaction, background
   tests and more, in the repository.
 
@@ -206,7 +219,47 @@ The first version. Nothing is released yet.
 - **Each plugin starts its own processes.** A child spec that is wrong stops only that
   plugin, with `{:plugin_processes_failed, plugin, reason}`. It used to fail the start of
   the Session. The processes of a plugin have its `:init_timeout` to start, and one that
-  hangs no longer keeps `Shifu.close_session/1` waiting.
+  hangs no longer keeps `Shifu.close_session/1` waiting. On closing, the processes of all
+  plugins are ended at the same time.
+- **Each plugin has a process of Shifu's own**, which runs its callbacks and starts its
+  processes. If that one breaks, only this plugin starts again, after a pause, and `init`
+  isn't asked again. The application gets `{:plugin_crashed, crash}` with `nil` as the
+  callback. The sixth time in a row the plugin is skipped, or the Session ends, as
+  `:on_crash` says. That process also runs the tools of the plugin, so their calls end with
+  it, those in the background too, as `{:error, {:plugin_crashed, plugin}}`.
+  A fork that has to go on without a plugin that the main line has skipped lets the calls
+  of its tools that run there come to their end.
+- **What a plugin broke on waits for its next try.**
+  - Whoever sent an input, a call or an entry used to get the crash at once, and had to send it
+    again. If the plugin works within its 6 tries, or is skipped after that, the answer is
+    `:ok`. The crash is the answer only if a plugin with `on_crash: :fail_run` is given up.
+  - That takes about 6 seconds, and `Shifu.append/4`, `Shifu.assign/4` and `Shifu.call/4` wait
+    for 5. `{:error, {:no_reply, reason}}` says that nobody knows: send it again with the same
+    ID.
+  - The other messages of the line wait as well. A stop, the status and calls that run don't.
+  - The result of a call on which such a plugin is given up is `:result_denied` right then, also
+    without a Run. It used to wait for a stop.
+  - `held` of `Shifu.status/1` has only calls that a plugin holds, not those a plugin broke on.
+  - `Shifu.ask_again/1` answers at once, and not after the plugins were asked.
+  - Each callback runs in a process of its own.
+- **Breaking: `Shifu.Model` tries a request again, not `Shifu.DefaultLoop`.**
+  - `:max_retries`, `:retry_delay` and `:max_retry_delay` are options of `Shifu.Model`. The
+    loop refuses them.
+  - However often a request is sent, it is one `:call_requested` and one `:call_finished`
+    on the Tape. Plugins don't hear of the failures before the last one, so
+    `Shifu.Examples.Budget` counts all of that once.
+  - A request that is cut off by a crash or a restart is sent again under its call ID. It
+    used to be `:unknown` with `:lost`, and a new one followed. Its output is shown again
+    from the start.
+  - During the wait `Shifu.status/1` says `wait: :calls`, not `:retry_delay`, and
+    `Shifu.DefaultLoop.retry_model/0` doesn't cut it short. It isn't continued after a
+    restart: the request is sent at once.
+  - An answer that a plugin denies, or that the loop can't read, isn't asked for again by
+    itself. The loop waits for `retry_model/0`, as after any failure.
+  - A `"model"` tool of your own needs `:max_retries` and `:resend` for the same.
+  - `t:Shifu.DefaultLoop.failure/0` is `t:Shifu.Tool.failure/0`.
+- **`Shifu.stop/5` answers once the stop is written.** The processes of the calls have been
+  told to end by then, and it no longer waits until they are gone.
 - **A fork that can't be started is an `:error` of its call** right away. It used to be
   tried again for ever.
 

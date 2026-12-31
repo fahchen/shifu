@@ -129,10 +129,6 @@ defmodule Stress do
   @doc "Whether a key of `Shifu.Registry` is of a Session, of any of its lines."
   @spec of_session?(tuple(), String.t()) :: boolean()
   def of_session?(key, id), do: match?(^id, elem(key, 1)) or match?({^id, _line}, elem(key, 1))
-
-  @doc "The process of the run of a call."
-  @spec worker(String.t(), Entry.call_id()) :: pid() | nil
-  def worker(session_id, call_id), do: Names.whereis({:call, session_id, call_id})
 end
 
 defmodule Stress.Watchdog do

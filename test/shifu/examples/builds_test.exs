@@ -55,7 +55,7 @@ defmodule Shifu.Examples.BuildsTest do
 
   defp watcher(context) do
     [{_id, pid, _type, _modules}] =
-      Supervisor.which_children(Names.via({:plugin, context.id, Builds}))
+      Supervisor.which_children(Names.via({:plugin_children, context.id, Builds}))
 
     pid
   end
@@ -115,7 +115,7 @@ defmodule Shifu.Examples.BuildsTest do
   end
 
   test "one whose node went down before it was written is found again", context do
-    gone? = fn -> Names.whereis({:call, context.id, {"main", 4}}) == nil end
+    gone? = fn -> worker(context, {"main", 5}) == nil end
 
     node = fn ->
       Process.exit(Names.whereis({:session, context.id}), :kill)

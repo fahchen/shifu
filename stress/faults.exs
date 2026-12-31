@@ -30,14 +30,12 @@ defmodule Stress.Faults do
              :branch_supervisor,
              :branches,
              :branch,
-             :entry_pipelines,
-             :entry_pipeline,
              :plugins,
-             :plugin_manager,
+             :plugin,
              :plugin_children,
              :child,
-             :tool_runners,
-             :call
+             :workers,
+             :task
            ]
 
   @spec main([String.t()]) :: :ok
@@ -107,28 +105,20 @@ defmodule Stress.Faults do
     end
   end
 
-  defp find(:plugin_children, line),
-    do: Names.whereis({:plugin, line, Enum.random([Stress.Procs, {Stress.Procs, :b}])})
+  defp find(kind, line) when kind in [:plugin, :plugin_children],
+    do: Names.whereis({kind, line, Enum.random([Stress.Procs, {Stress.Procs, :b}])})
 
   defp find(:child, line), do: Names.whereis({:child, line, Enum.random([:a, :b, :c])})
 
-  defp find(:call, {id, line}), do: random(calls(id, line))
-  defp find(:call, id), do: random(calls(id, "main"))
-
-  # A task that asks plugins about entries, or for `init`.
-  defp find(:entry_pipeline, id) do
-    with supervisor when supervisor != nil <- Names.whereis({:entry_pipelines, id}),
+  # One that runs a tool or a callback, computes a group of entries, or replays the Tape.
+  defp find(:task, line) do
+    with supervisor when supervisor != nil <- Names.whereis({:workers, line}),
          do: random(Task.Supervisor.children(supervisor))
   catch
     :exit, _gone -> nil
   end
 
   defp find(kind, id), do: Names.whereis({kind, id})
-
-  defp calls(id, line) do
-    match = [{{{:call, id, {line, :_}}, :"$1", :_}, [], [:"$1"]}]
-    Registry.select(Shifu.Registry, match)
-  end
 
   defp random([]), do: nil
   defp random(list), do: Enum.random(list)

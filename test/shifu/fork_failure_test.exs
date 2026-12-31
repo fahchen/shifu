@@ -94,13 +94,28 @@ defmodule Shifu.ForkFailureTest do
 
   test "a fork that can't be started is an error of its call, once", context do
     session = open(context)
-    # One of its processes finds its name taken.
-    for number <- 1..9 do
-      line = {context.id, "#{number}"}
-      {:ok, _registry} = Registry.register(Shifu.Registry, {:plugin_manager, line}, nil)
+    lines = for number <- 1..9, do: {context.id, "#{number}"}
+
+    take = fn part ->
+      for line <- lines, do: {:ok, _owner} = Registry.register(Shifu.Registry, {part, line}, nil)
     end
 
+    # Names that are taken before the start are waited for, and the one of the branch is
+    # looked at last. So once that is waited for, one of its processes finds its name taken.
+    test = self()
+
+    before =
+      spawn_link(fn ->
+        take.(:branch)
+        send(test, :taken)
+        receive(do: (:give_back -> :ok))
+      end)
+
+    assert_receive :taken
     :ok = Shifu.fork(session, "wait a", id: "a")
+    await(fn -> Process.info(before, :monitored_by) != {:monitored_by, []} end)
+    take.(:plugins)
+    send(before, :give_back)
     assert {:error, {:exit, reason}} = await(fn -> outcome(context, "a") end)
     assert reason =~ "failed to start child: Shifu.Kernel.Plugins"
 
@@ -184,10 +199,10 @@ defmodule Shifu.ForkFailureTest do
     await(fn -> Shifu.status(session).run == nil end)
 
     :ok = Shifu.fork(session, "go on", id: "a")
-    assert_receive {:proposing, round}, 2_000
+    assert_receive {:proposing, group}, 2_000
     [{call, _fork}] = Map.to_list(Shifu.status(session).calls)
     :ok = Shifu.stop(session, "s1", call)
-    send(round, :go_on)
+    send(group, :go_on)
 
     assert await(fn -> outcome(context, "a") end) == {:cancelled, nil}
     entries = line(context, name(context, "a"))

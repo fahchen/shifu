@@ -76,8 +76,9 @@ defmodule Shifu.Secrets do
 
   A process keeps those values, for nothing but this. If it crashes, they are not
   taken out any more in that Run. While it is gone, a Run that has asked for a secret
-  writes nothing that plugins are asked about, as when a plugin breaks. If it crashed
-  too often, it stays gone: stop the Run, or close the Session and start it again.
+  writes nothing that plugins are asked about, and fails if that goes on for all tries, as
+  when a plugin breaks. If it crashed too often, it stays gone: close the Session and start
+  it again.
 
   Not found are:
 
@@ -292,7 +293,10 @@ defmodule Shifu.Secrets do
   defp look(read, %{state: :ready, calls: calls}) do
     case Enum.find(calls, fn {_id, call} -> call.source == read.key end) do
       nil ->
-        answered(with_keeper(fn -> Keeper.take(read.keeper, read.key) end), read)
+        case with_keeper(fn -> Keeper.take(read.keeper, read.key) end) do
+          :pending -> await(read)
+          answer -> answered(answer, read)
+        end
 
       {id, call} ->
         follow(read, calls, id, call)
@@ -371,7 +375,11 @@ defmodule Shifu.Secrets do
     answer = hidden(answer)
     kept = if redact?, do: to_keep(answer, name, context, holder)
 
-    case with_keeper(fn -> Keeper.deliver(keeper(context.thread), key, answer, kept) end) do
+    deliver = fn ->
+      Keeper.deliver(keeper(context.thread), key, context.call_id, answer, kept)
+    end
+
+    case with_keeper(deliver) do
       :ok -> result(kind, name, answer)
       :gone -> {:error, :unavailable}
     end
@@ -380,8 +388,7 @@ defmodule Shifu.Secrets do
   # Before the value goes to whoever asked, so it is taken out from the start.
   defp to_keep({:ok, value}, name, context, holder) do
     warn_short(name, value.())
-    kept = %{id: context.call_id, name: name, value: value}
-    Map.merge(kept, Scope.read(context.session.calls, holder))
+    Map.merge(%{name: name, value: value}, Scope.read(context.session.calls, holder))
   end
 
   defp to_keep({:error, _why}, _name, _context, _holder), do: nil

@@ -124,9 +124,11 @@ defmodule Shifu.RealModelTest do
     {provider, _limit} = provider()
     api_key = if key() not in [nil, ""], do: &__MODULE__.key/0
 
+    provider = {provider, base_url: @base_url, api_key: api_key}
+
     plugins = [
-      {Shifu.Model, provider: {provider, base_url: @base_url, api_key: api_key}},
-      {DefaultLoop, model_params: Map.put(model_params, :model, @model), max_retries: 0}
+      {Shifu.Model, provider: provider, max_retries: 0},
+      {DefaultLoop, model_params: Map.put(model_params, :model, @model)}
     ]
 
     session = start(context, [plugins: plugins] ++ opts)

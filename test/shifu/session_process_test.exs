@@ -6,11 +6,10 @@ defmodule Shifu.SessionProcessTest do
 
   alias Shifu.Entry
   alias Shifu.FaultyTape
-  alias Shifu.Kernel.Config
   alias Shifu.Kernel.Names
+  alias Shifu.Kernel.PluginList
   alias Shifu.Kernel.Subscribers
   alias Shifu.PluginCrash
-  alias Shifu.SetupHelper
   alias Shifu.Tape
 
   defmodule First do
@@ -136,9 +135,11 @@ defmodule Shifu.SessionProcessTest do
         if Agent.get(broken, & &1), do: raise("oops"), else: :ok
       end
 
-      session = start(context, plugins: [{First, check_entry: flaky}])
+      session = start(context, plugins: [{First, on_crash: :fail_run, check_entry: flaky}])
 
-      assert {:error, %PluginCrash{plugin: First}} = send_and_wait(session, "m1", "hi")
+      {:ok, input} = Shifu.send_input(session, "m1", "hi")
+      more_tries(context)
+      assert {:error, %PluginCrash{plugin: First}} = Shifu.await_reply(input)
       Agent.update(broken, &not/1)
       assert send_and_wait(session, "m1", "hi") == :ok
     end
@@ -179,13 +180,13 @@ defmodule Shifu.SessionProcessTest do
     test "such as a message that nobody handles, isn't passed over", context do
       session = start(context, plugins: [{First, key: "whisper option"}])
 
-      for name <- [:branch, :plugin_manager] do
-        old = Names.whereis({name, context.id})
+      for name <- [{:branch, context.id}, {:plugin, context.id, First}] do
+        old = Names.whereis(name)
 
         log =
           capture_log(fn ->
             GenServer.cast(old, {:unknown, "whisper message"})
-            await(fn -> Names.whereis({name, context.id}) not in [nil, old] end)
+            await(fn -> Names.whereis(name) not in [nil, old] end)
             await(fn -> match?(%{state: :ready}, Shifu.status(session)) end)
           end)
 
@@ -365,7 +366,7 @@ defmodule Shifu.SessionProcessTest do
              run_finished: %{}
            ]
 
-    # Plugins see what the kernel wrote in the round after that.
+    # Plugins see what the kernel wrote in the group after that.
     _state = rest(context)
     # The list of plugins has no metadata.
     assert Shifu.status(session).assigns == Map.new([{:plugins_changed, %{}} | metas])
@@ -515,11 +516,13 @@ defmodule Shifu.SessionProcessTest do
           session = start(context, plugins: plugins)
           assert Shifu.subscribe(session) == :ok
 
+          {:ok, input} = Shifu.send_input(session, "m1", "hi")
+          more_tries(context)
+          assert Shifu.await_reply(input) == :ok
+
           for _try <- 1..6 do
-            assert {:error, %PluginCrash{}} = send_and_wait(session, "m1", "hi")
             assert_receive {:shifu, _id, {:notice, {:plugin_crashed, %PluginCrash{} = crash}}}
             assert crash.plugin == {First, :docs}
-            _state = next_try(context)
           end
 
           assert_receive {:shifu, _id, {:notice, {:plugin_failed, {First, :docs}}}}
@@ -708,32 +711,26 @@ defmodule Shifu.SessionProcessTest do
 
   describe "a Session without messages" do
     test "doesn't keep in memory what earlier ones left there", context do
-      setup = [id: context.id, plugins: [{First, propose: fn _session -> :pass end}], tools: %{}]
-      {:ok, config} = Config.new(setup[:plugins])
+      plugins = Shifu.Held.name([{First, propose: fn _session -> :pass end}])
+      {:ok, given} = PluginList.given(plugins: plugins)
 
       options = [
         id: context.id,
-        config: config,
-        tools: %{},
         tape: context.tape,
         snapshot_every: 100,
         max_proposals: 100,
-        request_timeout: 5_000
+        request_timeout: 5_000,
+        worked: :atomics.new(1, [])
       ]
 
-      start_supervised!({Task.Supervisor, name: Names.via({:entry_pipelines, context.id})})
-      start_supervised!({DynamicSupervisor, name: Names.via({:tool_runners, context.id})})
+      start_supervised!({Task.Supervisor, name: Names.via({:workers, context.id})})
       start_supervised!({Shifu.Kernel.Agent, [hibernate_after: 50] ++ options})
       start_supervised!({Shifu.Kernel.TapeWriter, options})
 
-      branch =
-        [hibernate_after: 50, line: "main", config: fn -> config end] ++
-          Keyword.delete(options, :config)
-
+      branch = [hibernate_after: 50, line: "main", given: fn -> given end] ++ options
       pid = start_supervised!({Shifu.Kernel.Branch, branch})
+      start_supervised!({Shifu.Kernel.Plugins, context.id})
       session = context.id
-      # What the manager of plugins would tell it.
-      GenServer.cast(pid, {:setup, self(), SetupHelper.new(setup), false})
 
       memory = fn -> pid |> Process.info(:memory) |> elem(1) end
 
@@ -745,13 +742,13 @@ defmodule Shifu.SessionProcessTest do
 
       # It gets no message, so nothing else would have it collect its garbage.
       await(fn -> memory.() < Enum.max(busy) / 2 end)
-      assert %{position: {"main", 200}} = Shifu.status(session)
+      assert %{position: {"main", 201}} = Shifu.status(session)
     end
   end
 
   describe "the processes of a plugin" do
     defp child(context) do
-      with pid when pid != nil <- Names.whereis({:plugin, context.id, Echo}),
+      with pid when pid != nil <- Names.whereis({:plugin_children, context.id, Echo}),
            [{_id, child, _type, _modules}] when is_pid(child) <- Supervisor.which_children(pid),
            do: child
     catch
@@ -773,15 +770,15 @@ defmodule Shifu.SessionProcessTest do
       assert %{state: :ready} = Shifu.status(session)
 
       for {plugin, opts} <- [{Echo, []}, {{Echo, :docs}, channel: "#docs"}] do
-        supervisor = Names.whereis({:plugin, context.id, plugin})
+        supervisor = Names.whereis({:plugin_children, context.id, plugin})
         assert [{_id, child, _type, _modules}] = Supervisor.which_children(supervisor)
         assert Agent.get(child, & &1) == {Shifu.thread(session), opts}
       end
 
       assert Shifu.subscribe(session) == :ok
-      Process.exit(Names.whereis({:plugin, context.id, {Echo, :docs}}), :kill)
+      Process.exit(Names.whereis({:plugin_children, context.id, {Echo, :docs}}), :kill)
       assert_receive {:shifu, _id, {:notice, {:plugin_processes_stopped, {Echo, :docs}}}}
-      assert Names.whereis({:plugin, context.id, Echo})
+      assert Names.whereis({:plugin_children, context.id, Echo})
     end
 
     test "are given up after too many crashes, and the Session goes on", context do

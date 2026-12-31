@@ -5,6 +5,7 @@ defmodule Shifu.Kernel.Config do
     * `plugins` - in the order they are asked
     * `pipeline` - for each callback the plugins that have it, in the same order
     * `tools` - by name, with the schemas ready to check values
+    * `brought_by` - the plugin that each of them is from
     * `whole_tape` - the plugins that are shown the entries of every line, which is
       known once they have said what they bring
   """
@@ -21,6 +22,7 @@ defmodule Shifu.Kernel.Config do
     field :plugins, [PluginConfig.t()], enforce: true
     field :pipeline, %{required(atom()) => [PluginConfig.t()]}, enforce: true
     field :tools, %{optional(String.t()) => tool()}, default: %{}
+    field :brought_by, %{optional(String.t()) => Plugin.id()}, default: %{}
     field :whole_tape, [Plugin.id()], default: []
   end
 
@@ -67,7 +69,9 @@ defmodule Shifu.Kernel.Config do
          by_name = Enum.group_by(tools, fn {name, _plugin, _tool} -> name end),
          :ok <- chosen(by_name, choice),
          {:ok, tools} <- map_ok(by_name, &only_one(&1, choice)) do
-      {:ok, %{config | tools: Map.new(tools)}}
+      brought_by = Map.new(tools, fn {name, plugin, _tool} -> {name, plugin} end)
+      tools = Map.new(tools, fn {name, _plugin, tool} -> {name, tool} end)
+      {:ok, %{config | tools: tools, brought_by: brought_by}}
     end
   end
 
@@ -107,6 +111,13 @@ defmodule Shifu.Kernel.Config do
 
   defp timeout?(timeout), do: timeout == :infinity or (is_integer(timeout) and timeout > 0)
 
+  defp count?(number), do: is_integer(number) and number >= 0
+
+  @doc "Whether a call of the tool with that name runs again if it was cut off."
+  @spec resend?(t(), String.t()) :: boolean()
+  def resend?(%__MODULE__{tools: tools}, name),
+    do: match?(%{^name => {%Tool{resend: true}, _input, _output}}, tools)
+
   defp unique(plugins) do
     ids = Enum.map(plugins, &PluginConfig.id/1)
 
@@ -122,6 +133,11 @@ defmodule Shifu.Kernel.Config do
       run: tool.run == :fork or is_function(tool.run, 2),
       description: tool.description == nil or is_binary(tool.description),
       timeout: timeout?(tool.timeout),
+      # A fork isn't run by its plugin, so nobody would try that again.
+      max_retries: count?(tool.max_retries) and (tool.run != :fork or tool.max_retries == 0),
+      retry_delay: count?(tool.retry_delay),
+      max_retry_delay: count?(tool.max_retry_delay),
+      resend: is_boolean(tool.resend) and not (tool.run == :fork and tool.resend),
       background: is_boolean(tool.background),
       internal: is_boolean(tool.internal)
     ]
@@ -159,11 +175,11 @@ defmodule Shifu.Kernel.Config do
     end)
   end
 
-  defp only_one({name, [{name, _plugin, tool}]}, _choice), do: {:ok, {name, tool}}
+  defp only_one({name, [{name, _plugin, _of_it} = tool]}, _choice), do: {:ok, tool}
 
   defp only_one({name, several}, choice) do
     case List.keyfind(several, choice[name], 1) do
-      {_name, _plugin, tool} -> {:ok, {name, tool}}
+      {_name, _plugin, _of_it} = tool -> {:ok, tool}
       nil -> {:error, {:duplicate_tool, name, Enum.map(several, &elem(&1, 1))}}
     end
   end

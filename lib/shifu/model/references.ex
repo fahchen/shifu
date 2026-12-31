@@ -3,9 +3,9 @@ defmodule Shifu.Model.References do
   # Puts values where references are, in the options of a provider and in the
   # parameters of a request. A provider only knows functions for what is secret.
 
-  alias Shifu.DefaultLoop
   alias Shifu.Secrets
   alias Shifu.Secrets.Ref
+  alias Shifu.Tool
   alias Shifu.Tool.Context
 
   # The same request would get these again.
@@ -89,7 +89,7 @@ defmodule Shifu.Model.References do
   defp header(header, _context), do: {:ok, header}
 
   @doc "The parameters of a request with the values, whatever maps and lists they are in."
-  @spec params(term(), Context.t()) :: {:ok, term()} | {:error, DefaultLoop.failure()}
+  @spec params(term(), Context.t()) :: {:ok, term()} | {:error, Tool.failure()}
   def params(params, context) do
     with :absent <- value(params, context), do: {:ok, nil}
   end
@@ -127,7 +127,7 @@ defmodule Shifu.Model.References do
 
   defp failure(:not_configured), do: {:no_retry, :not_configured}
   defp failure({why, _what} = reason) when why in @no_use, do: {:no_retry, reason}
-  # Such as a source that can't be reached: the loop tries again.
+  # Such as a source that can't be reached: that is tried again.
   defp failure(reason), do: reason
 
   # The references that count in options.

@@ -100,7 +100,7 @@ defmodule Shifu.Model.EditedAnswerTest do
   test "an answer that is changed too late is denied, not written", context do
     context = Map.put(context, :provider, Anthropic)
     events = [@events, {:send, events(Anthropic, @anthropic)}]
-    session = start_with(context, [Late, Anthropic], [events], max_retries: 0)
+    session = start_with(context, [Late, Anthropic], [events])
 
     :ok = send_and_wait(session, "m1", "go")
     await(fn -> Shifu.status(session).wait == :model_failed end)

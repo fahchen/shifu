@@ -102,12 +102,15 @@ defmodule Shifu.Plugin do
 
   ## Crashes
 
-  Callbacks run outside the process that owns the Session, all of one round in
-  the same process, and only one round at a time. A callback that raises, exits,
-  takes its process down or takes too long counts as a crash. Nothing is written
-  then and no new call starts. The plugin is asked again when something happens,
-  or after a while: 0.2, 0.4, 0.8, 1.6 and 3.2 seconds later. A stop still works. It cuts
-  a round short, and what the round was about is asked again after the stop.
+  Callbacks run outside the process that owns the Session, each in a process of its own,
+  and only one group of entries at a time. A callback that raises, exits, takes its process
+  down or takes too long counts as a crash. It is asked again 0.2, 0.4, 0.8, 1.6 and 3.2
+  seconds later, and the application gets `{:plugin_crashed, crash}` each time. Whatever it
+  was asked about waits until it works, and so do the other messages of that line. Calls
+  that run go on, and other lines aren't touched. `Shifu.ask_again/1` has it asked at once.
+
+  A stop still works. It cuts a group short, and what the group was about is asked again
+  after the stop. The result of a call that is being stopped has one try only.
 
   A plugin that breaks then too, about 6 seconds after the first time, is given up, and
   the application gets `{:plugin_failed, plugin}`. The plugin says what comes next:
@@ -118,9 +121,10 @@ defmodule Shifu.Plugin do
       called any more until the line is started again or the plugin is configured
       differently.
     * `:fail_run`: the Run fails. It is stopped, and ends with the reason `:plugin_failed`
-      and `{:plugin_crashed, plugin}` as `:error` in its `meta`. The next input has the
-      plugin asked again. Without an open Run there is nothing to fail, and whoever sent
-      something gets the crash as the answer.
+      and `{:plugin_crashed, plugin}` as `:error` in its `meta`. What it was asked about
+      isn't written, and whoever sent it gets the crash as the answer. Only the result of a
+      call is a fact: that there was one is written as `:result_denied`. The next input has
+      the plugin asked again. Without an open Run there is nothing to fail.
 
   **A plugin that guards something has to be `:fail_run`.** What is skipped checks nothing
   any more: without the one that asks for approval, calls run unapproved, and without the
@@ -128,9 +132,18 @@ defmodule Shifu.Plugin do
   do without, such as the one that ends the Run. If a plugin has `c:check_entry/2` or
   `c:revise_entry/2` and nobody has said which it is, there is a warning at the start.
 
-  What is counted is one callback with one kind of entry, for a call that of one tool,
-  until it works again. So a plugin that breaks on every `delete_files` is given up,
-  also while everything else works.
+  Each time it is asked counts by itself. So a plugin that breaks on every `delete_files` is
+  given up, also while everything else works.
+
+  A plugin that breaks on what is on the Tape already, such as after a restart, has the
+  same pauses.
+
+  Shifu has a process for each plugin, which runs its callbacks and the tools it brings, and
+  starts the processes in `:children`. If that one breaks, the calls of those tools end as
+  an error. It is started again after the same pauses, with what `init` brought before, and
+  the processes start again with it. The Session does nothing meanwhile, and the
+  application gets `{:plugin_crashed, crash}` with `nil` as the callback. The sixth time in
+  a row the plugin is given up as after `init`, see there.
 
   `c:apply_entry/2` must depend on nothing but its arguments: the state is
   computed again from the Tape after a restart, and also for entries that may
@@ -206,7 +219,7 @@ defmodule Shifu.Plugin do
     * `:tools` - what its calls and those of others can run
     * `:private` - its own state for an empty Tape
     * `:children` - processes, such as one that listens to a chat channel. They run
-      under a supervisor of their own and outlive a restart of the line. Use
+      under a supervisor of their own, and start again when the line does. Use
       `name/2` to find them. They start after `Shifu.start_session/1` has returned,
       plugin by plugin, and no plugin is asked before all of them have. So one of them
       must not wait for the Session while it starts, but in its `handle_continue`. If one
@@ -252,9 +265,9 @@ defmodule Shifu.Plugin do
   @doc """
   Says what the plugin brings along. Asked when the Session starts. If it crashes or
   takes too long, the Session doesn't start. It is asked again if all processes of the
-  line have to be restarted, and then up to 5 times if it breaks. After that `:on_crash`
-  counts: the line goes on without the plugin, or is given up. For the main line that is
-  the whole Session.
+  line have to be restarted, and then up to 5 more times if it breaks. After that
+  `:on_crash` counts: the line goes on without the plugin, or is given up. For the main line
+  that is the whole Session.
   """
   @callback init(Shifu.thread(), opts :: keyword()) :: parts()
 

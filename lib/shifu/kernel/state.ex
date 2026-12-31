@@ -1,6 +1,6 @@
 defmodule Shifu.Kernel.State do
   @moduledoc """
-  What the kernel holds in memory between two rounds.
+  What the kernel holds in memory between two groups.
 
     * `config` - the plugins and tools
     * `session` - the Session of a line as of the last entry on the Tape
@@ -15,8 +15,9 @@ defmodule Shifu.Kernel.State do
   use TypedStructor
 
   alias Shifu.Entry
+  alias Shifu.Kernel.Callback
   alias Shifu.Kernel.Config
-  alias Shifu.Kernel.EntryPipeline
+  alias Shifu.Kernel.Draft
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Plugin
@@ -96,23 +97,25 @@ defmodule Shifu.Kernel.State do
   def skip(%__MODULE__{} = state, %PluginCrash{plugin: id} = crash),
     do: %{state | skipped: Map.put(state.skipped, id, crash)}
 
-  @doc "Lets a plugin update its part of the Session with an entry."
-  @spec apply_entry(t(), PluginConfig.t(), Entry.t()) :: {:ok, t()} | {:crash, PluginCrash.t()}
-  def apply_entry(%__MODULE__{session: session} = state, plugin, entry) do
+  @doc "Lets a plugin update its part of the Session with an entry, and asks it with `ask`."
+  @spec apply_entry(t(), PluginConfig.t(), Entry.t(), Draft.ask()) ::
+          {:ok, t()} | {:crash, PluginCrash.t()}
+  def apply_entry(%__MODULE__{session: session} = state, plugin, entry, ask) do
     id = PluginConfig.id(plugin)
     view = Session.view(session, id)
 
-    case PluginConfig.call(plugin, :apply_entry, [view, entry]) do
-      {:ok, %Session{} = returned} ->
-        changed = Session.ignored(view, returned)
-        if changed != [], do: EntryPipeline.tell({:ignored_change, id, changed})
-        {:ok, %{state | session: Session.merge(session, id, returned)}}
-
-      {:ok, other} ->
-        PluginConfig.wrong_answer(plugin, :apply_entry, {:not_a_session, other})
-
-      {:crash, crash} ->
-        {:crash, crash}
-    end
+    with {:ok, changed} <- ask.(plugin, :apply_entry, [view, entry], &changed(&1, id, &2)),
+         do: {:ok, %{state | session: Session.merge(session, id, Map.merge(view, changed))}}
   end
+
+  # The answer goes from one process to another, and each time the Session is copied. So it
+  # is only what the plugin has changed.
+  defp changed(%Session{} = returned, id, [view, _entry]) do
+    ignored = Session.ignored(view, returned)
+    if ignored != [], do: Callback.tell({:ignored_change, id, ignored})
+    ours = Map.take(returned, [:assigns, :private])
+    {:ok, Map.reject(ours, fn {field, value} -> value === Map.fetch!(view, field) end)}
+  end
+
+  defp changed(other, _id, _args), do: {:error, {:not_a_session, other}}
 end

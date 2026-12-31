@@ -21,10 +21,18 @@ defmodule Shifu.Model do
       behaviour or as `{module, opts}`. Required.
     * `:system` - instructions that come before the conversation. It can also be a
       function of the Session as of the request.
-    * `:request_timeout` - how many milliseconds a request may take in all.
-      `:infinity` by default, because the provider notices when a service says
-      nothing. `:timeout` is the kernel's option for the callbacks of the plugin,
+    * `:request_timeout` - how many milliseconds a request may take in all, each time
+      it is sent. `:infinity` by default, because the provider notices when a service
+      says nothing. `:timeout` is the kernel's option for the callbacks of the plugin,
       see `Shifu.Plugin`.
+    * `:max_retries` - how often a request that failed is sent again. 3 by default. One
+      that the provider says is no use is not sent again, see `t:Shifu.Tool.failure/0`.
+    * `:retry_delay` - how many milliseconds to wait after a failed request before it is
+      sent again. It doubles with every further failure. 2,000 by default, so 2, 4 and 8
+      seconds. With 0 it waits only if the service says so.
+    * `:max_retry_delay` - the longest wait in milliseconds. 60,000 by default. It doesn't
+      shorten a `:retry_delay` that is longer. If the service says to wait longer than
+      this, the request is not sent again.
 
   An option that is wrong makes `c:Shifu.Plugin.init/2` crash, so the Session
   doesn't start: `Shifu.start_session/1` returns `{:error, %Shifu.PluginCrash{}}`.
@@ -61,21 +69,26 @@ defmodule Shifu.Model do
   What a source doesn't have is no use to ask for again, so the answer of the call is
   `{:no_retry, reason}`, as it is for a name nobody gave, a read a plugin denied or
   holds, and a Session without `Shifu.Secrets`. A source that can't be reached is
-  tried again by the loop. What is declared `optional` and not there is left out: the
+  tried again like any failure. What is declared `optional` and not there is left out: the
   key, the header or the parameter.
 
   ## Streaming
 
   Subscribers get the answer in pieces, as `{:output, call_id, output}` notices
-  with a `t:Shifu.Model.Provider.output/0`. The pieces of a request that failed
-  are not part of the conversation. The next one has a call ID of its own.
+  with a `t:Shifu.Model.Provider.output/0`. After the notice `{:retrying, call_id, reason}`
+  the request is sent again, and the pieces from before that don't count any more.
 
   ## Failures and stops
 
-  A request is sent once. If it fails, breaks or gets lost with its node, the
-  loop sends a new one after a while, see the options of `Shifu.DefaultLoop`. It may
-  cost twice. The provider says when that is no use, such as with a wrong key, and
-  how long to wait if the service asks for that.
+  A request that fails is sent again after a while, see the options. However often that is,
+  it is one call with one outcome on the Tape, and nobody but the subscribers hears of the
+  failures before. So a plugin that counts calls, for what they cost, counts one. The provider
+  says when it is no use to try again, such as with a wrong key, and how long to wait if the
+  service asks for that. Once the last try has failed, `Shifu.DefaultLoop` waits for
+  the application.
+
+  A request that is cut off, because its line has crashed or the Session is started again, is
+  sent again at once, under the same call ID. That is no failure. It may cost twice.
 
   A stop ends a request at once and closes the connection. An answer that was
   complete before that is written and stays in the conversation, but the tools it
@@ -106,12 +119,22 @@ defmodule Shifu.Model do
   alias Shifu.Model.References
   alias Shifu.Tool
 
-  @defaults [provider: nil, system: nil, request_timeout: :infinity]
+  @defaults [
+    provider: nil,
+    system: nil,
+    request_timeout: :infinity,
+    max_retries: 3,
+    retry_delay: 2_000,
+    max_retry_delay: 60_000
+  ]
 
   @type option ::
           {:provider, module() | {module(), keyword()}}
           | {:system, String.t() | (Shifu.Session.t() -> String.t() | nil) | nil}
           | {:request_timeout, timeout()}
+          | {:max_retries, non_neg_integer()}
+          | {:retry_delay, non_neg_integer()}
+          | {:max_retry_delay, non_neg_integer()}
 
   @impl Shifu.Plugin
   def init(_thread, opts) do
@@ -173,6 +196,11 @@ defmodule Shifu.Model do
         end
       end,
       timeout: opts.request_timeout,
+      max_retries: opts.max_retries,
+      retry_delay: opts.retry_delay,
+      max_retry_delay: opts.max_retry_delay,
+      # It changes nothing.
+      resend: true,
       internal: true
     }
   end

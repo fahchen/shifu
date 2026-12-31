@@ -1,6 +1,6 @@
 defmodule Shifu.RandomKillTest do
   @moduledoc """
-  Inputs, tool calls and rewinds while the agent, the branch and the writer are
+  Inputs, tool calls and rewinds while the agent, the branch, the writer and a plugin are
   killed at random. The seed of a failure is in its message.
   """
 
@@ -9,6 +9,7 @@ defmodule Shifu.RandomKillTest do
   # Excluded to see what the other tests cover by themselves.
   @moduletag :random
 
+  alias Shifu.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Kernel.Names
 
@@ -65,7 +66,7 @@ defmodule Shifu.RandomKillTest do
       end
 
       session = start(context, plugins: [Recorder], toolbox: %{"work" => [run: run]})
-      killer = spawn_link(fn -> kill_at_random(context, 6) end)
+      killer = spawn_link(fn -> kill_at_random(context, 8) end)
       monitor = Process.monitor(killer)
 
       # Spread over the time the kills take, and longer.
@@ -94,12 +95,11 @@ defmodule Shifu.RandomKillTest do
 
       session =
         start(context,
-          # Each kill may lose a request, and nobody is there to have it sent again.
-          plugins: [{Shifu.DefaultLoop, max_retries: 100, retry_delay: 0}],
+          plugins: [DefaultLoop],
           toolbox: Shifu.Forked.toolbox(self())
         )
 
-      killer = spawn_link(fn -> kill_at_random(context, 6) end)
+      killer = spawn_link(fn -> kill_at_random(context, 8) end)
       monitor = Process.monitor(killer)
 
       for id <- 1..@forks do
@@ -116,7 +116,7 @@ defmodule Shifu.RandomKillTest do
     end
   end
 
-  # One line at most once, so that its supervisor doesn't give up on it.
+  # One line at most once.
   defp kill_a_fork(context) do
     with [_first | _rest] = names <- open_forks(context),
          name = Enum.random(names),
@@ -133,16 +133,15 @@ defmodule Shifu.RandomKillTest do
     :exit, _restarting -> []
   end
 
-  defp retry(seed, what, fun, left \\ 400) do
-    assert left > 0, "seed #{seed}: #{what} is never written"
+  defp retry(seed, what, fun, left \\ 400)
 
-    case fun.() do
-      :ok ->
-        :ok
+  defp retry(seed, what, fun, 0),
+    do: flunk("seed #{seed}: #{what} is never written, the last answer is #{inspect(fun.())}")
 
-      {:error, _reason} ->
-        Process.sleep(5)
-        retry(seed, what, fun, left - 1)
+  defp retry(seed, what, fun, left) do
+    with {:error, _reason} <- fun.() do
+      Process.sleep(5)
+      retry(seed, what, fun, left - 1)
     end
   end
 
@@ -178,32 +177,26 @@ defmodule Shifu.RandomKillTest do
     assert Enum.sort(inputs) == Enum.to_list(1..@forks), message
   end
 
-  # The supervisors give up after more than 3 restarts in 5 seconds: those of the
-  # Session count the agent and the writer together, those of the line the branch.
+  # The supervisor of the Session gives up after more than 3 restarts in 5 seconds, of the
+  # agent and the writer together, and that of a line after more than 10. A plugin is
+  # started again up to 5 times in a row.
   defp kill_at_random(context, kills) do
-    [:agent, :agent, :tape_writer, :branch, :branch, :branch]
+    [:agent, :agent, :tape_writer, :branch, :branch, :branch, :plugin, :plugin]
     |> Enum.shuffle()
     |> Enum.take(kills)
     |> Enum.each(fn part ->
       Process.sleep(:rand.uniform(15) - 1)
-      pid = await(fn -> Names.whereis({part, context.id}) end)
+      pid = await(fn -> part(context, part) end)
       Process.exit(pid, :kill)
-      await(fn -> Names.whereis({part, context.id}) != pid end)
+      await(fn -> part(context, part) != pid end)
     end)
   end
 
-  defp send_until(context, session, id, seed, left \\ 400) do
-    assert left > 0, "seed #{seed}: input #{id} is never written"
+  defp part(context, :plugin), do: plugin(context, Shifu.Toolbox)
+  defp part(context, part), do: Names.whereis({part, context.id})
 
-    case send_and_wait(session, id, "go") do
-      :ok ->
-        :ok
-
-      {:error, _reason} ->
-        Process.sleep(5)
-        send_until(context, session, id, seed, left - 1)
-    end
-  end
+  defp send_until(_context, session, id, seed),
+    do: retry(seed, "input #{id}", fn -> send_and_wait(session, id, "go") end)
 
   # Back to anywhere on the line so far, or to an empty start.
   defp rewind_until(session, id, seed) do
@@ -244,7 +237,14 @@ defmodule Shifu.RandomKillTest do
              %{state: :ready, run: nil} = status <- Shifu.status(session) do
           status
         else
-          _busy -> Process.sleep(5) != :ok
+          # The request went with the plugin that ran it, which is an outcome. So the
+          # application has the model asked again.
+          %{wait: :model_failed, position: position} ->
+            _reply = Shifu.append(session, {:again, position}, DefaultLoop.retry_model())
+            nil
+
+          _busy ->
+            Process.sleep(5) != :ok
         end
       end)
 
@@ -256,7 +256,7 @@ defmodule Shifu.RandomKillTest do
   # enough to find out why.
   defp diagnosis(context, session) do
     parts =
-      for part <- [:agent, :branch, :plugin_manager, :tape_writer], into: %{} do
+      for part <- [:agent, :branch, :plugins, :tape_writer], into: %{} do
         pid = Names.whereis({part, context.id})
         {part, pid && {Process.info(pid, [:message_queue_len, :current_stacktrace]), look(pid)}}
       end

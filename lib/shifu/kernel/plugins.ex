@@ -1,28 +1,76 @@
 defmodule Shifu.Kernel.Plugins do
   @moduledoc """
-  Holds what belongs to the processes of plugins of one line of a Session.
+  Holds what belongs to the plugins of one line of a Session: a `Shifu.Kernel.Plugin` for
+  each of them, and a `Shifu.Kernel.PluginChildren` for each that has processes.
 
-  `Shifu.Kernel.PluginManager` comes first and adds a `Shifu.Kernel.PluginChildren`
-  for each plugin that has processes. So they are ended before it, and in the
-  reverse order of the plugins. Last comes the `Shifu.Kernel.PluginStarter` of the plugin
-  whose processes are being started, so it is ended first.
+  None of them is started again from here. The limit of a supervisor is for all it holds
+  together, so one plugin that keeps breaking would take the others with it. The line
+  watches each `Shifu.Kernel.Plugin` instead, see `Shifu.Kernel.LinePlugins`.
+
+  A supervisor that is closing answers nobody, and the line must not wait for one that
+  waits for a process of a plugin. So the line has a task ask this supervisor, and goes on.
   """
 
-  use Supervisor
+  use DynamicSupervisor
 
+  alias Shifu.Kernel.Execution
   alias Shifu.Kernel.Names
-  alias Shifu.Kernel.PluginManager
+  alias Shifu.Kernel.Plugin
+  alias Shifu.Kernel.PluginChildren
+
+  # In milliseconds, for what somebody has left behind to end.
+  @patience 5_000
+
+  @doc "Starts the supervisor of a line."
+  @spec start_link(Names.line()) :: Supervisor.on_start()
+  def start_link(line),
+    do: DynamicSupervisor.start_link(__MODULE__, line, name: name(line))
+
+  @impl DynamicSupervisor
+  def init(line) do
+    # The line is there first, and waits for this one.
+    :ok = GenServer.cast(Names.via({:branch, line}), :plugins_supervised)
+    DynamicSupervisor.init(strategy: :one_for_one)
+  end
 
   @doc """
-  Starts the supervisor of a line, for a manager that takes the same argument.
+  Ends what a `Shifu.Kernel.Plugin` that was killed has left running in tasks. Doesn't wait
+  for that.
   """
-  @spec start_link(PluginManager.arg()) :: Supervisor.on_start()
-  def start_link(arg),
-    do:
-      Supervisor.start_link(__MODULE__, arg,
-        name: Names.via({:plugins, PluginManager.line_of(arg)})
-      )
+  @spec end_tasks(Names.line()) :: :ok
+  def end_tasks(line) do
+    {:ok, _pid} = Task.start(fn -> answer(fn -> end_orphans(line) end) end)
+    :ok
+  end
 
-  @impl Supervisor
-  def init(arg), do: Supervisor.init([{PluginManager, arg}], strategy: :one_for_one)
+  defp end_orphans(line), do: Execution.end_orphans(Names.via({:workers, line}))
+
+  @doc """
+  Starts the process of a plugin, once whatever one that was killed has left is gone.
+
+  Doesn't wait for it: the caller gets what comes of the task, which is the answer of
+  `DynamicSupervisor.start_child/2`, or `:unavailable` if there is no supervisor.
+  """
+  @spec start_plugin(Plugin.arg()) :: Task.t()
+  def start_plugin(arg) do
+    line = Names.line(arg.session_id, arg.line)
+
+    apart(fn ->
+      left = Names.whereis({:plugin_children, line, arg.id})
+      if left, do: PluginChildren.stop(left, @patience)
+      end_orphans(line)
+      DynamicSupervisor.start_child(name(line), {Plugin, arg})
+    end)
+  end
+
+  # Nothing in there breaks but the kernel itself, so it is linked to the line.
+  defp apart(fun), do: Task.async(fn -> answer(fun) end)
+
+  defp answer(fun) do
+    fun.()
+  catch
+    :exit, _not_there -> :unavailable
+  end
+
+  defp name(line), do: Names.via({:plugins, line})
 end

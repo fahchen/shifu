@@ -28,7 +28,7 @@ defmodule Shifu.LineAsMainTest do
   @plugins [
     {Compaction, summarize: &__MODULE__.summarize/1, keep: 2, max_tokens: 30},
     Forking,
-    {DefaultLoop, retry_delay: 0}
+    DefaultLoop
   ]
 
   # How often something is tried in a step. What can't be done there leaves the Tape as it is.

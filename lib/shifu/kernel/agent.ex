@@ -30,7 +30,7 @@ defmodule Shifu.Kernel.Agent do
 
   The lines try again by themselves. If that goes on for a minute, this process tells
   the subscribers `{:session_failed, reason}` and has the whole Session end. It does the
-  same if the manager of plugins can't get the plugins of the main line to work.
+  same if the main line can't get its plugins to work.
   """
 
   use GenServer
@@ -70,8 +70,7 @@ defmodule Shifu.Kernel.Agent do
     @typedoc """
       * `initial` - the state for an empty Tape, which the index is computed with
       * `waiter` - who waits until the plugins have said what they bring
-      * `answered?` - they have, to the manager that runs now
-      * `set_up?` - they have at least once
+      * `worked` - whether they have at least once, which the next agent has to know, too
       * `lines` - the process of each line that said hello last, and its monitor
       * `handed` - who waits for the answer to each request, and of which line
       * `held` - requests that wait for the process of their line
@@ -87,8 +86,7 @@ defmodule Shifu.Kernel.Agent do
 
     field :initial, State.t(), enforce: true
     field :waiter, reference()
-    field :answered?, boolean(), default: false
-    field :set_up?, boolean(), default: false
+    field :worked, :atomics.atomics_ref(), enforce: true
     field :lines, %{optional(Entry.line()) => {pid(), reference()}}, default: %{}
 
     field :handed, %{optional(reference()) => {GenServer.from(), Entry.line()}}, default: %{}
@@ -111,6 +109,7 @@ defmodule Shifu.Kernel.Agent do
     * `:id` - of the Session
     * `:request_timeout` - how many milliseconds the storage may take for one request
     * `:waiter` - an alias that is told how asking the plugins went
+    * `:worked` - an `:atomics` with a 0, which outlives this process
     * `:hibernate_after` - milliseconds without a message
   """
   @spec start_link(keyword()) :: GenServer.on_start()
@@ -123,20 +122,17 @@ defmodule Shifu.Kernel.Agent do
   @impl GenServer
   def init(opts) do
     session_id = Keyword.fetch!(opts, :id)
-    # Until the manager of plugins says which there are.
+    # Until the main line says which there are.
     {:ok, config} = Config.new([])
 
     agent = %__MODULE__{
       initial: State.new(config, session_id, %{}),
       waiter: opts[:waiter],
+      worked: Keyword.fetch!(opts, :worked),
       subscribers: Subscribers.new(session_id),
       requests: Requests.new(session_id),
       request_timeout: Keyword.fetch!(opts, :request_timeout)
     }
-
-    # A manager that is there already doesn't say hello again.
-    with pid when pid != nil <- Names.whereis({:plugin_manager, session_id}),
-         do: GenServer.cast(pid, :tell_agent)
 
     {:ok, agent}
   end
@@ -164,17 +160,17 @@ defmodule Shifu.Kernel.Agent do
     do: {:noreply, job(agent, {:subscribe, pid, seen, others, from})}
 
   # A call and not a cast, so that a tool goes no faster than this process.
-  defp call({:output, {line, _number} = call_id, chunk}, _from, agent) do
-    if agent.index != nil and Index.open?(agent.index, call_id),
-      do: notify(agent, line, {:output, call_id, chunk})
+  defp call({:output, {line, _number} = call_id, try, piece}, _from, agent) do
+    if agent.index != nil and Index.shown?(agent.index, call_id, try),
+      do: notify(agent, line, {:output, call_id, piece})
 
     {:reply, :ok, agent}
   end
 
   # A stop never waits: not for the Tape, which may be out of reach, nor for what is
-  # being written.
-  defp call({:on, line, {:stop, _entry} = request}, from, agent)
-       when is_map_key(agent.lines, line),
+  # being written. A tool that is about to be out of time doesn't either.
+  defp call({:on, line, request}, from, agent)
+       when is_map_key(agent.lines, line) and elem(request, 0) in [:stop, :set_timeout],
        do: {:noreply, hand_over(agent, line, request, from)}
 
   # Whether there is such a fork is on the Tape.
@@ -183,36 +179,29 @@ defmodule Shifu.Kernel.Agent do
 
   defp call(request, from, agent), do: {:noreply, hand_over(agent, @main, request, from)}
 
-  # From the manager of plugins.
+  # From the main line, about its plugins.
 
-  defp cast({:plugin_manager, _pid}, agent), do: {:noreply, %{agent | answered?: false}}
-
-  # The index is computed with what a snapshot was made with.
-  defp cast({:list, initial}, agent), do: {:noreply, %{agent | initial: initial}}
-
-  # An agent that started again may be told twice.
-  defp cast({:setup, _manager, _result, _again?}, %{answered?: true} = agent),
-    do: {:noreply, agent}
-
-  defp cast({:setup, _manager, {:ok, setup}, _again?}, agent) do
-    # Whoever waits for init doesn't wait for the Tape.
+  # Once they have said what they bring, and after each change. The index is computed with
+  # what a snapshot was made with. Whoever waits for `init` doesn't wait for the Tape.
+  defp cast({:setup, initial}, agent) do
     if agent.waiter, do: send(agent.waiter, {agent.waiter, :ok})
-    {:noreply, %{agent | initial: setup.state, answered?: true, set_up?: true}}
+    :ok = :atomics.put(agent.worked, 1, 1)
+    {:noreply, %{agent | initial: initial, waiter: nil}}
   end
 
   # A Session that never worked ends. One that did stays, and asks again.
-  defp cast({:setup, manager, {:error, reason}, again?}, agent) do
-    if agent.set_up? or again?,
-      do: GenServer.cast(manager, :retry),
+  defp cast({:not_set_up, reason}, agent) do
+    if :atomics.get(agent.worked, 1) == 1,
+      do: GenServer.cast(Names.via({:branch, agent.initial.session.id}), :retry),
       else: give_up(agent, reason)
 
-    {:noreply, agent}
+    {:noreply, %{agent | waiter: nil}}
   end
 
   # Its plugins can't be had with the last try either.
   defp cast({:give_up, reason}, agent), do: {:noreply, session_failed(agent, reason)}
 
-  # From a line, or a manager of plugins, that couldn't read or write.
+  # From a line that couldn't read or write.
   defp cast({:storage_failed, reason}, agent), do: {:noreply, down(agent, reason)}
 
   # From the lines.
@@ -220,7 +209,8 @@ defmodule Shifu.Kernel.Agent do
   defp cast({:branch, line, pid}, agent) do
     # One that is replaced before its end was heard of.
     agent = if agent.lines[line], do: line_down(agent, line, :restarted), else: agent
-    agent = put_in(agent.lines[line], {pid, Process.monitor(pid)})
+    index = agent.index && Index.again(agent.index, line)
+    agent = put_in(%{agent | index: index}.lines[line], {pid, Process.monitor(pid)})
 
     mine? = &match?({^line, _ref, _request}, &1)
     mine = :queue.filter(mine?, agent.held)
@@ -255,6 +245,13 @@ defmodule Shifu.Kernel.Agent do
   defp cast({:notice, line, notice}, agent) do
     notify(agent, line, notice)
     {:noreply, agent}
+  end
+
+  # From the process of a plugin. What the tries before show from now on is too late.
+  defp cast({:retrying, {line, _number} = call_id, try, reason}, agent) do
+    notify(agent, line, {:retrying, call_id, reason})
+    index = agent.index && Index.retrying(agent.index, call_id, try)
+    {:noreply, %{agent | index: index}}
   end
 
   defp cast({:close_output, call_id}, agent) do
@@ -308,7 +305,7 @@ defmodule Shifu.Kernel.Agent do
     %{
       session_id: agent.initial.session.id,
       last: index.lines.last,
-      open_calls: MapSet.to_list(index.open)
+      open_calls: Map.keys(index.open)
     }
   end
 

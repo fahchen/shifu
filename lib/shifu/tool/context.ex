@@ -27,7 +27,9 @@ defmodule Shifu.Tool.Context do
   for each piece.
 
   A piece that arrives when the call isn't running any more is dropped. So nobody
-  gets one after the entry with the outcome, whoever sends it.
+  gets one after the entry with the outcome, whoever sends it. If the call is tried again,
+  the notice `{:retrying, call_id, reason}` says that the pieces so far don't count any
+  more, and none of that try comes after it.
 
   What has to stay belongs into the result. There are two ways to keep what there is
   of a call that doesn't get to its end:

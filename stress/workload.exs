@@ -21,12 +21,12 @@ defmodule Stress.Runs do
   def started(context, tool) do
     key = {context.session_id, context.call_id}
     count = :ets.update_counter(__MODULE__, {:count, key}, 1, {{:count, key}, 0})
-    if count > 1, do: :ets.insert(__MODULE__, {{:again, key}, tool})
+    if count > 1 and tool != "again", do: :ets.insert(__MODULE__, {{:again, key}, tool})
     :ets.insert(__MODULE__, {{:run, key}, tool, self(), false})
     :ok
   end
 
-  @doc "Its function returns. The process may stay, to keep the result."
+  @doc "Its function returns."
   @spec ended(Shifu.Tool.Context.t()) :: :ok
   def ended(context) do
     key = {context.session_id, context.call_id}
@@ -44,7 +44,7 @@ defmodule Stress.Runs do
     :ets.select(__MODULE__, spec)
   end
 
-  @doc "The calls of a Session that ran more than once."
+  @doc "The calls of a Session that ran more than once, though their tool doesn't say so."
   @spec again(String.t()) :: [Entry.call_id()]
   def again(session_id),
     do: :ets.select(__MODULE__, [{{{:again, {session_id, :"$1"}}, :_}, [], [:"$1"]}])
@@ -95,9 +95,9 @@ defmodule Stress.Tools do
 
   alias Shifu.Tool
 
-  @spec tool(String.t(), (Shifu.Tool.Context.t() -> Tool.result())) :: Tool.t()
-  def tool(name, run) do
-    %Tool{
+  @spec tool(String.t(), (Shifu.Tool.Context.t() -> Tool.result()), keyword()) :: Tool.t()
+  def tool(name, run, fields \\ []) do
+    tool = %Tool{
       name: name,
       input_schema: %{},
       run: fn _args, context ->
@@ -110,6 +110,8 @@ defmodule Stress.Tools do
         end
       end
     }
+
+    struct!(tool, fields)
   end
 end
 
@@ -161,6 +163,8 @@ defmodule Stress.Work do
         :ok
       end),
       Stress.Tools.tool("crash", fn _context -> raise "oops" end),
+      # Fails half of the time, and is run again, also after a crash of its line.
+      Stress.Tools.tool("again", &again/1, max_retries: 2, retry_delay: 20, resend: true),
       Stress.Tools.tool("unsure", fn _context -> {:unknown, :no_answer} end),
       Stress.Tools.tool("set", fn context ->
         {:ok, :set, assigns: %{latest: context.call_id}}
@@ -168,6 +172,11 @@ defmodule Stress.Work do
     ]
 
     %{tools: tools, private: %{inputs: [], called: MapSet.new()}}
+  end
+
+  defp again(context) do
+    Process.sleep(:rand.uniform(60))
+    if :rand.uniform(2) == 1, do: {:error, :busy}, else: {:ok, context.call_id}
   end
 
   @impl Shifu.Plugin
@@ -183,7 +192,7 @@ defmodule Stress.Work do
 
   @impl Shifu.Plugin
   def propose(%{private: private} = session) do
-    # A round that takes a moment can be killed.
+    # A group that takes a moment can be killed.
     if :rand.uniform(4) == 1, do: Process.sleep(:rand.uniform(10))
 
     inputs = Enum.reverse(private.inputs)
@@ -221,7 +230,8 @@ defmodule Stress.Workload do
   alias Stress.Watchdog
 
   # So long that a user has to stop it.
-  @tools ["quick", "quick", "slow", "slow", "hang", "crash", "unsure", "set", "ping_a", "ping_b"]
+  @tools ["quick", "quick", "slow", "slow", "hang", "crash", "again", "again", "unsure", "set"] ++
+           ["ping_a", "ping_b"]
   # What may go on for so long, in milliseconds, before the script gives up.
   @patience 30_000
 

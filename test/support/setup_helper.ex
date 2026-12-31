@@ -5,8 +5,8 @@ defmodule Shifu.SetupHelper do
   The plugins are asked right here, not in tasks.
   """
 
+  alias Shifu.Kernel.Callback
   alias Shifu.Kernel.Config
-  alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.Setup
 
   @doc "Asks the plugins what they bring, and puts that together."
@@ -24,7 +24,9 @@ defmodule Shifu.SetupHelper do
   defp parts([plugin | later], parts) do
     thread = Shifu.thread("setup")
 
-    {:ok, part} = Setup.part(plugin, PluginConfig.call(plugin, :init, [thread, plugin.opts]))
+    {:ok, part} =
+      Setup.part(plugin, Callback.call(plugin, :init, [thread, plugin.opts], &Setup.check/1))
+
     parts(later, [part | parts])
   end
 end

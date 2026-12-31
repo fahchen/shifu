@@ -5,6 +5,7 @@ defmodule Shifu.Kernel.StorageTest do
 
   alias Shifu.Entry
   alias Shifu.FaultyTape
+  alias Shifu.Kernel.Callback
   alias Shifu.Kernel.Draft
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.State
@@ -31,7 +32,7 @@ defmodule Shifu.Kernel.StorageTest do
   end
 
   defp force(state, entry) do
-    {:ok, draft} = state |> Draft.new(@at) |> Draft.put(entry)
+    {:ok, draft} = state |> Draft.new(@at, &Callback.call/4) |> Draft.put(entry)
     draft
   end
 
@@ -51,7 +52,7 @@ defmodule Shifu.Kernel.StorageTest do
   # How many entries were applied, instead of taken from the snapshot.
   defp replayed(tape, state) do
     {:ok, state, entries, last} = Storage.load(tape, state)
-    {:ok, draft} = state |> Draft.new(@at) |> Draft.catch_up(entries)
+    {:ok, draft} = state |> Draft.new(@at, &Callback.call/4) |> Draft.catch_up(entries)
     assert draft.state.session.number == last
     {length(entries), draft.state}
   end

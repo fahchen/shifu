@@ -4,8 +4,8 @@ defmodule Shifu.Kernel.ModelRewind do
   `t:Shifu.Tool.run/0`.
 
   The result of such a call waits until the other calls of the Run have ended.
-  Then the line is looked at where it goes back to, and the manager of plugins gets
-  the plugins there ready, as for `Shifu.rewind/3`. One group is written: the
+  Then the line is looked at where it goes back to, and the plugins there are got
+  ready, as for `Shifu.rewind/3`. One group is written: the
   outcome of the call, on the part that is left, `:thread_rewound`, the calls open at
   that point as cancelled, and the text as an input. The Run goes on.
 
@@ -24,9 +24,9 @@ defmodule Shifu.Kernel.ModelRewind do
   alias Shifu.Kernel.Calls
   alias Shifu.Kernel.Draft
   alias Shifu.Kernel.Gate
+  alias Shifu.Kernel.Groups
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.OpenCall
-  alias Shifu.Kernel.Rounds
   alias Shifu.Kernel.Runtime
   alias Shifu.Kernel.Setup
   alias Shifu.Kernel.State
@@ -119,7 +119,7 @@ defmodule Shifu.Kernel.ModelRewind do
   def write(%Runtime{} = runtime, {{:call, id}, rewind} = from, %Setup{} = setup) do
     runtime = %{runtime | change: %{from: from, setup: setup, refused: nil}}
 
-    # Not if the manager has started again meanwhile.
+    # Not if the plugins had to start over meanwhile.
     ask(runtime, id, rewind, setup.data, &Runtime.refuse/2, fn runtime ->
       runtime.change != nil and runtime.kernel.session.configured == setup.base
     end)
@@ -134,13 +134,13 @@ defmodule Shifu.Kernel.ModelRewind do
   # Asks the plugins about the two entries, and writes what came of that if it still
   # holds then.
   defp ask(runtime, id, rewind, list, refused, holds?) do
-    job = &group(&1, &2, id, rewind, list, runtime.new_input?)
+    job = &group(&1, id, rewind, list, runtime.new_input?)
 
-    Rounds.run(runtime, @asked, job, fn
+    Groups.run(runtime, @asked, job, fn
       {:stuck, reason, runtime} ->
         refused.(runtime, reason)
 
-      {{:error, reason}, _draft, runtime} ->
+      {{kind, reason}, _draft, runtime} when kind in [:error, :crash] ->
         refused.(runtime, reason)
 
       {answer, draft, runtime} ->
@@ -178,7 +178,7 @@ defmodule Shifu.Kernel.ModelRewind do
       {:ok, target}, runtime ->
         rewound = Entry.thread_rewound(target.from, nil)
         input = Entry.input_received({:rewind, id}, text, %{rewound_to: target.from})
-        rewind = Map.merge(target, %{entry: rewound, proof: input, line: self()})
+        rewind = Map.merge(target, %{entry: rewound, proof: input})
         then.(%{runtime | asking: {{{:call, id}, rewind}, target.list}})
 
       {:error, reason}, runtime ->
@@ -186,8 +186,13 @@ defmodule Shifu.Kernel.ModelRewind do
     end)
   end
 
-  defp group(%State{session: session} = state, at, id, rewind, list, new_input?) do
-    draft = Draft.new(state, at)
+  defp group(
+         %Draft{state: %State{session: session}} = draft,
+         id,
+         rewind,
+         list,
+         new_input?
+       ) do
     outcome = Entry.call_finished(id, :ok, %{rewound_to: rewind.entry.data.from})
 
     with :ok <- ready(session, id, new_input?),
@@ -195,12 +200,11 @@ defmodule Shifu.Kernel.ModelRewind do
          # A plugin may deny the result.
          true <- Enum.any?(left.entries, &match?(%{data: %{call_id: ^id, outcome: :ok}}, &1)),
          {:ok, said} <- Gate.put(left, rewind.proof) do
-      entries = assemble(left, said, rewind, list)
-      {{:group, entries}, Draft.drop(said, state)}
+      {{:group, assemble(left, said, rewind, list)}, draft}
     else
       false -> instead(draft, outcome)
       {:deny, reason} -> instead(draft, Entry.call_finished(id, :error, reason))
-      {:crash, crash, crashed} -> {{:error, crash}, Draft.drop(crashed, state)}
+      {:crash, crash} -> {{:crash, crash}, draft}
       {:error, reason} -> {{:error, reason}, draft}
     end
   end
@@ -208,7 +212,7 @@ defmodule Shifu.Kernel.ModelRewind do
   defp instead(draft, outcome) do
     case Gate.put(draft, outcome) do
       {:ok, written} -> {:instead, written}
-      {:crash, crash, crashed} -> {{:error, crash}, Draft.drop(crashed, draft.state)}
+      {:crash, crash} -> {{:crash, crash}, draft}
     end
   end
 
@@ -229,7 +233,7 @@ defmodule Shifu.Kernel.ModelRewind do
 
   defp shift(entry, _by), do: entry
 
-  # Something may have happened while the manager asked the plugins.
+  # Something may have happened while the plugins were asked.
   defp ready(%Session{calls: calls} = session, id, new_input?) do
     open = for {other, %{outcome: nil}} <- calls, do: other
 

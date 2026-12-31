@@ -1,12 +1,14 @@
-defmodule Shifu.Kernel.Round do
+defmodule Shifu.Kernel.Group do
   @moduledoc """
-  One round: from a message, or a look at what to do next, to a group of
-  entries.
+  One group of entries: from a message, or a look at what to do next, to what is to
+  be written.
 
-  It asks plugins, so it runs in a `Shifu.Kernel.EntryPipeline` and returns what is
-  needed after that. A round ends with a `Shifu.Kernel.Draft`.
-  The caller writes its entries to the Tape as one group and only then takes
-  over its state. A draft without entries still carries notices.
+  It begins with an empty `Shifu.Kernel.Draft`, which says how plugins are asked, and
+  ends with one that has the entries. The caller writes them to the Tape together and
+  only then takes over the state. A draft without entries still carries notices.
+
+  If a plugin breaks, that is the answer, and the draft has no entries. Whoever asks a
+  plugin has tried that again by then, see `t:Shifu.Kernel.Draft.ask/0`.
   """
 
   alias Shifu.Entry
@@ -25,7 +27,7 @@ defmodule Shifu.Kernel.Round do
     * `{:error, violation}` - the rules of the Tape don't allow it
     * `{:rejected, reason}` - a plugin denied it
     * `{:held, reason}` - a plugin has it wait, which is only for a call
-    * `{:crash, crash}` - a plugin broke. The message can be sent again later.
+    * `{:crash, crash}` - a plugin broke
   """
   @type refusal ::
           {:error, Rules.violation()}
@@ -55,10 +57,8 @@ defmodule Shifu.Kernel.Round do
   `assigns`. Plugins are asked about it. A stop goes through
   `Shifu.Kernel.Runtime.force/3` instead.
   """
-  @spec take(State.t(), Entry.t(), [Entry.t()], DateTime.t()) :: {:ok | refusal(), Draft.t()}
-  def take(%State{} = state, %Entry{} = entry, added \\ [], at) do
-    draft = Draft.new(state, at)
-
+  @spec take(Draft.t(), Entry.t(), [Entry.t()]) :: {:ok | refusal(), Draft.t()}
+  def take(%Draft{state: state} = draft, %Entry{} = entry, added \\ []) do
     with :ok <- Rules.check(state.session, entry),
          {:ok, draft} <- Gate.put(draft, from_app(entry), added) do
       {:ok, draft}
@@ -66,7 +66,7 @@ defmodule Shifu.Kernel.Round do
       {:error, violation} -> {{:error, violation}, draft}
       {:deny, reason} -> {{:rejected, reason}, draft}
       {:hold, reason, _entry} -> {{:held, reason}, draft}
-      {:crash, crash, crashed} -> {{:crash, crash}, Draft.drop(crashed, state)}
+      {:crash, crash} -> {{:crash, crash}, draft}
     end
   end
 
@@ -77,41 +77,35 @@ defmodule Shifu.Kernel.Round do
   proposal is denied as a whole or isn't allowed, the next one is asked. None is
   while the Run is being stopped.
   """
-  @spec next(State.t(), DateTime.t()) :: {:write, Draft.t()} | {:idle, idle(), Draft.t()}
-  def next(%State{} = state, at) do
+  @spec next(Draft.t()) ::
+          {:write | {:idle, idle()} | {:crash, PluginCrash.t()}, Draft.t()}
+  def next(%Draft{state: state} = draft) do
     plugins = if Plugin.stopping?(state.session), do: [], else: State.plugins(state, :propose)
-    ask(Draft.new(state, at), plugins)
+    ask(draft, plugins)
   end
 
-  defp ask(draft, []), do: {:idle, @idle, draft}
+  defp ask(draft, []), do: {{:idle, @idle}, draft}
 
   defp ask(draft, [plugin | later]) do
     view = Session.view(draft.state.session, PluginConfig.id(plugin))
 
-    case PluginConfig.call(plugin, :propose, [view]) do
-      {:ok, :pass} ->
-        ask(draft, later)
-
-      {:ok, {:wait, reason}} ->
-        {:idle, %{@idle | wait: reason}, draft}
-
-      {:ok, {:wait, reason, [after: ms]}} when is_integer(ms) ->
-        {:idle, %{@idle | wait: reason, after: max(ms, 1)}, draft}
-
-      {:ok, {:ok, []}} ->
-        ask(draft, later)
-
-      {:ok, {:ok, [_first | _rest] = entries}} ->
-        propose(draft, plugin, later, entries)
-
-      {:ok, other} ->
-        {:crash, crash} = PluginConfig.wrong_answer(plugin, :propose, {:invalid_answer, other})
-        nothing(Draft.crashed(draft, crash), draft.state)
-
-      {:crash, crash} ->
-        nothing(Draft.crashed(draft, crash), draft.state)
+    case draft.ask.(plugin, :propose, [view], &proposal/1) do
+      {:ok, :pass} -> ask(draft, later)
+      {:ok, {:wait, reason, ms}} -> {{:idle, %{@idle | wait: reason, after: ms}}, draft}
+      {:ok, {:entries, entries}} -> propose(draft, plugin, later, entries)
+      {:crash, crash} -> {{:crash, crash}, draft}
     end
   end
+
+  defp proposal(:pass), do: {:ok, :pass}
+  defp proposal({:ok, []}), do: {:ok, :pass}
+  defp proposal({:ok, [_first | _rest] = entries}), do: {:ok, {:entries, entries}}
+  defp proposal({:wait, reason}), do: {:ok, {:wait, reason, nil}}
+
+  defp proposal({:wait, reason, [after: ms]}) when is_integer(ms),
+    do: {:ok, {:wait, reason, max(ms, 1)}}
+
+  defp proposal(other), do: {:error, {:invalid_answer, other}}
 
   defp propose(draft, plugin, later, entries) do
     result =
@@ -125,10 +119,10 @@ defmodule Shifu.Kernel.Round do
 
     case result do
       {%Draft{entries: [_first | _rest]} = written, _held} -> {:write, written}
-      {%Draft{} = empty, held} -> {:idle, %{@idle | held: Enum.reverse(held)}, empty}
+      {%Draft{} = empty, held} -> {{:idle, %{@idle | held: Enum.reverse(held)}}, empty}
       {:deny, _reason} -> ask(draft, later)
       {:invalid, _reason, _entry} = mistake -> ask(invalid(draft, plugin, mistake), later)
-      {:crash, _crash, crashed} -> nothing(crashed, draft.state)
+      {:crash, crash} -> {{:crash, crash}, draft}
     end
   end
 
@@ -145,28 +139,11 @@ defmodule Shifu.Kernel.Round do
     end
   end
 
-  # A call nobody could be asked about is held. Everything else that goes wrong
-  # takes the whole proposal with it.
+  # Everything that goes wrong takes the whole proposal with it.
   defp put(draft, plugin, entry) do
-    id = PluginConfig.id(plugin)
-
-    case Gate.put(draft, entry) do
-      {:hold, reason, entry} ->
-        {:hold, %{plugin: id, entry: entry, reason: reason}, draft}
-
-      {:crash, %PluginCrash{callback: callback} = crash, crashed}
-      when callback in [:prepare_entry, :revise_entry, :check_entry] and
-             entry.type == :call_requested ->
-        kept = %{draft | notices: crashed.notices}
-        {:hold, %{plugin: id, entry: entry, reason: {:plugin_crashed, crash}}, kept}
-
-      result ->
-        result
-    end
+    with {:hold, reason, entry} <- Gate.put(draft, entry),
+         do: {:hold, %{plugin: PluginConfig.id(plugin), entry: entry, reason: reason}, draft}
   end
-
-  # Nobody else is asked either, until the plugin works again or is given up.
-  defp nothing(crashed, state), do: {:idle, @idle, Draft.drop(crashed, state)}
 
   # What a plugin may propose, with the fields that say where it comes from.
   defp owned(entry, plugin) do

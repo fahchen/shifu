@@ -33,7 +33,17 @@ defmodule Shifu.Tool do
       written is the value itself. A value that doesn't match makes the call an
       `:error`, and is kept in its reason. Without one, any value will do.
     * `:description` - what the tool is for, in words for a model
-    * `:timeout` - how many milliseconds `run` may take, `:infinity` by default
+    * `:timeout` - how many milliseconds each try of `run` may take, `:infinity` by
+      default. `Shifu.set_timeout/3` changes it for a call that runs.
+    * `:max_retries` - how often `run` is tried again if it fails. 0 by default, because
+      it may have done something by then. See below.
+    * `:retry_delay` - how many milliseconds to wait before the second try, 200 by
+      default. It doubles with every further failure.
+    * `:max_retry_delay` - the longest wait in milliseconds, 60,000 by default. It doesn't
+      shorten a `:retry_delay` that is longer.
+    * `:resend` - whether a call that was cut off by a crash or a restart is always run
+      again, as if nothing had happened. `false` by default. It is for a request that
+      changes nothing, such as one to a model.
     * `:background` - whether a call belongs to the background from the start, so
       that no Run waits for it. `false` by default. A single call may say otherwise,
       see below.
@@ -44,16 +54,35 @@ defmodule Shifu.Tool do
 
   ## Running
 
-  `run` is a plain function, or `:fork`, see below. The Session runs it in a process of its own and looks
-  after that: it writes how the call ended, also if the function breaks or takes too
-  long, and kills the process if the call is stopped. See `t:Shifu.Entry.outcome/0`.
+  `run` is a plain function, or `:fork`, see below. The Session runs it in a process of
+  its own and looks after that: it writes how the call ended, also if the function breaks
+  or takes too long, and kills the process if the call is stopped. See
+  `t:Shifu.Entry.outcome/0`.
 
-  A call runs once. Whether there is another try is up to the plugins, and that is a
-  new call.
+  If what Shifu runs the plugin of the tool with breaks, see `Shifu.Plugin`, its calls end
+  with that, as `{:error, {:plugin_crashed, plugin}}`.
 
-  The process doesn't outlive its node. What takes longer than that goes on
-  elsewhere: `run` starts it and returns how to find it, and the news come in as an
-  input or a custom entry.
+  A call doesn't outlive its node, nor a crash of its line. Then nobody knows what it did,
+  and it is `:unknown` with `:lost`, unless the tool has `:resend`: then it runs again. What
+  takes longer than that goes on elsewhere: `run` starts it and returns how to find it, and
+  the news come in as an input or a custom entry.
+
+  ## Trying again
+
+  A call runs once, unless its tool has `:max_retries`. Write that only for what is safe
+  to do twice, such as reading a file. An exception, an exit, an `{:error, reason}`, a value
+  that doesn't match and a time limit are failures, and part of the work may have been done
+  each time. `{:unknown, reason}` is not tried again.
+
+  However often it runs, it is one call with one outcome on the Tape, that of the last
+  try, and `Shifu.Tool.Context.idempotency_key/1` stays the same. Subscribers get the notice
+  `{:retrying, call_id, reason}` before each further one. A stop ends the wait for it at once.
+
+  The reason may say whether that is any use, see `t:failure/0`.
+
+  Any other try is up to the plugins, and is a new call.
+
+  ## Processes of a tool
 
   Processes that `run` starts are its own business. If one crashes, Erlang writes a
   report to the log, and that may hold the arguments of its functions. The kernel
@@ -117,9 +146,10 @@ defmodule Shifu.Tool do
   A call that failed, was cancelled or has an unknown outcome may have done part of
   its work. A tool that can tell should say so in the reason.
 
-  A crash and a refusal are both an `:error`. A plugin that wants to call the tool
-  again by itself, because nothing has happened, needs a reason that only the tool
-  uses, such as `{:error, {:not_sent, reason}}`.
+  A crash and a refusal are both an `:error`, and both are tried again with
+  `:max_retries`. To try again only if nothing has happened, leave that out and return a
+  reason that only the tool uses, such as `{:error, {:not_sent, reason}}`, for a plugin to
+  call the tool again.
 
   Return `{:unknown, reason}` only where there is no telling, for instance because a
   request to a service got no answer.
@@ -158,6 +188,24 @@ defmodule Shifu.Tool do
           | {:ok | :error | :unknown, term(), [{:assigns, map()}]}
           | {:rewind, Entry.from() | :last_input, String.t()}
 
+  @typedoc """
+  The reason of an error, as in `{:error, reason}`.
+
+  Only the tool knows what went wrong. So it may say in the reason what that means for the
+  same call, if the tool has `:max_retries`:
+
+    * `{:no_retry, reason}` - it would fail again, for example because a key is wrong
+    * `{:retry_after, milliseconds, reason}` - it is no use before that time, for example
+      because of a rate limit. If that is longer than `:max_retry_delay`, there is no other
+      try.
+
+  After any other reason it is tried again, see `:retry_delay`.
+  """
+  @type failure ::
+          {:no_retry, reason :: term()}
+          | {:retry_after, non_neg_integer(), reason :: term()}
+          | term()
+
   typed_structor do
     field :name, String.t(), enforce: true
     field :description, String.t()
@@ -165,6 +213,10 @@ defmodule Shifu.Tool do
     field :output_schema, map(), default: %{}
     field :run, run() | :fork, enforce: true
     field :timeout, timeout(), default: :infinity
+    field :max_retries, non_neg_integer(), default: 0
+    field :retry_delay, non_neg_integer(), default: 200
+    field :max_retry_delay, non_neg_integer(), default: 60_000
+    field :resend, boolean(), default: false
     field :background, boolean(), default: false
     field :internal, boolean(), default: false
   end

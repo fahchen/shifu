@@ -3,8 +3,9 @@ defmodule Shifu.LimitsTest do
   use Shifu.SessionCase, async: true
 
   import ExUnit.CaptureLog
-  import Shifu.Plugin, only: [call: 2]
+  import Shifu.Plugin, only: [call: 2, custom: 2]
 
+  alias Shifu.Caller
   alias Shifu.Entry
   alias Shifu.FaultyTape
   alias Shifu.Forked
@@ -57,6 +58,17 @@ defmodule Shifu.LimitsTest do
     end
   end
 
+  # The answer comes as a message.
+  defp delete(session, id) do
+    test = self()
+
+    spawn_link(fn ->
+      send(test, {:reply, id, Shifu.call(session, "delete_files", %{}, id: id)})
+    end)
+
+    assert_receive {:shifu, _id, {:notice, {:plugin_crashed, _crash}}}, 1_000
+  end
+
   defp tools(test) do
     run = fn _args, _context ->
       send(test, :ran)
@@ -89,19 +101,15 @@ defmodule Shifu.LimitsTest do
   defp crashes(notices), do: for({:plugin_crashed, crash} <- notices, do: crash)
   defp ended(context), do: for(%{type: :run_finished, data: data} <- entries(context), do: data)
 
-  # As many as there are, after the first one.
-  defp all_tries(context), do: for(_try <- 1..5, do: next_try(context))
-
   describe "a plugin that keeps breaking" do
     test "is skipped after five more tries, if it may be", context do
       session = guarded(context, :skip, switch(true))
       :ok = send_and_wait(session, "m1", "clean up")
-      _state = rest(context)
-
-      for _try <- 1..4, do: next_try(context)
+      more_tries(context, 4)
+      # Whatever was told before that is here then.
+      assert [%PluginCrash{plugin: Guard}] = Shifu.status(session).broken
       assert [%PluginCrash{about: {:call_requested, "delete_files"}} | _more] = crashes(notices())
       refute_received :ran
-      assert [%PluginCrash{plugin: Guard}] = Shifu.status(session).broken
 
       _state = next_try(context)
       assert_receive :ran
@@ -121,8 +129,7 @@ defmodule Shifu.LimitsTest do
       switch = switch(true)
       session = guarded(context, :fail_run, switch)
       :ok = send_and_wait(session, "m1", "clean up")
-      _state = rest(context)
-      all_tries(context)
+      more_tries(context)
 
       failed = %{reason: :plugin_failed, meta: %{error: {:plugin_crashed, Guard}}}
       await(fn -> ended(context) == [failed] end)
@@ -133,8 +140,7 @@ defmodule Shifu.LimitsTest do
 
       # It still breaks, and gets all of its tries once more.
       :ok = send_and_wait(session, "m2", "again")
-      _state = rest(context)
-      for _try <- 1..4, do: next_try(context)
+      more_tries(context, 4)
       assert ended(context) == [failed]
       _state = next_try(context)
       await(fn -> ended(context) == [failed, failed] end)
@@ -155,44 +161,55 @@ defmodule Shifu.LimitsTest do
       assert length(crashes(notices())) == 6
     end
 
-    test "is counted for each kind of entry by itself", context do
+    test "on the calls of one tool is given up for those only", context do
       switch = switch(true)
-      broken = fn entry -> call_of?(entry, "delete_files") or input?(entry) end
-      plugins = [{Guard, on_crash: :fail_run, check_entry: breaks(switch, broken)}]
+      on = &call_of?(&1, "delete_files")
+      plugins = [{Guard, on_crash: :fail_run, check_entry: breaks(switch, on)}]
       session = start(context, plugins: plugins, toolbox: tools(self()))
       :ok = Shifu.subscribe(session)
 
-      for n <- 1..5 do
-        assert {:error, %PluginCrash{}} = send_and_wait(session, "m#{n}", "hi")
-        assert {:error, %PluginCrash{}} = Shifu.call(session, "delete_files", %{}, id: "d#{n}")
-        # Whatever else goes well changes nothing.
-        assert Shifu.call(session, "lint", %{}, id: "l#{n}") == :ok
-        _state = next_try(context)
-      end
-
-      assert length(crashes(notices())) == 10
-      set(switch, false)
-      assert send_and_wait(session, "m6", "hi") == :ok
-      set(switch, true)
-      _state = next_try(context)
-      # The input had worked, so this is the first time again.
-      assert {:error, %PluginCrash{}} = send_and_wait(session, "m7", "hi")
-      assert [%PluginCrash{about: :input_received}] = crashes(notices())
-      assert {:error, %PluginCrash{}} = Shifu.call(session, "delete_files", %{}, id: "d6")
+      delete(session, "d1")
+      more_tries(context)
+      assert_receive {:reply, "d1", {:error, %PluginCrash{about: {:call_requested, _tool}}}}
       assert {:plugin_failed, Guard} in notices()
+
+      # Whatever else is sent goes well, and what broke gets all of its tries again.
+      assert send_and_wait(session, "m1", "hi") == :ok
+      assert Shifu.call(session, "lint", %{}, id: "l1") == :ok
+      assert Shifu.status(session).broken == []
+
+      delete(session, "d2")
+      more_tries(context, 4)
+      refute_received {:reply, "d2", _error}
+      set(switch, false)
+      _state = next_try(context)
+      assert_receive {:reply, "d2", :ok}
+      assert length(crashes(notices())) == 4
     end
 
-    test "gets no try taken away by what happens before the next one is due", context do
+    test "gets no try taken away by what is sent before the next one is due", context do
       plugins = [{Guard, on_crash: :skip, check_entry: breaks(switch(true), &input?/1)}]
       session = start(context, plugins: plugins)
       :ok = Shifu.subscribe(session)
 
-      for n <- 1..20,
-          do: assert({:error, %PluginCrash{}} = send_and_wait(session, "m#{n}", "hi"))
+      inputs =
+        for n <- 1..20 do
+          {:ok, input} = Shifu.send_input(session, "m#{n}", "hi")
+          input
+        end
 
+      more_tries(context, 4)
+      assert %{put_off: put_off} = :sys.get_state(branch(context))
+      assert :queue.len(put_off) == 19
       told = notices()
-      assert length(crashes(told)) == 20
+      assert length(crashes(told)) == 5
       refute {:plugin_failed, Guard} in told
+
+      _state = next_try(context)
+      for input <- inputs, do: assert(Shifu.await_reply(input) == :ok)
+      told = notices()
+      assert length(crashes(told)) == 1
+      assert {:plugin_failed, Guard} in told
     end
 
     test "has no Run to fail without one, and whoever sends something is told", context do
@@ -201,30 +218,96 @@ defmodule Shifu.LimitsTest do
       session = start(context, plugins: plugins)
       :ok = Shifu.subscribe(session)
 
-      for n <- 1..8 do
-        assert {:error, %PluginCrash{}} = send_and_wait(session, "m#{n}", "hi")
-        _state = next_try(context)
-      end
-
+      {:ok, input} = Shifu.send_input(session, "m1", "hi")
+      more_tries(context)
+      assert {:error, %PluginCrash{} = crash} = Shifu.await_reply(input)
       assert Enum.count(notices(), &(&1 == {:plugin_failed, Guard})) == 1
       assert types(context) == []
-      # Nobody is asked again by itself.
-      assert rest(context).runtime.later == nil
+      assert Shifu.status(session).broken == [crash]
 
       set(switch, false)
-      assert send_and_wait(session, "m9", "hi") == :ok
+      assert send_and_wait(session, "m2", "hi") == :ok
+    end
+
+    test "on what to do next without a Run isn't asked until something happens", context do
+      switch = switch(false)
+
+      propose = fn _session ->
+        if Agent.get(switch, & &1), do: raise("oops"), else: :pass
+      end
+
+      wait = fn _args, _context ->
+        receive(do: (:go_on -> {:ok, :fine}))
+      end
+
+      plugins = [{Guard, on_crash: :fail_run, propose: propose}]
+      session = start(context, plugins: plugins, toolbox: %{"wait" => [run: wait]})
+      :ok = Shifu.subscribe(session)
+      :ok = Shifu.call(session, "wait", %{}, id: "c1", background: true)
+      _state = rest(context)
+      %{calls: calls} = Shifu.status(session)
+      [id] = Map.keys(calls)
+      set(switch, true)
+
+      happens = [
+        fn -> :ok = Shifu.append(session, "a1", custom("note", 1)) end,
+        fn -> send(worker(context, id), :go_on) end,
+        fn -> send(branch(context), :wake) end,
+        fn -> :ok = Shifu.ask_again(session) end
+      ]
+
+      for happen <- happens do
+        happen.()
+        assert_receive {:shifu, _id, {:notice, {:plugin_crashed, _crash}}}, 1_000
+        more_tries(context)
+        assert {:plugin_failed, Guard} in notices()
+        assert [%PluginCrash{callback: :propose}] = Shifu.status(session).broken
+        # Nobody asks it again by itself.
+        send(branch(context), :advance)
+        _state = rest(context)
+        assert notices() == []
+      end
+
+      set(switch, false)
+      :ok = Shifu.append(session, "a2", custom("note", 2))
+      _state = rest(context)
+      assert Shifu.status(session).broken == []
     end
 
     test "on a result makes the Run fail, which says that there was one", context do
       session = guarded(context, :fail_run, switch(true), &(&1.type == :call_finished))
       :ok = send_and_wait(session, "m1", "clean up")
       assert_receive :ran
-      _state = rest(context)
-      all_tries(context)
+      more_tries(context)
       await(fn -> match?([%{reason: :plugin_failed}], ended(context)) end)
       denied = Enum.find(entries(context), &(&1.type == :call_finished))
       assert %{outcome: :result_denied, value: %{was: :ok}} = denied.data
       assert Enum.any?(notices(), &match?({:unchecked_result, _id, {:ok, :fine}}, &1))
+      # Before the Run is stopped, which it is for that.
+      assert Enum.take(types(context), -3) == [:call_finished, :stop_requested, :run_finished]
+    end
+
+    test "on one result fails the Run before the others get all of their tries", context do
+      done = [run: fn _args, _context -> {:ok, :fine} end]
+      break = breaks(switch(true), &(&1.type == :call_finished))
+
+      plugins = [
+        {Guard, on_crash: :fail_run, check_entry: break},
+        {Caller, calls: [{"a", %{}, []}, {"b", %{}, []}]}
+      ]
+
+      session = start(context, plugins: plugins, toolbox: %{"a" => done, "b" => done})
+      :ok = Shifu.subscribe(session)
+      :ok = send_and_wait(session, "m1", "go")
+      more_tries(context)
+      await(fn -> match?([%{reason: :plugin_failed}], ended(context)) end)
+
+      outcomes = for %{type: :call_finished, data: data} <- entries(context), do: data.outcome
+      assert outcomes == [:result_denied, :result_denied]
+      told = notices()
+      # Six for the one, and one for the other, which is being stopped by then.
+      assert length(crashes(told)) == 7
+      assert Enum.count(told, &(&1 == {:plugin_failed, Guard})) == 1
     end
 
     test "on what is on the Tape already is skipped, and the others catch up", context do
@@ -243,7 +326,7 @@ defmodule Shifu.LimitsTest do
       _state = rest(context)
       assert %{behind: behind} = Shifu.status(session)
       assert behind > 0
-      all_tries(context)
+      more_tries(context)
 
       await(fn ->
         match?(%{behind: 0, assigns: %{seen: :run_finished}}, Shifu.status(session))
@@ -252,17 +335,49 @@ defmodule Shifu.LimitsTest do
       assert send_and_wait(session, "m2", "hi") == :ok
     end
 
+    test "on what is on the Tape already makes the Run fail, if it guards something", context do
+      input =
+        Entry.put_position(Entry.input_received("m1", "hi"), {"main", 1}, DateTime.utc_now())
+
+      :ok = Tape.append(context.tape, "main", 0, [input])
+      switch = switch(true)
+
+      apply = fn session, entry ->
+        if input?(entry) and Agent.get(switch, & &1), do: raise("oops"), else: session
+      end
+
+      session = start(context, plugins: [{Guard, on_crash: :fail_run, apply_entry: apply}])
+      :ok = Shifu.subscribe(session)
+      _state = rest(context)
+      # What is sent meanwhile waits.
+      input = Task.async(fn -> send_and_wait(session, "m2", "hi") end)
+      more_tries(context, 4)
+      assert [%PluginCrash{callback: :apply_entry}] = Shifu.status(session).broken
+      assert types(context) == [:input_received]
+      assert Task.yield(input, 0) == nil
+
+      :ok = try_now(branch(context))
+      assert {:error, %PluginCrash{plugin: Guard}} = Task.await(input)
+      await(fn -> match?([%{reason: :plugin_failed}], ended(context)) end)
+      _state = rest(context)
+      assert %{run: nil, position: {"main", 4}, behind: 4} = Shifu.status(session)
+      assert Enum.count(notices(), &(&1 == {:plugin_failed, Guard})) == 1
+
+      # It has one try for each thing that happens, and nobody waits for more.
+      assert {:error, %PluginCrash{}} = send_and_wait(session, "m3", "hi")
+      set(switch, false)
+      assert send_and_wait(session, "m4", "hi") == :ok
+      assert %{behind: 0, broken: []} = Shifu.status(session)
+    end
+
     test "stays skipped when the Tape is read again, until it is configured anew", context do
       switch = switch(true)
       session = guarded(context, :skip, switch, &input?/1)
 
-      for n <- 1..6 do
-        assert {:error, %PluginCrash{}} = send_and_wait(session, "m#{n}", "hi")
-        _state = next_try(context)
-      end
-
+      {:ok, input} = Shifu.send_input(session, "m7", "hi")
+      more_tries(context)
       assert {:plugin_failed, Guard} in notices()
-      assert send_and_wait(session, "m7", "hi") == :ok
+      assert Shifu.await_reply(input) == :ok
       await(fn -> ended(context) != [] end)
 
       # The storage fails once.
@@ -271,12 +386,15 @@ defmodule Shifu.LimitsTest do
       assert {:error, _reason} = send_and_wait(session, "m8", "hi")
       await(fn -> send_and_wait(session, "m8", "hi") == :ok end)
 
-      # The manager of plugins starts again.
-      manager = Names.whereis({:plugin_manager, context.id})
-      Process.exit(manager, :kill)
-      await(fn -> Names.whereis({:plugin_manager, context.id}) not in [nil, manager] end)
+      # Its process starts again.
+      _next = crash_plugin(context, Guard)
       await(fn -> send_and_wait(session, "m9", "hi") == :ok end)
-      assert crashes(notices()) == []
+      assert [%PluginCrash{callback: nil}] = crashes(notices())
+      assert [%PluginCrash{plugin: Guard}] = Shifu.status(session).broken
+
+      # Another plugin comes along.
+      :ok = Shifu.add_plugin(session, {Bot, as: :new})
+      assert send_and_wait(session, "m9b", "hi") == :ok
       assert [%PluginCrash{plugin: Guard}] = Shifu.status(session).broken
 
       set(switch, false)
@@ -290,7 +408,10 @@ defmodule Shifu.LimitsTest do
 
       await(fn -> Shifu.status(session)[:broken] == [] end)
       set(switch, true)
-      await(fn -> match?({:error, %PluginCrash{}}, send_and_wait(session, "m10", "hi")) end)
+      {:ok, _input} = Shifu.send_input(session, "m10", "hi")
+
+      assert_receive {:shifu, _id, {:notice, {:plugin_crashed, %PluginCrash{plugin: Guard}}}},
+                     1_000
     end
 
     test "fails the Run also after a restart in between", context do
@@ -318,17 +439,6 @@ defmodule Shifu.LimitsTest do
       %{context | id: Names.line(context.id, Forked.name(context, "f1"))}
     end
 
-    defp try_on_fork(line) do
-      await(fn -> branch(line) != nil end)
-      await(fn -> :sys.get_state(branch(line)).runtime.tries != %{} end)
-
-      # It is gone after the last one.
-      for _try <- 1..5, pid = branch(line) do
-        try_now(pid)
-        Process.sleep(20)
-      end
-    end
-
     for {what, type} <- [{"its Run", :call_requested}, {"what it is told", :input_received}] do
       test "on #{what} has the call that opened it fail", context do
         line =
@@ -336,7 +446,7 @@ defmodule Shifu.LimitsTest do
             entry.type == unquote(type) and entry.data[:tool] != "fork"
           end)
 
-        try_on_fork(line)
+        more_tries_on_fork(line)
         await(fn -> Forked.outcome(context, "f1") end)
         assert Forked.outcome(context, "f1") == {:error, {:plugin_crashed, Guard}}
         assert %{state: :ready} = Shifu.status(Shifu.thread(context.id))
@@ -491,16 +601,16 @@ defmodule Shifu.LimitsTest do
 
       told = notices()
       crash = %PluginCrash{plugin: Guard, callback: :init, reason: nil}
-      assert [_1, _2, _3, _4, _5] = crashes(told)
+      assert [_1, _2, _3, _4, _5, _6] = crashes(told)
       assert Enum.all?(crashes(told), &(%{&1 | reason: nil, stacktrace: []} == crash))
 
       await(fn -> match?(%{state: :ready}, Shifu.status(session)) end)
       assert send_and_wait(session, "m1", "hi") == :ok
       assert [%PluginCrash{plugin: Guard, callback: :init}] = Shifu.status(session).broken
 
-      # The next manager asks it again.
+      # The next start of the line asks it again.
       set(switch, false)
-      Process.exit(Names.whereis({:plugin_manager, context.id}), :kill)
+      restart_line(context)
       await(fn -> match?(%{state: :ready, broken: []}, Shifu.status(session)) end)
     end
 
@@ -514,21 +624,23 @@ defmodule Shifu.LimitsTest do
       assert {:plugin_failed, Guard} in notices()
     end
 
-    test "ends the Session also if the agent or the branch is gone just then", context do
-      for {who, message} <- [agent: :tell_agent, line: {:tell_branch, self()}] do
-        context = %{context | id: "#{context.id} #{who}"}
-        on_exit(fn -> Shifu.close_session(context.id) end)
-        session = start(context)
-        :ok = Shifu.subscribe(session)
-        _state = rest(context)
-        manager = Names.whereis({:plugin_manager, context.id})
-        # As it is after the last try, with what it said then lost.
-        gone = %{given_up: {:gone, {:plugin_crashed, Guard}}, retrying?: true}
-        :sys.replace_state(manager, &Map.merge(&1, gone))
-        :ok = GenServer.cast(manager, message)
-        failed = {:session_failed, {:plugin_crashed, Guard}}
-        assert_receive {:shifu, _id, {:notice, ^failed}}, 2_000
-      end
+    test "ends the Session also if the agent is gone just then", context do
+      session = start(context)
+      _state = rest(context)
+
+      # As it is after the last try, with what it said then lost.
+      :sys.replace_state(branch(context), fn branch ->
+        put_in(branch.plugins.given_up, {:gone, {:plugin_crashed, Guard}})
+      end)
+
+      {:ok, ref} = Shifu.monitor_session(session)
+      log = capture_log(fn -> lost_agent(context, ref) end)
+      assert log =~ "is given up: {:plugin_crashed, #{inspect(Guard)}}"
+    end
+
+    defp lost_agent(context, ref) do
+      Process.exit(pid(context), :kill)
+      assert_receive {:DOWN, ^ref, :process, _pid, :shutdown}, 2_000
     end
 
     test "ends the Session if another plugin can't do without it", context do
@@ -551,16 +663,6 @@ defmodule Shifu.LimitsTest do
       await(fn -> match?(%{state: :ready}, Shifu.status(session)) end)
       assert send_and_wait(session, "m1", "hi") == :ok
     end
-  end
-
-  test "the manager of plugins takes only the first answer of a branch", context do
-    session = start(context, plugins: [Guard])
-    manager = Names.whereis({:plugin_manager, context.id})
-    # One that starts just then says hello by itself as well.
-    :ok = GenServer.cast(manager, {:brought, {[], []}})
-    assert {_plugins, [_part | _parts]} = :sys.get_state(branch(context)).brought
-    assert send_and_wait(session, "m1", "hi") == :ok
-    assert Names.whereis({:plugin_manager, context.id}) == manager
   end
 
   test "a plugin that checks entries says whether it may be skipped, or there is a warning",

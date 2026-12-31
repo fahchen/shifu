@@ -6,20 +6,26 @@ defmodule Shifu.Kernel.CallFlow do
 
     * A call starts when its turn comes, not when it is written. A stop that has
       arrived by then keeps it from starting.
-    * It runs once. If it fails, or nobody knows what became of it, that is its
-      outcome. Whether there is another try is up to the plugins.
-    * A stop ends its process. A result that was there first is written as it is.
+    * Its plugin runs it, and says how that ended once there is no other try. If the process
+      of the plugin breaks, the call has failed.
+    * If nobody knows what became of it, that is its outcome, unless its tool has it run
+      again then.
+    * A stop ends it. A result that was there first is written as it is.
     * A call that opens a fork is run by the fork. A restart doesn't lose it: the
       fork is on the Tape and goes on.
   """
 
   alias Shifu.Entry
   alias Shifu.Kernel.Calls
+  alias Shifu.Kernel.Config
+  alias Shifu.Kernel.Execution
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.ModelRewind
+  alias Shifu.Kernel.OpenCall
+  alias Shifu.Kernel.Plugin
   alias Shifu.Kernel.PluginList
   alias Shifu.Kernel.Runtime
-  alias Shifu.Kernel.ToolRunner
+  alias Shifu.PluginCrash
   alias Shifu.Session
 
   # How often a fork that was killed as it started is started again.
@@ -28,53 +34,43 @@ defmodule Shifu.Kernel.CallFlow do
   @doc """
   Takes up the calls that are open after the Tape was read.
 
-  One that a worker on this node still runs goes on. Any other may have been
-  running, and nobody can tell what it did. Whatever else an earlier branch left
-  behind is ended.
+  Those that this process knows of go on. Any other was requested by a process of the line
+  before this one, with which it has ended, and nobody can tell what it did. The same goes
+  for one whose request is on the Tape, though writing it was answered with an error. A
+  fork is opened again, and what its tool has sent again is.
   """
   @spec resume(Runtime.t(), (Runtime.t() -> Runtime.t())) :: Runtime.t()
   def resume(%Runtime{} = runtime, then) do
     ids = open_ids(runtime)
-    forks = Enum.filter(ids, &call(runtime, &1).fork)
-    :ok = Calls.sweep(runtime.calls, ids, forks)
-    # Those it still has, it needn't find again: the list of plugins has changed.
-    ids = ids -- Map.keys(runtime.calls.open)
+    runtime = close_outputs(%{runtime | calls: Calls.keep(runtime.calls, ids)})
 
-    {runtime, lost} =
-      Enum.reduce(ids, {runtime, []}, fn id, {runtime, lost} ->
-        case take_back(runtime, id) do
-          {:ok, calls} -> {taken_back(%{runtime | calls: calls}, id), lost}
-          :lost -> {runtime, [id | lost]}
-        end
-      end)
+    {again, lost} =
+      ids
+      |> Enum.reject(&is_map_key(runtime.calls.open, &1))
+      |> Enum.split_with(&again?(runtime, call(runtime, &1)))
 
-    lose(runtime, Enum.reverse(lost), fn
+    put = &Calls.put(&2, %OpenCall{id: &1, status: :requested})
+    runtime = %{runtime | calls: Enum.reduce(again, runtime.calls, put)}
+
+    lose(runtime, lost, fn
       %{kernel: nil} = runtime -> then.(runtime)
       runtime -> end_stopped(runtime, then)
     end)
   end
 
-  defp take_back(runtime, id) do
-    case call(runtime, id) do
-      %{fork: true, stopping: stopping?} ->
-        Calls.take_back_fork(runtime.calls, id, stopping?)
-
-      _of_a_tool ->
-        Calls.take_back(runtime.calls, id)
-    end
-  end
+  defp again?(_runtime, %{stopping: true}), do: false
+  defp again?(_runtime, %{fork: true}), do: true
+  defp again?(%{calls: %{config: config}}, %{tool: tool}), do: Config.resend?(config, tool)
 
   # One with its result streams nothing more, which the agent has to hear again.
-  defp taken_back(runtime, id) do
-    case runtime.calls.open[id] do
-      %{status: :finished} -> Runtime.close_output(runtime, id)
-      _running -> runtime
-    end
+  defp close_outputs(runtime) do
+    done = for {id, %{status: :finished}} <- runtime.calls.open, do: id
+    Enum.reduce(done, runtime, &Runtime.close_output(&2, &1))
   end
 
   @doc """
   Does what is due, and `then` what comes after it: ends the calls that are stopped,
-  starts others, and tries again to write results that a plugin held up.
+  starts others, and writes the results that had to wait.
 
   Stops if the state had to be given up in between.
   """
@@ -86,6 +82,7 @@ defmodule Shifu.Kernel.CallFlow do
   end
 
   defp work_on([], runtime, then), do: then.(runtime)
+  defp work_on(_later, %{kernel: nil} = runtime, then), do: then.(runtime)
 
   # What was done for the calls before may have ended this one.
   defp work_on([id | later], runtime, then) do
@@ -94,7 +91,10 @@ defmodule Shifu.Kernel.CallFlow do
         start(runtime, open, call(runtime, id), later, then)
 
       %{^id => %{status: :finished} = open} ->
-        write_result(runtime, open, &work_on(later, &1, then))
+        # It is written with the others that the stop covers, see `end_stopped/2`.
+        if OpenCall.cancelled?(open) and call(runtime, id).stopping,
+          do: work_on(later, runtime, then),
+          else: write_result(runtime, open, &work_on(later, &1, then))
 
       _running_or_gone ->
         work_on(later, runtime, then)
@@ -115,7 +115,7 @@ defmodule Shifu.Kernel.CallFlow do
         Runtime.try_again(%{runtime | calls: Calls.put(runtime.calls, open)})
 
       {_killed_or_error, reason} ->
-        runtime = finished(runtime, open, ToolRunner.crashed(reason))
+        runtime = finished(runtime, open, Execution.crashed(reason))
         write_result(runtime, runtime.calls.open[open.id], &work_on(later, &1, then))
 
       :unavailable ->
@@ -123,12 +123,21 @@ defmodule Shifu.Kernel.CallFlow do
     end
   end
 
+  # The plugins that keep something on the Session of its request have yet to catch up.
+  defp start(%{behind: behind} = runtime, %{request: nil}, _call, later, then)
+       when behind != nil,
+       do: work_on(later, runtime, then)
+
+  # That was requested before its tool said so, and the Tape wasn't read that far back.
+  defp start(runtime, %{id: id, request: nil}, _call, later, then),
+    do: lose(runtime, [id], &work_on(later, &1, then))
+
   # The plugin of the tool may be gone since the call was requested.
   defp start(runtime, open, %{tool: tool} = call, later, then)
-       when is_map_key(runtime.calls.tools, tool) do
+       when is_map_key(runtime.calls.config.tools, tool) do
     case Calls.run(runtime.calls, open, call) do
       {:ok, calls} -> work_on(later, %{runtime | calls: calls}, then)
-      # Nothing comes after a call that has yet to start.
+      # One that needs no `init` on this line may not be there yet.
       :unavailable -> Runtime.try_again(runtime)
     end
   end
@@ -141,49 +150,51 @@ defmodule Shifu.Kernel.CallFlow do
   @doc """
   Ends the calls that a stop covers, which needs no plugin.
 
-  One whose result was there first still has to go through them. One whose worker is
-  gone stays open until this process hears how that ended.
+  Their outcomes are written together, once those that ran have ended, which takes a moment.
+  One whose result was there first still has to go through the plugins. A fork reports once it
+  has written what it had open.
   """
   @spec end_stopped(Runtime.t(), (Runtime.t() -> Runtime.t())) :: Runtime.t()
   def end_stopped(%Runtime{} = runtime, then) do
     stopped =
-      for {id, open} <- Enum.sort(runtime.calls.open),
-          open.status != :finished and call(runtime, id).stopping,
-          do: open
+      for {id, open} <- Enum.sort(runtime.calls.open), call(runtime, id).stopping, do: open
 
-    {runtime, cancelled} =
-      Enum.reduce(stopped, {runtime, []}, fn open, {runtime, cancelled} ->
-        case halt(runtime, open) do
-          {:ended, runtime} ->
-            {runtime, [Entry.call_finished(open.id, :cancelled, nil) | cancelled]}
+    running = for %{status: :running} = open <- stopped, do: open
+    told = for %{stop?: false, id: id} <- running, do: id
+    runtime = %{runtime | calls: Enum.reduce(told, runtime.calls, &Calls.stop(&2, &1))}
 
-          {{:ok, result}, runtime} ->
-            {finished(runtime, open, result), cancelled}
-
-          {:gone, runtime} ->
-            {runtime, cancelled}
-        end
-      end)
-
-    # A result that is left waits for its turn.
-    force(runtime, Enum.reverse(cancelled), then)
-  end
-
-  defp halt(runtime, %{status: :requested}), do: {:ended, runtime}
-
-  # It reports once it has written what it had open.
-  defp halt(runtime, %{line: name} = open) when name != nil,
-    do: {:gone, %{runtime | calls: Calls.close_branch(runtime.calls, open)}}
-
-  defp halt(runtime, open) do
-    {result, calls} = Calls.halt(runtime.calls, open)
-    {result, %{runtime | calls: calls}}
+    if Enum.any?(running, &(&1.plugin != nil)) do
+      then.(runtime)
+    else
+      over = Enum.filter(stopped, &(&1.status == :requested or OpenCall.cancelled?(&1)))
+      force(runtime, for(open <- over, do: Entry.call_finished(open.id, :cancelled, nil)), then)
+    end
   end
 
   # Results
 
-  @doc "Handles what a worker reports."
-  @spec reported(Runtime.t(), pid(), ToolRunner.result()) :: Runtime.t()
+  @doc "Handles how a call ended that a plugin has run, which says so once."
+  @spec result(Runtime.t(), Entry.call_id(), Execution.outcome()) :: Runtime.t()
+  def result(%Runtime{} = runtime, id, outcome),
+    do: take_result(runtime, Map.fetch!(runtime.calls.open, id), outcome)
+
+  @doc "Handles that the process of a plugin broke, which has ended whatever it ran."
+  @spec plugin_gone(Runtime.t(), pid(), Shifu.Plugin.id()) :: Runtime.t()
+  def plugin_gone(%Runtime{} = runtime, pid, plugin) do
+    had =
+      for {_id, %{status: :running, plugin: {^pid, _plugin}} = open} <- runtime.calls.open,
+          do: open
+
+    had
+    |> Enum.sort_by(& &1.id)
+    |> Enum.reduce(runtime, fn
+      %{stop?: true} = open, runtime -> take_result(runtime, open, {:cancelled, nil, []})
+      open, runtime -> take_result(runtime, open, {:error, {:plugin_crashed, plugin}, []})
+    end)
+  end
+
+  @doc "Handles what a fork reports."
+  @spec reported(Runtime.t(), pid(), Execution.outcome()) :: Runtime.t()
   def reported(%Runtime{} = runtime, pid, result) do
     case Calls.find(runtime.calls, pid) do
       %{status: :running} = open -> take_result(runtime, open, result)
@@ -191,48 +202,14 @@ defmodule Shifu.Kernel.CallFlow do
     end
   end
 
-  @doc "Handles that a worker is gone without a result, or with one that isn't written yet."
-  @spec down(Runtime.t(), pid(), term()) :: Runtime.t()
-  def down(%Runtime{} = runtime, pid, reason) do
-    case Calls.find(runtime.calls, pid) do
-      nil ->
-        runtime
-
-      %{status: :finished} = open ->
-        %{runtime | calls: Calls.put(runtime.calls, %{open | worker: nil})}
-
-      # A fork that was gone already when it was taken back is started again.
-      %{line: name} = open when name != nil and reason == :noproc ->
-        open = %{open | status: :requested, worker: nil}
-        Runtime.advance(%{runtime | calls: Calls.put(runtime.calls, open)})
-
-      # It was gone already when it was taken back.
-      open when reason == :noproc ->
-        calls = Calls.put(runtime.calls, %{open | worker: nil})
-        lose(%{runtime | calls: calls}, [open.id], & &1)
-
-      open ->
-        take_result(runtime, %{open | worker: nil}, ToolRunner.crashed(reason))
-    end
-  end
-
-  @doc """
-  Handles that a worker has taken longer than its tool allows. It is ended at once,
-  also while the outcome has to wait for plugins or the storage.
-  """
-  @spec run_timeout(Runtime.t(), pid()) :: Runtime.t()
-  def run_timeout(%Runtime{} = runtime, pid) do
+  @doc "Handles that the processes of a fork are gone, which may have reported before."
+  @spec fork_gone(Runtime.t(), pid(), term()) :: Runtime.t()
+  def fork_gone(%Runtime{} = runtime, pid, reason) do
     case Calls.find(runtime.calls, pid) do
       %{status: :running} = open ->
-        case halt(runtime, open) do
-          {:ended, runtime} ->
-            take_result(runtime, runtime.calls.open[open.id], {:error, :timeout, []})
-
-          {{:ok, result}, runtime} ->
-            take_result(runtime, open, result)
-
-          {:gone, runtime} ->
-            runtime
+        case Calls.fork_gone(runtime.calls, open) do
+          {:again, calls} -> Runtime.advance(%{runtime | calls: calls})
+          :broke -> take_result(runtime, %{open | worker: nil}, Execution.crashed(reason))
         end
 
       _known_or_written ->
@@ -245,7 +222,7 @@ defmodule Shifu.Kernel.CallFlow do
   def close_timeout(%Runtime{} = runtime, pid) do
     case Calls.find(runtime.calls, pid) do
       %{status: :running} = open ->
-        runtime = %{runtime | calls: Calls.end_branch(runtime.calls, open)}
+        runtime = %{runtime | calls: Calls.end_fork(runtime.calls, open)}
         take_result(runtime, runtime.calls.open[open.id], {:cancelled, nil, []})
 
       _known_or_written ->
@@ -254,67 +231,51 @@ defmodule Shifu.Kernel.CallFlow do
   end
 
   # While the Session isn't ready, or something else is being done, it stays
-  # finished and is written when its turn comes.
-  defp take_result(runtime, open, result) do
+  # finished and is written when its turn comes. So does one that a stop has ended.
+  defp take_result(runtime, open, {outcome, _value, _added} = result) do
     runtime = finished(runtime, open, result)
 
-    cond do
-      runtime.starting? -> runtime
-      Runtime.busy?(runtime) -> Runtime.advance(runtime)
-      true -> write_result(runtime, runtime.calls.open[open.id], & &1)
-    end
+    if outcome != :cancelled and Runtime.free?(runtime),
+      do: write_result(runtime, runtime.calls.open[open.id], & &1),
+      else: Runtime.advance(runtime)
   end
 
   defp finished(runtime, open, {outcome, value, added}) do
-    open = Map.get(runtime.calls.open, open.id, open)
     result = {Entry.call_finished(open.id, outcome, value), added}
     runtime = %{runtime | calls: Calls.finished(runtime.calls, open, result)}
     Runtime.close_output(runtime, open.id)
   end
 
-  # A plugin that breaks on a result holds it up: it is a fact that the call was
-  # made. A stop doesn't wait for that. Nobody is asked about a fork that was
-  # stopped, as about any other call that was.
   defp write_result(runtime, %{result: {_entry, {:rewind, _to, _text}}} = open, then),
     do: ModelRewind.due(runtime, open, then)
 
   defp write_result(runtime, %{result: {entry, added}} = open, then) do
-    if open.line != nil and entry.data.outcome == :cancelled and
-         call(runtime, open.id).stopping,
-       do: force(runtime, [entry], then),
-       else: ask_about(runtime, open, entry, added, then)
-  end
-
-  defp ask_about(runtime, open, entry, added, then) do
     Runtime.take(runtime, entry, added, fn
-      {{:error, crash}, %{kernel: %{}} = runtime} -> held_up(runtime, open, crash, then)
+      {{:error, %PluginCrash{} = crash}, runtime} -> unchecked(runtime, open, crash, then)
       {_reply, runtime} -> then.(runtime)
     end)
   end
 
-  # Nobody could check the content of a result, so only the application gets it.
-  defp held_up(runtime, %{id: id, result: {%{data: data}, _added}}, crash, then) do
+  # It is a fact that the call was made, but nobody could check the content of the result, so
+  # only the application gets that.
+  defp unchecked(runtime, %{id: id, result: {%{data: data}, _added}}, crash, then) do
     %{outcome: outcome, value: value} = data
+    entry = denied(id, outcome, {:plugin_crashed, crash.plugin})
 
-    if call(runtime, id).stopping do
-      entry = unchecked(id, outcome, {:plugin_crashed, crash.plugin})
+    Runtime.force(runtime, [entry], fn
+      {:ok, runtime} ->
+        runtime = Runtime.notify(runtime, {:unchecked_result, id, {outcome, value}})
+        # The Run fails before anything else is done for it.
+        if runtime.failing, do: Runtime.advance(runtime), else: then.(runtime)
 
-      Runtime.force(runtime, [entry], fn
-        {:ok, runtime} ->
-          then.(Runtime.notify(runtime, {:unchecked_result, id, {outcome, value}}))
-
-        {_error, runtime} ->
-          then.(runtime)
-      end)
-    else
-      calls = runtime.calls
-      then.(%{runtime | calls: Calls.put(calls, %{calls.open[id] | crash: crash})})
-    end
+      {_error, runtime} ->
+        then.(runtime)
+    end)
   end
 
-  defp unchecked(id, :unknown, reason), do: Entry.call_finished(id, :unknown, reason)
+  defp denied(id, :unknown, reason), do: Entry.call_finished(id, :unknown, reason)
 
-  defp unchecked(id, outcome, reason),
+  defp denied(id, outcome, reason),
     do: Entry.call_finished(id, :result_denied, %{was: outcome, reason: reason})
 
   # A stop only wanted that nothing goes on, and nothing does.
@@ -397,6 +358,27 @@ defmodule Shifu.Kernel.CallFlow do
       {{:refused, violation}, runtime} -> then.({{:rejected, violation}, runtime})
       result -> then.(result)
     end)
+  end
+
+  @doc "Changes the time limit of a call that runs, also while the Tape can't be read."
+  @spec set_timeout(Runtime.t(), Entry.call_id(), timeout()) :: Shifu.reply()
+  def set_timeout(%Runtime{calls: calls} = runtime, id, timeout) do
+    case calls.open do
+      %{^id => %{status: :running, plugin: {pid, _plugin}}} ->
+        Plugin.set_timeout(pid, id, timeout)
+
+      %{^id => %{status: :running}} ->
+        {:rejected, :fork}
+
+      %{^id => %{status: :requested}} ->
+        {:error, :not_running}
+
+      _over_or_unknown when runtime.kernel == nil ->
+        {:error, :rebuilding}
+
+      _over ->
+        {:rejected, :not_open}
+    end
   end
 
   defp open_ids(runtime) do

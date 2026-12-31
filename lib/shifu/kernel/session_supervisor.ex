@@ -161,6 +161,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
       id: id,
       request_timeout: Keyword.get(tape.opts, :timeout, 5_000),
       waiter: opts[:waiter],
+      worked: :atomics.new(1, []),
       hibernate_after: @hibernate_after
     ]
 

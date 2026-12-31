@@ -39,8 +39,8 @@ defmodule Shifu do
   import Shifu.Entry, only: [is_from: 1]
 
   alias Shifu.Entry
+  alias Shifu.Kernel.Callback
   alias Shifu.Kernel.Crash
-  alias Shifu.Kernel.EntryPipeline
   alias Shifu.Kernel.LineName
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
@@ -163,7 +163,8 @@ defmodule Shifu do
   The calling process closes it, and waits until its processes have ended: the calls
   first, then the processes of plugins, then the rest. There is no time limit, and it
   holds up no other Session. A call that is cut off this way is `:unknown` with
-  `:lost` once the Session is started again.
+  `:lost` once the Session is started again, unless its tool has `:resend`, as the one of
+  `Shifu.Model` does: then it runs again.
   """
   @spec close_session(String.t()) :: :ok | {:error, :not_found}
   def close_session(id), do: SessionSupervisor.close(id)
@@ -222,7 +223,7 @@ defmodule Shifu do
   `t:Shifu.PluginCrash.t/0` and so on. Nothing changes then. `{:no_such_plugin, plugin}`
   says that there is none to put it before.
 
-  `:ok` says that the new list is on the Tape. It counts from the next round on: the
+  `:ok` says that the new list is on the Tape. It counts from the next entry on: the
   Session is computed again with it from the start of the Tape, as after a restart, so
   a long Tape takes a while. Calls that run go on. Processes that the plugin brings
   start then, and until they are up nothing is proposed and no call starts, see
@@ -570,9 +571,10 @@ defmodule Shifu do
   Stops the open Run, or one call.
 
   Answers once the stop is on the Tape. From then on no new call starts, and the
-  processes of the ones it covers are killed. One that has its result by then
-  keeps it. No plugin can prevent a stop. Stopping the Run leaves calls in the
-  background alone. An input after the stop starts the next Run.
+  processes of the ones it covers have been told to end, which they do at once. One that
+  waits to be tried again is over. One that has its result by then keeps it. No plugin can
+  prevent a stop. Stopping the Run leaves calls in the background alone. An input after the
+  stop starts the next Run.
 
   With an error the stop isn't on the Tape yet, or nobody can tell. The processes are
   killed all the same, and it is written once the storage works again. Only a Session
@@ -599,7 +601,36 @@ defmodule Shifu do
   def background(session, call_id, meta \\ %{}, opts \\ []) when is_map(meta),
     do: call(session, on(opts, {:background, call_id, meta}))
 
-  @doc "Has the plugins asked again what to do next."
+  @doc """
+  Changes the time limit of a call that runs, in milliseconds or `:infinity`.
+
+  It counts from when the call began, or the try that is going on: a tool that has run for
+  two minutes and gets one is over at once, and ends as after any time limit. With a later
+  one it just goes on. Tries that come after that have the same limit, see `Shifu.Tool`.
+  Nothing of this is on the Tape.
+
+      :ok = Shifu.set_timeout(session, call_id, to_timeout(minute: 10))
+
+  Answers
+
+    * `:ok` if the call was still running
+    * `{:rejected, :not_open}` if it has ended, or there is none of that ID
+    * `{:rejected, :fork}` for the call of a fork, which has the `:timeout` of `fork/3`
+    * `{:rejected, :fork_finished}` for a call on a fork that has finished
+    * `{:error, :not_running}` if it is on the Tape and hasn't started. Try again.
+    * `{:error, :rebuilding}` as long as nobody knows, because the Tape can't be read
+  """
+  @spec set_timeout(session(), Entry.call_id(), timeout()) :: reply()
+  def set_timeout(session, {line, _number} = call_id, timeout)
+      when timeout == :infinity or (is_integer(timeout) and timeout > 0),
+      do: call(session, on([line: line], {:set_timeout, call_id, timeout}))
+
+  @doc """
+  Has the plugins asked again what to do next.
+
+  If one broke, it is tried again at once, and not after the pause. The answer doesn't wait
+  for what comes of that, see `status/1`.
+  """
   @spec ask_again(session()) :: :ok | {:error, term()}
   def ask_again(session), do: call(session, :ask_again)
 
@@ -615,12 +646,13 @@ defmodule Shifu do
     * `behind` - how many entries the plugins have not seen yet, for instance after
       a restart. Their `assigns` are older by that.
     * `run` - the open Run, or `nil`
-    * `calls` - what is not finished, in the background too
+    * `calls` - what is not finished, in the background too, also a call that waits to be
+      tried again
     * `held` - calls that plugins propose and another plugin holds, with the reason. One
       of `call/4` isn't in there, whoever sent it has the reason.
     * `wait` - what the plugins wait for
-    * `broken` - the plugins that broke and hold something up, such as the result of a
-      call, and the ones that are skipped, as `t:Shifu.PluginCrash.t/0`
+    * `broken` - the plugin that broke last, until something has worked again, and the
+      ones that are skipped, as `t:Shifu.PluginCrash.t/0`
     * `assigns` - what the application, the plugins and the tools share
     * `forks` - the status of each fork that runs, by name. Only there while
       some do. One that doesn't answer in a second is `%{state: :starting}`.
@@ -688,13 +720,14 @@ defmodule Shifu do
 
   A `plugin` in here is its module, or `{module, alias}`, see `t:Shifu.Plugin.id/0`.
 
-    * `{:plugin_crashed, crash}` - see `Shifu.PluginCrash`
+    * `{:plugin_crashed, crash}` - once for each try, see `Shifu.PluginCrash`
     * `{:plugin_failed, plugin}` - it broke with every try. It is skipped now, or the Run
       fails, see `:on_crash` in `Shifu.Plugin`.
     * `{:session_failed, reason}` - the Session ends right after this, because its
-      storage didn't work for a minute, `{:storage, reason}`, or `init` of a plugin broke
-      with every try after a restart, `{:plugin_crashed, plugin}`. If it ends because its
-      processes crash too often, there is no notice, see `monitor_session/1`.
+      storage didn't work for a minute, `{:storage, reason}`, or a plugin that may not be
+      skipped broke with every try, `{:plugin_crashed, plugin}`: its `init` after a restart,
+      or its process. If it ends because its processes crash too often, there is no notice,
+      see `monitor_session/1`.
     * `{:invalid_proposal, plugin, reason, entry}` - the plugin proposed something that
       isn't allowed, so all of its proposal was dropped and the next plugin was asked
     * `{:left_processes, plugin, callback}` - the callback returned and left processes that
@@ -702,11 +735,14 @@ defmodule Shifu do
     * `{:ignored_change, plugin, fields}` - its `c:Shifu.Plugin.apply_entry/2` changed
       something of the Session that only the kernel may change, such as `:run`. Only
       told the first time.
-    * `{:unchecked_result, call_id, result}` - a plugin crashed on it, and then the
-      call was stopped. The Tape says that there was a result, but not which. What the
-      tool wanted in `assigns` is dropped.
+    * `{:unchecked_result, call_id, result}` - a plugin that may not be skipped crashed on it
+      with every try, or a plugin did once the call was to stop. The Tape says that there
+      was a result, but not which. What the tool wanted in `assigns` is dropped.
     * `{:output, call_id, chunk}` - what a tool streams while it runs. None comes
       after the entry with the outcome.
+    * `{:retrying, call_id, reason}` - a try of this call has failed, and there is another
+      one after a while, see `:max_retries` of `Shifu.Tool`. What it has streamed so far
+      doesn't count any more. No plugin has checked the reason, so it may hold a secret.
     * `{:plugin_processes_started, plugin}` - all of them run
     * `{:plugin_processes_failed, plugin, reason}` - one of them didn't start, or not in
       time, or has a wrong child spec, so none runs
@@ -749,7 +785,7 @@ defmodule Shifu do
   defp server(thread), do: thread
 
   defp refuse_inside_a_callback do
-    if EntryPipeline.inside?(),
+    if Callback.inside?(),
       do: raise("a plugin can't call a Session from a callback: the Session waits for it")
   end
 end

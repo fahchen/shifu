@@ -468,17 +468,21 @@ defmodule Shifu.SecretsRedactTest do
       session = session(context, %{"hold" => holding(self()), "say" => saying("fine")})
       call(session, "hold", "c1")
       assert_receive {:holding, held}
-      :ok = Supervisor.stop(Names.whereis({:plugin, context.id, Secrets}))
+      :ok = Supervisor.stop(Names.whereis({:plugin_children, context.id, Secrets}))
       assert_receive {:shifu, _id, {:notice, {:plugin_processes_stopped, Secrets}}}
       before = on_tape(context)
 
       send(held, :go_on)
       assert_receive {:shifu, _id, {:notice, {:plugin_crashed, %{plugin: Secrets}}}}
-      assert {:error, _crash} = Shifu.call(session, "say", %{}, id: "c2")
+      waiting = Task.async(fn -> Shifu.call(session, "say", %{}, id: "c2") end)
+      await(fn -> not :queue.is_empty(:sys.get_state(branch(context)).put_off) end)
+      _state = more_tries(context, 4)
+      assert Task.yield(waiting, 0) == nil
       assert on_tape(context) == before
 
       # A stop asks no plugin, and what the Run has read goes with it.
       :ok = Shifu.stop(session, "s1", :run)
+      assert Task.await(waiting) == {:error, :stopping}
       run_over(session)
       call(session, "say", "c3")
       assert result_of(context, "c3").value == "fine"
@@ -499,18 +503,34 @@ defmodule Shifu.SecretsRedactTest do
       refute_on_tape(context, "made up")
     end
 
-    test "follows the Session again after its process restarted", context do
+    test "follows the Session again after its agent restarted", context do
       loop = {Scripted, propose: &finish/1}
       session = session(context, %{"hold" => holding(self())}, more: [loop])
       call(session, "hold", "c1")
       assert_receive {:holding, held}
 
       crash(context)
-      crash_branch(context)
       send(held, :go_on)
 
       assert result_of(context, "c1").value == @placeholder
       await(fn -> kept(context) == %{} end)
+    end
+
+    test "gives a value once it has heard that the read is written, however late", context do
+      session = session(context, %{"hold" => holding(self())})
+      call(session, "hold", "c1")
+      assert_receive {:holding, _held}
+      %{follower: follower} = :sys.get_state(keeper(context))
+      :ok = :sys.suspend(follower)
+
+      fetch = fn -> Secrets.fetch(Shifu.thread(session), Shifu.secret("github")) end
+      reading = Task.async(fetch)
+      reads = fn -> for %{data: %{value: @placeholder}} = entry <- on_tape(context), do: entry end
+      await(fn -> length(reads.()) == 2 end)
+      # The Session says by now that the read is over.
+      assert Task.yield(reading, 100) == nil
+      :ok = :sys.resume(follower)
+      assert Task.await(reading) == {:ok, @token}
     end
 
     defp alone(context) do
@@ -526,14 +546,13 @@ defmodule Shifu.SecretsRedactTest do
 
     defp read_at(keeper, id, holder \\ nil) do
       kept = %{
-        id: id,
         name: "a",
         value: fn -> "made-up" end,
         holder: holder,
         background?: holder != nil
       }
 
-      Secrets.Keeper.deliver(keeper, :nobody, {:ok, kept.value}, kept)
+      Secrets.Keeper.deliver(keeper, :nobody, id, {:ok, kept.value}, kept)
     end
 
     test "asks again for what it has heard of before a read got to it", context do

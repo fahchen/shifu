@@ -202,10 +202,11 @@ defmodule Shifu.ModelInSessionTest do
       :ok = Shifu.close_session(context.id)
 
       assert %{outcome: :ok, value: %{text: "found it"}} = finished(context)
-      # What was lost is not done again by itself, only the request to the model is sent again
+      # What was lost is not done again by itself. Only the request to the model is sent again,
+      # and stays the same call.
       tools = for %{type: :call_requested, data: data} <- entries(context), do: data.tool
       assert Enum.count(tools, &(&1 == "search")) == 2
-      assert Enum.count(tools, &(&1 == "model")) in 2..3
+      assert Enum.count(tools, &(&1 == "model")) == 2
       assert Enum.count(types(context), &(&1 == :call_finished)) == length(tools)
     end
   end
@@ -222,26 +223,30 @@ defmodule Shifu.ModelInSessionTest do
     # Long enough for a busy machine to get the request to the service
     waits = [@events, {:repeat, ": ping\n"}]
     service = FakeService.start([waits, waits])
-    session = start_model(context, service, model: [request_timeout: 500], max_retries: 1)
+    model = [request_timeout: 500, max_retries: 1]
+    session = start_model(context, service, model: model)
+    :ok = Shifu.subscribe(session)
     :ok = send_and_wait(session, "m1", "hi")
     assert_receive {:closed, 1}, 5_000
     assert_receive {:closed, 2}, 5_000
     await(fn -> Shifu.status(session)[:wait] == :model_failed end)
 
-    assert [%{outcome: :error, value: :timeout}, %{outcome: :error, value: :timeout}] =
-             all_finished(context)
+    assert_receive {:shifu, _id, {:notice, {:retrying, {"main", 3}, :timeout}}}
+    assert [%{outcome: :error, value: :timeout}] = all_finished(context)
   end
 
   test "a request whose process dies is sent again", context do
     service = FakeService.start([[@events, {:repeat, ": ping\n"}], says("again")])
-    :ok = send_and_wait(start_model(context, service), "m1", "hi")
+    session = start_model(context, service)
+    :ok = Shifu.subscribe(session)
+    :ok = send_and_wait(session, "m1", "hi")
     assert_receive {:repeating, 1, _service}
-    Process.exit(Shifu.Kernel.Names.whereis({:call, context.id, {"main", 3}}), :kill)
+    Process.exit(worker(context, {"main", 3}), :kill)
     assert_receive {:closed, 1}
     await(fn -> :run_finished in types(context) end)
 
-    assert [%{outcome: :error, value: {:exit, "killed"}}, %{value: %{text: "again"}}] =
-             all_finished(context)
+    assert_receive {:shifu, _id, {:notice, {:retrying, {"main", 3}, {:exit, "killed"}}}}
+    assert [%{outcome: :ok, value: %{text: "again"}}] = all_finished(context)
   end
 
   test "an answer that the loop can't use is a failed request", context do
@@ -250,18 +255,16 @@ defmodule Shifu.ModelInSessionTest do
 
     plugins = [{Model, provider: {Sloppy, answers: answers}}, DefaultLoop]
     session = start(context, plugins: plugins)
-
+    :ok = Shifu.subscribe(session)
     :ok = send_and_wait(session, "m1", "hi")
     await(fn -> :run_finished in types(context) end)
 
     assert [
-             %{outcome: :error, value: {:invalid_output, [no_list], %{tools: "none"}}},
-             %{
-               outcome: :error,
-               value: {:invalid_output, [_no_name | _more], %{text: nil, tools: [%{args: %{}}]}}
-             },
-             %{outcome: :ok, value: %{text: "ok", tools: []}}
-           ] = all_finished(context)
+             {:invalid_output, [no_list], %{tools: "none"}},
+             {:invalid_output, [_no_name | _more], %{text: nil, tools: [%{args: %{}}]}}
+           ] = failures()
+
+    assert [%{outcome: :ok, value: %{text: "ok", tools: []}}] = all_finished(context)
 
     assert no_list =~ "tools"
   end
@@ -368,10 +371,10 @@ defmodule Shifu.ModelInSessionTest do
     start_model(context, service)
     await(fn -> :run_finished in types(context) end)
 
-    assert [%{outcome: :unknown, value: :lost}, %{outcome: :ok, value: %{text: "again"}}] =
+    # It is the same call, and says the same.
+    assert [%{call_id: {"main", 3}, outcome: :ok, value: %{text: "again"}}] =
              all_finished(context)
 
-    # The new request says the same
     assert_receive {:request, 1, %{body: body}}
     assert_receive {:request, 2, %{body: ^body}}
   end
@@ -380,12 +383,13 @@ defmodule Shifu.ModelInSessionTest do
     broken = [@events, {:send, chunk(%{"content" => "hel"})}]
     error = [{:response, 500, []}, {:send, ~s({"error":"no"})}]
     service = FakeService.start([error, broken, [{:error, :econnrefused}], says("ok")])
-    session = start_model(context, service, max_retries: 2)
+    session = start_model(context, service, model: [max_retries: 2])
+    :ok = Shifu.subscribe(session)
     :ok = send_and_wait(session, "m1", "hi")
     await(fn -> Shifu.status(session)[:wait] == :model_failed end)
 
-    assert [{:http_status, 500, "no"}, :cut_off, {:connection, _reason}] =
-             for(%{value: value} <- all_finished(context), do: value)
+    assert [{:http_status, 500, "no"}, :cut_off] = failures()
+    assert [%{outcome: :error, value: {:connection, _reason}}] = all_finished(context)
 
     :ok = Shifu.append(session, "r1", DefaultLoop.retry_model())
     await(fn -> :run_finished in types(context) end)
@@ -399,14 +403,17 @@ defmodule Shifu.ModelInSessionTest do
     call = %{"index" => 0, "id" => "c0", "function" => %{"name" => "run_tests"}}
     calls = interrupted(%{"tool_calls" => [call]}, "aborted")
     service = FakeService.start([text, calls, says("hello")])
-    :ok = send_and_wait(start_model(context, service), "m1", "hi")
+    session = start_model(context, service)
+    :ok = Shifu.subscribe(session)
+    :ok = send_and_wait(session, "m1", "hi")
     await(fn -> :run_finished in types(context) end)
 
-    assert [
+    assert failures() == [
              {:unfinished_answer, "insufficient_system_resource"},
-             {:unfinished_answer, "aborted"},
-             %{text: "hello"}
-           ] = for(%{value: value} <- all_finished(context), do: value)
+             {:unfinished_answer, "aborted"}
+           ]
+
+    assert [%{value: %{text: "hello"}}] = all_finished(context)
 
     refute_received {:job, _job}
   end
@@ -454,9 +461,18 @@ defmodule Shifu.ModelInSessionTest do
     refute log =~ @key
   end
 
+  # Of the tries that were not the last one. Subscribers hear of them, in this order.
+  defp failures do
+    receive do
+      {:shifu, _id, {:notice, {:retrying, _call_id, reason}}} -> [reason | failures()]
+    after
+      0 -> []
+    end
+  end
+
   defp start_model(context, service, opts \\ []) do
     {model, opts} = Keyword.pop(opts, :model, [])
-    {loop, opts} = Keyword.split(opts, [:model_params, :max_retries])
+    {loop, opts} = Keyword.split(opts, [:model_params])
 
     provider =
       {Shifu.Model.OpenAI, base_url: @url, api_key: &__MODULE__.key/0, req_options: service}

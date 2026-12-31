@@ -7,8 +7,6 @@ defmodule Shifu.ForkingTest do
   alias Shifu.Entry
   alias Shifu.FaultyTape
   alias Shifu.Forking
-  alias Shifu.Kernel.Names
-  alias Shifu.Kernel.PluginManager
   alias Shifu.PluginCrash
 
   # What it does is up to the test.
@@ -366,7 +364,7 @@ defmodule Shifu.ForkingTest do
     end
 
     test "to where the model was asked does not count that as a failure", context do
-      session = open_session(context, [Forking, {DefaultLoop, max_retries: 0}])
+      session = open_session(context, [Forking, DefaultLoop])
       :ok = say(context, session, "m1", "one")
       request = position_of(context, &(&1.type == :call_requested))
 
@@ -449,10 +447,13 @@ defmodule Shifu.ForkingTest do
           :ok
       end
 
-      session = open_session(context, keeper(check_entry: check))
+      session = open_session(context, keeper(on_crash: :fail_run, check_entry: check))
       script(context, [[rewind("back")]])
-      :ok = say(context, session, "m1", "look")
-      assert {:error, %PluginCrash{plugin: Gatekeeper}} = told(context, "rewind")
+      :ok = send_and_wait(session, "m1", "look")
+      await(fn -> retrying?(context) end)
+      more_tries(context)
+      :ok = over(context, session)
+      assert [{:error, %PluginCrash{plugin: Gatekeeper}}] = outcomes(context, "rewind")
       assert went_back(context) == 0
     end
 
@@ -471,11 +472,13 @@ defmodule Shifu.ForkingTest do
           :ok
       end
 
-      session = open_session(context, keeper(check_entry: check))
+      session = open_session(context, keeper(on_crash: :fail_run, check_entry: check))
       script(context, [[rewind("back")]])
       :ok = send_and_wait(session, "m1", "look")
       assert_receive :broke
-      await(fn -> outcomes(context, "rewind") != [] end)
+      await(fn -> retrying?(context) end)
+      more_tries(context)
+      :ok = over(context, session)
       assert [{:error, %PluginCrash{}}] = outcomes(context, "rewind")
       assert went_back(context) == 0
     end
@@ -502,7 +505,7 @@ defmodule Shifu.ForkingTest do
       assert noted.data.beside == Entry.position(said)
     end
 
-    # Holds the round in which the text is checked.
+    # Holds the group in which the text is checked.
     defp held_text(context) do
       test = self()
 
@@ -539,15 +542,12 @@ defmodule Shifu.ForkingTest do
       assert [{:error, :stopped}] = outcomes(context, "rewind")
     end
 
-    test "are asked again after the branch is gone, and it goes back once", context do
+    test "aren't asked again after the branch is gone, and it doesn't go back", context do
       %{session: session} = held_text(context)
-      pid = branch(context)
-      Process.exit(pid, :kill)
-      let_go()
-      await(fn -> branch(context) not in [nil, pid] end)
+      crash_branch(context)
       over(context, session)
-      assert went_back(context) == 1
-      assert users(context) == ["look", "back"]
+      assert went_back(context) == 0
+      assert [{:unknown, :lost}] = outcomes(context, "rewind")
     end
 
     test "are asked again after the agent is gone, and it goes back once", context do
@@ -569,10 +569,20 @@ defmodule Shifu.ForkingTest do
       assert went_back(context) == 1
     end
 
-    test "are asked in vain once the manager of plugins has started again", context do
+    test "are asked again after the process of a plugin is gone, and it goes back once",
+         context do
       %{session: session} = held_text(context)
-      Process.exit(Names.whereis({:plugin_manager, context.id}), :kill)
+      crash_plugin(context, Forking)
       let_go()
+      over(context, session)
+      assert went_back(context) == 1
+      assert users(context) == ["look", "back"]
+    end
+
+    test "are asked in vain once the line goes on without a plugin", context do
+      %{session: session} = held_text(context)
+      last_try(context, Gatekeeper)
+      Process.exit(plugin(context, Gatekeeper), :kill)
       over(context, session)
       assert [{:error, :restarted}] = outcomes(context, "rewind")
       assert went_back(context) == 0
@@ -728,15 +738,6 @@ defmodule Shifu.ForkingTest do
 
       assert outcomes(context, "rewind") == [{:error, :broken}]
       assert went_back(context) == 0
-    end
-
-    test "when the manager of plugins is away the call fails", context do
-      session = open_session(context)
-      :ok = say(context, session, "m1", "one")
-      :ok = Supervisor.terminate_child(Names.via({:plugins, context.id}), PluginManager)
-      script(context, [[rewind("back")]])
-      :ok = say(context, session, "m2", "two")
-      assert outcomes(context, "rewind") == [{:error, :restarting}]
     end
   end
 

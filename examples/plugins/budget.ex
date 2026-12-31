@@ -20,6 +20,10 @@ defmodule Shifu.Examples.Budget do
       :ok = Shifu.append(session, {:budget, id}, Entry.custom_recorded("budget_reset", nil))
       {:ok, ref} = Shifu.send_input(session, id, text)
 
+  A request that `Shifu.Model` sends again because it failed is still the same call, and
+  counts once: no plugin hears of those tries. How many there may be is its `:max_retries`,
+  so with the 3 it has by default 50 calls are at most 200 requests.
+
   What was spent stays spent: it looks at the whole Tape, so a rewind doesn't take
   anything off the count.
   """

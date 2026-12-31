@@ -8,6 +8,8 @@ defmodule Shifu.ForkingForkTest do
   alias Shifu.Forked
   alias Shifu.Forking
   alias Shifu.Held
+  alias Shifu.Kernel.Names
+  alias Shifu.PluginCrash
 
   defmodule Gatekeeper do
     use Shifu.Scripted, only: [:check_entry]
@@ -459,12 +461,24 @@ defmodule Shifu.ForkingForkTest do
            else: :ok
       end
 
-      session = open_session(context, [{Gatekeeper, check_entry: check}])
+      guard = {Gatekeeper, on_crash: :fail_run, check_entry: check}
+      session = open_session(context, [guard])
       forks(context, [fork("a")], &explore/2)
       :ok = send_and_wait(session, "m1", "go")
+      await(fn -> requested(context, "rewind") != [] end)
+      [%{line: name} = rewind] = requested(context, "rewind")
+      more_tries_on_fork(%{id: Names.line(context.id, name)})
       state = over(context, session)
 
-      assert [ok: "{:error, " <> _crash] = results(state, "fork")
+      assert [error: {:plugin_crashed, Gatekeeper}] = results(state, "fork")
+      id = Entry.position(rewind)
+
+      assert [{:error, %PluginCrash{plugin: Gatekeeper}}] =
+               for(
+                 %{type: :call_finished, data: %{call_id: ^id} = data} <- Forked.tape(context),
+                 do: {data.outcome, data.value}
+               )
+
       assert went_back(context) == []
     end
 

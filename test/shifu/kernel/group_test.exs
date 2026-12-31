@@ -1,11 +1,12 @@
-defmodule Shifu.Kernel.RoundTest do
+defmodule Shifu.Kernel.GroupTest do
   use ExUnit.Case, async: true
 
   import Shifu.Plugin, only: [call: 1, call: 2, call: 3, custom: 2, defer: 1]
 
   alias Shifu.Entry
+  alias Shifu.Kernel.Callback
   alias Shifu.Kernel.Draft
-  alias Shifu.Kernel.Round
+  alias Shifu.Kernel.Group
   alias Shifu.Kernel.State
   alias Shifu.PluginCrash
   alias Shifu.SetupHelper
@@ -54,9 +55,14 @@ defmodule Shifu.Kernel.RoundTest do
     force(setup.state, entries).state
   end
 
+  defp draft(state), do: Draft.new(state, @at, &Callback.call/4)
+
+  defp take(state, entry), do: state |> draft() |> Group.take(entry)
+  defp next(state), do: state |> draft() |> Group.next()
+
   # Writes what nobody can prevent, and has the plugins apply it.
   defp force(state, entries) do
-    Enum.reduce(entries, Draft.new(state, @at), fn entry, draft ->
+    Enum.reduce(entries, draft(state), fn entry, draft ->
       {:ok, draft} = Draft.put(draft, entry)
       draft
     end)
@@ -66,8 +72,6 @@ defmodule Shifu.Kernel.RoundTest do
   defp written(draft) do
     for entry <- Draft.entries(draft), do: {Entry.position(entry), entry.type, entry.data}
   end
-
-  defp crashes(draft), do: for({:plugin_crashed, crash} <- draft.notices, do: crash)
 
   defp prepare(fun), do: [prepare_entry: fun]
   defp revise(fun), do: [revise_entry: fun]
@@ -91,7 +95,7 @@ defmodule Shifu.Kernel.RoundTest do
 
   describe "an entry from outside" do
     test "is written at the next position, and applied" do
-      assert {:ok, draft} = Round.take(state([First]), @input, @at)
+      assert {:ok, draft} = take(state([First]), @input)
 
       assert [%Entry{line: "main", number: 1, written_at: @at, type: :input_received}] =
                Draft.entries(draft)
@@ -104,12 +108,12 @@ defmodule Shifu.Kernel.RoundTest do
       plugins = [{First, prepare(fn _session, _entry -> raise "not asked" end)}]
       state = state(plugins, [@input])
 
-      assert {{:error, {:duplicate, {"main", 1}}}, draft} = Round.take(state, @input, @at)
+      assert {{:error, {:duplicate, {"main", 1}}}, draft} = take(state, @input)
       assert draft.entries == []
       assert draft.notices == []
 
       late = Entry.call_finished({"main", 7}, :ok, nil)
-      assert {{:error, :not_open}, _draft} = Round.take(state, late, @at)
+      assert {{:error, :not_open}, _draft} = take(state, late)
     end
 
     test "says that it comes from the application, whatever it claimed" do
@@ -120,7 +124,7 @@ defmodule Shifu.Kernel.RoundTest do
         | data: %{claimed.data | by: First, beside: {"main", 3}, entry_id: "a1"}
       }
 
-      assert {:ok, draft} = Round.take(state([]), claimed, @at)
+      assert {:ok, draft} = take(state([]), claimed)
 
       assert [{{"main", 1}, :custom_recorded, %{by: :app, beside: nil, entry_id: "a1"}}] =
                written(draft)
@@ -134,7 +138,7 @@ defmodule Shifu.Kernel.RoundTest do
       end
 
       assert {:ok, draft} =
-               Round.take(state([{First, add.("1")}, {Second, add.("2")}]), @input, @at)
+               take(state([{First, add.("1")}, {Second, add.("2")}]), @input)
 
       assert [{{"main", 1}, :input_received, %{content: "hi12"}}] = written(draft)
     end
@@ -148,7 +152,7 @@ defmodule Shifu.Kernel.RoundTest do
       end
 
       forged = %{@input | line: "2", number: 9, written_at: @at}
-      assert {:ok, draft} = Round.take(state([{First, prepare(forge)}]), forged, @at)
+      assert {:ok, draft} = take(state([{First, prepare(forge)}]), forged)
       assert_received {:asked, nil, nil, nil}
       assert [%Entry{line: "main", number: 1, written_at: @at}] = Draft.entries(draft)
     end
@@ -159,7 +163,7 @@ defmodule Shifu.Kernel.RoundTest do
       plugins = [{First, two}, {Second, one}]
 
       # One that is added may look just like the entry.
-      assert {:ok, draft} = Round.take(state(plugins, [@input]), custom("x", nil), @at)
+      assert {:ok, draft} = take(state(plugins, [@input]), custom("x", nil))
 
       assert [
                {{"main", 2}, :custom_recorded, %{name: "x", by: :app, beside: nil, data: "new"}},
@@ -175,7 +179,7 @@ defmodule Shifu.Kernel.RoundTest do
       forged = Entry.custom_recorded("a", nil, entry_id: "a1")
       state = state([{First, add([put_in(forged.data.by, :app)])}])
 
-      assert {:ok, draft} = Round.take(state, @input, @at)
+      assert {:ok, draft} = take(state, @input)
 
       assert [
                _input,
@@ -186,7 +190,7 @@ defmodule Shifu.Kernel.RoundTest do
 
     test "may add nothing" do
       none = fn _session, entry -> {entry, []} end
-      assert {:ok, draft} = Round.take(state([{First, prepare(none)}]), @input, @at)
+      assert {:ok, draft} = take(state([{First, prepare(none)}]), @input)
       assert [{{"main", 1}, :input_received, _data}] = written(draft)
     end
 
@@ -211,7 +215,7 @@ defmodule Shifu.Kernel.RoundTest do
       for answer <- mistakes do
         plugins = [{First, prepare(fn _session, entry -> answer.(entry) end)}]
 
-        assert {{:crash, crash}, draft} = Round.take(state(plugins), @input, @at)
+        assert {{:crash, crash}, draft} = take(state(plugins), @input)
 
         assert %PluginCrash{
                  plugin: First,
@@ -219,7 +223,6 @@ defmodule Shifu.Kernel.RoundTest do
                  reason: {:invalid_answer, _value}
                } = crash
 
-        assert crashes(draft) == [crash]
         assert draft.entries == []
       end
     end
@@ -229,7 +232,7 @@ defmodule Shifu.Kernel.RoundTest do
         exit({:timeout, {GenServer, :call, [:somebody, {:may_i, entry}, 5000]}})
       end
 
-      assert {{:crash, crash}, _draft} = Round.take(state([{First, prepare(ask)}]), @input, @at)
+      assert {{:crash, crash}, _draft} = take(state([{First, prepare(ask)}]), @input)
       assert crash.reason == {:exit, {:timeout, {GenServer, :call, 3}}}
     end
   end
@@ -254,7 +257,7 @@ defmodule Shifu.Kernel.RoundTest do
 
       for {first, second, by} <- [{adds, redact(), First}, {redact(), adds, Second}] do
         plugins = [{First, first}, {Second, second}]
-        assert {:ok, draft} = Round.take(state(plugins), @input, @at)
+        assert {:ok, draft} = take(state(plugins), @input)
 
         assert [_input, {{"main", 2}, :custom_recorded, %{name: "a", data: "***", by: ^by}}] =
                  written(draft)
@@ -270,7 +273,7 @@ defmodule Shifu.Kernel.RoundTest do
       end
 
       plugins = [{First, prepare(sign.("1"))}, {Second, prepare(sign.("2"))}]
-      assert {:ok, draft} = Round.take(state(plugins), @input, @at)
+      assert {:ok, draft} = take(state(plugins), @input)
       assert [_input, {{"main", 2}, :custom_recorded, %{data: "12"}}] = written(draft)
     end
 
@@ -281,12 +284,12 @@ defmodule Shifu.Kernel.RoundTest do
         {Watcher, propose_first([call("tests"), call("lint")])}
       ]
 
-      assert {:ok, draft} = Round.take(state(plugins), @input, @at)
+      assert {:ok, draft} = take(state(plugins), @input)
       assert [{{"main", 1}, :input_received, _input} | added] = written(draft)
       assert names(added) == names(1, 2)
 
       # A call that starts in the background has an entry of its own there.
-      assert {:write, draft} = Round.next(state(plugins), @at)
+      assert {:write, draft} = next(state(plugins))
 
       assert [{{"main", 1}, _request, _call}, {{"main", 2}, :call_deferred, _data} | rest] =
                written(draft)
@@ -324,7 +327,7 @@ defmodule Shifu.Kernel.RoundTest do
         end
 
         plugins = [{First, add([custom("a", nil)])}, {Second, prepare(forge)}]
-        assert {{:crash, crash}, draft} = Round.take(state(plugins), @input, @at)
+        assert {{:crash, crash}, draft} = take(state(plugins), @input)
         assert %PluginCrash{plugin: Second, reason: {:invalid_answer, _answer}} = crash
         assert draft.entries == []
       end
@@ -335,7 +338,7 @@ defmodule Shifu.Kernel.RoundTest do
       crash = {:too_many_added, 100}
 
       assert {{:crash, %{plugin: First, reason: ^crash}}, draft} =
-               Round.take(state([{First, prepare(again)}]), @input, @at)
+               take(state([{First, prepare(again)}]), @input)
 
       assert draft.entries == []
 
@@ -344,29 +347,29 @@ defmodule Shifu.Kernel.RoundTest do
       pong = add_to(%{"a" => ["b"]})
 
       for one <- [ping, pong],
-          do: assert({:ok, _draft} = Round.take(state([{First, one}]), @input, @at))
+          do: assert({:ok, _draft} = take(state([{First, one}]), @input))
 
       assert {{:crash, %{reason: ^crash}}, _draft} =
-               Round.take(state([{First, ping}, {Second, pong}]), @input, @at)
+               take(state([{First, ping}, {Second, pong}]), @input)
 
-      # As with any other crash, a call waits.
+      # It is the same for a call that a plugin proposes.
       plugins = [{First, ping ++ propose([call("lint")])}, {Second, pong}]
 
-      assert {:idle, %{held: [%{reason: {:plugin_crashed, %{reason: ^crash}}}]}, _draft} =
-               Round.next(state(plugins), @at)
+      assert {{:crash, %{reason: ^crash}}, _draft} =
+               next(state(plugins))
     end
 
     test "allows a hundred for one entry, whoever adds them" do
       many = &add(List.duplicate(custom("a", nil), &1))
 
       plugins = [{First, many.(60)}, {Second, many.(40) ++ propose([call("lint"), call("lint")])}]
-      assert {:ok, draft} = Round.take(state(plugins), @input, @at)
+      assert {:ok, draft} = take(state(plugins), @input)
       assert length(draft.entries) == 101
-      assert {:write, draft} = Round.next(state(plugins), @at)
+      assert {:write, draft} = next(state(plugins))
       assert length(draft.entries) == 202
 
       plugins = [{First, many.(60)}, {Second, many.(41)}]
-      assert {{:crash, %{plugin: Second}}, _draft} = Round.take(state(plugins), @input, @at)
+      assert {{:crash, %{plugin: Second}}, _draft} = take(state(plugins), @input)
     end
 
     test "comes to nothing if a plugin breaks on it" do
@@ -378,7 +381,7 @@ defmodule Shifu.Kernel.RoundTest do
       adds = add([custom("a", nil)])
 
       assert {{:crash, %{plugin: Second}}, draft} =
-               Round.take(state([{First, adds}, {Second, prepare(break)}]), @input, @at)
+               take(state([{First, adds}, {Second, prepare(break)}]), @input)
 
       assert draft.entries == []
     end
@@ -403,7 +406,7 @@ defmodule Shifu.Kernel.RoundTest do
 
       # Watcher has none.
       plugins = [{First, plugin.(1) ++ look}, {Watcher, []}, {Second, plugin.(2)}]
-      assert {:ok, draft} = Round.take(state(plugins), @input, @at)
+      assert {:ok, draft} = take(state(plugins), @input)
       assert [{{"main", 1}, :input_received, %{content: "hi p1 p2 r2 r1"}}] = written(draft)
       assert_received {:checked, "hi p1 p2 r2 r1"}
     end
@@ -426,7 +429,7 @@ defmodule Shifu.Kernel.RoundTest do
         {Second, add_to(%{nil => ["a", "b"], "a" => ["c"]}) ++ look.("2")}
       ]
 
-      assert {:ok, draft} = Round.take(state(plugins), @input, @at)
+      assert {:ok, draft} = take(state(plugins), @input)
 
       assert [
                {{"main", 1}, :input_received, _input},
@@ -460,7 +463,7 @@ defmodule Shifu.Kernel.RoundTest do
       end
 
       plugins = [{First, revise(clean)}, {Second, prepare(leak)}]
-      assert {:ok, draft} = Round.take(state(plugins), @input, @at)
+      assert {:ok, draft} = take(state(plugins), @input)
 
       assert [
                {{"main", 1}, _input, %{content: "hi ***"}},
@@ -480,11 +483,10 @@ defmodule Shifu.Kernel.RoundTest do
 
       for answer <- mistakes do
         plugins = [{First, revise(fn _session, entry -> answer.(entry) end)}]
-        assert {{:crash, crash}, draft} = Round.take(state(plugins), @input, @at)
+        assert {{:crash, crash}, draft} = take(state(plugins), @input)
 
         assert %PluginCrash{plugin: First, callback: :revise_entry} = crash
         assert {:invalid_answer, _answer} = crash.reason
-        assert crashes(draft) == [crash]
         assert draft.entries == []
       end
 
@@ -494,19 +496,17 @@ defmodule Shifu.Kernel.RoundTest do
         end
 
         plugins = [{First, revise(forge)}, {Second, add([custom("a", nil)])}]
-        assert {{:crash, %{plugin: First}}, _draft} = Round.take(state(plugins), @input, @at)
+        assert {{:crash, %{plugin: First}}, _draft} = take(state(plugins), @input)
       end
     end
 
-    test "holds a call if it breaks" do
+    test "ends the group if it breaks on a call" do
       oops = revise(fn _session, _entry -> raise "oops" end)
       plugins = [{First, oops}, {Second, propose([call("lint")])}]
 
-      assert {:idle, %{held: [%{reason: {:plugin_crashed, crash}}]}, draft} =
-               Round.next(state(plugins), @at)
+      assert {{:crash, crash}, %{entries: []}} = next(state(plugins))
 
       assert %PluginCrash{plugin: First, callback: :revise_entry} = crash
-      assert crashes(draft) == [crash]
     end
   end
 
@@ -523,7 +523,7 @@ defmodule Shifu.Kernel.RoundTest do
 
       change = add([custom("a", 1)], &put_in(&1.data.content, "new"))
       plugins = [{First, look.(1)}, {Second, change ++ look.(2)}]
-      assert {:ok, _draft} = Round.take(state(plugins), @input, @at)
+      assert {:ok, _draft} = take(state(plugins), @input)
 
       for who <- [1, 2] do
         assert_received {^who, :input_received, nil, %{content: "new"}}
@@ -536,7 +536,7 @@ defmodule Shifu.Kernel.RoundTest do
     test "sends a denied input or custom entry back" do
       for entry <- [@input, custom("note", 1)] do
         plugins = [{First, answer({:deny, :closed})}]
-        assert {{:rejected, :closed}, draft} = Round.take(state(plugins), entry, @at)
+        assert {{:rejected, :closed}, draft} = take(state(plugins), entry)
         assert draft.entries == []
         assert draft.state.session.number == 0
       end
@@ -554,7 +554,7 @@ defmodule Shifu.Kernel.RoundTest do
           {Watcher, propose([call("lint")])}
         ]
 
-        assert {:write, draft} = Round.next(state(plugins), @at)
+        assert {:write, draft} = next(state(plugins))
 
         assert [_request, {{"main", 2}, :call_finished, %{outcome: :denied, value: ^value}}] =
                  written(draft)
@@ -566,13 +566,13 @@ defmodule Shifu.Kernel.RoundTest do
         {Watcher, propose([call("lint")])}
       ]
 
-      assert {:idle, %{held: [%{reason: 1}]}, _draft} = Round.next(state(plugins), @at)
+      assert {{:idle, %{held: [%{reason: 1}]}}, _draft} = next(state(plugins))
     end
 
     test "wrongly counts as a crash" do
       for answer <- [{:ok, @input}, true, {:hold, :later}] do
         assert {{:crash, crash}, draft} =
-                 Round.take(state([{First, answer(answer)}]), @input, @at)
+                 take(state([{First, answer(answer)}]), @input)
 
         assert crash.callback == :check_entry
         assert crash.reason == {:invalid_answer, answer}
@@ -580,18 +580,16 @@ defmodule Shifu.Kernel.RoundTest do
       end
     end
 
-    test "holds a call if a plugin crashes, even if another one denies it" do
+    test "ends the group if a plugin crashes, even if another one denies the call" do
       plugins = [
         {First, answer({:deny, :no})},
         {Second, check(fn _session, _entry -> raise "oops" end)},
         {Watcher, propose([call("lint")])}
       ]
 
-      assert {:idle, %{held: [%{reason: {:plugin_crashed, crash}}]}, draft} =
-               Round.next(state(plugins), @at)
+      assert {{:crash, crash}, %{entries: []}} = next(state(plugins))
 
       assert crash.reason == %RuntimeError{message: "oops"}
-      assert crashes(draft) == [crash]
     end
 
     test "counts for the entries around it, too" do
@@ -602,11 +600,11 @@ defmodule Shifu.Kernel.RoundTest do
       end
 
       plugins = [{First, note}, {Second, check(no_notes)}]
-      assert {{:rejected, :no_notes}, _draft} = Round.take(state(plugins), @input, @at)
+      assert {{:rejected, :no_notes}, _draft} = take(state(plugins), @input)
 
       # What was denied may be in them, so they are not written either.
       plugins = [{First, note}, {Second, check(no_notes) ++ propose([call("lint")])}]
-      assert {:write, draft} = Round.next(state(plugins), @at)
+      assert {:write, draft} = next(state(plugins))
 
       assert [
                {{"main", 1}, :call_requested, _data},
@@ -618,7 +616,7 @@ defmodule Shifu.Kernel.RoundTest do
 
   describe "the arguments of a call" do
     defp edit(args, script) do
-      Round.next(state([{First, script ++ propose([call("edit", args)])}]), @at)
+      next(state([{First, script ++ propose([call("edit", args)])}]))
     end
 
     test "have to fit the schema of the tool" do
@@ -658,7 +656,7 @@ defmodule Shifu.Kernel.RoundTest do
             {"strict", %{path: "a"}},
             {"strict", %{:path => "a", "path" => "b"}}
           ] do
-        assert {:write, draft} = Round.next(state([{First, propose([call(tool, args)])}]), @at)
+        assert {:write, draft} = next(state([{First, propose([call(tool, args)])}]))
         assert [_request, {{"main", 2}, :call_finished, %{outcome: :denied}}] = written(draft)
       end
     end
@@ -671,7 +669,7 @@ defmodule Shifu.Kernel.RoundTest do
             %{:value => 1, "value" => 2}
           ] do
         assert {:write, draft} =
-                 Round.next(state([{First, propose([call("loose", args)])}]), @at)
+                 next(state([{First, propose([call("loose", args)])}]))
 
         assert [_request, {{"main", 2}, :call_finished, %{outcome: :denied, value: value}}] =
                  written(draft)
@@ -703,7 +701,7 @@ defmodule Shifu.Kernel.RoundTest do
         {Watcher, propose([call("edit", %{path: "a"})])}
       ]
 
-      assert {:write, draft} = Round.next(state(plugins), @at)
+      assert {:write, draft} = next(state(plugins))
       args = %{"path" => "a", "from" => %{"line" => 1}, "to" => %{"line" => 1}}
       assert [{{"main", 1}, :call_requested, %{args: ^args}}] = written(draft)
 
@@ -718,7 +716,7 @@ defmodule Shifu.Kernel.RoundTest do
 
     test "can be anything without a schema" do
       assert {:write, draft} =
-               Round.next(state([{First, propose([call("model", {:path, "a"})])}]), @at)
+               next(state([{First, propose([call("model", {:path, "a"})])}]))
 
       assert [{{"main", 1}, :call_requested, %{args: {:path, "a"}}}] = written(draft)
     end
@@ -755,7 +753,7 @@ defmodule Shifu.Kernel.RoundTest do
       deny = answer({:deny, :too_long})
       result = Entry.call_finished({"main", 2}, :ok, "x", %{from: "x"})
 
-      assert {:ok, draft} = Round.take(state([{First, deny}], @open), result, @at)
+      assert {:ok, draft} = take(state([{First, deny}], @open), result)
 
       # What a plugin noted about it isn't either.
       value = %{was: :ok, reason: :too_long}
@@ -766,7 +764,7 @@ defmodule Shifu.Kernel.RoundTest do
     test "that can't tell what was done stays unknown, without what it says" do
       result = Entry.call_finished({"main", 2}, :unknown, "no answer for sk-1")
       deny = answer({:deny, :secret})
-      assert {:ok, draft} = Round.take(state([{First, deny}], @open), result, @at)
+      assert {:ok, draft} = take(state([{First, deny}], @open), result)
 
       unknown = %{call_id: {"main", 2}, outcome: :unknown, value: {:denied, :secret}, meta: %{}}
       assert written(draft) == [{{"main", 3}, :call_finished, unknown}]
@@ -775,7 +773,7 @@ defmodule Shifu.Kernel.RoundTest do
     test "that is none can't be denied" do
       result = Entry.call_finished({"main", 2}, :cancelled, nil)
       deny = answer({:deny, :no})
-      assert {:ok, draft} = Round.take(state([{First, deny}], @open), result, @at)
+      assert {:ok, draft} = take(state([{First, deny}], @open), result)
       assert [{{"main", 3}, :call_finished, %{outcome: :cancelled, value: nil}}] = written(draft)
     end
 
@@ -789,11 +787,10 @@ defmodule Shifu.Kernel.RoundTest do
       state = state([{First, break}], @open)
 
       assert {{:crash, crash}, draft} =
-               Round.take(state, Entry.call_finished({"main", 2}, :ok, 1), @at)
+               take(state, Entry.call_finished({"main", 2}, :ok, 1))
 
       assert %PluginCrash{plugin: First, callback: :apply_entry} = crash
       assert draft.state == state
-      assert crashes(draft) == [crash]
     end
   end
 
@@ -801,14 +798,14 @@ defmodule Shifu.Kernel.RoundTest do
     deny = answer({:deny, :model})
 
     assert {{:rejected, :model}, draft} =
-             Round.take(state([{First, deny}], @open), Entry.call_deferred({"main", 2}), @at)
+             take(state([{First, deny}], @open), Entry.call_deferred({"main", 2}))
 
     assert draft.state.session.calls[{"main", 2}].mode == :foreground
   end
 
   describe "what to do next" do
     test "is nothing if every plugin passes" do
-      assert {:idle, idle, draft} = Round.next(state([First, Second]), @at)
+      assert {{:idle, idle}, draft} = next(state([First, Second]))
       assert idle == %{held: [], wait: nil, after: nil}
       assert draft.entries == []
     end
@@ -820,10 +817,10 @@ defmodule Shifu.Kernel.RoundTest do
         {Watcher, propose([call("lint")])}
       ]
 
-      assert {:idle, %{wait: :model, after: nil}, _draft} = Round.next(state(plugins), @at)
+      assert {{:idle, %{wait: :model, after: nil}}, _draft} = next(state(plugins))
 
       plugins = [{First, step(fn _session -> {:wait, :backoff, after: 50} end)}]
-      assert {:idle, %{wait: :backoff, after: 50}, _draft} = Round.next(state(plugins), @at)
+      assert {{:idle, %{wait: :backoff, after: 50}}, _draft} = next(state(plugins))
     end
 
     test "may be a group, in which each entry sees the ones before" do
@@ -839,7 +836,7 @@ defmodule Shifu.Kernel.RoundTest do
         {Second, propose([call("lint", %{}, wake: false), call("deploy")])}
       ]
 
-      assert {:write, draft} = Round.next(state(plugins), @at)
+      assert {:write, draft} = next(state(plugins))
 
       assert written(draft) == [
                {{"main", 1}, :call_requested,
@@ -859,7 +856,7 @@ defmodule Shifu.Kernel.RoundTest do
     test "keeps the source a loop gives to a call" do
       plugins = [{First, propose([call("lint", %{}, source: {{"main", 3}, 1})])}]
 
-      assert {:write, draft} = Round.next(state(plugins), @at)
+      assert {:write, draft} = next(state(plugins))
       assert [{{"main", 1}, :call_requested, %{source: {{"main", 3}, 1}}}] = written(draft)
     end
 
@@ -873,14 +870,14 @@ defmodule Shifu.Kernel.RoundTest do
         {Second, check(protect) ++ propose([call("lint")])}
       ]
 
-      assert {:write, draft} = Round.next(state(plugins, @open), @at)
+      assert {:write, draft} = next(state(plugins, @open))
       assert [{{"main", 3}, :call_requested, %{source: Second}}] = written(draft)
     end
 
     test "can't be a call of the application" do
       stolen = call("lint", %{}, source: {:app, "c1"})
 
-      assert {:idle, _idle, draft} = Round.next(state([{First, propose([stolen])}], @open), @at)
+      assert {{:idle, _idle}, draft} = next(state([{First, propose([stolen])}], @open))
       assert draft.notices == [{:invalid_proposal, First, :not_the_application, stolen}]
     end
 
@@ -895,7 +892,7 @@ defmodule Shifu.Kernel.RoundTest do
         Entry.stop_requested({"main", 2}, "s9")
       ]
 
-      assert {:write, draft} = Round.next(state([{First, propose(entries)}], @open), @at)
+      assert {:write, draft} = next(state([{First, propose(entries)}], @open))
 
       assert [
                {{"main", 3}, :input_received, %{input_id: nil}},
@@ -906,7 +903,7 @@ defmodule Shifu.Kernel.RoundTest do
     end
 
     test "a call nobody brings a tool for never starts" do
-      assert {:write, draft} = Round.next(state([{First, propose([call("search")])}]), @at)
+      assert {:write, draft} = next(state([{First, propose([call("search")])}]))
 
       assert [
                _request,
@@ -938,7 +935,7 @@ defmodule Shifu.Kernel.RoundTest do
           {Second, propose([call("lint")])}
         ]
 
-        assert {:write, draft} = Round.next(state(plugins, @open), @at)
+        assert {:write, draft} = next(state(plugins, @open))
         assert draft.notices == [{:invalid_proposal, First, reason, entry}]
         assert [{{"main", 3}, :call_requested, %{tool: "lint", source: Second}}] = written(draft)
       end
@@ -946,7 +943,7 @@ defmodule Shifu.Kernel.RoundTest do
 
     test "is up to the next plugin if one proposes no entries" do
       plugins = [{First, propose([])}, {Second, propose([call("lint")])}]
-      assert {:write, draft} = Round.next(state(plugins), @at)
+      assert {:write, draft} = next(state(plugins))
       assert [{{"main", 1}, :call_requested, %{source: Second}}] = written(draft)
       assert draft.notices == []
     end
@@ -954,7 +951,7 @@ defmodule Shifu.Kernel.RoundTest do
     test "comes a moment later if the time to wait is over already" do
       for {given, wait} <- [{5, 5}, {0, 1}, {-20, 1}] do
         plugins = [{First, step(fn _session -> {:wait, :later, after: given} end)}]
-        assert {:idle, %{wait: :later, after: ^wait}, _draft} = Round.next(state(plugins), @at)
+        assert {{:idle, %{wait: :later, after: ^wait}}, _draft} = next(state(plugins))
       end
     end
 
@@ -962,9 +959,8 @@ defmodule Shifu.Kernel.RoundTest do
       for answer <- [fn _session -> raise "oops" end, fn _session -> {:ok, :lint} end] do
         plugins = [{First, step(answer)}, {Second, propose([call("lint")])}]
 
-        assert {:idle, _idle, draft} = Round.next(state(plugins), @at)
-        assert [%PluginCrash{plugin: First, callback: :propose}] = crashes(draft)
-        assert draft.state.skipped == %{}
+        assert {{:crash, crash}, %{entries: []}} = next(state(plugins))
+        assert %PluginCrash{plugin: First, callback: :propose} = crash
       end
     end
 
@@ -972,15 +968,22 @@ defmodule Shifu.Kernel.RoundTest do
       break = [apply_entry: fn _session, _entry -> :oops end]
       plugins = [{First, propose([call("lint")])}, {Second, break}]
 
-      assert {:idle, _idle, draft} = Round.next(state(plugins), @at)
-      assert [%PluginCrash{plugin: Second, reason: {:not_a_session, :oops}}] = crashes(draft)
+      assert {{:crash, crash}, %{entries: []}} = next(state(plugins))
+      assert %PluginCrash{plugin: Second, reason: {:not_a_session, :oops}} = crash
+
+      # What is wrong with a proposal before that is still told.
+      plugins = [{First, propose([:lint])}, {Second, step(fn _session -> raise "oops" end)}]
+      assert {{:crash, %PluginCrash{plugin: Second}}, draft} = next(state(plugins))
+      assert draft.notices == [{:invalid_proposal, First, :malformed, :lint}]
     end
   end
 
   describe "a call of a tool for the background" do
     test "is there from the start, in the same group" do
       note = add([custom("asked", nil)])
-      assert {:write, draft} = Round.next(state([{First, note ++ propose([call("tests")])}]), @at)
+
+      assert {:write, draft} =
+               next(state([{First, note ++ propose([call("tests")])}]))
 
       assert [
                {{"main", 1}, :call_requested, _data},
@@ -995,7 +998,7 @@ defmodule Shifu.Kernel.RoundTest do
 
     test "is not moved if it is denied" do
       plugins = [{First, answer({:deny, :no}) ++ propose([call("tests")])}]
-      assert {:write, draft} = Round.next(state(plugins), @at)
+      assert {:write, draft} = next(state(plugins))
 
       assert [{{"main", 1}, :call_requested, _data}, {{"main", 2}, :call_finished, _denied}] =
                written(draft)
@@ -1004,7 +1007,7 @@ defmodule Shifu.Kernel.RoundTest do
 
   describe "a call that says itself whether it is in the background" do
     defp in_background(plugins) do
-      assert {:write, draft} = Round.next(state(plugins), @at)
+      assert {:write, draft} = next(state(plugins))
       [{{"main", 1}, :call_requested, %{background: background}} | rest] = written(draft)
 
       moved? =
@@ -1063,7 +1066,7 @@ defmodule Shifu.Kernel.RoundTest do
       end
 
       plugins = [{First, [prepare_entry: add] ++ propose([call("lint")])}]
-      assert {:write, draft} = Round.next(state(plugins), @at)
+      assert {:write, draft} = next(state(plugins))
 
       assert [
                {{"main", 1}, :call_requested, _data},
@@ -1078,7 +1081,7 @@ defmodule Shifu.Kernel.RoundTest do
       end
 
       script = check(deny) ++ propose([call("lint", %{}, background: true), call("lint")])
-      assert {:write, draft} = Round.next(state([{First, script}]), @at)
+      assert {:write, draft} = next(state([{First, script}]))
 
       assert [
                {{"main", 1}, :call_requested, %{background: true}},
@@ -1088,7 +1091,7 @@ defmodule Shifu.Kernel.RoundTest do
     end
 
     test "is in the foreground if there is no such tool" do
-      assert {:write, draft} = Round.next(state([{First, propose([call("none")])}]), @at)
+      assert {:write, draft} = next(state([{First, propose([call("none")])}]))
 
       assert [
                {{"main", 1}, :call_requested, %{background: false}},
@@ -1099,13 +1102,13 @@ defmodule Shifu.Kernel.RoundTest do
 
     test "is dropped, or breaks the plugin, if that is neither true nor false" do
       wrong = propose_first([call("lint", %{}, background: :yes)])
-      assert {:write, draft} = Round.next(state([{First, wrong}, {Second, lint()}]), @at)
+      assert {:write, draft} = next(state([{First, wrong}, {Second, lint()}]))
       assert [{:invalid_proposal, First, :malformed, _entry}] = draft.notices
       assert [{{"main", 1}, :call_requested, %{source: Second}}] = written(draft)
 
       change = [prepare_entry: fn _session, entry -> put_in(entry.data.background, :yes) end]
-      assert {:idle, _idle, draft} = Round.next(state([{First, change ++ lint()}]), @at)
-      assert [%PluginCrash{plugin: First, reason: {:invalid_answer, _entry}}] = crashes(draft)
+      assert {{:crash, crash}, %{entries: []}} = next(state([{First, change ++ lint()}]))
+      assert %PluginCrash{plugin: First, reason: {:invalid_answer, _entry}} = crash
     end
 
     defp lint, do: propose([call("lint")])
@@ -1115,8 +1118,8 @@ defmodule Shifu.Kernel.RoundTest do
     test "keeps the others from saying what to do next" do
       for answer <- [fn _session -> raise "oops" end, fn _session -> {:ok, :lint} end] do
         plugins = [{First, step(answer)}, {Second, propose([call("lint")])}]
-        assert {:idle, _idle, draft} = Round.next(state(plugins), @at)
-        assert [%PluginCrash{plugin: First, about: nil}] = crashes(draft)
+        assert {{:crash, crash}, %{entries: []}} = next(state(plugins))
+        assert %PluginCrash{plugin: First, about: nil} = crash
       end
     end
 
@@ -1129,7 +1132,7 @@ defmodule Shifu.Kernel.RoundTest do
             {call("deploy"), {:call_requested, "deploy"}},
             {Entry.call_finished({"main", 1}, :ok, nil), {:call_finished, "lint"}}
           ] do
-        assert {{:crash, %PluginCrash{about: ^about}}, _draft} = Round.take(state, entry, @at)
+        assert {{:crash, %PluginCrash{about: ^about}}, _draft} = take(state, entry)
       end
     end
 
@@ -1139,7 +1142,7 @@ defmodule Shifu.Kernel.RoundTest do
       state = state([{Watcher, break}, {Second, propose([call("lint")])}])
       crash = %PluginCrash{plugin: Watcher, callback: :check_entry, reason: :oops}
 
-      assert {:write, draft} = Round.next(State.skip(state, crash), @at)
+      assert {:write, draft} = next(State.skip(state, crash))
       assert [{{"main", 1}, :call_requested, %{source: Second}}] = written(draft)
       assert draft.notices == []
     end

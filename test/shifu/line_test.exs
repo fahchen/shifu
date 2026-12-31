@@ -9,6 +9,7 @@ defmodule Shifu.LineTest do
   alias Shifu.Entry
   alias Shifu.FaultyTape
   alias Shifu.Kernel.Index
+  alias Shifu.Kernel.LinePlugins
   alias Shifu.Kernel.Names
   alias Shifu.Starting
   alias Shifu.Tape
@@ -108,29 +109,30 @@ defmodule Shifu.LineTest do
     assert ids(context, :branch_supervisor) ==
              [
                Shifu.Kernel.Branch,
-               :entry_pipelines,
                Shifu.Kernel.Plugins,
-               :tool_runners,
+               :workers,
                :branches
              ]
   end
 
-  test "a branch that is killed leaves the rest, and the result is written once", context do
+  test "a branch that is killed takes along what runs for it, and nothing runs twice", context do
     processes = {Starting, fun: fn -> Agent.start_link(fn -> nil end) end}
     {session, tool} = running(context, plugins: [processes])
     agent_pid = pid(context)
+    supervisor = named(:branch_supervisor, context)
 
     [{_id, child, _type, _modules}] =
-      Supervisor.which_children(Names.via({:plugin, context.id, Starting}))
+      Supervisor.which_children(Names.via({:plugin_children, context.id, Starting}))
 
+    ended = for pid <- [tool, child, plugin(context, Starting)], do: Process.monitor(pid)
     crash_branch(context)
 
+    for monitor <- ended, do: assert_receive({:DOWN, ^monitor, :process, _pid, _reason})
     assert pid(context) == agent_pid
-    assert Process.alive?(tool)
-    assert Process.alive?(child)
-    send(tool, {:return, {:ok, 1}})
+    assert named(:branch_supervisor, context) == supervisor
     await(fn -> :run_finished in types(context) end)
-    assert finished(context) == [{{"main", 3}, :ok}]
+    assert finished(context) == [{{"main", 3}, :unknown}]
+    assert [:lost] = for(%{type: :call_finished, data: data} <- entries(context), do: data.value)
     refute_received {:running, _again}
     # The Run this opens calls the tool too, so nothing is refuted after it.
     assert send_and_wait(session, "m2", "again") == :ok
@@ -206,13 +208,14 @@ defmodule Shifu.LineTest do
     agent_pid = pid(context)
     tool_monitor = Process.monitor(tool)
 
-    for _time <- 1..3 do
+    for _time <- 1..10 do
       old = kill(:branch, context)
       next(:branch, context, old)
     end
 
-    kill(:branch, context)
     assert_receive {:DOWN, ^tool_monitor, :process, ^tool, :shutdown}
+    assert named(:branch_supervisor, context) == line
+    kill(:branch, context)
     next(:branch_supervisor, context, line)
     await(fn -> finished(context) == [{{"main", 3}, :unknown}] end)
     assert [:lost] = for(%{type: :call_finished, data: data} <- entries(context), do: data.value)
@@ -366,18 +369,14 @@ defmodule Shifu.LineTest do
     await(fn -> match?(%{state: :ready, position: {"main", 2}}, Shifu.status(session)) end)
   end
 
-  test "a tool that was done when a stop came for a new branch keeps its result", context do
+  test "a tool that was done when a stop came for a new agent keeps its result", context do
     {session, tool} = running(context)
     hang(context, :read)
-    kill(:branch, context)
+    kill(:agent, context)
     assert_receive {:held, reader}
     send(tool, {:return, {:ok, "there"}})
 
-    done = fn ->
-      match?({_pid, {_deadline, :done}}, Names.lookup({:call, context.id, {"main", 3}}))
-    end
-
-    await(done)
+    await(fn -> done?(context, {"main", 3}) end)
     stop = Task.async(fn -> Shifu.stop(session, "s1", :run) end)
     await(fn -> :sys.get_state(branch(context)).runtime.stops != [] end)
     send(reader, :go_on)
@@ -385,6 +384,22 @@ defmodule Shifu.LineTest do
     assert Task.await(stop) == :ok
     await(fn -> :run_finished in types(context) end)
     assert finished(context) == [{{"main", 3}, :ok}]
+  end
+
+  test "a stop that comes before a new branch has read the Tape ends what was lost", context do
+    {session, _tool} = running(context)
+    # The first read is for the list of plugins.
+    FaultyTape.break(context.faults, :read, fn _id, _seen, _opts -> :ok end)
+    hang(context, :read)
+    kill(:branch, context)
+    assert_receive {:held, reader}
+    stop = Task.async(fn -> Shifu.stop(session, "s1", :run) end)
+    await(fn -> :sys.get_state(branch(context)).runtime.stops != [] end)
+    send(reader, :go_on)
+
+    assert Task.await(stop) == :ok
+    await(fn -> :run_finished in types(context) end)
+    assert finished(context) == [{{"main", 3}, :cancelled}]
   end
 
   test "what needs no plugin goes first while the Session isn't ready", context do
@@ -417,7 +432,7 @@ defmodule Shifu.LineTest do
     assert Task.await(input) == :ok
   end
 
-  test "a branch that is killed while init is asked learns what came of it", context do
+  test "a branch that is killed while init is asked has it asked again", context do
     test = self()
 
     init = fn _thread ->
@@ -436,17 +451,17 @@ defmodule Shifu.LineTest do
         )
       end)
 
-    assert_receive {:init, asking}
-    old = kill(:branch, context)
-    next(:branch, context, old)
-    send(asking, :go_on)
+    assert_receive {:init, first}
+    monitor = Process.monitor(first)
+    kill(:branch, context)
+    assert_receive {:DOWN, ^monitor, :process, ^first, _reason}
+    assert_receive {:init, second}
+    send(second, :go_on)
 
     assert {:ok, session} = Task.await(starting)
     ready(session)
     assert %{plugins: %{Gate => :no_processes}} = Shifu.status(session)
-
-    # As if the manager had told it twice.
-    GenServer.cast(branch(context), {:setup, self(), {:error, :late}, false})
+    refute_received {:init, _another}
     assert send_and_wait(session, "m1", "hi") == :ok
   end
 
@@ -456,7 +471,7 @@ defmodule Shifu.LineTest do
     _state = rest(context)
     line = named(:branch_supervisor, context)
     :ok = :sys.suspend(line)
-    kill(:tool_runners, context)
+    kill(:workers, context)
     old = kill(:agent, context)
     next(:agent, context, old)
     await(fn -> :sys.get_state(branch(context)).runtime.agent == pid(context) end)
@@ -497,38 +512,29 @@ defmodule Shifu.LineTest do
     assert send_and_wait(session, "m2", "hi") == :ok
   end
 
-  test "the manager of plugins drops what it has no use for", context do
-    test = self()
+  test "a line drops what it has no use for of its plugins", context do
+    session = start(context, plugins: [{Gate, key: "a"}])
+    _state = rest(context)
+    branch = branch(context)
 
-    init = fn _thread ->
-      send(test, {:init, self()})
-      receive(do: (:go_on -> %{}))
-    end
+    # From plugins that are gone, of a change that is over, and what is for nobody.
+    GenServer.cast(branch, {:plugin, self(), Gate, {:failed, :late}})
+    GenServer.cast(branch, {:plugin, plugin(context, Gate), Gate, {:init, :another, :late}})
+    GenServer.cast(branch, {:shares, self(), [Gate]})
+    GenServer.cast(branch, {:shared, %{}, :late})
+    GenServer.cast(branch, :retry)
+    GenServer.cast(branch, :plugins_supervised)
 
-    options = [
-      id: context.id,
-      tape: context.storage,
-      plugins: Shifu.Held.name([{Gate, init: init}])
-    ]
+    for late <- [:read_again, {:start, Gate, make_ref()}],
+        do: send(branch, {LinePlugins, late})
 
-    starting = Task.async(fn -> Shifu.start_session(options) end)
-    assert_receive {:init, asking}
-    manager = named(:plugin_manager, context)
+    send(branch, :stray)
+    send(plugin(context, Gate), :stray)
+    _state = :sys.get_state(plugin(context, Gate))
 
-    # While it asks: what comes from a change and a starter that are over, and a
-    # message that is for nobody.
-    GenServer.cast(manager, {:written, %{}})
-    GenServer.cast(manager, {:not_written, nil})
-    GenServer.cast(manager, {:processes, asking, []})
-    send(manager, :stray)
-    send(asking, :go_on)
-    assert {:ok, session} = Task.await(starting)
-    ready(session)
-
-    # And with nothing left to ask.
-    send(manager, :stray)
-    _state = :sys.get_state(manager)
     assert send_and_wait(session, "m1", "hi") == :ok
+    assert %{state: :ready, plugins: %{Gate => :no_processes}} = Shifu.status(session)
+    assert branch(context) == branch
   end
 
   test "a mistake in the agent is logged without the options and the message", context do

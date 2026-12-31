@@ -12,7 +12,8 @@ defmodule Shifu.Kernel.PluginStateTest do
     moves = %{
       {:starting, :started} => {:ok, :running},
       {:starting, :failed} => {:ok, :stopped},
-      {:running, :ended} => {:ok, :stopped}
+      {:running, :ended} => {:ok, :stopped},
+      {:running, :failed} => {:ok, :stopped}
     }
 
     for state <- [:no_processes, :starting, :running, :stopped],
