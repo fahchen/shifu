@@ -431,6 +431,7 @@ defmodule Shifu.PluginChangeFaultTest do
 
     await(fn -> not is_map_key(:sys.get_state(thread(context)).plugins.has, Starting) end)
     send(child, :go_on)
+    settled(context, session)
     adding = Task.async(fn -> Shifu.add_plugin(session, Echo) end)
     assert Task.yield(adding, 2_000) == {:ok, :ok}
     assert %{plugins: %{Echo => :running}} = settled(context, session)
