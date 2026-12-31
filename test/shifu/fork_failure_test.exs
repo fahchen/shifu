@@ -132,7 +132,12 @@ defmodule Shifu.ForkFailureTest do
     Process.exit(Names.whereis({:session, {context.id, outer}}), :kill)
     assert {:error, _reason} = await(fn -> outcome(context, "a") end)
 
-    assert Shifu.status(session, line: inner) == {:rejected, :fork_finished}
+    # While its process ends it doesn't answer.
+    status = fn -> Shifu.status(session, line: inner) end
+
+    assert await(fn -> with {:error, {:no_reply, _ended}} <- status.(), do: nil end) ==
+             {:rejected, :fork_finished}
+
     assert Map.get(Shifu.status(session), :forks, %{}) == %{}
 
     # From the Tape alone, too.

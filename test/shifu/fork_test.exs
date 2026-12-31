@@ -218,10 +218,18 @@ defmodule Shifu.ForkTest do
     assert await(fn -> with {:error, {:no_reply, _ended}} <- late.(), do: nil end) ==
              {:rejected, :fork_finished}
 
-    assert Shifu.status(session, line: first) == {:rejected, :fork_finished}
+    status = fn -> Shifu.status(session, line: first) end
+
+    assert await(fn -> with {:error, {:no_reply, _ended}} <- status.(), do: nil end) ==
+             {:rejected, :fork_finished}
+
     {:ok, ref} = Shifu.push(session, {:user, "x"}, id: "m3", line: "99")
     assert Shifu.await_reply(ref, 3_000) == {:error, {:no_such_line, "99"}}
-    assert fork_and_wait(session, "x", id: "f2", line: first) == {:rejected, :fork_finished}
+
+    fork = fn -> fork_and_wait(session, "x", id: "f2", line: first) end
+
+    assert await(fn -> with {:error, {:no_reply, _ended}} <- fork.(), do: nil end) ==
+             {:rejected, :fork_finished}
   end
 
   # What it takes once its model has answered: the answer, the end of the Run and the
