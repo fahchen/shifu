@@ -26,6 +26,11 @@ defmodule Shifu.Kernel.CallbackTest do
     assert Callback.call(@helper, :run, [fn -> 1 end], &{:ok, &1 + 1}) == {:ok, 2}
   end
 
+  test "a check may take what the callback was asked with as well" do
+    function = fn -> 1 end
+    assert Callback.call(@helper, :run, [function], &{:ok, {&1, &2}}) == {:ok, {1, [function]}}
+  end
+
   test "a throw and an exit count as a crash too" do
     for {kind, function} <- [throw: fn -> throw(:up) end, exit: fn -> exit(:up) end] do
       assert {:crash, %PluginCrash{reason: {^kind, :up}, stacktrace: [_call | _callers]}} =

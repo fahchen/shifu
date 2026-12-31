@@ -20,8 +20,13 @@ defmodule Shifu.Kernel.Callback do
   @typedoc """
   Whether an answer is one that the callback may give, and what the kernel makes of
   it. It is part of the callback: a wrong answer is a crash.
+
+  One that compares the answer with what the callback was asked about takes the arguments
+  as well. If it held them itself, the Session would be in every message twice.
   """
-  @type check :: (answer :: term() -> {:ok, term()} | {:error, reason :: term()})
+  @type check ::
+          (answer :: term() -> checked()) | (answer :: term(), args :: [term()] -> checked())
+  @type checked :: {:ok, term()} | {:error, reason :: term()}
 
   @doc """
   Calls a callback, and has `check` look at its answer.
@@ -37,9 +42,12 @@ defmodule Shifu.Kernel.Callback do
     end_left(crash, links() -- links)
 
     with {:ok, answer} <- result,
-         {:error, reason} <- check.(answer),
+         {:error, reason} <- checked(check, answer, args),
          do: {:crash, %{crash | reason: reason}}
   end
+
+  defp checked(check, answer, _args) when is_function(check, 1), do: check.(answer)
+  defp checked(check, answer, args), do: check.(answer, args)
 
   @doc """
   What the process of a plugin runs for `call/4`. A callback that breaks is asked again

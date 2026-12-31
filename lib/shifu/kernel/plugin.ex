@@ -150,12 +150,13 @@ defmodule Shifu.Kernel.Plugin do
   Has it run a callback, a `Shifu.Kernel.Callback.job/4`, and waits for the answer or the crash
   of the last try. Exits if this process ends before that.
   """
-  @spec ask(pid(), Execution.job()) :: {:ok, term()} | {:crash, PluginCrash.t()}
-  def ask(pid, %{id: {:callback, _ref}} = job), do: GenServer.call(pid, {:ask, job}, :infinity)
+  @spec ask(GenServer.server(), Execution.job()) :: {:ok, term()} | {:crash, PluginCrash.t()}
+  def ask(server, %{id: {:callback, _ref}} = job),
+    do: GenServer.call(server, {:ask, job}, :infinity)
 
   @doc "Has the callbacks that wait for their next try begin with it now."
-  @spec retry_now(pid()) :: :ok
-  def retry_now(pid), do: GenServer.cast(pid, :retry_now)
+  @spec retry_now(GenServer.server()) :: :ok
+  def retry_now(server), do: GenServer.cast(server, :retry_now)
 
   @doc """
   Has it end a call at once. The line still hears how that ended: as `:cancelled`, or with

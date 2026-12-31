@@ -104,15 +104,18 @@ defmodule Shifu.Kernel.State do
     id = PluginConfig.id(plugin)
     view = Session.view(session, id)
 
-    with {:ok, returned} <- ask.(plugin, :apply_entry, [view, entry], &returned(&1, id, view)),
-         do: {:ok, %{state | session: Session.merge(session, id, returned)}}
+    with {:ok, changed} <- ask.(plugin, :apply_entry, [view, entry], &changed(&1, id, &2)),
+         do: {:ok, %{state | session: Session.merge(session, id, Map.merge(view, changed))}}
   end
 
-  defp returned(%Session{} = returned, id, view) do
-    changed = Session.ignored(view, returned)
-    if changed != [], do: Callback.tell({:ignored_change, id, changed})
-    {:ok, returned}
+  # The answer goes from one process to another, and each time the Session is copied. So it
+  # is only what the plugin has changed.
+  defp changed(%Session{} = returned, id, [view, _entry]) do
+    ignored = Session.ignored(view, returned)
+    if ignored != [], do: Callback.tell({:ignored_change, id, ignored})
+    ours = Map.take(returned, [:assigns, :private])
+    {:ok, Map.reject(ours, fn {field, value} -> value === Map.fetch!(view, field) end)}
   end
 
-  defp returned(other, _id, _view), do: {:error, {:not_a_session, other}}
+  defp changed(other, _id, _args), do: {:error, {:not_a_session, other}}
 end
