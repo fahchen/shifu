@@ -229,6 +229,34 @@ defmodule Shifu.Kernel.ForksTest do
     assert length(for(%{type: :fork_started} = entry <- tape(context), do: entry)) == 3
   end
 
+  test "a tool that is cut off in a fork runs again as long as it has a try left", context do
+    test = self()
+
+    run = fn _args, %{call_id: id} ->
+      send(test, {:runs, id})
+      Process.sleep(:infinity)
+    end
+
+    toolbox = Map.put(context.toolbox, "held", run: run, max_retries: 1)
+    context = %{context | toolbox: toolbox}
+    session = open(context)
+    :ok = fork(session, "f1", "run held")
+    assert_receive {:runs, {line, _number} = id}
+    assert line == name(context, "f1")
+
+    Process.exit(process(context, :thread, line), :kill)
+    assert_receive {:runs, ^id}
+    assert [%{reason: :thread_restarted, again: [^id]}] = restarts(context, line)
+
+    Process.exit(process(context, :thread, line), :kill)
+    assert {:ok, "done: " <> _how_it_ended} = run_of(context, "f1")
+    assert [%{again: [^id]}, %{again: []}] = restarts(context, line)
+    refute_received {:runs, _id}
+  end
+
+  defp restarts(context, line),
+    do: for(%{type: :run_restarted, line: ^line, data: data} <- tape(context), do: data)
+
   for {what, part} <- [
         {"of the forks", :forks},
         {"of the tools", :workers},
