@@ -1,5 +1,5 @@
-defmodule Shifu.SendInputTest do
-  @moduledoc "`Shifu.send_input/4` returns at once, and the answer comes later."
+defmodule Shifu.PushReplyTest do
+  @moduledoc "`Shifu.push/3` returns at once, and the answer comes later."
 
   use Shifu.SessionCase, async: true
 
