@@ -8,7 +8,7 @@ defmodule Shifu.PushTest do
   alias Shifu.FaultyTape
 
   defmodule Guard do
-    use Shifu.Scripted, only: [:check_entry]
+    use Shifu.Scripted, only: [:check_entry, :propose]
   end
 
   defp blocks(test) do
@@ -122,6 +122,26 @@ defmodule Shifu.PushTest do
     :ok = Shifu.stop(session, "s1", outer)
     await(fn -> Shifu.status(session).calls == %{} end)
     assert [%{outcome: :cancelled}, %{outcome: :cancelled}] = entry(context, :call_finished)
+  end
+
+  test "what a call has asked for from inside also moves with it if a plugin moves it", context do
+    outer = fn _args, context -> {:ok, inspect(Shifu.Tool.call(context, "a", %{}))} end
+
+    # Once the inner one is there.
+    propose = fn %{calls: calls} ->
+      case Enum.find(calls, &match?({_id, %{source: {:call, _outer}, mode: :foreground}}, &1)) do
+        {_id, %{source: {:call, outer}}} -> {:ok, [Shifu.Plugin.defer(outer)]}
+        nil -> :pass
+      end
+    end
+
+    tools = %{"outer" => [run: outer], "a" => blocks(self())}
+    session = start(context, plugins: [{Guard, propose: propose}], toolbox: tools)
+    :ok = push_and_wait(session, {:call, "outer", %{}}, id: "c1")
+    assert_receive {:runs, inner, _pid}
+    await(fn -> Shifu.status(session).run == nil end)
+    assert %{calls: %{^inner => %{mode: :background}}} = Shifu.status(session)
+    assert length(entry(context, :call_deferred)) == 2
   end
 
   test "a call only moves with all it has asked for from inside", context do

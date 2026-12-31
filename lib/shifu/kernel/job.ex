@@ -139,20 +139,8 @@ defmodule Shifu.Kernel.Job do
     Group.take(draft, put_in(entry.data.background, background?))
   end
 
-  # What a call has asked for from inside goes along.
-  defp request({:background, id, meta}, draft) do
-    with {:ok, moved} <- Group.take(draft, Entry.call_deferred(id, meta)) do
-      inside = Session.inside(moved.state.session, id)
-      Enum.reduce_while(inside, {:ok, moved}, &defer_inner(&1, &2, draft))
-    end
-  end
-
-  defp defer_inner(id, {:ok, moved}, draft) do
-    case Group.take(moved, Entry.call_deferred(id, %{})) do
-      {:ok, moved} -> {:cont, {:ok, moved}}
-      {refusal, _moved} -> {:halt, {refusal, draft}}
-    end
-  end
+  defp request({:background, id, meta}, draft),
+    do: Group.take(draft, Entry.call_deferred(id, meta))
 
   # What was sent before is taken as it is: the name of a list may be gone by now.
   defp push(entry, kind, %{state: state} = draft, %{list: list}) do

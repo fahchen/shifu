@@ -62,7 +62,7 @@ defmodule Shifu.Kernel.Group do
   def take(%Draft{} = draft, %Entry{} = entry, added \\ [], kind \\ :call) do
     with {:ok, opened} <- open_for(draft, entry, kind),
          :ok <- Rules.check(opened.state.session, entry),
-         {:ok, written} <- Gate.put(opened, from_app(entry), added) do
+         {:ok, written} <- put_all(opened, from_app(entry), added) do
       {:ok, written}
     else
       {:error, violation} -> {{:error, violation}, draft}
@@ -182,9 +182,32 @@ defmodule Shifu.Kernel.Group do
 
   # Everything that goes wrong takes the whole proposal with it.
   defp put(draft, plugin, entry) do
-    with {:hold, reason, entry} <- Gate.put(draft, entry),
+    with {:hold, reason, entry} <- put_all(draft, entry),
          do: {:hold, %{plugin: PluginConfig.id(plugin), entry: entry, reason: reason}, draft}
   end
+
+  # What a call has asked for from inside moves to the background along with it, or none does.
+  defp put_all(draft, entry, added \\ [])
+
+  defp put_all(draft, %{type: :call_deferred, data: %{call_id: id}} = entry, added) do
+    with {:ok, moved} <- Gate.put(draft, entry, added) do
+      session = moved.state.session
+
+      inner =
+        for id <- Session.inside(session, id),
+            %{mode: :foreground, stopping: false} <- [session.calls[id]],
+            do: Entry.call_deferred(id)
+
+      put_each(moved, inner)
+    end
+  end
+
+  defp put_all(draft, entry, added), do: Gate.put(draft, entry, added)
+
+  defp put_each(draft, []), do: {:ok, draft}
+
+  defp put_each(draft, [entry | later]),
+    do: with({:ok, draft} <- Gate.put(draft, entry), do: put_each(draft, later))
 
   # What a plugin may propose, with the fields that say where it comes from.
   defp owned(entry, plugin) do
