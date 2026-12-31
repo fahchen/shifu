@@ -132,6 +132,17 @@ defmodule Shifu.Session do
   end
 
   @doc """
+  Has the open Run end, with its foreground calls. That is what a stop of the Run does.
+  """
+  @spec stop_run(t()) :: t()
+  def stop_run(%__MODULE__{run: nil} = session), do: session
+
+  def stop_run(%__MODULE__{} = session) do
+    calls = Map.new(session.calls, fn {id, call} -> {id, stop_foreground(call)} end)
+    %{session | run: %{session.run | stopping: true}, calls: calls}
+  end
+
+  @doc """
   Drops finished calls once every plugin has seen the entry.
 
   Those of the open Run stay until it is finished.
@@ -205,12 +216,10 @@ defmodule Shifu.Session do
     end
   end
 
-  # The first input after a stop starts again.
-  defp update(%{run: run} = session, at, :input_received, _data) do
-    if run != nil and stopped?(session),
-      do: %{session | run: %{run | started_at: at}},
-      else: open_run(session, at)
-  end
+  defp update(session, at, :run_started, data),
+    do: %{session | run: %Run{id: at, kind: data.kind}}
+
+  defp update(session, _at, :run_finished, _data), do: %{session | run: nil}
 
   defp update(session, at, :call_requested, data) do
     call = %Call{
@@ -221,7 +230,6 @@ defmodule Shifu.Session do
       fork: data[:fork] == true
     }
 
-    session = open_run(session, at)
     %{session | calls: Map.put(session.calls, at, call)}
   end
 
@@ -234,33 +242,19 @@ defmodule Shifu.Session do
   defp update(session, _at, :call_finished, data),
     do: update_call(session, data.call_id, &%{&1 | outcome: data.outcome})
 
-  # That of a rewind, which leaves nothing running: it covers the calls in the
-  # background, too.
-  defp update(session, at, :stop_requested, %{all: true}) do
-    calls = Map.new(session.calls, fn {id, call} -> {id, stop_open(call)} end)
-    run = session.run && %{session.run | stopped_at: at}
-    %{session | run: run, calls: calls}
-  end
-
-  defp update(%{run: nil} = session, _at, :stop_requested, %{target: :run}), do: session
-
-  defp update(session, at, :stop_requested, %{target: :run} = data) do
-    calls = Map.new(session.calls, fn {id, call} -> {id, stop_foreground(call)} end)
-    failed = data[:failed] || session.run.failed
-    %{session | run: %{session.run | stopped_at: at, failed: failed}, calls: calls}
-  end
+  defp update(session, _at, :stop_requested, %{target: :run}), do: stop_run(session)
 
   defp update(session, _at, :stop_requested, %{target: call_id}),
     do: update_call(session, call_id, &%{&1 | stopping: true})
 
-  defp update(%{run: run} = session, _at, :run_finished, _data) do
-    if run.stopped_at != nil and not stopped?(session),
-      do: %{session | run: %Run{started_at: run.started_at}},
-      else: %{session | run: nil}
-  end
-
   defp update(session, _at, type, _data)
-       when type in [:custom_recorded, :fork_started, :thread_rewound, :fork_reported],
+       when type in [
+              :input_received,
+              :custom_recorded,
+              :fork_started,
+              :thread_rewound,
+              :fork_reported
+            ],
        do: session
 
   defp update(session, _at, :plugins_changed, data),
@@ -269,20 +263,10 @@ defmodule Shifu.Session do
   defp update(session, _at, :assigns_changed, data),
     do: %{session | assigns: Map.merge(session.assigns, data.assigns)}
 
-  # Whether nothing has come since the stop.
-  defp stopped?(%{run: %{started_at: started, stopped_at: stopped}} = session),
-    do: stopped != nil and later?(session, stopped, started)
+  defp stop_foreground(%Call{mode: :foreground, outcome: nil} = call),
+    do: %{call | stopping: true}
 
-  defp open_run(%{run: nil} = session, at),
-    do: %{session | run: %Run{started_at: at}}
-
-  defp open_run(session, _at), do: session
-
-  defp stop_foreground(%Call{mode: :foreground} = call), do: stop_open(call)
   defp stop_foreground(call), do: call
-
-  defp stop_open(%Call{outcome: nil} = call), do: %{call | stopping: true}
-  defp stop_open(call), do: call
 
   defp update_call(session, call_id, fun),
     do: %{session | calls: Map.update!(session.calls, call_id, fun)}

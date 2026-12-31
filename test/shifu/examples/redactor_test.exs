@@ -166,7 +166,6 @@ defmodule Shifu.Examples.RedactorTest do
       case session.number do
         # The input and the note about it
         3 -> {:ok, [call("search", %{}, Map.to_list(@meta))]}
-        7 -> {:ok, [run_finished(:done, @meta)]}
         _other -> :pass
       end
     end

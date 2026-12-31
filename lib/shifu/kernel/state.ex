@@ -8,7 +8,7 @@ defmodule Shifu.Kernel.State do
     * `skipped` - the last crash of each plugin with `on_crash: :skip` that broke with
       every try. They are not called any more until the line is started again.
     * `forked_at` - when the line was opened, if it is a fork
-    * `ended` - how the last Run of the line ended
+    * `last_run` - how the last Run of the line ended
     * `reported` - what a fork has concluded with, once that is on its line
   """
 
@@ -31,7 +31,7 @@ defmodule Shifu.Kernel.State do
     field :lines, Lines.t(), default: %Lines{}
     field :skipped, %{optional(Plugin.id()) => PluginCrash.t()}, default: %{}
     field :forked_at, DateTime.t()
-    field :ended, {reason :: term(), meta :: map()}
+    field :last_run, {Entry.status(), reason :: term()}
     field :reported, {Entry.outcome(), term()}
   end
 
@@ -74,7 +74,7 @@ defmodule Shifu.Kernel.State do
         %__MODULE__{session: %{line: line}} = state,
         %Entry{type: :run_finished, line: line, data: data}
       ),
-      do: %{state | ended: {data.reason, data.meta}}
+      do: %{state | last_run: {data.status, data.reason}}
 
   def note(
         %__MODULE__{session: %{line: line}} = state,

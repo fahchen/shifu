@@ -57,20 +57,20 @@ defmodule Shifu.BackgroundCallTest do
     test "are in the background and others aren't, whatever the tool says", context do
       session = run(context, [[background: true], [background: false], []], background: true)
 
-      assert %{type: :call_requested, data: %{background: true}} = entry({"main", 3})
-      assert %{type: :call_deferred, data: %{call_id: {"main", 3}}} = entry({"main", 4})
-      assert %{type: :call_requested, data: %{background: false}} = entry({"main", 5})
-      assert %{type: :call_requested, data: %{background: true}} = entry({"main", 6})
-      assert %{type: :call_deferred, data: %{call_id: {"main", 6}}} = entry({"main", 7})
-      for number <- [3, 5, 6], do: running({"main", number})
+      assert %{type: :call_requested, data: %{background: true}} = entry({"main", 4})
+      assert %{type: :call_deferred, data: %{call_id: {"main", 4}}} = entry({"main", 5})
+      assert %{type: :call_requested, data: %{background: false}} = entry({"main", 6})
+      assert %{type: :call_requested, data: %{background: true}} = entry({"main", 7})
+      assert %{type: :call_deferred, data: %{call_id: {"main", 7}}} = entry({"main", 8})
+      for number <- [4, 6, 7], do: running({"main", number})
 
       # The Run only waits for the one in the foreground, and a stop only ends that.
       await(fn -> match?(%{wait: :calls, run: %{}}, Shifu.status(session)) end)
       assert Shifu.stop(session, "s1", :run) == :ok
-      assert %{data: %{call_id: {"main", 5}, outcome: :cancelled}} = entry({"main", 9})
-      assert %{type: :run_finished} = entry({"main", 10})
+      assert %{data: %{call_id: {"main", 6}, outcome: :cancelled}} = entry({"main", 10})
+      assert %{type: :run_finished} = entry({"main", 11})
       assert %{run: nil, calls: calls} = Shifu.status(session)
-      assert Map.keys(calls) == [{"main", 3}, {"main", 6}]
+      assert Map.keys(calls) == [{"main", 4}, {"main", 7}]
     end
   end
 
@@ -78,34 +78,34 @@ defmodule Shifu.BackgroundCallTest do
     setup context, do: %{session: run(context, [[background: true]], [])}
 
     test "ends if it is stopped itself", %{session: session} do
-      worker = running({"main", 3})
+      worker = running({"main", 4})
       monitor = Process.monitor(worker)
-      assert %{type: :run_finished} = entry({"main", 5})
+      assert %{type: :run_finished} = entry({"main", 6})
 
-      assert Shifu.stop(session, "s1", {"main", 3}) == :ok
+      assert Shifu.stop(session, "s1", {"main", 4}) == :ok
       assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}
-      assert %{data: %{call_id: {"main", 3}, outcome: :cancelled}} = entry({"main", 7})
+      assert %{data: %{call_id: {"main", 4}, outcome: :cancelled}} = entry({"main", 8})
     end
 
     test "goes on while the Tape is read again", %{session: session} = context do
-      worker = running({"main", 3})
-      assert %{type: :run_finished} = entry({"main", 5})
+      worker = running({"main", 4})
+      assert %{type: :run_finished} = entry({"main", 6})
 
       reread(context)
       :ok = Shifu.subscribe(session, %{"main" => 5})
       send(worker, {:return, {:ok, "up"}})
-      assert %{data: %{call_id: {"main", 3}, outcome: :ok, value: "up"}} = entry({"main", 6})
+      assert %{data: %{call_id: {"main", 4}, outcome: :ok, value: "up"}} = entry({"main", 7})
     end
 
     test "is lost if the Session is closed", context do
-      running({"main", 3})
-      assert %{type: :run_finished} = entry({"main", 5})
+      running({"main", 4})
+      assert %{type: :run_finished} = entry({"main", 6})
 
       :ok = Shifu.close_session(context.id)
       start_again(context, plugins: [{Caller, calls: []}], toolbox: %{"server" => [run: waits()]})
-      await(fn -> length(entries(context)) == 5 end)
+      await(fn -> length(entries(context)) == 6 end)
 
-      assert %{data: %{call_id: {"main", 3}, outcome: :unknown, value: :lost}} =
+      assert %{data: %{call_id: {"main", 4}, outcome: :unknown, value: :lost}} =
                List.last(entries(context))
 
       refute_received {:running, _id, _pid}
@@ -114,9 +114,9 @@ defmodule Shifu.BackgroundCallTest do
 
   test "it has no more time than the tool allows", context do
     run(context, [[background: true]], timeout: 20)
-    running({"main", 3})
-    assert %{type: :run_finished} = entry({"main", 5})
-    assert %{data: %{call_id: {"main", 3}, outcome: :error, value: :timeout}} = entry({"main", 6})
+    running({"main", 4})
+    assert %{type: :run_finished} = entry({"main", 6})
+    assert %{data: %{call_id: {"main", 4}, outcome: :error, value: :timeout}} = entry({"main", 7})
   end
 
   test "the application starts one, and the Run doesn't wait for it", context do
@@ -125,14 +125,14 @@ defmodule Shifu.BackgroundCallTest do
     :ok = Shifu.subscribe(session)
 
     assert Shifu.call(session, "server", %{}, id: "c1", background: true) == :ok
-    worker = running({"main", 2})
-    assert %{type: :run_finished} = entry({"main", 4})
+    worker = running({"main", 3})
+    assert %{type: :run_finished} = entry({"main", 5})
     # The second one isn't written, whatever it says.
     assert Shifu.call(session, "server", %{}, id: "c1", background: false) == :ok
     assert Shifu.stop(session, "s1", :run) == :ok
 
     send(worker, {:return, {:ok, "up"}})
-    assert %{data: %{call_id: {"main", 2}, outcome: :ok, value: "up"}} = entry({"main", 6})
+    assert %{data: %{call_id: {"main", 3}, outcome: :ok, value: "up"}} = entry({"main", 7})
   end
 
   test "the model isn't asked about one that says so", context do
@@ -142,12 +142,12 @@ defmodule Shifu.BackgroundCallTest do
 
     opts = [id: "c1", background: true, meta: %{wake: false}]
     assert Shifu.call(session, "server", %{}, opts) == :ok
-    await(fn -> length(entries(context)) == 4 end)
+    await(fn -> length(entries(context)) == 5 end)
     assert %{run: nil, calls: calls} = rest(context) && Shifu.status(session)
     assert calls == %{}
 
     assert Enum.sort(types(context)) ==
-             [:call_deferred, :call_finished, :call_requested, :run_finished]
+             [:call_deferred, :call_finished, :call_requested, :run_finished, :run_started]
   end
 
   test "the model chooses with an argument that the plugin of the tool goes by", context do
@@ -171,13 +171,13 @@ defmodule Shifu.BackgroundCallTest do
       )
 
     assert send_and_wait(session, "m1", "start the server") == :ok
-    server = running({"main", 5})
+    server = running({"main", 6})
 
     # The model goes on at once, and hears of the server later.
     assert_receive {:asked, [{:running, nil}]}, 2_000
-    send(running({"main", 9}), {:return, {:ok, "a.ex"}})
+    send(running({"main", 12}), {:return, {:ok, "a.ex"}})
     assert_receive {:asked, [{:running, nil}, {:ok, "a.ex"}]}, 2_000
-    await(fn -> Shifu.status(session).run == nil end)
+    await_idle(context)
 
     send(server, {:return, {:error, "port taken"}})
     assert_receive {:asked, [{:running, nil}, {:ok, "a.ex"}, {:error, "port taken"}]}, 2_000
@@ -187,15 +187,15 @@ defmodule Shifu.BackgroundCallTest do
   test "one that was moved is still in the background once the Tape is read again", context do
     tool = [run: waits(), background: true]
     session = run(context, [[background: false]], tool)
-    worker = running({"main", 3})
-    assert Shifu.background(session, {"main", 3}) == :ok
-    assert %{type: :run_finished} = entry({"main", 5})
+    worker = running({"main", 4})
+    assert Shifu.background(session, {"main", 4}) == :ok
+    assert %{type: :run_finished} = entry({"main", 6})
 
     reread(context)
     :ok = Shifu.subscribe(session, %{"main" => 5})
-    assert %{run: nil, calls: %{{"main", 3} => %{mode: :background}}} = Shifu.status(session)
+    assert %{run: nil, calls: %{{"main", 4} => %{mode: :background}}} = Shifu.status(session)
 
     send(worker, {:return, {:ok, "up"}})
-    assert %{data: %{call_id: {"main", 3}, outcome: :ok, value: "up"}} = entry({"main", 6})
+    assert %{data: %{call_id: {"main", 4}, outcome: :ok, value: "up"}} = entry({"main", 7})
   end
 end

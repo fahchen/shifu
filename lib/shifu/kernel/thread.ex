@@ -41,7 +41,7 @@ defmodule Shifu.Kernel.Thread do
   After that it works as the main line does, with a list of plugins of its own, see
   `Shifu.Kernel.LinePlugins`.
 
-  Once it has no Run and no open call, it writes what it has concluded with as
+  Once it is idle and has no open call, it writes what it has concluded with as
   `:fork_reported`, and takes nothing more. Then it reports that to the line that opened
   it, the way a plugin says how a call has ended, and that line writes it, too. If
   something breaks in between, the first one is on the Tape: a process that finds it there
@@ -92,7 +92,6 @@ defmodule Shifu.Kernel.Thread do
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.News
   alias Shifu.Kernel.Replay
-  alias Shifu.Kernel.Rules
   alias Shifu.Kernel.Runtime
   alias Shifu.Kernel.SessionSupervisor
   alias Shifu.Kernel.Setup
@@ -409,7 +408,7 @@ defmodule Shifu.Kernel.Thread do
     cond do
       run == nil and thread.fork != nil -> close(thread, {:error, {:plugin_crashed, plugin}})
       run == nil or run != Runtime.run_of(thread.runtime) -> thread
-      true -> stop_now(thread, Entry.stop_failed(plugin), nil)
+      true -> update(thread, &Runtime.fail_run(&1, {:plugin_crashed, plugin}))
     end
   end
 
@@ -559,19 +558,25 @@ defmodule Shifu.Kernel.Thread do
   defp arm(thread), do: thread
 
   defp end_if_done(thread) do
-    %{session: session} = thread.runtime.kernel
-    open = open_calls(session)
+    %{runtime: %{kernel: %{session: session} = kernel, idle?: idle?}, closing: closing} = thread
+    left = if closing, do: uncovered(session), else: []
 
     cond do
-      thread.closing != nil and uncovered?(session, open) ->
-        stop_all(thread)
+      left != [] ->
+        stop_all(thread, left)
 
-      session.run != nil or open != [] or waiting?(thread) ->
+      session.run != nil or open?(session) or waiting?(thread) ->
         thread
 
-      # What it was told opened a Run, so without that this is how one after it ended.
+      closing != nil ->
+        write_report(thread, closing)
+
+      # What it was told opened a Run, so there is one that ended last.
+      idle? ->
+        write_report(thread, conclusion(kernel.last_run, session.assigns))
+
       true ->
-        write_report(thread, thread.closing || conclusion(thread.runtime.kernel.ended))
+        thread
     end
   end
 
@@ -580,10 +585,10 @@ defmodule Shifu.Kernel.Thread do
   defp waiting?(thread),
     do: Enum.any?(:queue.to_list(thread.put_off), &(not waits?(thread, &1)))
 
-  # What the Loop says of the Run that ended last.
-  defp conclusion({_reason, %{error: reason}}), do: {:error, reason}
-  defp conclusion({:stopped, _meta}), do: {:cancelled, nil}
-  defp conclusion({_reason, meta}), do: {:ok, meta[:conclusion]}
+  # The last word is up to the Loop.
+  defp conclusion({:completed, _reason}, assigns), do: {:ok, assigns[:conclusion]}
+  defp conclusion({:cancelled, _reason}, _assigns), do: {:cancelled, nil}
+  defp conclusion({:failed, reason}, _assigns), do: {:error, reason}
 
   # Whatever has come meanwhile is refused, so it reports before that has its turn. If it isn't
   # written, `carry_on/1` tries again once the Tape works.
@@ -612,21 +617,24 @@ defmodule Shifu.Kernel.Thread do
 
   # What goes on is stopped at once, also while nothing can be written.
   defp cover(thread) do
-    with %Session{} = session <- Runtime.session(thread.runtime),
-         true <- uncovered?(session, open_calls(session)) do
-      stop_all(thread)
-    else
-      _nothing -> thread
+    case Runtime.session(thread.runtime) do
+      nil -> thread
+      session -> stop_all(thread, uncovered(session))
     end
   end
 
-  defp open_calls(session), do: for({_id, %{outcome: nil} = call} <- session.calls, do: call)
+  defp open?(session), do: Enum.any?(session.calls, fn {_id, call} -> call.outcome == nil end)
 
-  # Whether something goes on that no stop covers yet.
-  defp uncovered?(%{run: %{stopped_at: nil}}, _open), do: true
-  defp uncovered?(_session, open), do: Enum.any?(open, &(not &1.stopping))
+  # What goes on that no stop covers yet. The foreground calls end with the Run.
+  defp uncovered(%{run: run, calls: calls}) do
+    background =
+      for {id, %{mode: :background, outcome: nil, stopping: false}} <- calls, do: id
 
-  defp stop_all(thread), do: stop_now(thread, Entry.stop_all(), nil)
+    if match?(%{stopping: false}, run), do: [:run | background], else: background
+  end
+
+  defp stop_all(thread, targets),
+    do: Enum.reduce(targets, thread, &stop_now(&2, Entry.stop_requested(&1), nil))
 
   # A stop doesn't wait for a group.
   defp stop_now(thread, entry, ref),
@@ -945,7 +953,7 @@ defmodule Shifu.Kernel.Thread do
     |> CallFlow.end_stopped()
     |> Runtime.if_current(fn runtime ->
       if not runtime.advancing? and Plugin.stopping?(runtime.kernel.session),
-        do: finish_stopped(runtime),
+        do: Runtime.finish_run(runtime),
         else: runtime
     end)
   end
@@ -956,41 +964,33 @@ defmodule Shifu.Kernel.Thread do
   defp decide(runtime) do
     cond do
       runtime.advancing? or not Runtime.current?(runtime) -> runtime
-      Plugin.stopping?(runtime.kernel.session) -> finish_stopped(runtime)
+      Plugin.stopping?(runtime.kernel.session) -> Runtime.finish_run(runtime)
       true -> ask_plugins(runtime)
     end
   end
 
-  # Nothing starts in a Run that is being stopped. It ends here, whatever plugins do,
-  # once its calls have ended.
-  defp finish_stopped(runtime) do
-    entry =
-      case runtime.kernel.session.run.failed do
-        nil -> Entry.run_finished(:stopped)
-        plugin -> Entry.run_finished(:plugin_failed, %{error: {:plugin_crashed, plugin}})
-      end
-
-    case Rules.check(runtime.kernel.session, entry) do
-      :ok -> runtime |> Runtime.force([entry]) |> elem(1)
-      {:error, :busy} -> runtime
-    end
-  end
-
   # None of them would get another answer than the one that was given up.
-  defp ask_plugins(%{gave_up?: true} = runtime), do: runtime
+  defp ask_plugins(%{gave_up?: true} = runtime), do: Runtime.at_rest(runtime)
 
   defp ask_plugins(%{steps: max, max_proposals: max} = runtime) do
     notice = {:too_many_steps, max}
-    Runtime.notify(%{runtime | idle: %{Runtime.idle() | wait: notice}}, notice)
+    runtime = %{runtime | idle: %{Runtime.idle() | wait: notice}}
+    runtime |> Runtime.notify(notice) |> Runtime.at_rest()
   end
 
   defp ask_plugins(runtime) do
-    Groups.run(%{runtime | idle: Runtime.idle()}, [:propose], &Group.next/1, fn
+    # Without a Run nothing is written unless a plugin proposes it.
+    asked = if runtime.kernel.session.run, do: [:propose, :apply_entry], else: [:propose]
+
+    Groups.run(%{runtime | idle: Runtime.idle()}, asked, &Group.next/1, fn
       {:write, draft, runtime} ->
         %{runtime | steps: runtime.steps + 1} |> Runtime.write(draft) |> elem(1)
 
+      {{:fail, reason}, _draft, runtime} ->
+        Runtime.fail_run(runtime, reason)
+
       {{:idle, idle}, _draft, runtime} ->
-        wait(%{runtime | idle: idle}, idle.after)
+        wait(Runtime.at_rest(%{runtime | idle: idle}), idle.after)
 
       {{:crash, _crash}, _draft, runtime} ->
         runtime

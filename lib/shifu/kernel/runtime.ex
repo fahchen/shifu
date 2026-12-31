@@ -118,6 +118,10 @@ defmodule Shifu.Kernel.Runtime do
       * `wake` - a timer, until plugins are asked again because one wanted that
       * `idle` - why nothing was written the last time plugins were asked
       * `steps` - proposals since the last message
+      * `idle?` - nothing was left to do the last time that was looked at, and no Run has
+        started since
+      * `failed` - why the open Run is to end as failed. It isn't on the Tape: if this
+        process breaks before the Run has ended, the next one computes that again.
       * `advancing?` - an `:advance` is on its way
       * `told` - notices that are sent only once
       * `stops` - what to write first, with who waits for each to be written
@@ -158,6 +162,8 @@ defmodule Shifu.Kernel.Runtime do
     field :wake, reference()
     field :snapshot_at, non_neg_integer(), default: 0
     field :idle, Group.idle(), default: @idle
+    field :idle?, boolean(), default: true
+    field :failed, {:because, term()}
     field :steps, non_neg_integer(), default: 0
     field :advancing?, boolean(), default: false
     field :told, MapSet.t(), default: MapSet.new()
@@ -185,7 +191,7 @@ defmodule Shifu.Kernel.Runtime do
           entry: Entry.t(),
           proof: Entry.t(),
           from: Entry.from(),
-          run?: boolean(),
+          run: Entry.position() | nil,
           calls: [Entry.call_id()],
           list: PluginList.t() | nil
         }
@@ -511,17 +517,16 @@ defmodule Shifu.Kernel.Runtime do
   # What is open where the line goes on from is laid down, so nothing is done twice.
   # The list is written if the path doesn't have it: it has none, or the application
   # has given another one since.
-  defp group(rewind, list, why) do
-    stop =
-      if rewind.run? or rewind.calls != [],
-        do: [Entry.stop_all()],
-        else: []
-
-    cancelled = for id <- rewind.calls, do: Entry.call_finished(id, :cancelled, why)
-    finished = if rewind.run?, do: [Entry.run_finished(:stopped)], else: []
+  @doc """
+  The entries that have a line go on from elsewhere, for the reason `why`. `list` is the
+  one that counts from there.
+  """
+  @spec group(map(), PluginList.t() | nil, :forked | :rewound) :: [Entry.t(), ...]
+  def group(%{entry: entry, calls: calls, run: run} = rewind, list, why) do
+    cancelled = for id <- calls, do: Entry.call_finished(id, :cancelled, why)
+    finished = if run, do: [Entry.run_finished(run, :cancelled, why)], else: []
     changed = if rewind.list == list, do: [], else: [Entry.plugins_changed(list)]
-
-    Enum.concat([[rewind.entry], stop, cancelled, finished, changed])
+    Enum.concat([[entry], cancelled, finished, changed])
   end
 
   @doc """
@@ -611,9 +616,10 @@ defmodule Shifu.Kernel.Runtime do
 
   defp found(runtime, :load, {:ok, state, steps, _last}) do
     state = current(state, runtime.initial)
-    runtime = %{runtime | kernel: state, behind: nil, idle: @idle, steps: 0}
+    idle? = runtime.idle? and state.session.run == nil
+    runtime = %{runtime | kernel: state, behind: nil, idle: @idle, steps: 0, idle?: idle?}
     runtime = lag(%{runtime | snapshot_at: state.session.number}, steps)
-    runtime |> loaded(runtime.kernel.lines.last) |> up()
+    runtime |> mark_failed() |> loaded(runtime.kernel.lines.last) |> up()
   end
 
   defp found(%{unsure: group} = runtime, :look, {:ok, entries}) do
@@ -778,10 +784,6 @@ defmodule Shifu.Kernel.Runtime do
     end
   end
 
-  # The stop that ends a fork covers what is in the background, too.
-  defp covered(session, %{target: :run, all: true}),
-    do: for({id, %{outcome: nil}} <- session.calls, do: id)
-
   defp covered(session, %{target: :run}),
     do: for({id, %{mode: :foreground, outcome: nil}} <- session.calls, do: id)
 
@@ -795,9 +797,12 @@ defmodule Shifu.Kernel.Runtime do
   defp write_stop(%{kernel: %{reported: reported}} = runtime) when reported != nil,
     do: runtime |> stopped({:rejected, :fork_finished}) |> write_stops()
 
+  # A Run that is about to fail is stopped now.
   defp write_stop(%{stops: [{entry, _froms} | _later]} = runtime) do
     case Rules.check(runtime.kernel.session, entry) do
       :ok ->
+        runtime = if entry.data.target == :run, do: %{runtime | failed: nil}, else: runtime
+
         case force(runtime, [entry]) do
           {:ok, runtime} -> runtime |> stopped(:ok) |> write_stops()
           {_error, runtime} -> runtime
@@ -815,6 +820,46 @@ defmodule Shifu.Kernel.Runtime do
     Enum.each(froms, &reply(&1, reply))
     %{runtime | stops: later}
   end
+
+  @doc """
+  Has the open Run end as failed: what goes on in it is told to end at once, and
+  `finish_run/1` comes after that.
+  """
+  @spec fail_run(t(), term()) :: t()
+  def fail_run(%__MODULE__{} = runtime, reason) do
+    foreground = covered(runtime.kernel.session, %{target: :run})
+    calls = Enum.reduce(foreground, runtime.calls, &Calls.stop(&2, &1))
+    advance(mark_failed(%{runtime | failed: {:because, reason}, calls: calls}))
+  end
+
+  # The Tape doesn't have it, so every state that comes from there lacks it.
+  defp mark_failed(%{failed: nil} = runtime), do: runtime
+  defp mark_failed(runtime), do: update_in(runtime.kernel.session, &Session.stop_run/1)
+
+  @doc "Ends the Run that is stopped or has failed, once its calls have ended."
+  @spec finish_run(t()) :: t()
+  def finish_run(%__MODULE__{kernel: %{session: %{run: run} = session}} = runtime) do
+    entry =
+      case runtime.failed do
+        nil -> Entry.run_finished(run.id, :cancelled, :stopped)
+        {:because, reason} -> Entry.run_finished(run.id, :failed, reason)
+      end
+
+    case Rules.check(session, entry) do
+      :ok -> runtime |> force([entry]) |> elem(1)
+      {:error, :busy} -> runtime
+    end
+  end
+
+  @doc """
+  Takes note that nothing is left to do for now. Without a Run the line is idle then, which
+  the subscribers hear once.
+  """
+  @spec at_rest(t()) :: t()
+  def at_rest(%__MODULE__{idle?: false, kernel: %{session: %{run: nil}}} = runtime),
+    do: announce(%{runtime | idle?: true}, runtime.line, {:idle, runtime.line})
+
+  def at_rest(%__MODULE__{} = runtime), do: runtime
 
   @doc """
   Writes entries nobody can prevent: a stop, and what the kernel itself writes.
@@ -845,8 +890,13 @@ defmodule Shifu.Kernel.Runtime do
     entries = entries(group)
     last = number(runtime) + length(entries)
     runtime = heard(runtime, %{runtime.line => last}, entries)
-    advance(take_over(%{runtime | failures: 0}, group))
+    runtime = Enum.reduce(entries, %{runtime | failures: 0}, &run_changed(&2, &1.type))
+    advance(take_over(runtime, group))
   end
+
+  defp run_changed(runtime, :run_started), do: %{runtime | idle?: false}
+  defp run_changed(runtime, :run_finished), do: %{runtime | failed: nil}
+  defp run_changed(runtime, _type), do: runtime
 
   defp take_over(runtime, {:draft, draft}) do
     draft = %{draft | state: current(draft.state, runtime.initial)}
@@ -909,7 +959,7 @@ defmodule Shifu.Kernel.Runtime do
   @spec keep(t(), Draft.t()) :: t()
   def keep(%__MODULE__{} = runtime, %Draft{} = draft) do
     runtime = %{runtime | kernel: draft.state, behind: nil, replays: 0, crash: nil}
-    runtime = tell(runtime, draft)
+    runtime = runtime |> mark_failed() |> tell(draft)
 
     # A call that runs again has waited for that.
     case Calls.sessions(runtime.calls, draft.requests) do
@@ -961,7 +1011,7 @@ defmodule Shifu.Kernel.Runtime do
   defp pause(count), do: @first_retry * Integer.pow(2, count - 1)
 
   # Whether there is a Run that can fail.
-  defp fails?(%{kernel: %{session: %{run: %{stopped_at: nil}}}}), do: true
+  defp fails?(%{kernel: %{session: %{run: %{stopping: false}}}}), do: true
   defp fails?(_runtime), do: false
 
   @doc """
@@ -985,7 +1035,7 @@ defmodule Shifu.Kernel.Runtime do
   """
   @spec run_of(t()) :: Entry.position() | nil
   def run_of(%__MODULE__{} = runtime),
-    do: if(fails?(runtime), do: runtime.kernel.session.run.started_at)
+    do: if(fails?(runtime), do: runtime.kernel.session.run.id)
 
   # Also when the state is computed again, as long as the plugin is configured this way.
   defp without(%{initial: initial, kernel: kernel} = runtime, crash) do

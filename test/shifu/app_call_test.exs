@@ -58,24 +58,28 @@ defmodule Shifu.AppCallTest do
     test "is on the Tape, runs, and the model learns of it", context do
       session = open(context, [DefaultLoop])
 
-      assert Shifu.call(session, "deploy", %{env: "prod"}, id: "d_1", meta: %{user: "U7"}) == :ok
-      assert_receive {:deployed, {"main", 2}, %{"env" => "prod"}}
+      assert Shifu.call(session, "deploy", %{env: "prod"},
+               id: "d_1",
+               meta: %{user: "U7", wake: true}
+             ) == :ok
+
+      assert_receive {:deployed, {"main", 3}, %{"env" => "prod"}}
       assert_receive {:shifu, _id, {:entry, %Entry{type: :call_finished, data: finished}}}
-      assert %{call_id: {"main", 2}, outcome: :ok, value: "done"} = finished
+      assert %{call_id: {"main", 3}, outcome: :ok, value: "done"} = finished
 
       assert_receive {:asked, [message]}
       assert %{role: :tool, name: "deploy", source: {:app, "d_1"}} = message
       assert message.content == {:ok, "done"}
       ended()
 
-      assert %{data: data} = hd(entries(context))
+      assert %{data: data} = Enum.at(entries(context), 1)
 
       assert data == %{
                tool: "deploy",
                args: %{"env" => "prod"},
                background: false,
                source: {:app, "d_1"},
-               meta: %{user: "U7"}
+               meta: %{user: "U7", wake: true}
              }
     end
 
@@ -84,20 +88,20 @@ defmodule Shifu.AppCallTest do
 
       assert Shifu.call(session, "deploy", %{env: "a"}, id: 1, meta: %{wake: false}) == :ok
       ended()
-      assert types(context) == [:call_requested, :call_finished, :run_finished]
+      assert types(context) == [:run_started, :call_requested, :call_finished, :run_finished]
       refute_received {:asked, _messages}
     end
 
     test "joins the open Run, and a stop ends it", context do
-      session = open(context, [Stubborn], %{"tests" => [run: hangs()]})
+      session = open(context, [Stubborn, Shifu.StaysOpen], %{"tests" => [run: hangs()]})
       assert send_and_wait(session, "m1", "hi") == :ok
       assert Shifu.call(session, "tests", %{}, id: "t_1") == :ok
-      assert_receive {:running, {"main", 3}}
-      assert %{run: %{started_at: {"main", 2}}} = Shifu.status(session)
+      assert_receive {:running, {"main", 4}}
+      assert %{run: %{id: {"main", 2}}} = Shifu.status(session)
 
       assert Shifu.stop(session, "s1", :run) == :ok
       ended()
-      assert %{type: :call_finished, data: %{outcome: :cancelled}} = Enum.at(entries(context), 3)
+      assert %{type: :call_finished, data: %{outcome: :cancelled}} = Enum.at(entries(context), 4)
     end
 
     test "needs an ID, and no other options than there are", context do
@@ -136,7 +140,7 @@ defmodule Shifu.AppCallTest do
 
       sent = for %{data: %{source: {:app, id}}} <- entries(context), do: id
       assert sent == ["d_1"]
-      assert_received {:deployed, {"main", 2}, _args}
+      assert_received {:deployed, {"main", 3}, _args}
       refute_received {:deployed, _call_id, _args}
     end
 
@@ -148,9 +152,9 @@ defmodule Shifu.AppCallTest do
       await(fn -> Shifu.call(session, "deploy", %{env: "prod"}, id: "d_1") == :ok end)
 
       # It was written, and runs once the line has found that out.
-      await(fn -> length(entries(context)) == 2 end)
-      assert [%{type: :call_requested}, %{data: %{outcome: :ok}}] = entries(context)
-      assert_received {:deployed, {"main", 2}, _args}
+      await(fn -> length(entries(context)) == 3 end)
+      assert [_run, %{type: :call_requested}, %{data: %{outcome: :ok}}] = entries(context)
+      assert_received {:deployed, {"main", 3}, _args}
       refute_received {:deployed, _call_id, _args}
     end
   end
@@ -174,7 +178,7 @@ defmodule Shifu.AppCallTest do
                {:error, {:held, :needs_approval}}
 
       assert send_it.() == :ok
-      assert_receive {:deployed, {"main", 3}, %{"env" => "prod"}}
+      assert_receive {:deployed, {"main", 4}, %{"env" => "prod"}}
     end
 
     test "can deny it, and nothing is written", context do
@@ -207,12 +211,12 @@ defmodule Shifu.AppCallTest do
   end
 
   test "it can't start in a Run that is being stopped, but in the next one", context do
-    session = open(context, [])
+    session = open(context, [Shifu.StaysOpen])
     pid = thread(context)
     assert send_and_wait(session, "m1", "hi") == :ok
 
     # Both are there before the thread gets to end the Run.
-    :ok = :sys.suspend(pid)
+    _pid = suspend(context)
     stop = queued(pid, 1, fn -> Shifu.stop(session, "s1", :run) end)
     send_it = fn -> Shifu.call(session, "deploy", %{env: "prod"}, id: "d_1") end
     call = queued(pid, 2, send_it)
@@ -223,7 +227,7 @@ defmodule Shifu.AppCallTest do
     ended()
 
     assert send_it.() == :ok
-    assert_receive {:deployed, {"main", 5}, %{"env" => "prod"}}
+    assert_receive {:deployed, {"main", 7}, %{"env" => "prod"}}
   end
 
   defp queued(pid, count, fun) do

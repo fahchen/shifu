@@ -47,14 +47,12 @@ defmodule Shifu.LimitsTest do
   defp call_of?(entry, tool), do: entry.type == :call_requested and entry.data.tool == tool
   defp input?(entry), do: entry.type == :input_received
 
-  # Proposes the call until it is written, and ends the Run once it is done.
+  # Proposes the call until it is written.
   defp once(tool) do
     fn session ->
-      cond do
-        session.run == nil or Shifu.Plugin.busy?(session) -> :pass
-        session.calls == %{} -> {:ok, [call(tool, %{})]}
-        true -> {:ok, [Shifu.Plugin.run_finished()]}
-      end
+      if session.run != nil and session.calls == %{},
+        do: {:ok, [call(tool, %{})]},
+        else: :pass
     end
   end
 
@@ -99,7 +97,13 @@ defmodule Shifu.LimitsTest do
   end
 
   defp crashes(notices), do: for({:plugin_crashed, crash} <- notices, do: crash)
-  defp ended(context), do: for(%{type: :run_finished, data: data} <- entries(context), do: data)
+
+  defp ended(context),
+    do:
+      for(
+        %{type: :run_finished, data: data} <- entries(context),
+        do: Map.take(data, [:status, :reason])
+      )
 
   describe "a plugin that keeps breaking" do
     test "is skipped after five more tries, if it may be", context do
@@ -113,7 +117,7 @@ defmodule Shifu.LimitsTest do
 
       _state = next_try(context)
       assert_receive :ran
-      await(fn -> ended(context) == [%{reason: :done, meta: %{}}] end)
+      await(fn -> ended(context) == [%{status: :completed, reason: nil}] end)
       told = notices()
       assert length(crashes(told)) == 1
       assert {:plugin_failed, Guard} in told
@@ -131,9 +135,9 @@ defmodule Shifu.LimitsTest do
       :ok = send_and_wait(session, "m1", "clean up")
       more_tries(context)
 
-      failed = %{reason: :plugin_failed, meta: %{error: {:plugin_crashed, Guard}}}
+      failed = %{status: :failed, reason: {:plugin_crashed, Guard}}
       await(fn -> ended(context) == [failed] end)
-      assert types(context) == [:input_received, :stop_requested, :run_finished]
+      assert types(context) == [:run_started, :input_received, :run_finished]
       assert {:plugin_failed, Guard} in notices()
       assert %{state: :ready, run: nil} = Shifu.status(session)
       refute_received :ran
@@ -148,7 +152,7 @@ defmodule Shifu.LimitsTest do
       set(switch, false)
       :ok = send_and_wait(session, "m3", "once more")
       assert_receive :ran
-      await(fn -> match?([_first, _second, %{reason: :done}], ended(context)) end)
+      await(fn -> match?([_first, _second, %{status: :completed}], ended(context)) end)
       assert Shifu.status(session).broken == []
     end
 
@@ -279,12 +283,11 @@ defmodule Shifu.LimitsTest do
       :ok = send_and_wait(session, "m1", "clean up")
       assert_receive :ran
       more_tries(context)
-      await(fn -> match?([%{reason: :plugin_failed}], ended(context)) end)
+      await(fn -> match?([%{status: :failed}], ended(context)) end)
       denied = Enum.find(entries(context), &(&1.type == :call_finished))
       assert %{outcome: :result_denied, value: %{was: :ok}} = denied.data
       assert Enum.any?(notices(), &match?({:unchecked_result, _id, {:ok, :fine}}, &1))
-      # Before the Run is stopped, which it is for that.
-      assert Enum.take(types(context), -3) == [:call_finished, :stop_requested, :run_finished]
+      assert Enum.take(types(context), -2) == [:call_finished, :run_finished]
     end
 
     test "on one result fails the Run before the others get all of their tries", context do
@@ -300,7 +303,7 @@ defmodule Shifu.LimitsTest do
       :ok = Shifu.subscribe(session)
       :ok = send_and_wait(session, "m1", "go")
       more_tries(context)
-      await(fn -> match?([%{reason: :plugin_failed}], ended(context)) end)
+      await(fn -> match?([%{status: :failed}], ended(context)) end)
 
       outcomes = for %{type: :call_finished, data: data} <- entries(context), do: data.outcome
       assert outcomes == [:result_denied, :result_denied]
@@ -336,29 +339,34 @@ defmodule Shifu.LimitsTest do
     end
 
     test "on what is on the Tape already makes the Run fail, if it guards something", context do
-      input =
-        Entry.put_position(Entry.input_received("m1", "hi"), {"main", 1}, DateTime.utc_now())
+      at = DateTime.utc_now()
+      run = Entry.put_position(Entry.run_started(:model, true), {"main", 1}, at)
+      input = Entry.put_position(Entry.input_received("m1", "hi"), {"main", 2}, at)
 
-      :ok = Tape.append(context.tape, "main", 0, [input])
+      :ok = Tape.append(context.tape, "main", 0, [run, input])
       switch = switch(true)
 
       apply = fn session, entry ->
         if input?(entry) and Agent.get(switch, & &1), do: raise("oops"), else: session
       end
 
-      session = start(context, plugins: [{Guard, on_crash: :fail_run, apply_entry: apply}])
+      session =
+        start(context,
+          plugins: [{Guard, on_crash: :fail_run, apply_entry: apply}]
+        )
+
       :ok = Shifu.subscribe(session)
       _state = rest(context)
       # What is sent meanwhile waits.
       input = Task.async(fn -> send_and_wait(session, "m2", "hi") end)
       more_tries(context, 4)
       assert [%PluginCrash{callback: :apply_entry}] = Shifu.status(session).broken
-      assert types(context) == [:input_received]
+      assert types(context) == [:run_started, :input_received]
       assert Task.yield(input, 0) == nil
 
       :ok = try_now(thread(context))
       assert {:error, %PluginCrash{plugin: Guard}} = Task.await(input)
-      await(fn -> match?([%{reason: :plugin_failed}], ended(context)) end)
+      await(fn -> match?([%{status: :failed}], ended(context)) end)
       _state = rest(context)
       assert %{run: nil, position: {"main", 4}, behind: 4} = Shifu.status(session)
       assert Enum.count(notices(), &(&1 == {:plugin_failed, Guard})) == 1
@@ -412,18 +420,6 @@ defmodule Shifu.LimitsTest do
 
       assert_receive {:shifu, _id, {:notice, {:plugin_crashed, %PluginCrash{plugin: Guard}}}},
                      1_000
-    end
-
-    test "fails the Run also after a restart in between", context do
-      at = DateTime.utc_now()
-      input = Entry.put_position(Entry.input_received("m1", "hi"), {"main", 1}, at)
-      stop = Entry.put_position(Entry.stop_failed(Guard), {"main", 2}, at)
-      :ok = Tape.append(context.tape, "main", 0, [input, stop])
-      start(context)
-      await(fn -> ended(context) != [] end)
-
-      assert [%{reason: :plugin_failed, meta: %{error: {:plugin_crashed, Guard}}}] =
-               ended(context)
     end
   end
 

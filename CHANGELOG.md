@@ -11,6 +11,22 @@ The first version. Nothing is released yet.
 
 ### Added
 
+- **Short Runs.** A Run is one request to the model with the calls it asks for, or calls that
+  the application or a plugin has started. It has two entries, `:run_started`, with a `kind` of
+  `:model` or `:call`, and `:run_finished`, with a `status` of `:completed`, `:cancelled`,
+  `:failed` or `:crashed` and a `reason`. So to read a file and to answer takes two Runs. When
+  nothing is left to do on a line, subscribers get the notice `{:idle, line}`.
+  - Only the kernel writes these entries. A plugin has the next Run opened with `:run` as its
+    answer in `propose/1`, and has one fail with `{:fail, reason}`. A Run in which every plugin
+    passes is over once its calls are.
+  - What comes in during a Run and the model hasn't been asked about opens the next one, also
+    after a stop.
+  - A request to the model that fails ends the Run. The next input has the model asked again, or
+    `Shifu.DefaultLoop.retry_model/0`.
+  - The result of a call that the application has started, a fork included, is told to the model
+    with its next request, and doesn't have it asked unless the call has `wake: true` in its
+    metadata.
+  - `Shifu.DefaultLoop` keeps the last answer in `assigns.conclusion`, which a fork reports.
 - **Lines on one Tape.** Each line numbers its own entries, so an entry is found by its line
   and its number, such as `{"main", 12}`. The main line is `"main"`, and a fork has the number
   of the call that asked for it: `"5"`, or `"5/2"` for one in that fork. What a line goes on

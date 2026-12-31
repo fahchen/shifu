@@ -41,7 +41,7 @@ defmodule Shifu.Kernel.ForksTest do
     args = %{text: text, from: opts[:from]}
     args = if opts[:timeout], do: Map.put(args, :timeout, opts[:timeout]), else: args
     background = Keyword.get(opts, :background, true)
-    entry = Entry.fork_requested(args, source: {:app, id}, background: background)
+    entry = Entry.fork_requested(args, source: {:app, id}, background: background, wake: true)
     on(session, Keyword.get(opts, :line, "main"), {:start, entry})
   end
 
@@ -625,7 +625,7 @@ defmodule Shifu.Kernel.ForksTest do
   test "the Loop says what a fork concludes with", context do
     propose = fn state ->
       if state.line != "main" and state.run != nil,
-        do: {:ok, [Entry.run_finished(:model_failed, %{error: :down})]},
+        do: {:fail, :down},
         else: :pass
     end
 

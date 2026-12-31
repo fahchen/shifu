@@ -95,7 +95,7 @@ defmodule Shifu.PluginTest do
 
   test "what no clause is for stays as it is, passes and changes nothing", context do
     %{session: session, entry: entry} = context
-    finished = Entry.run_finished(:done)
+    finished = Entry.run_finished({"main", 1}, :completed)
 
     assert {^finished, [_added]} = Picky.prepare_entry(session, finished)
     assert Picky.check_entry(session, finished) == {:deny, :no_run}
@@ -109,8 +109,8 @@ defmodule Shifu.PluginTest do
   test "an entry that a plugin has nothing to revise in stays as it is", context do
     %{session: session, entry: entry} = context
 
-    assert Reviser.revise_entry(session, Entry.run_finished(:done)) ==
-             Entry.run_finished(:revised)
+    assert Reviser.revise_entry(session, Entry.run_finished({"main", 1}, :completed)) ==
+             Entry.run_finished({"main", 1}, :completed, :revised)
 
     assert Reviser.revise_entry(session, entry) == entry
   end
@@ -215,10 +215,7 @@ defmodule Shifu.PluginTest do
     test "for everything else" do
       assert Plugin.input("hi") == Entry.input_received(nil, "hi")
       assert Plugin.input("hi", %{from: 3}) == Entry.input_received(nil, "hi", %{from: 3})
-      assert Plugin.run_finished(:done, %{cost: 2}) == Entry.run_finished(:done, %{cost: 2})
       assert Plugin.custom("a", 1, meta: %{b: 2}) == Entry.custom_recorded("a", 1, meta: %{b: 2})
-      assert Plugin.run_finished() == Entry.run_finished(:done)
-      assert Plugin.run_finished(:gave_up) == Entry.run_finished(:gave_up)
       assert Plugin.custom("paused", nil) == Entry.custom_recorded("paused", nil)
 
       assert Plugin.custom("paused", 1, version: 2, entry_id: "x") ==

@@ -104,7 +104,15 @@ defmodule Shifu.StorageDownTest do
       assert Task.await(stop) == :ok
       await(fn -> List.last(types(context)) == :run_finished end)
 
-      assert [_input, _call, %{type: :custom_recorded}, %{type: :stop_requested}, finished, _end] =
+      assert [
+               _run,
+               _input,
+               _call,
+               %{type: :custom_recorded},
+               %{type: :stop_requested},
+               finished,
+               _end
+             ] =
                entries(context)
 
       assert %{outcome: :cancelled, value: nil} = finished.data
@@ -125,12 +133,12 @@ defmodule Shifu.StorageDownTest do
       ready(context)
       assert send_and_wait(session, "m1", "hi") == :ok
       # Also if the storage has got to the first one after all.
-      assert [%{data: %{input_id: "m1"}}] = entries(context)
+      assert [%{data: %{input_id: "m1"}}] = without_runs(entries(context))
       assert thread(context) == line
     end
 
     test "may write after all, and nothing is written twice", context do
-      session = start(context)
+      session = start(context, run: :stays_open)
       test = self()
 
       # The write goes on somewhere else, past the time of the adapter.
@@ -159,16 +167,18 @@ defmodule Shifu.StorageDownTest do
       assert send_and_wait(session, "m1", "hi") == :ok
       assert send_and_wait(session, "m2", "hi") == :ok
 
-      assert [%{number: 2, data: %{input_id: "m1"}}, %{number: 3}] = entries(context)
+      assert [_run, %{number: 3, data: %{input_id: "m1"}}, %{number: 4}] = entries(context)
+      _state = rest(context)
       before = Shifu.status(session)
       crash(context)
       ready(context)
+      _state = rest(context)
       assert Shifu.status(session) == before
     end
 
     for how <- [:go_on, :time_out, :fail] do
       test "on a snapshot holds up what comes after the answer, until: #{how}", context do
-        session = start(context, snapshot_every: 1)
+        session = start(context, run: :stays_open, snapshot_every: 1)
         _state = rest(context)
         hang(context, :save_snapshot)
 
@@ -178,7 +188,7 @@ defmodule Shifu.StorageDownTest do
         assert Task.yield(input, 30) == nil
         send(line, unquote(how))
         assert Task.await(input) == :ok
-        assert %{position: {"main", 3}} = Shifu.status(session)
+        assert %{position: {"main", 4}} = Shifu.status(session)
       end
     end
 
@@ -206,7 +216,7 @@ defmodule Shifu.StorageDownTest do
   end
 
   test "a read for a subscriber that hangs holds up only those that want to follow", context do
-    session = start(context)
+    session = start(context, run: :stays_open)
     :ok = send_and_wait(session, "m1", "hi")
     _state = rest(context)
     hang(context, :read)
@@ -215,14 +225,14 @@ defmodule Shifu.StorageDownTest do
 
     another =
       Task.async(fn ->
-        :ok = Shifu.subscribe(session, %{"main" => 2})
-        assert_receive {:shifu, _id, {:entry, %{number: 3}}}
+        :ok = Shifu.subscribe(session, %{"main" => 3})
+        assert_receive {:shifu, _id, {:entry, %{number: 4}}}
         refute_received {:shifu, _id, {:entry, _another}}
       end)
 
     await(fn -> :queue.len(:sys.get_state(thread(context)).runtime.news.jobs) == 1 end)
     assert send_and_wait(session, "m2", "hi") == :ok
-    assert %{state: :ready, position: {"main", 3}} = Shifu.status(session)
+    assert %{state: :ready, position: {"main", 4}} = Shifu.status(session)
     send(reader, :go_on)
     assert Task.await(subscribed) == :ok
     refute Task.await(another)
@@ -236,7 +246,7 @@ defmodule Shifu.StorageDownTest do
       :ok = outdate(context)
       reader = held()
       monitor = Process.monitor(tool)
-      stop = Task.async(fn -> Shifu.stop(Shifu.thread(context.id), "s1", {"main", 3}) end)
+      stop = Task.async(fn -> Shifu.stop(Shifu.thread(context.id), "s1", {"main", 4}) end)
       assert_receive {:DOWN, ^monitor, :process, ^tool, :killed}, 2_000
       assert Task.yield(stop, 20) == nil
       %{session: session, reader: reader, stop: stop}
@@ -246,7 +256,10 @@ defmodule Shifu.StorageDownTest do
       send(reader, :go_on)
       assert Task.await(stop) == :ok
       await(fn -> :call_finished in types(context) end)
-      assert [_input, _call, %{type: :stop_requested}, %{data: data} | _end] = entries(context)
+
+      assert [_run, _input, _call, %{type: :stop_requested}, %{data: data} | _end] =
+               entries(context)
+
       assert data.outcome == :cancelled
     end
 
@@ -260,7 +273,7 @@ defmodule Shifu.StorageDownTest do
       await(fn -> match?([_one, {_entry, [_first, _second]}], runtime(context).stops) end)
 
       # No call with that ID is open.
-      missing = Task.async(fn -> Shifu.stop(session, "s3", {"main", 100}) end)
+      missing = Task.async(fn -> Shifu.stop(session, "s3", {"main", 101}) end)
       await(fn -> length(runtime(context).stops) == 3 end)
       # A group that waited would start over after that, too.
       send(thread(context), :resume_group)
@@ -283,14 +296,14 @@ defmodule Shifu.StorageDownTest do
       send(context.reader, :fail)
       assert Task.await(context.stop) == {:error, :storage_down}
       await(fn -> :call_finished in types(context) end)
-      assert [_input, _call, %{type: :stop_requested} | _end] = entries(context)
+      assert [_run, _input, _call, %{type: :stop_requested} | _end] = entries(context)
     end
   end
 
   test "a line writes one group at a time", context do
     log = start_supervised!({Agent, fn -> [] end}, id: :log)
     {_adapter, opts} = context.storage
-    session = start(%{context | storage: {Watched, [log: log] ++ opts}})
+    session = start(%{context | storage: {Watched, [log: log] ++ opts}}, run: :stays_open)
 
     1..20
     |> Enum.map(fn id -> Task.async(fn -> send_and_wait(session, id, "hi") end) end)
@@ -310,8 +323,8 @@ defmodule Shifu.StorageDownTest do
     FaultyTape.break(context.faults, :append, :error)
     start(context)
 
-    await(fn -> length(entries(context)) == 3 end)
-    assert %{outcome: :unknown, value: :lost} = List.last(entries(context)).data
+    await(fn -> List.last(types(context)) == :run_finished end)
+    assert %{outcome: :unknown, value: :lost} = Enum.at(entries(context), 3).data
   end
 
   describe "a group whose fate nobody knows" do
@@ -330,9 +343,13 @@ defmodule Shifu.StorageDownTest do
       for _time <- 1..2, do: FaultyTape.break(context.faults, :read, :error)
 
       assert {:error, {:exit, :timeout}} = Shifu.call(session, "a", %{}, id: "c1")
-      assert_receive {:runs, {"main", 2}}, 2_000
-      await(fn -> types(context) == [:call_requested, :call_finished] end)
-      for n <- 1..3, do: assert_receive({:shifu, _id, {:entry, %{number: ^n}}})
+      assert_receive {:runs, {"main", 3}}, 2_000
+
+      await(fn ->
+        types(context) == [:run_started, :call_requested, :call_finished, :run_finished]
+      end)
+
+      for n <- 1..5, do: assert_receive({:shifu, _id, {:entry, %{number: ^n}}})
       refute_received {:shifu, _id, {:entry, _again}}
       refute_received {:runs, _again}
     end
@@ -370,15 +387,15 @@ defmodule Shifu.StorageDownTest do
       FaultyTape.break(context.faults, :append, fn _id, _line, _at, _entries, _opts -> :ok end)
       for _time <- 1..3, do: FaultyTape.break(context.faults, :append, :error)
       assert Shifu.call(session, "a", %{}, id: "c1") == :ok
-      await(fn -> List.last(types(context)) == :call_finished end)
-      assert types(context) == [:thread_rewound, :call_requested, :call_finished]
+      await(fn -> List.last(types(context)) == :run_finished end)
+      assert without_runs(types(context)) == [:thread_rewound, :call_requested, :call_finished]
       assert_received :runs
       refute_received :runs
     end
 
     test "gives way to what somebody else has written there", context do
       {session, tool} = running(context)
-      other = Entry.put_position(note("other"), {"main", 4}, DateTime.utc_now())
+      other = Entry.put_position(note("other"), {"main", 5}, DateTime.utc_now())
 
       FaultyTape.break(context.faults, :append, fn id, line, expected, _entries, opts ->
         :ok = Tape.Memory.append(id, line, expected, [other], opts)
@@ -386,10 +403,10 @@ defmodule Shifu.StorageDownTest do
 
       assert Shifu.append(session, "a1", note(1)) == {:error, :conflict}
       ready(context)
-      assert %{position: {"main", 4}} = Shifu.status(session)
+      assert %{position: {"main", 5}} = Shifu.status(session)
       send(tool, {:return, {:ok, "done"}})
       await(fn -> List.last(types(context)) == :run_finished end)
-      assert [_input, _call, ^other, %{data: %{value: "done"}}, _end] = entries(context)
+      assert [_run, _input, _call, ^other, %{data: %{value: "done"}}, _end] = entries(context)
     end
   end
 
@@ -417,19 +434,19 @@ defmodule Shifu.StorageDownTest do
       FaultyTape.break(context.faults, :append, :error)
       assert Shifu.append(session, "a1", note(1)) == {:error, :broken}
 
-      assert %{state: :storage_down, position: {"main", 3}, run: %{}} = Shifu.status(session)
+      assert %{state: :storage_down, position: {"main", 4}, run: %{}} = Shifu.status(session)
       assert send_and_wait(session, "m2", "hi") == {:error, :storage_down}
       assert Shifu.call(session, "a", %{}, id: "c1") == {:error, :storage_down}
-      assert Shifu.background(session, {"main", 3}) == {:error, :storage_down}
+      assert Shifu.background(session, {"main", 4}) == {:error, :storage_down}
       assert Shifu.rewind(session, "r1", {"main", 1}) == {:error, :storage_down}
       assert Shifu.add_plugin(session, {Caller, as: :b}) == {:error, :storage_down}
-      assert Shifu.set_timeout(session, {"main", 3}, 60_000) == :ok
+      assert Shifu.set_timeout(session, {"main", 4}, 60_000) == :ok
 
       # Whoever follows waits no longer than one read takes.
       assert Shifu.subscribe(session) == :ok
       send(tool, {:return, {:ok, "done"}})
-      await(fn -> done?(context, {"main", 3}) end)
-      assert types(context) == [:input_received, :call_requested]
+      await(fn -> done?(context, {"main", 4}) end)
+      assert types(context) == [:run_started, :input_received, :call_requested]
 
       # As if it had been so for 30 seconds.
       down = fn {since, last} -> {since - 30_000, last} end
@@ -437,7 +454,7 @@ defmodule Shifu.StorageDownTest do
 
       :atomics.put(up, 1, 1)
       await(fn -> List.last(types(context)) == :run_finished end, 1_200)
-      assert [_input, _call, %{data: %{value: "done"}}, _end] = entries(context)
+      assert [_run, _input, _call, %{data: %{value: "done"}}, _end] = entries(context)
       for n <- 1..5, do: assert_receive({:shifu, _id, {:entry, %{number: ^n}}}, 2_000)
       assert Shifu.add_plugin(session, {Caller, as: :b}) == :ok
     end

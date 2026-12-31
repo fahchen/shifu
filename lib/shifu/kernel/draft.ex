@@ -9,6 +9,7 @@ defmodule Shifu.Kernel.Draft do
       it was requested
     * `notices` - what to tell the application, newest first
     * `written_at` - the time all of it is written
+    * `fresh?` - the line was idle before, which is for a Run that the group opens
     * `ask` - how a plugin is asked: which process runs its callback is not up to the
       draft
 
@@ -32,6 +33,7 @@ defmodule Shifu.Kernel.Draft do
     field :state, State.t(), enforce: true
     field :written_at, DateTime.t(), enforce: true
     field :ask, ask(), enforce: true
+    field :fresh?, boolean(), default: true
     field :entries, [Entry.t()], default: []
     field :requests, %{optional(Entry.call_id()) => Session.t()}, default: %{}
     field :notices, [notice()], default: []
@@ -128,6 +130,11 @@ defmodule Shifu.Kernel.Draft do
 
   defp update_session(%{state: state} = draft, fun),
     do: %{draft | state: %{state | session: fun.(state.session)}}
+
+  @doc "Opens a Run, unless a plugin crashes on it."
+  @spec open_run(t(), Entry.kind()) :: {:ok, t()} | {:crash, PluginCrash.t()}
+  def open_run(%__MODULE__{} = draft, kind),
+    do: put(draft, Entry.run_started(kind, draft.fresh?))
 
   @doc "Tells the application something, whether the group is written or not."
   @spec notify(t(), notice()) :: t()

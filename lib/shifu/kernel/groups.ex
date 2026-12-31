@@ -115,7 +115,8 @@ defmodule Shifu.Kernel.Groups do
 
   defp draft(%{kernel: state} = runtime, %{once?: once?}) do
     line = Runtime.line(runtime)
-    Draft.new(state, Runtime.now(), &ask(line, once?, &1, &2, &3, &4))
+    draft = Draft.new(state, Runtime.now(), &ask(line, once?, &1, &2, &3, &4))
+    %{draft | fresh?: runtime.idle?}
   end
 
   defp attempt(%{starting?: true} = runtime, group),

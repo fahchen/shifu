@@ -12,12 +12,13 @@ defmodule Shifu.EntryTest do
 
   test "every type has a constructor, and none of them fills in a position" do
     entries = [
+      Entry.run_started(:model, true),
+      Entry.run_finished({"main", 1}, :completed),
       Entry.input_received("m1", "hi"),
       Entry.call_requested("model", %{}),
       Entry.call_deferred(@call),
       Entry.call_finished(@call, :ok, "done"),
       Entry.stop_requested(:run, "s1"),
-      Entry.run_finished(:done),
       Entry.assigns_changed(%{mode: :plan}),
       Entry.custom_recorded("paused", nil),
       Entry.plugins_changed(@list),
@@ -35,12 +36,13 @@ defmodule Shifu.EntryTest do
     meta = %{user: "U7"}
 
     entries = [
+      Entry.run_started(:model, true, meta),
+      Entry.run_finished({"main", 1}, :failed, :down, meta),
       Entry.input_received("m1", "hi", meta),
       Entry.call_requested("model", %{}, user: "U7"),
       Entry.call_deferred(@call, meta),
       Entry.call_finished(@call, :ok, "done", meta),
       Entry.stop_requested(:run, "s1", meta),
-      Entry.run_finished(:done, meta),
       Entry.assigns_changed(%{mode: :plan}, meta: meta),
       Entry.custom_recorded("paused", nil, meta: meta),
       Entry.plugins_changed(@list),
@@ -100,7 +102,13 @@ defmodule Shifu.EntryTest do
 
   test "writing replaces a forged position" do
     at = ~U[2026-12-23 12:30:00Z]
-    forged = %{Entry.run_finished(:done) | line: "2", number: 99, written_at: :mine}
+
+    forged = %{
+      Entry.run_finished({"main", 1}, :completed)
+      | line: "2",
+        number: 99,
+        written_at: :mine
+    }
 
     assert %Entry{line: "main", number: 4, written_at: ^at} =
              written = Entry.put_position(forged, {"main", 4}, at)
@@ -123,7 +131,7 @@ defmodule Shifu.EntryTest do
   end
 
   test "what isn't written has no position, and none can be made up" do
-    entry = Entry.run_finished(:done)
+    entry = Entry.run_finished({"main", 1}, :completed)
     assert_raise FunctionClauseError, fn -> Enum.map([entry], &Entry.position/1) end
 
     for position <- [4, {"main", 0}, {nil, 1}, {"main", 1, 1}] do

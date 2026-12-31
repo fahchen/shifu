@@ -23,12 +23,13 @@ defmodule Shifu.Entry do
 
   | type | data |
   | --- | --- |
+  | `:run_started` | `kind`, `fresh` |
+  | `:run_finished` | `run`, `status`, `reason` |
   | `:input_received` | `input_id`, `content` |
   | `:call_requested` | `tool`, `args`, `background`, `source`, and `fork` if it opens a fork |
   | `:call_deferred` | `call_id` |
   | `:call_finished` | `call_id`, `outcome`, `value` |
   | `:stop_requested` | `stop_id`, `target` |
-  | `:run_finished` | `reason` |
   | `:assigns_changed` | `entry_id`, `by`, `assigns`, `beside` |
   | `:custom_recorded` | `entry_id`, `by`, `name`, `data`, `beside` |
   | `:plugins_changed` | `plugins`, `tools`, `forks`, `given` |
@@ -38,6 +39,22 @@ defmodule Shifu.Entry do
 
   The name of a type is a noun and what happened to it, and the function that builds
   such an entry has the same name.
+
+  `:run_started` and `:run_finished` are the two ends of a Run, see `Shifu.Session.Run`.
+  Its ID is the position of the first one, which is `run` in the second. `kind` is
+  `:model` for one that asks the model, and `:call` for one that only waits for calls that
+  the application or a plugin has started. `fresh` says whether the line was idle before
+  it, so those that follow from each other can be told on the Tape. `status` says how it
+  ended:
+
+  | status | reason | |
+  | --- | --- | --- |
+  | `:completed` | `nil` | nothing was left to do in it |
+  | `:cancelled` | `:stopped` | somebody stopped it |
+  | `:cancelled` | `:forked`, `:rewound` | a line goes on from the middle of it |
+  | `:failed` | `{:model_failed, reason}` | what `Shifu.DefaultLoop` says of a request that failed. Another loop may give another reason. |
+  | `:failed` | `{:plugin_crashed, plugin}` | a plugin broke with every try, see `:on_crash` in `Shifu.Plugin` |
+  | `:crashed` | | it kept breaking |
 
   `:plugins_changed` says which plugins a Session has, see `Shifu.add_plugin/3`.
   `plugins` are all of them as `{module, options}`, in order. `tools` and `forks` are
@@ -53,7 +70,7 @@ defmodule Shifu.Entry do
   `:fork_reported` is what the fork of that name has concluded with. The outcome of the
   call that opened it is written after that, on the line of the call.
 
-  Only the kernel writes these four, and no plugin is asked about them.
+  Only the kernel writes these four and the two of a Run, and no plugin is asked about them.
 
   Each entry has `meta` as well, a map for what isn't part of the content, such as
   the channel an input comes from. The kernel stores it and never interprets it, and
@@ -114,12 +131,13 @@ defmodule Shifu.Entry do
   use TypedStructor
 
   @types [
+    :run_started,
+    :run_finished,
     :input_received,
     :call_requested,
     :call_deferred,
     :call_finished,
     :stop_requested,
-    :run_finished,
     :assigns_changed,
     :custom_recorded,
     :plugins_changed,
@@ -128,6 +146,7 @@ defmodule Shifu.Entry do
     :fork_reported
   ]
 
+  @statuses [:completed, :cancelled, :failed, :crashed]
   @outcomes [:ok, :error, :denied, :result_denied, :cancelled, :unknown]
 
   # The format of `data` for every type but `:custom_recorded`. The format of
@@ -159,12 +178,13 @@ defmodule Shifu.Entry do
   @type call_id :: position()
 
   @type type ::
-          :input_received
+          :run_started
+          | :run_finished
+          | :input_received
           | :call_requested
           | :call_deferred
           | :call_finished
           | :stop_requested
-          | :run_finished
           | :assigns_changed
           | :custom_recorded
           | :plugins_changed
@@ -184,6 +204,12 @@ defmodule Shifu.Entry do
     * `:unknown` - nobody can tell whether it was done
   """
   @type outcome :: :ok | :error | :denied | :result_denied | :cancelled | :unknown
+
+  @typedoc "What a Run is opened for: to ask the model, or only for calls."
+  @type kind :: :model | :call
+
+  @typedoc "How a Run ended, see above."
+  @type status :: :completed | :cancelled | :failed | :crashed
 
   @typedoc "What a stop applies to: the open Run, or one call."
   @type target :: :run | call_id()
@@ -269,10 +295,17 @@ defmodule Shifu.Entry do
       when (target == :run or is_position(target)) and is_map(meta),
       do: new(:stop_requested, %{stop_id: stop_id, target: target, meta: meta})
 
-  @doc "The end of a Run."
-  @spec run_finished(term(), map()) :: t()
-  def run_finished(reason, meta \\ %{}) when is_map(meta),
-    do: new(:run_finished, %{reason: reason, meta: meta})
+  @doc "The start of a Run. `fresh?` says whether the line was idle before."
+  @spec run_started(kind(), boolean(), map()) :: t()
+  def run_started(kind, fresh?, meta \\ %{})
+      when kind in [:model, :call] and is_boolean(fresh?) and is_map(meta),
+      do: new(:run_started, %{kind: kind, fresh: fresh?, meta: meta})
+
+  @doc "The end of the Run that started at that position."
+  @spec run_finished(position(), status(), term(), map()) :: t()
+  def run_finished(run, status, reason \\ nil, meta \\ %{})
+      when is_position(run) and status in @statuses and is_map(meta),
+      do: new(:run_finished, %{run: run, status: status, reason: reason, meta: meta})
 
   @doc """
   New values for `assigns` of the Session, which the kernel puts in there.
@@ -334,22 +367,6 @@ defmodule Shifu.Entry do
   def fork_requested(args, opts) do
     call = call_requested("fork", args, opts)
     %{call | data: Map.put(call.data, :fork, true)}
-  end
-
-  @doc false
-  # The stop of a rewind, which covers the calls in the background, too.
-  @spec stop_all() :: t()
-  def stop_all do
-    stop = stop_requested(:run, nil)
-    %{stop | data: Map.put(stop.data, :all, true)}
-  end
-
-  @doc false
-  # The stop of a Run that fails because a plugin broke with every try.
-  @spec stop_failed(Shifu.Plugin.id()) :: t()
-  def stop_failed(plugin) do
-    stop = stop_requested(:run, nil)
-    %{stop | data: Map.put(stop.data, :failed, plugin)}
   end
 
   @doc false

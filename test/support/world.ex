@@ -232,7 +232,7 @@ defmodule Shifu.World do
 
     results(world, status, entries) ++
       from_user(world.scenario, status, entries) ++
-      decisions(world.scenario, status) ++ resets(status, entries)
+      decisions(world.scenario, status) ++ resets(status, entries) ++ again(entries)
   end
 
   defp results(world, status, entries) do
@@ -369,17 +369,19 @@ defmodule Shifu.World do
   # The application agrees to go on.
   defp resets(status, entries) do
     count = Enum.count(entries, &match?(%{data: %{name: "budget_reset"}}, &1))
-    for(%{reason: :over_budget} <- status.held, do: {:reset, count + 1}) ++ again(status, entries)
+    for %{reason: :over_budget} <- status.held, do: {:reset, count + 1}
   end
 
   # It has the model asked again if a plugin has denied its answer.
-  defp again(%{wait: :model_failed}, entries) do
+  defp again(entries) do
     count = Enum.count(entries, &match?(%{data: %{name: "retry_model"}}, &1))
-    last = entries |> Enum.filter(&(&1.type == :call_finished)) |> List.last()
-    if last.data.outcome == :result_denied, do: [{:again, count + 1}], else: []
-  end
+    outcomes = for %{type: :call_finished, data: data} <- entries, do: data.outcome
 
-  defp again(_status, _entries), do: []
+    if match?(%{type: :run_finished, data: %{status: :failed}}, List.last(entries)) and
+         List.last(outcomes) == :result_denied,
+       do: [{:again, count + 1}],
+       else: []
+  end
 
   # Having it happen
 

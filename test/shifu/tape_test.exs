@@ -34,7 +34,7 @@ defmodule Shifu.TapeTest do
   defp tape(answer), do: Tape.new("s_1", {Echo, answer: answer})
 
   defp entry(line \\ "main", number),
-    do: Entry.put_position(Entry.run_finished(:done), {line, number}, @at)
+    do: Entry.put_position(Entry.run_finished({"main", 1}, :completed), {line, number}, @at)
 
   test "an adapter can be given without options" do
     assert Tape.new("s_1", Echo) == %Tape{session_id: "s_1", adapter: Echo, opts: []}
@@ -75,7 +75,7 @@ defmodule Shifu.TapeTest do
 
   test "entries that are not ready to be written never reach the adapter" do
     undated = %{entry(1) | written_at: nil}
-    unwritten = Entry.run_finished(:done)
+    unwritten = Entry.run_finished({"main", 1}, :completed)
 
     for entries <- [
           [unwritten],

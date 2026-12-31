@@ -69,7 +69,7 @@ defmodule Shifu.MergeTest do
 
   test "only the last answer of a fork comes back", context do
     session = open(context, [Counts])
-    :ok = Shifu.fork(session, "run held", id: "a")
+    :ok = Shifu.fork(session, "run held", id: "a", meta: %{wake: true})
     {tool, _context} = waiting("tool")
     send(tool, {:say, "seen"})
 
@@ -174,7 +174,7 @@ defmodule Shifu.MergeTest do
     {again, _context} = waiting("a")
     send(again, {:return, {:error, {:no_retry, :down}}})
 
-    assert ended(context, "a") == {:error, {:no_retry, :down}}
+    assert ended(context, "a") == {:error, {:model_failed, {:no_retry, :down}}}
   end
 
   test "a fork that takes too long ends as that", context do

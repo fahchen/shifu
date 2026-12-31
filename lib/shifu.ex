@@ -6,7 +6,7 @@ defmodule Shifu do
   you get by applying those entries in order. Three layers build on that:
 
     * the kernel writes entries, and runs calls from beginning to end
-    * a loop plugin decides when to ask the model and when a Run is over
+    * a loop plugin decides when to ask the model
     * the application adds pausing, approval and the like
 
   This module is what an application uses. Plugins and the tools they bring are
@@ -437,8 +437,9 @@ defmodule Shifu do
     * `:id` - makes it safe to send the call again. Required. One that is on the Tape
       isn't written and doesn't run again, and the answer is `:ok`, whatever the tool and
       the arguments are this time.
-    * `:meta` - a map that is written with the call. With `%{wake: false}` it is no
-      reason for the default loop to ask the model.
+    * `:meta` - a map that is written with the call. The result is no
+      reason for the default loop to ask the model, which sees it with its next request,
+      unless `%{wake: true}` is in there.
     * `:background` - `true` to have it in the background from the start, so that no Run
       waits for it and only a stop of the call itself ends it. `false` to have the Run
       wait, even for a tool that says otherwise. Without it, that is up to the tool.
@@ -752,6 +753,9 @@ defmodule Shifu do
     * `{:plugin_processes_failed, plugin, reason}` - one of them didn't start, or not in
       time, or has a wrong child spec, so none runs
     * `{:plugin_processes_stopped, plugin}` - they crashed too often
+    * `{:idle, line}` - no Run is open on that line and nothing is left to do, until
+      something happens. Calls in the background may still run. It comes after the
+      entries that led to it.
     * `{:too_many_steps, number}` - plugins keep proposing entries without
       anything else happening. They are asked again after the next message.
   """

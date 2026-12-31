@@ -34,16 +34,9 @@ defmodule Shifu.RandomKillTest do
       inputs = session.private |> Map.get(:inputs, []) |> Enum.reverse()
       called = Map.get(session.private, :called, 0)
 
-      cond do
-        called < length(inputs) ->
-          {:ok, [Plugin.call("work", %{"for" => Enum.at(inputs, called)})]}
-
-        session.run != nil and Enum.all?(session.calls, fn {_id, call} -> call.outcome end) ->
-          {:ok, [Shifu.Entry.run_finished(:done)]}
-
-        true ->
-          :pass
-      end
+      if called < length(inputs),
+        do: {:ok, [Plugin.call("work", %{"for" => Enum.at(inputs, called)})]},
+        else: :pass
     end
   end
 
@@ -233,22 +226,24 @@ defmodule Shifu.RandomKillTest do
       Enum.find_value(1..2_000, fn _try ->
         with %{state: :ready, run: nil} <- Shifu.status(session),
              _state = rest(context),
-             %{state: :ready, run: nil} = status <- Shifu.status(session) do
+             %{state: :ready, run: nil, position: position} = status <- Shifu.status(session),
+             nil <- ask_again(context, session, position) do
           status
         else
-          # The request went with the plugin that ran it, which is an outcome. So the
-          # application has the model asked again.
-          %{wait: :model_failed, position: position} ->
-            _reply = Shifu.append(session, {:again, position}, DefaultLoop.retry_model())
-            nil
-
-          _busy ->
+          _busy_or_asked ->
             Process.sleep(5) != :ok
         end
       end)
 
     settled ||
       flunk("seed #{seed}: never ready without a Run\n#{diagnosis(context, session)}")
+  end
+
+  # A request went with the plugin that ran it, which is an outcome. So the application has
+  # the model asked again.
+  defp ask_again(context, session, position) do
+    if model_failed?(context),
+      do: {:sent, Shifu.append(session, {:again, position}, DefaultLoop.retry_model())}
   end
 
   # What a Session that is stuck has to say for itself, so that one failure is

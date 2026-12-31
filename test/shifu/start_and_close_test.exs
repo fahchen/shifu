@@ -297,11 +297,11 @@ defmodule Shifu.StartAndCloseTest do
       assert entries(context) == []
       send(child, :go_on)
       assert Task.await_many(sent) == [:ok, :ok, :ok]
-      assert for(%{data: data} <- entries(context), do: data.input_id) == [1, 2, 3]
+      assert for(%{data: data} <- without_runs(entries(context)), do: data.input_id) == [1, 2, 3]
     end
 
     test "a stop is written at once, before what waits", context do
-      session = start(context)
+      session = start(context, run: :stays_open)
       :ok = send_and_wait(session, "m1", "hi")
       :ok = Shifu.close_session(context.id)
 
@@ -314,7 +314,11 @@ defmodule Shifu.StartAndCloseTest do
       _state = rest(context)
 
       assert Shifu.stop(session, "s1", :run) == :ok
-      await(fn -> types(context) == [:input_received, :stop_requested, :run_finished] end)
+
+      await(fn ->
+        types(context) == [:run_started, :input_received, :stop_requested, :run_finished]
+      end)
+
       assert %{state: :starting} = Shifu.status(session)
 
       send(child, :go_on)
@@ -322,7 +326,7 @@ defmodule Shifu.StartAndCloseTest do
     end
 
     test "a stop is kept while the state isn't there, and written first", context do
-      session = start(context)
+      session = start(context, run: :stays_open)
       :ok = send_and_wait(session, "m1", "hi")
       :ok = Shifu.close_session(context.id)
 
@@ -334,12 +338,12 @@ defmodule Shifu.StartAndCloseTest do
       await(fn -> put_off(session) == 1 end)
 
       assert Shifu.stop(session, "s1", :run) == {:error, :starting}
-      assert types(context) == [:input_received]
+      assert types(context) == [:run_started, :input_received]
 
       answer(init)
       assert {:ok, ^session} = Task.await(starting)
       assert Task.await(input) == :ok
-      assert [:input_received, :stop_requested | later] = types(context)
+      assert [:run_started, :input_received, :stop_requested | later] = types(context)
       assert :input_received in later
     end
   end
@@ -395,11 +399,11 @@ defmodule Shifu.StartAndCloseTest do
       assert_receive {:running, _tool}
 
       assert Shifu.close_session(context.id) == :ok
-      assert types(context) == [:call_requested]
+      assert types(context) == [:run_started, :call_requested]
 
       start(context, plugins: plugins, toolbox: tools)
-      await(fn -> length(entries(context)) == 2 end)
-      assert %{outcome: :unknown, value: :lost} = List.last(entries(context)).data
+      await(fn -> List.last(types(context)) == :run_finished end)
+      assert %{outcome: :unknown, value: :lost} = Enum.at(entries(context), 2).data
     end
 
     test "a call that is written and not started never runs", context do
@@ -414,12 +418,12 @@ defmodule Shifu.StartAndCloseTest do
 
       _lost_or_not = Shifu.call(session, "wait", %{}, id: "c1")
       await(fn -> session(context) == nil end)
-      assert types(context) == [:call_requested]
+      assert types(context) == [:run_started, :call_requested]
       refute_received :ran
 
       start(context, toolbox: tool(run))
-      await(fn -> length(entries(context)) == 2 end)
-      assert %{outcome: :unknown, value: :lost} = List.last(entries(context)).data
+      await(fn -> List.last(types(context)) == :run_finished end)
+      assert %{outcome: :unknown, value: :lost} = Enum.at(entries(context), 2).data
       refute_received :ran
     end
 
@@ -448,9 +452,10 @@ defmodule Shifu.StartAndCloseTest do
 
       start(context, plugins: [{Starting, fun: last_words}])
       :ok = send_and_wait(session, "m1", "hi")
+      _state = rest(context)
       assert Shifu.close_session(context.id) == :ok
       assert_receive {:said, {:error, :timeout}}
-      assert types(context) == [:input_received]
+      assert types(context) == [:run_started, :input_received, :run_finished]
     end
 
     test "waits for its own calls, and no other Session does", context do
@@ -533,8 +538,8 @@ defmodule Shifu.StartAndCloseTest do
       assert_receive {:running, runner}
       Process.exit(runner, :kill)
 
-      await(fn -> length(entries(context)) == 2 end)
-      assert %{outcome: :error, value: {:exit, "killed"}} = List.last(entries(context)).data
+      await(fn -> List.last(types(context)) == :run_finished end)
+      assert %{outcome: :error, value: {:exit, "killed"}} = Enum.at(entries(context), 2).data
       refute_received {:running, _again}
     end
 
@@ -699,8 +704,12 @@ defmodule Shifu.StartAndCloseTest do
 
       send(two, :go_on)
       await(fn -> match?(%{plugins: %{Starting => :running}}, Shifu.status(session)) end)
-      await(fn -> types(context) == [:call_requested, :call_finished] end)
-      assert %{data: %{outcome: :error}} = List.last(entries(context))
+
+      await(fn ->
+        types(context) == [:run_started, :call_requested, :call_finished, :run_finished]
+      end)
+
+      assert %{data: %{outcome: :error}} = Enum.at(entries(context), 2)
       assert thread(context) == thread
     end
 
@@ -729,13 +738,13 @@ defmodule Shifu.StartAndCloseTest do
       assert Shifu.call(session, "wait", %{}, id: "c1") == :ok
       input = Task.async(fn -> send_and_wait(session, "m1", "hi") end)
       assert Task.yield(input, 30) == nil
-      assert length(entries(context)) == 1
+      assert length(entries(context)) == 2
       refute_received :ran
 
       :ok = :sys.resume(supervisor)
       assert Task.await(input) == :ok
       assert_receive :ran
-      await(fn -> length(entries(context)) == 3 end)
+      await(fn -> List.last(types(context)) == :run_finished end)
       assert session |> Shifu.thread() |> GenServer.whereis() |> Process.alive?()
     end
 
@@ -835,11 +844,11 @@ defmodule Shifu.StartAndCloseTest do
       Process.exit(breaks, :kill)
       # Its time limit holds while the Session starts.
       assert_receive {:DOWN, ^late, :process, _pid, :killed}, 1_000
-      await(fn -> for(n <- 2..4, do: done?(context, {"main", n})) == [true, true, true] end)
-      assert Enum.all?(entries(context), &(&1.type == :call_requested))
+      await(fn -> for(n <- 3..5, do: done?(context, {"main", n})) == [true, true, true] end)
+      assert context |> types() |> without_runs() |> Enum.uniq() == [:call_requested]
 
       send(two, :go_on)
-      await(fn -> length(entries(context)) == 6 end)
+      await(fn -> List.last(types(context)) == :run_finished end)
 
       outcomes = for %{type: :call_finished, data: data} <- entries(context), do: data.outcome
       assert Enum.sort(outcomes) == [:error, :error, :ok]
@@ -929,7 +938,11 @@ defmodule Shifu.StartAndCloseTest do
 
       FaultyTape.break(context.faults, :append, :error)
       assert Shifu.stop(session, "s1", :run) == {:error, :broken}
-      await(fn -> types(context) == [:input_received, :stop_requested, :run_finished] end)
+
+      await(fn ->
+        types(context) == [:run_started, :input_received, :stop_requested, :run_finished]
+      end)
+
       assert %{state: :starting} = Shifu.status(session)
 
       send(child, :go_on)
@@ -939,6 +952,7 @@ defmodule Shifu.StartAndCloseTest do
     test "the thread over and over: the Session ends, and can be opened again", context do
       session = start(context)
       :ok = send_and_wait(session, "m1", "hi")
+      _state = rest(context)
       supervisor = session(context)
       monitor = Process.monitor(supervisor)
 
@@ -947,8 +961,8 @@ defmodule Shifu.StartAndCloseTest do
       assert_receive {:DOWN, ^monitor, :process, ^supervisor, :shutdown}
 
       start_again(context, [])
-      assert %{position: {"main", 2}} = Shifu.status(session)
-      assert [%Entry{type: :input_received}] = entries(context)
+      assert %{position: {"main", 4}} = Shifu.status(session)
+      assert [%Entry{type: :input_received}] = without_runs(entries(context))
     end
   end
 end

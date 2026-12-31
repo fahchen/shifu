@@ -89,7 +89,7 @@ defmodule Shifu.ForkTest do
   defp status(session, name), do: Shifu.status(session, line: name)
 
   defp running(context, session, id, opts \\ []) do
-    :ok = Shifu.fork(session, "wait #{id}", [id: id] ++ opts)
+    :ok = Shifu.fork(session, "wait #{id}", [id: id, meta: %{wake: true}] ++ opts)
     {tool, held} = waiting(id)
     {tool, held, name(context, id)}
   end
@@ -653,8 +653,7 @@ defmodule Shifu.ForkTest do
           Enum.map(messages, & &1.content) == ["wait one", "wait a"]
         end)
 
-        await(fn -> Shifu.status(session)[:wait] == :model_failed end)
-        :ok = Shifu.append(session, "again", DefaultLoop.retry_model())
+        # The next Run is about the one that came while the model was asked about the first.
         {_main, held} = waiting("two")
         assert said(held) == ["wait one", "wait two"]
       end

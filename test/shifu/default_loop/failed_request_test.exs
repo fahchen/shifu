@@ -15,7 +15,7 @@ defmodule Shifu.DefaultLoop.FailedRequestTest do
       options = [base_url: "http://model.test/v1", req_options: service]
       session = start(context, plugins: [{Model, provider: {provider, options}}, DefaultLoop])
       :ok = send_and_wait(session, "m1", "hi")
-      await(fn -> Shifu.status(session)[:wait] == :model_failed end)
+      await(fn -> model_failed?(context) end)
 
       assert [%{value: {:no_retry, {:http_status, 401, "wrong key"}}}] = finished(context)
       assert_received {:request, 1, _request}
@@ -26,11 +26,11 @@ defmodule Shifu.DefaultLoop.FailedRequestTest do
   test "any tool can say that it is no use, and is not asked again", context do
     session = start(context, [], [{:error, {:no_retry, :wrong_key}}, answer("hello")])
     :ok = send_and_wait(session, "m1", "hi")
-    await(fn -> Shifu.status(session)[:wait] == :model_failed end)
+    await(fn -> model_failed?(context) end)
     assert [%{outcome: :error, value: {:no_retry, :wrong_key}}] = finished(context)
 
     :ok = Shifu.append(session, "r1", DefaultLoop.retry_model())
-    await(fn -> :run_finished in types(context) end)
+    await(fn -> Enum.count(types(context), &(&1 == :run_finished)) == 2 end)
     assert [_failed, %{outcome: :ok, value: %{text: "hello"}}] = finished(context)
   end
 
@@ -41,20 +41,27 @@ defmodule Shifu.DefaultLoop.FailedRequestTest do
     :ok = send_and_wait(session, "m1", "hi")
     await(fn -> :run_finished in types(context) end)
 
-    assert types(context) == [:input_received, :call_requested, :call_finished, :run_finished]
+    assert types(context) == [
+             :run_started,
+             :input_received,
+             :call_requested,
+             :call_finished,
+             :run_finished
+           ]
+
     assert [%{outcome: :ok, value: %{text: "hello"}}] = finished(context)
-    [requested, ended] = Enum.slice(entries(context), 1, 2)
+    [requested, ended] = Enum.slice(entries(context), 2, 2)
     assert DateTime.diff(ended.written_at, requested.written_at, :millisecond) >= 50
 
     for reason <- [{:retry_after, 50, :rate_limit}, :cut_off],
-        do: assert_received({:shifu, _id, {:notice, {:retrying, {"main", 3}, ^reason}}})
+        do: assert_received({:shifu, _id, {:notice, {:retrying, {"main", 4}, ^reason}}})
   end
 
   test "a service that wants a longer wait than allowed is not asked again", context do
     later = {:error, {:retry_after, 60_001, :rate_limit}}
     session = start(context, [max_retry_delay: 60_000], [later])
     :ok = send_and_wait(session, "m1", "hi")
-    await(fn -> Shifu.status(session)[:wait] == :model_failed end)
+    await(fn -> model_failed?(context) end)
     assert [%{outcome: :error, value: {:retry_after, 60_001, :rate_limit}}] = finished(context)
   end
 
@@ -64,9 +71,9 @@ defmodule Shifu.DefaultLoop.FailedRequestTest do
       session = start(context, opts, [{:error, :cut_off}, answer("hello")])
       :ok = Shifu.subscribe(session)
       :ok = send_and_wait(session, "m1", "hi")
-      assert_receive {:shifu, _id, {:notice, {:retrying, {"main", 3}, :cut_off}}}
+      assert_receive {:shifu, _id, {:notice, {:retrying, {"main", 4}, :cut_off}}}
       _state = rest(context)
-      assert %{wait: :calls, calls: %{{"main", 3} => _request}} = Shifu.status(session)
+      assert %{wait: :calls, calls: %{{"main", 4} => _request}} = Shifu.status(session)
       %{session: session, opts: opts}
     end
 
@@ -86,7 +93,7 @@ defmodule Shifu.DefaultLoop.FailedRequestTest do
 
       start(context, context.opts, [answer("hello")])
       await(fn -> :run_finished in types(context) end)
-      assert [%{call_id: {"main", 3}, outcome: :ok}] = finished(context)
+      assert [%{call_id: {"main", 4}, outcome: :ok}] = finished(context)
     end
 
     test "a new input waits as well", context do

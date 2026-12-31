@@ -340,6 +340,7 @@ defmodule Shifu.ForkPluginsTest do
     fork = Names.whereis({:thread, Names.line(context.id, name(context, "a"))})
     test = self()
 
+    _state = rest(context)
     # The fork is ended once the main line has that, so until then its process goes on.
     FaultyTape.break(context.faults, :append, fn _id, "main", _expected, _entries, _opts ->
       send(test, {:writing, self()})
@@ -349,7 +350,7 @@ defmodule Shifu.ForkPluginsTest do
     GenServer.reply(from, :fail)
     assert_receive {:writing, writer}
     # It isn't tried again.
-    assert %{line: "2", worked?: false, at: nil} = :sys.get_state(fork).plugins
+    assert %{line: "3", worked?: false, at: nil} = :sys.get_state(fork).plugins
     send(writer, :go_on)
 
     assert {:error, %Shifu.PluginCrash{}} = await(fn -> outcome(context, "a") end)

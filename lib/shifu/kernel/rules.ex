@@ -6,6 +6,7 @@ defmodule Shifu.Kernel.Rules do
   """
 
   alias Shifu.Entry
+  alias Shifu.Plugin
   alias Shifu.Session
   alias Shifu.Session.Call
 
@@ -16,7 +17,8 @@ defmodule Shifu.Kernel.Rules do
     * `:stopping` - the Run or the call is being stopped
     * `:not_open` - there is no such call, or it is finished
     * `:in_background` - the call is in the background already
-    * `:no_run` - there is no Run to finish
+    * `:no_run` - a call is requested without a Run, or the Run that is to end isn't open
+    * `:run_open` - there is a Run already
     * `:busy` - the Run still waits for a call
   """
   @type violation ::
@@ -25,15 +27,17 @@ defmodule Shifu.Kernel.Rules do
           | :not_open
           | :in_background
           | :no_run
+          | :run_open
           | :busy
 
   @keys %{
+    run_started: [:fresh, :kind, :meta],
+    run_finished: [:meta, :reason, :run, :status],
     input_received: [:content, :input_id, :meta],
     call_requested: [:args, :background, :meta, :source, :tool],
     call_deferred: [:call_id, :meta],
     call_finished: [:call_id, :meta, :outcome, :value],
     stop_requested: [:meta, :stop_id, :target],
-    run_finished: [:meta, :reason],
     assigns_changed: [:assigns, :beside, :by, :entry_id, :meta],
     custom_recorded: [:beside, :by, :data, :entry_id, :meta, :name],
     plugins_changed: [:forks, :given, :meta, :plugins, :tools],
@@ -80,8 +84,11 @@ defmodule Shifu.Kernel.Rules do
       Map.drop(one.data, @content) == Map.drop(other.data, @content)
   end
 
-  defp check(%{run: %{stopped_at: stop}}, :call_requested, _data) when stop != nil,
-    do: {:error, :stopping}
+  defp check(%{run: nil}, :run_started, _data), do: :ok
+  defp check(_session, :run_started, _data), do: {:error, :run_open}
+
+  defp check(%{run: nil}, :call_requested, _data), do: {:error, :no_run}
+  defp check(%{run: %{stopping: true}}, :call_requested, _data), do: {:error, :stopping}
 
   defp check(session, :call_deferred, data) do
     case open_call(session, data.call_id) do
@@ -105,16 +112,10 @@ defmodule Shifu.Kernel.Rules do
     end
   end
 
-  defp check(%{run: nil}, :run_finished, _data), do: {:error, :no_run}
+  defp check(%{run: %{id: run}} = session, :run_finished, %{run: run}),
+    do: if(Plugin.busy?(session), do: {:error, :busy}, else: :ok)
 
-  defp check(session, :run_finished, _data) do
-    waiting? =
-      Enum.any?(session.calls, fn {_id, call} ->
-        call.mode == :foreground and call.outcome == nil
-      end)
-
-    if waiting?, do: {:error, :busy}, else: :ok
-  end
+  defp check(_session, :run_finished, _data), do: {:error, :no_run}
 
   defp check(_session, _type, _data), do: :ok
 

@@ -120,8 +120,8 @@ defmodule Shifu.Plugin do
     * `:skip`, the default: the Session goes on without it. None of its callbacks is
       called any more until the line is started again or the plugin is configured
       differently.
-    * `:fail_run`: the Run fails. It is stopped, and ends with the reason `:plugin_failed`
-      and `{:plugin_crashed, plugin}` as `:error` in its `meta`. What it was asked about
+    * `:fail_run`: the Run fails. What goes on in it is stopped, and it ends with the status
+      `:failed` and the reason `{:plugin_crashed, plugin}`. What it was asked about
       isn't written, and whoever sent it gets the crash as the answer. Only the result of a
       call is a fact: that there was one is written as `:result_denied`. The next input has
       the plugin asked again. Without an open Run there is nothing to fail.
@@ -129,7 +129,7 @@ defmodule Shifu.Plugin do
   **A plugin that guards something has to be `:fail_run`.** What is skipped checks nothing
   any more: without the one that asks for approval, calls run unapproved, and without the
   one that takes out secrets, they are on the Tape for good. So is one that others can't
-  do without, such as the one that ends the Run. If a plugin has `c:check_entry/2` or
+  do without, such as the one that asks the model. If a plugin has `c:check_entry/2` or
   `c:revise_entry/2` and nobody has said which it is, there is a warning at the start.
 
   Each time it is asked counts by itself. So a plugin that breaks on every `delete_files` is
@@ -255,12 +255,25 @@ defmodule Shifu.Plugin do
   status of the Session. With `:after`, plugins are asked again after that many
   milliseconds even if nothing happened, or right away if that is over already. No
   entries are the same as `:pass`.
+
+  A Run goes on until every plugin passes and none of its foreground calls is open. So
+  `:wait` keeps it open, and so does a call that is held. `{:fail, reason}` has it end as
+  failed: what goes on in it is stopped, and nobody opens the next one for what it was
+  about.
+
+  Without a Run, `:run` opens one of the kind `:model`, in which plugins are asked again. A
+  call opens one of the kind `:call`. `{:wait, reason}` keeps later plugins from doing
+  so, and the line is idle all the same.
+
+  `:run` in a Run and `:fail` without one are wrong answers, which is a crash.
   """
   @type step ::
           :pass
           | {:ok, [Entry.t()]}
           | {:wait, reason :: term()}
           | {:wait, reason :: term(), [{:after, integer()}]}
+          | :run
+          | {:fail, reason :: term()}
 
   @doc """
   Says what the plugin brings along. Asked when the Session starts. If it crashes or
@@ -276,8 +289,8 @@ defmodule Shifu.Plugin do
 
   It should look at nothing but the Session. The first plugin that doesn't answer
   `:pass` decides. If other plugins deny its proposal and nothing gets written,
-  the next plugin is asked. The same goes if an entry isn't allowed, such as the end
-  of a Run while there is none: then nothing of the proposal is written, and the
+  the next plugin is asked. The same goes if an entry isn't allowed, such as to stop a call
+  that is over: then nothing of the proposal is written, and the
   application gets a notice. Plugins are also asked when no Run is open, but not
   while one is being stopped: nothing may start then, and the kernel ends it.
   """
@@ -522,9 +535,9 @@ defmodule Shifu.Plugin do
   stop.
   """
   @spec stopping?(Session.t()) :: boolean()
-  def stopping?(%Session{run: run}), do: run != nil and run.stopped_at != nil
+  def stopping?(%Session{run: run}), do: run != nil and run.stopping
 
-  @doc "Whether the Run still waits for a call."
+  @doc "Whether the open Run still waits for a call."
   @spec busy?(Session.t()) :: boolean()
   def busy?(%Session{calls: calls}) do
     Enum.any?(calls, fn {_id, call} -> call.mode == :foreground and call.outcome == nil end)
@@ -564,8 +577,4 @@ defmodule Shifu.Plugin do
   @spec custom(String.t(), term(), [{:version, pos_integer()} | {:meta, map()}]) :: Entry.t()
   def custom(name, data, opts \\ []),
     do: Entry.custom_recorded(name, data, Keyword.take(opts, [:version, :meta]))
-
-  @doc "Proposes to finish the Run."
-  @spec run_finished(term(), map()) :: Entry.t()
-  def run_finished(reason \\ :done, meta \\ %{}), do: Entry.run_finished(reason, meta)
 end

@@ -1,6 +1,6 @@
 defmodule Shifu.DefaultLoop do
   @moduledoc """
-  The loop Shifu ships with: decides when to ask the model and when a Run is over.
+  The loop Shifu ships with: decides when to ask the model.
 
   It is an ordinary plugin that uses nothing but the public contracts, so an
   application can replace it with its own. Configure it last, so that other
@@ -8,15 +8,22 @@ defmodule Shifu.DefaultLoop do
 
       plugins: [MyApp.Approval, {Shifu.DefaultLoop, model_params: %{model: "large"}}]
 
-  Whenever it is asked for the next step, it does the first of these that
-  applies:
+  A Run asks the model at most once. So to read a file and to answer takes two:
+
+      Run 1   ask the model, which wants to read a file; read it
+      Run 2   ask the model with the content; it answers
+
+  In a Run it does the first of these that applies:
 
     1. create the tool calls the model asked for
     2. wait for the foreground calls of the Run
-    3. ask the model, if there is something it has not seen: an input, a result
-       or a note that a call moved to the background. This opens a Run if none
-       is open.
-    4. finish the Run. Background calls go on.
+    3. have the Run fail if its request to the model has
+    4. ask the model, if the Run is there for that and hasn't, and there is something the
+       model has not seen: an input, a result or a note that a call moved to the
+       background
+    5. pass, which ends the Run. Background calls go on.
+
+  Without a Run it opens the next one if there is something the model has not seen.
 
   ## Options
 
@@ -56,9 +63,9 @@ defmodule Shifu.DefaultLoop do
 
   How often a request is tried is up to the tool, see `Shifu.Model`, and "Trying again" in
   `Shifu.Tool` for one of your own. The loop hears only of the outcome. If that is a
-  failure, it doesn't ask again. The Run stays open, a new input waits as well, and the
-  status says `wait: :model_failed` until the application writes `retry_model/0` or stops
-  the Run. A fork ends with that failure.
+  failure, it doesn't ask again: the Run ends as `:failed`, with `{:model_failed, value}` as
+  the reason. The next input has the model asked again, and so does `retry_model/0`. A fork
+  ends with that failure.
 
   A request that is stopped is cancelled. If the answer was there first, it stays in
   the conversation, but the tools it asks for don't start.
@@ -82,8 +89,11 @@ defmodule Shifu.DefaultLoop do
   read it. It is not there before the first message.
 
   Setting it with `Shifu.assign/3` replaces the conversation, and `[]` starts a new
-  one. Do that between Runs. While a tool runs, the request for it is gone then, and
+  one. Do that while the line is idle. While a tool runs, the request for it is gone then, and
   models refuse a result without one.
+
+  `assigns.conclusion` is the text of the last answer of the line, `nil` before the first.
+  A fork reports it once it is idle.
 
   A call that moves to the background has two messages with the same source: a
   note that it is running, and later its result.
@@ -100,9 +110,11 @@ defmodule Shifu.DefaultLoop do
   These are added to the conversation, but the model is not asked because of
   them:
 
+    * calls of the application, unless they have `wake: true` in their metadata
     * calls with `wake: false` in their metadata, and those above. If the model didn't
       ask for such a call, the note that it is in the background doesn't wake it either.
-    * foreground calls that end while their Run is being stopped
+    * foreground calls of a Run that is stopped or fails. What came in during that Run and
+      the model hasn't been asked about is a reason for the next one.
     * background calls that were stopped
   """
 
@@ -223,7 +235,8 @@ defmodule Shifu.DefaultLoop do
   def retract_input(input_id), do: custom(@retract_input, %{input_id: input_id})
 
   @doc """
-  An entry that makes the loop ask the model again after a request has failed.
+  An entry that makes the loop ask the model again after a Run has failed. After any other
+  Run it changes nothing.
   """
   @spec retry_model() :: Entry.t()
   def retry_model, do: custom(@retry_model, nil)
@@ -274,14 +287,17 @@ defmodule Shifu.DefaultLoop do
   # Private state:
   #
   #   :todo       calls the model asked for that are not created yet
-  #   :news       positions of the entries the model has not seen
+  #   :news       what the model has not seen: the position of each entry, and whether
+  #               it is an input, or an outcome or note, which only wakes the model if its
+  #               Run ends by itself
   #   :seen       position of the last request that succeeded
   #   :inputs     position of each input that has an ID, by that. `ids` of the Session
   #               has those of its own line only.
   #   :retracted  positions of inputs to remove once no request is running
-  #   :failed?    the last request has, and nobody has said to try again
-  #   :error      what it ended as
-  #   :since      position of the entry that opened the line, if it is a fork
+  #   :taken      up to where the inputs are what this Run is about: the position of the
+  #               request, or of a stop before that, `nil` until then. The start of the Tape
+  #               if it is about none.
+  #   :failed     why the last Run fails or has failed, in a tuple
   #   :summed_up  position of the entry that put the summary there
   #   :repeats    how often the model's calls failed, by tool and arguments, since
   #               one succeeded
@@ -294,9 +310,8 @@ defmodule Shifu.DefaultLoop do
       seen: @start,
       inputs: %{},
       retracted: [],
-      failed?: false,
-      error: nil,
-      since: @start,
+      taken: nil,
+      failed: nil,
       summed_up: @start,
       repeats: %{}
     }
@@ -318,14 +333,37 @@ defmodule Shifu.DefaultLoop do
     session
     |> say(entry, %{role: :user, content: data.content})
     |> note_input(data.input_id, entry)
-    |> add_news(entry)
+    |> add_news(entry, :input)
     |> put_private(:repeats, %{})
   end
 
+  def apply_entry(session, %{type: :run_started, data: %{kind: kind}}) do
+    # One that never asks the model leaves all inputs to the next Run.
+    taken = if kind == :call, do: @start
+    session |> put_private(:taken, taken) |> put_private(:failed, nil)
+  end
+
+  # Models expect a result for every tool they asked for, also for one that is not wanted
+  # any more.
+  def apply_entry(session, %{type: :run_finished, data: %{status: :completed}}), do: session
+
+  def apply_entry(session, %{type: :run_finished, data: data} = entry) do
+    failed = if data.status == :failed, do: {data.reason}
+
+    session
+    |> cancel_todo(entry)
+    |> forget(session.private.taken)
+    |> put_private(:failed, failed)
+  end
+
   # A denied call gets here too: its request is written along with its outcome.
-  def apply_entry(session, %{type: :call_requested, data: %{source: source}}) do
+  def apply_entry(session, %{type: :call_requested, data: %{source: source} = data} = entry) do
     todo = Enum.reject(session.private.todo, &(&1.data.source == source))
-    put_private(session, :todo, todo)
+    session = put_private(session, :todo, todo)
+
+    if data.tool == @model and source == session.plugin,
+      do: put_private(session, :taken, Entry.position(entry)),
+      else: session
   end
 
   def apply_entry(session, %{type: :call_deferred, data: data} = entry) do
@@ -335,7 +373,7 @@ defmodule Shifu.DefaultLoop do
       session
     else
       session = reply(session, entry, call, {:running, data.meta[:note]})
-      if quiet_note?(call), do: session, else: add_news(session, entry)
+      if quiet_note?(call), do: session, else: add_news(session, entry, :outcome)
     end
   end
 
@@ -354,38 +392,37 @@ defmodule Shifu.DefaultLoop do
 
       true ->
         session = session |> reply(entry, call, {data.outcome, data.value}) |> count_repeats(call)
-        if quiet?(session, call), do: session, else: add_news(session, entry)
+        if quiet?(call), do: session, else: add_news(session, entry, :outcome)
     end
   end
 
-  # Whatever came before a stop is no longer a reason to ask the model. That also
-  # goes for a stop of the request alone.
-  def apply_entry(session, %{type: :stop_requested, data: %{target: target}} = entry) do
-    if target == :run or model_request?(session, session.calls[target]) do
-      session
-      |> cancel_todo(entry)
-      |> put_private(:news, [])
-    else
-      session
-    end
+  # What the Run was about is no longer a reason to ask the model once it has ended.
+  def apply_entry(%{run: nil} = session, %{type: :stop_requested, data: %{target: :run}} = entry),
+    do: session |> cancel_todo(entry) |> forget(@start)
+
+  def apply_entry(session, %{type: :stop_requested, data: %{target: :run}} = entry),
+    do: put_private(session, :taken, session.private.taken || Entry.position(entry))
+
+  # Nor is it once the request alone is stopped.
+  def apply_entry(session, %{type: :stop_requested, data: %{target: target}}) do
+    if model_request?(session, session.calls[target]),
+      do: forget(session, session.private.taken),
+      else: session
   end
 
   # Maybe it goes on from where calls of an answer were still to be created. Those are
-  # not wanted any more.
-  def apply_entry(session, %{type: :thread_rewound} = entry), do: cancel_todo(session, entry)
+  # not wanted any more, and what the line is told next is the only reason to ask the model.
+  def apply_entry(session, %{type: :thread_rewound} = entry), do: go_on(session, entry)
 
-  # Nor are they in a fork, and what came before on the path is not of this line.
+  # What was concluded before on the path is not of this line.
   def apply_entry(session, %{type: :fork_started} = entry),
-    do: session |> cancel_todo(entry) |> put_private(:since, Entry.position(entry))
+    do: session |> go_on(entry) |> assign(:conclusion, nil)
 
-  # A fork that gives up has nothing left to ask.
-  def apply_entry(session, %{type: :run_finished, data: %{reason: :model_failed}}),
-    do: session |> put_private(:news, []) |> put_private(:failed?, false)
-
-  def apply_entry(session, %{type: :run_finished}), do: put_private(session, :failed?, false)
-
-  def apply_entry(session, %{type: :custom_recorded, data: %{name: @retry_model}}),
-    do: put_private(session, :failed?, false)
+  def apply_entry(
+        %{private: %{failed: {_reason}}} = session,
+        %{type: :custom_recorded, data: %{name: @retry_model}} = entry
+      ),
+      do: add_news(session, entry, :input)
 
   def apply_entry(session, %{
         type: :custom_recorded,
@@ -425,17 +462,21 @@ defmodule Shifu.DefaultLoop do
     end
   end
 
-  # Not asked while a Run is being stopped: the kernel ends that one.
   @impl Shifu.Plugin
-  def propose(%{private: private} = session) do
+  def propose(%{run: nil, private: private}), do: if(private.news == [], do: :pass, else: :run)
+
+  def propose(%{private: private, plugin: me} = session) do
     cond do
       private.todo != [] -> {:ok, private.todo}
       busy?(session) -> {:wait, :calls}
-      private.news != [] -> ask_model(session)
-      session.run != nil -> {:ok, [run_finished(:done, concluded(session))]}
+      private.failed != nil -> {:fail, elem(private.failed, 0)}
+      asks?(session) -> {:ok, [call(@model, private.opts.model_params, source: me)]}
       true -> :pass
     end
   end
+
+  defp asks?(%{run: %{kind: kind}, private: %{taken: taken, news: news}}),
+    do: kind == :model and taken == nil and news != []
 
   # In the background a request would no longer keep the loop from sending the
   # next one.
@@ -492,28 +533,6 @@ defmodule Shifu.DefaultLoop do
     end
   end
 
-  # Nobody can have a fork try again once nothing else goes on in it, so it ends.
-  defp ask_model(%{private: %{failed?: false, opts: opts}, plugin: me}),
-    do: {:ok, [call(@model, opts.model_params, source: me)]}
-
-  defp ask_model(%{line: @main}), do: {:wait, :model_failed}
-
-  defp ask_model(session),
-    do: {:ok, [run_finished(:model_failed, %{error: session.private.error})]}
-
-  # What a fork says to the line that opened it: its last answer.
-  defp concluded(%{line: @main}), do: %{}
-
-  defp concluded(%{private: %{since: since}} = session) do
-    answer =
-      session
-      |> messages()
-      |> Enum.filter(&(&1.role == :assistant and later?(session, &1.position, since)))
-      |> List.last()
-
-    if answer, do: %{conclusion: answer.content.text}, else: %{}
-  end
-
   # The model may ask for a tool that is called "model", and other plugins may use
   # it too. Only the source tells whose request it is.
   defp model_request?(%{plugin: me}, %Call{tool: tool, source: source}),
@@ -530,11 +549,11 @@ defmodule Shifu.DefaultLoop do
 
       # Stopping a request is not a failure of the model, and nor is going back to
       # where one was open.
-      call.stopping or data.value in @left ->
+      call.stopping or data.outcome == :cancelled ->
         session
 
       true ->
-        session |> put_private(:error, data.value) |> put_private(:failed?, true)
+        put_private(session, :failed, {{:model_failed, data.value}})
     end
   end
 
@@ -557,10 +576,12 @@ defmodule Shifu.DefaultLoop do
       session
       |> say(entry, if(summed_up?, do: before_summary(message), else: message))
       |> put_private(:seen, request)
-      |> put_private(:news, Enum.filter(session.private.news, &later?(session, &1, request)))
+      |> assign(:conclusion, data.value.text)
+      |> put_private(:news, later_news(session, request))
       |> put_private(:todo, tool_calls(entry))
 
-    if call.stopping, do: cancel_todo(session, entry), else: session
+    # The end of the Run does that if all of it is being stopped.
+    if call.stopping and not stopping?(session), do: cancel_todo(session, entry), else: session
   end
 
   defp before_summary(%{role: :assistant} = answer), do: Map.put(answer, :before_summary, true)
@@ -593,8 +614,20 @@ defmodule Shifu.DefaultLoop do
         do: call(tool.name, tool.args, source: {Entry.position(entry), index})
   end
 
-  # Models expect a result for every tool they asked for, also for one that never
-  # started.
+  defp later_news(session, position),
+    do: Enum.filter(session.private.news, fn {at, _what} -> later?(session, at, position) end)
+
+  # The Run of a request that wasn't answered is over. What came in after the request, or in a
+  # Run that was never to make one, is left for the next Run.
+  defp forget(session, nil), do: put_private(session, :news, [])
+
+  defp forget(session, taken) do
+    inputs = session |> later_news(taken) |> Enum.filter(&match?({_at, :input}, &1))
+    put_private(session, :news, inputs)
+  end
+
+  defp go_on(session, entry), do: session |> cancel_todo(entry) |> put_private(:news, [])
+
   defp cancel_todo(session, entry) do
     session.private.todo
     |> Enum.reduce(session, &reply(&2, entry, &1.data, {:cancelled, nil}, "It never started."))
@@ -607,7 +640,7 @@ defmodule Shifu.DefaultLoop do
 
     session
     |> assign(:messages, messages)
-    |> put_private(:news, private.news -- unseen)
+    |> put_private(:news, Enum.reject(private.news, fn {at, _what} -> at in unseen end))
     |> put_private(:retracted, [])
   end
 
@@ -633,15 +666,18 @@ defmodule Shifu.DefaultLoop do
   defp hidden?(call), do: call.meta[:message] == false and not asked_by_model?(call)
 
   # The model goes on as soon as it hears that its own call is in the background.
-  defp quiet_note?(call), do: call.meta[:wake] == false and not asked_by_model?(call)
+  defp quiet_note?(call), do: not wakes?(call) and not asked_by_model?(call)
 
   defp asked_by_model?(%Call{source: {position, _index}}), do: is_position(position)
   defp asked_by_model?(_call), do: false
 
   # Results that don't wake the model.
-  defp quiet?(_session, %Call{meta: %{wake: false}}), do: true
-  defp quiet?(_session, %Call{mode: :background, stopping: stopping}), do: stopping
-  defp quiet?(session, _call), do: stopping?(session)
+  defp quiet?(%Call{mode: :background, stopping: true}), do: true
+  defp quiet?(call), do: not wakes?(call)
+
+  # Whoever asked for it is told. For a call of the application that is the application.
+  defp wakes?(%Call{source: {:app, _id}, meta: meta}), do: meta[:wake] == true
+  defp wakes?(%Call{meta: meta}), do: meta[:wake] != false
 
   defp reply(session, entry, call, content),
     do: reply(session, entry, call, content, note(content))
@@ -691,8 +727,8 @@ defmodule Shifu.DefaultLoop do
     assign(session, :messages, messages(session) ++ [message])
   end
 
-  defp add_news(session, entry),
-    do: put_private(session, :news, [Entry.position(entry) | session.private.news])
+  defp add_news(session, entry, what),
+    do: put_private(session, :news, [{Entry.position(entry), what} | session.private.news])
 
   # To find it again when the application takes it back.
   defp note_input(session, nil, _entry), do: session

@@ -12,6 +12,7 @@ defmodule Shifu.SessionCase do
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.Runtime
   alias Shifu.Model
+  alias Shifu.StaysOpen
   alias Shifu.Tape
   alias Shifu.Toolbox
 
@@ -35,7 +36,9 @@ defmodule Shifu.SessionCase do
   @doc """
   Starts the Session of the test.
 
-  Besides the usual options it takes `:toolbox`, the tools for a `Shifu.Toolbox`.
+  Besides the usual options it takes `:toolbox`, the tools for a `Shifu.Toolbox`, and
+  `run: :stays_open` for a `Shifu.StaysOpen`. Without that, a Run in which no plugin has
+  anything to do is over at once.
   """
   @spec start(map(), keyword()) :: Shifu.session()
   def start(context, opts \\ []) do
@@ -64,7 +67,9 @@ defmodule Shifu.SessionCase do
   defp options(context, opts) do
     {toolbox, opts} = Keyword.pop(opts, :toolbox, %{})
     {plugins, opts} = Keyword.pop(opts, :plugins, [])
+    {run, opts} = Keyword.pop(opts, :run)
     plugins = Enum.concat(plugins, [{Toolbox, tools: toolbox}])
+    plugins = if run == :stays_open, do: Enum.concat(plugins, [StaysOpen]), else: plugins
     [id: context.id, tape: context.storage, plugins: Held.name(without_delay(plugins))] ++ opts
   end
 
@@ -376,4 +381,33 @@ defmodule Shifu.SessionCase do
   @doc "The types of those entries."
   @spec types(map()) :: [atom()]
   def types(context), do: Enum.map(entries(context), & &1.type)
+
+  @doc "Waits until no Run is open on the main line and nothing opens the next one."
+  @spec await_idle(map()) :: :ok
+  def await_idle(context) do
+    await(fn ->
+      runtime = rest(context).runtime
+      runtime.idle? and not runtime.starting? and Runtime.current?(runtime)
+    end)
+
+    :ok
+  end
+
+  @doc "Whether the main line has ended its last Run because the request to the model failed."
+  @spec model_failed?(map()) :: boolean()
+  def model_failed?(context) do
+    match?(
+      %{type: :run_finished, data: %{status: :failed, reason: {:model_failed, _why}}},
+      context |> entries() |> Enum.filter(&(&1.line == "main")) |> List.last()
+    )
+  end
+
+  @doc "Entries, or their types, without the start and the end of each Run."
+  @spec without_runs([Shifu.Entry.t() | atom()]) :: [Shifu.Entry.t() | atom()]
+  def without_runs(entries) do
+    Enum.reject(entries, fn entry ->
+      type = if is_atom(entry), do: entry, else: entry.type
+      type in [:run_started, :run_finished]
+    end)
+  end
 end

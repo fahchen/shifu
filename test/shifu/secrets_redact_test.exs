@@ -40,15 +40,6 @@ defmodule Shifu.SecretsRedactTest do
     use Shifu.Scripted, only: [:propose, :prepare_entry, :check_entry]
   end
 
-  # Ends a Run as soon as nothing is waited for.
-  defp finish(%{run: nil}), do: :pass
-
-  defp finish(session) do
-    if Shifu.Plugin.busy?(session),
-      do: :pass,
-      else: {:ok, [Shifu.Plugin.run_finished()]}
-  end
-
   defp secrets(opts \\ []),
     do: {Secrets, Keyword.merge([secrets: %{"github" => {:env, @env}}], opts)}
 
@@ -262,7 +253,7 @@ defmodule Shifu.SecretsRedactTest do
     end
 
     test "takes nothing that no read of the Run got, and drops it with the Run", context do
-      loop = {Scripted, propose: &finish/1}
+      loop = {Scripted, propose: fn _session -> :pass end}
       toolbox = %{"say" => saying(@token), "use" => reading(&{:ok, &1})}
       session = session(context, toolbox, more: [loop])
 
@@ -284,7 +275,7 @@ defmodule Shifu.SecretsRedactTest do
     end
 
     test "goes on for a call in the background until it has its outcome", context do
-      loop = {Scripted, propose: &finish/1}
+      loop = {Scripted, propose: fn _session -> :pass end}
       toolbox = %{"hold" => holding(self()), "say" => saying(@token)}
       session = session(context, toolbox, more: [loop])
       call(session, "hold", "c1", background: true)
@@ -306,12 +297,12 @@ defmodule Shifu.SecretsRedactTest do
     end
 
     test "also for a call that is moved there after it has read", context do
-      loop = {Scripted, propose: &finish/1}
+      loop = {Scripted, propose: fn _session -> :pass end}
       session = session(context, %{"hold" => holding(self())}, more: [loop])
       call(session, "hold", "c1")
       assert_receive {:holding, held}
 
-      :ok = Shifu.background(session, {"main", 2})
+      :ok = Shifu.background(session, {"main", 3})
       run_over(session)
       assert map_size(kept(context)) == 1
 
@@ -422,7 +413,7 @@ defmodule Shifu.SecretsRedactTest do
       assert result_of(context, "c1").value == @token
       assert kept(context) == %{}
 
-      assert [_request, _read, %{data: %{value: @placeholder}} | _rest] = on_tape(context)
+      assert [_run, _request, _read, %{data: %{value: @placeholder}} | _rest] = on_tape(context)
     end
 
     test "has to be true or false", context do
@@ -550,7 +541,7 @@ defmodule Shifu.SecretsRedactTest do
       :erlang.trace(first, true, [:receive])
       assert_receive {:trace, ^first, :receive, :subscribe}
 
-      entry = written("main", 9, Entry.run_finished(:done))
+      entry = written("main", 9, Entry.run_finished({"main", 1}, :completed))
       send(first, {:shifu, context.id, {:notice, :something}})
       send(first, {:shifu, context.id, {:entry, %{entry | number: 3}}})
       await(fn -> :sys.get_state(keeper).seen == %{"main" => 3} end)
@@ -581,10 +572,11 @@ defmodule Shifu.SecretsRedactTest do
 
       # Another fork cancels what is open where it goes on from.
       forked = Entry.call_finished({"main", 4}, :cancelled, :forked)
-      tell(keeper, "8", [Entry.fork_started({"main", 8}), forked, Entry.run_finished(:stopped)])
+      forked_run = Entry.run_finished({"main", 1}, :cancelled, :forked)
+      tell(keeper, "8", [Entry.fork_started({"main", 8}), forked, forked_run])
       assert Map.keys(kept_by(keeper)) == [{"6", 7}, {"main", 5}]
 
-      tell(keeper, "main", 9, Entry.run_finished(:done))
+      tell(keeper, "main", 9, Entry.run_finished({"main", 1}, :completed))
       assert Map.keys(kept_by(keeper)) == [{"6", 7}, {"main", 5}]
       tell(keeper, "main", 10, Entry.call_finished({"main", 4}, :ok, "done"))
       assert Map.keys(kept_by(keeper)) == [{"6", 7}]
@@ -616,10 +608,10 @@ defmodule Shifu.SecretsRedactTest do
       session = session(context, %{"stream" => piece})
       call(session, "stream", "c1")
 
-      assert_receive {:shifu, _id, {:notice, {:output, {"main", 2}, "nothing read"}}}
+      assert_receive {:shifu, _id, {:notice, {:output, {"main", 3}, "nothing read"}}}
 
       assert_receive {:shifu, _id,
-                      {:notice, {:output, {"main", 2}, "line with " <> @placeholder}}}
+                      {:notice, {:output, {"main", 3}, "line with " <> @placeholder}}}
     end
 
     test "hidden_env/1 keeps the variables of secrets from a command", context do

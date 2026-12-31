@@ -6,11 +6,10 @@ defmodule Shifu.PluginProcessesTest do
   alias Shifu.Kernel.Names
   alias Shifu.Starting
 
-  defmodule Finisher do
+  defmodule Passes do
     use Shifu.Plugin
 
-    def propose(%{run: nil}), do: :pass
-    def propose(_session), do: {:ok, [run_finished()]}
+    def propose(_session), do: :pass
   end
 
   defmodule Echo do
@@ -110,7 +109,7 @@ defmodule Shifu.PluginProcessesTest do
       {:ok, pid}
     end
 
-    plugins = [Finisher, Echo, {Starting, fun: [first, Starting.waits(self())]}]
+    plugins = [Passes, Echo, {Starting, fun: [first, Starting.waits(self())]}]
 
     {:ok, session} =
       Shifu.start_session(
@@ -121,7 +120,7 @@ defmodule Shifu.PluginProcessesTest do
 
     assert_receive {:starting, one}
     assert %{state: :starting, plugins: during} = Shifu.status(session)
-    assert %{Finisher => :no_processes, Echo => :running, Starting => :starting} = during
+    assert %{Passes => :no_processes, Echo => :running, Starting => :starting} = during
     assert Shifu.subscribe(session) == :ok
     assert_received {:first, first}
     monitor = Process.monitor(first)
@@ -133,12 +132,12 @@ defmodule Shifu.PluginProcessesTest do
     assert_receive {:DOWN, ^monitor, :process, ^first, _reason}
     assert Names.whereis({:plugin_children, context.id, Starting}) == nil
 
-    stopped = %{Finisher => :no_processes, Echo => :running, Starting => :stopped}
+    stopped = %{Passes => :no_processes, Echo => :running, Starting => :stopped}
     # The notice may come before the Tape is read.
     await(fn -> match?(%{state: :ready}, Shifu.status(session)) end)
     assert %{state: :ready, plugins: ^stopped} = Shifu.status(session)
     assert send_and_wait(session, "m1", "hi") == :ok
-    await(fn -> types(context) == [:input_received, :run_finished] end)
+    await(fn -> types(context) == [:run_started, :input_received, :run_finished] end)
 
     # The next thread tries again.
     kill_thread(context)
@@ -165,7 +164,7 @@ defmodule Shifu.PluginProcessesTest do
   end
 
   test "that crash over and over only stop their plugin", context do
-    session = start(context, plugins: [Echo, {Echo, as: :docs}])
+    session = start(context, run: :stays_open, plugins: [Echo, {Echo, as: :docs}])
     assert Shifu.subscribe(session) == :ok
     supervisor = Names.whereis({:plugin_children, context.id, Echo})
     monitor = Process.monitor(supervisor)
@@ -256,8 +255,8 @@ defmodule Shifu.PluginProcessesTest do
   end
 
   test "end with the thread, and the next one starts them", context do
-    plugins = [Echo, {Starting, fun: fn -> {:error, :no_network} end}, Finisher]
-    states = %{Echo => :running, Starting => :stopped, Finisher => :no_processes}
+    plugins = [Echo, {Starting, fun: fn -> {:error, :no_network} end}, Passes]
+    states = %{Echo => :running, Starting => :stopped, Passes => :no_processes}
     session = start(context, plugins: plugins)
     now(session, states)
     process = plugin(context, Echo)

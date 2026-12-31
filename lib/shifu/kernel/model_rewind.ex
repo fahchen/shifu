@@ -6,8 +6,8 @@ defmodule Shifu.Kernel.ModelRewind do
   The result of such a call waits until the other calls of the Run have ended.
   Then the line is looked at where it goes back to, and the plugins there are got
   ready, as for `Shifu.rewind/3`. One group is written: the
-  outcome of the call, on the part that is left, `:thread_rewound`, the calls open at
-  that point as cancelled, and the text as an input. The Run goes on.
+  outcome of the call and the end of the Run, on the part that is left, `:thread_rewound`,
+  what is open at that point as cancelled, and the next Run with the text as its input.
 
   Unlike a stop, this is something plugins have a say in. They are asked about the
   outcome and the text, with the Session as it is before going back: it still
@@ -193,6 +193,7 @@ defmodule Shifu.Kernel.ModelRewind do
          {:ok, left} <- Gate.put(draft, outcome),
          # A plugin may deny the result.
          true <- Enum.any?(left.entries, &match?(%{data: %{call_id: ^id, outcome: :ok}}, &1)),
+         {:ok, left} <- Draft.put(left, Entry.run_finished(session.run.id, :completed)),
          {:ok, said} <- Gate.put(left, rewind.proof) do
       {{:group, assemble(left, said, rewind, list)}, draft}
     else
@@ -214,9 +215,8 @@ defmodule Shifu.Kernel.ModelRewind do
   # moves back by what comes between.
   defp assemble(left, said, rewind, list) do
     before = Draft.entries(left)
-    cancelled = for call <- rewind.calls, do: Entry.call_finished(call, :cancelled, :rewound)
-    changed = if rewind.list == list, do: [], else: [Entry.plugins_changed(list)]
-    between = Enum.concat([[rewind.entry], cancelled, changed])
+    next = [Entry.run_started(:model, false)]
+    between = Enum.concat(Runtime.group(rewind, list, :rewound), next)
 
     said = said |> Draft.entries() |> Enum.drop(length(before))
     Enum.concat([before, between, Enum.map(said, &shift(&1, length(between)))])

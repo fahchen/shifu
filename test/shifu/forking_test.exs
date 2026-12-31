@@ -166,14 +166,18 @@ defmodule Shifu.ForkingTest do
                  &(&1.type == :input_received and &1.data.input_id == "m1")
                )
 
-      {before, [rewound, said | _rest]} =
+      {before, [rewound, left, started, said | _rest]} =
         Enum.split_while(all_entries(context), &(&1.type != :thread_rewound))
 
-      outcome = List.last(before)
+      [outcome, ended] = Enum.take(before, -2)
 
       assert %{type: :call_finished, data: %{outcome: :ok, value: %{rewound_to: to}}} = outcome
       assert to == Entry.position(input)
       assert %{type: :thread_rewound, data: %{from: ^to, rewind_id: nil}} = rewound
+      # The Run it was asked for in, and the one that was open there.
+      assert %{type: :run_finished, data: %{status: :completed}} = ended
+      assert %{type: :run_finished, data: %{status: :cancelled, reason: :rewound}} = left
+      assert %{type: :run_started, data: %{kind: :model, fresh: false}} = started
       assert %{type: :input_received, data: data} = said
       assert data.input_id == {:rewind, outcome.data.call_id}
       assert data.meta == %{rewound_to: to}
@@ -186,10 +190,10 @@ defmodule Shifu.ForkingTest do
       assert [%{role: :user}, %{role: :user}, %{role: :assistant}] = messages(context)
       assert ran(context) == ["search"]
 
-      assert [%{type: :run_finished, data: %{reason: :done}} | _earlier] =
+      assert [%{type: :run_finished, data: %{status: :completed}} | _earlier] =
                Enum.reverse(all_entries(context))
 
-      assert Enum.count(all_entries(context), &(&1.type == :run_finished)) == 1
+      assert Enum.count(all_entries(context), &(&1.type == :run_finished)) == 4
     end
 
     test "says nothing of tools if none ran", context do
@@ -296,7 +300,7 @@ defmodule Shifu.ForkingTest do
       assert_receive {:back, "two", two}
 
       send(two, :go)
-      await(fn -> match?(%{status: :finished}, rest(context).runtime.calls.open[{"main", 6}]) end)
+      await(fn -> match?(%{status: :finished}, rest(context).runtime.calls.open[{"main", 7}]) end)
       send(one, :go)
       over(context, session)
 
@@ -669,7 +673,17 @@ defmodule Shifu.ForkingTest do
       end)
 
       send(pipeline, :go)
-      assert_receive {:group, [:call_finished, :thread_rewound, :input_received]}
+      assert_receive {:group, group}
+
+      assert group == [
+               :call_finished,
+               :run_finished,
+               :thread_rewound,
+               :run_finished,
+               :run_started,
+               :input_received
+             ]
+
       over(context, session)
     end
 

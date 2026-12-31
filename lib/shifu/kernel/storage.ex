@@ -225,7 +225,7 @@ defmodule Shifu.Kernel.Storage do
 
   @doc """
   What a rewind to a position, or a fork from there, needs to know of the line of `initial`
-  there: whether a Run is open, which calls are, and the list of plugins.
+  there: the ID of the open Run, which calls are, and the list of plugins.
   """
   @spec target(Tape.t(), State.t(), Entry.from()) :: {:ok, map()} | {:error, term()}
   def target(%Tape{} = tape, %State{} = initial, from) do
@@ -233,7 +233,9 @@ defmodule Shifu.Kernel.Storage do
       %{session: session} = Enum.reduce(steps, state, &State.record(&2, &1))
       calls = for {id, %{outcome: nil}} <- session.calls, do: id
       list = session.configured
-      {:ok, %{from: from, run?: session.run != nil, calls: Enum.sort(calls), list: list}}
+
+      {:ok,
+       %{from: from, run: session.run && session.run.id, calls: Enum.sort(calls), list: list}}
     end
   end
 

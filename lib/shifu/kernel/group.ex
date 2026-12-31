@@ -50,7 +50,7 @@ defmodule Shifu.Kernel.Group do
   @idle %{held: [], wait: nil, after: nil}
 
   @doc """
-  Takes an entry that came from outside.
+  Takes an entry that came from outside. An input or a call opens a Run if there is none.
 
   That is an input, a call or another entry of the application, a move to the
   background, or the result of a call, with the values that the tool has `added` for
@@ -58,10 +58,11 @@ defmodule Shifu.Kernel.Group do
   `Shifu.Kernel.Runtime.force/3` instead.
   """
   @spec take(Draft.t(), Entry.t(), [Entry.t()]) :: {:ok | refusal(), Draft.t()}
-  def take(%Draft{state: state} = draft, %Entry{} = entry, added \\ []) do
-    with :ok <- Rules.check(state.session, entry),
-         {:ok, draft} <- Gate.put(draft, from_app(entry), added) do
-      {:ok, draft}
+  def take(%Draft{} = draft, %Entry{} = entry, added \\ []) do
+    with {:ok, opened} <- open_for(draft, entry),
+         :ok <- Rules.check(opened.state.session, entry),
+         {:ok, written} <- Gate.put(opened, from_app(entry), added) do
+      {:ok, written}
     else
       {:error, violation} -> {{:error, violation}, draft}
       {:deny, reason} -> {{:rejected, reason}, draft}
@@ -70,18 +71,38 @@ defmodule Shifu.Kernel.Group do
     end
   end
 
+  defp open_for(%{state: %{session: %{run: nil} = session}} = draft, %{type: type} = entry)
+       when type in [:input_received, :call_requested] do
+    if Session.find_duplicate(session, entry),
+      do: {:ok, draft},
+      else: Draft.open_run(draft, if(type == :input_received, do: :model, else: :call))
+  end
+
+  defp open_for(draft, _entry), do: {:ok, draft}
+
   @doc """
   Decides what to do next.
 
   Plugins are asked in order, and the first one with an answer decides. If its
   proposal is denied as a whole or isn't allowed, the next one is asked. None is
   while the Run is being stopped.
+
+  A call that is proposed without a Run opens one for it. If no plugin has anything to
+  propose or to wait for, and no foreground call is open, the Run is over.
+
+  With `{:fail, reason}` nothing is written yet: the caller has the Run end.
   """
   @spec next(Draft.t()) ::
-          {:write | {:idle, idle()} | {:crash, PluginCrash.t()}, Draft.t()}
+          {:write | {:fail, term()} | {:idle, idle()} | {:crash, PluginCrash.t()}, Draft.t()}
   def next(%Draft{state: state} = draft) do
     plugins = if Plugin.stopping?(state.session), do: [], else: State.plugins(state, :propose)
     ask(draft, plugins)
+  end
+
+  defp ask(%{state: %{session: %{run: %{id: id, stopping: false}} = session}} = draft, []) do
+    if Plugin.busy?(session),
+      do: {{:idle, @idle}, draft},
+      else: write(draft, Draft.put(draft, Entry.run_finished(id, :completed)))
   end
 
   defp ask(draft, []), do: {{:idle, @idle}, draft}
@@ -89,13 +110,22 @@ defmodule Shifu.Kernel.Group do
   defp ask(draft, [plugin | later]) do
     view = Session.view(draft.state.session, PluginConfig.id(plugin))
 
-    case draft.ask.(plugin, :propose, [view], &proposal/1) do
+    case draft.ask.(plugin, :propose, [view], &proposal/2) do
       {:ok, :pass} -> ask(draft, later)
       {:ok, {:wait, reason, ms}} -> {{:idle, %{@idle | wait: reason, after: ms}}, draft}
+      {:ok, :run} -> write(draft, Draft.open_run(draft, :model))
+      {:ok, {:fail, _reason} = fail} -> {fail, draft}
       {:ok, {:entries, entries}} -> propose(draft, plugin, later, entries)
       {:crash, crash} -> {{:crash, crash}, draft}
     end
   end
+
+  defp write(_before, {:ok, draft}), do: {:write, draft}
+  defp write(before, crash), do: {crash, before}
+
+  defp proposal(:run, [%{run: nil}]), do: {:ok, :run}
+  defp proposal({:fail, reason}, [%{run: %{}}]), do: {:ok, {:fail, reason}}
+  defp proposal(answer, _args), do: proposal(answer)
 
   defp proposal(:pass), do: {:ok, :pass}
   defp proposal({:ok, []}), do: {:ok, :pass}
@@ -108,8 +138,18 @@ defmodule Shifu.Kernel.Group do
   defp proposal(other), do: {:error, {:invalid_answer, other}}
 
   defp propose(draft, plugin, later, entries) do
+    call = Enum.find(entries, &match?(%Entry{type: :call_requested}, &1))
+
+    case if(call, do: open_for(draft, call), else: {:ok, draft}) do
+      {:ok, opened} -> propose(draft, opened, plugin, later, entries)
+      crash -> {crash, draft}
+    end
+  end
+
+  # If all calls are held, a Run that was opened for them is written and waits with them.
+  defp propose(draft, opened, plugin, later, entries) do
     result =
-      Enum.reduce_while(entries, {draft, []}, fn entry, {draft, held} ->
+      Enum.reduce_while(entries, {opened, []}, fn entry, {draft, held} ->
         case add(draft, plugin, entry) do
           {:ok, draft} -> {:cont, {draft, held}}
           {:hold, held_call, draft} -> {:cont, {draft, [held_call | held]}}
@@ -178,7 +218,14 @@ defmodule Shifu.Kernel.Group do
   defp owned(_entry, :call_finished, _plugin_id), do: {:error, :not_a_plugins_result}
 
   defp owned(_entry, type, _plugin_id)
-       when type in [:plugins_changed, :fork_started, :thread_rewound, :fork_reported],
+       when type in [
+              :run_started,
+              :run_finished,
+              :plugins_changed,
+              :fork_started,
+              :thread_rewound,
+              :fork_reported
+            ],
        do: {:error, :only_the_kernel}
 
   defp owned(entry, _type, _plugin_id), do: {:ok, entry}

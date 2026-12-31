@@ -279,7 +279,8 @@ defmodule Shifu.Kernel.StorageTest do
   end
 
   # An entry that is one too far.
-  defp gap(last), do: Entry.put_position(Entry.run_finished(:done), {"main", last + 2}, @at)
+  defp gap(last),
+    do: Entry.put_position(Entry.run_finished({"main", 1}, :completed), {"main", last + 2}, @at)
 
   test "a group that somebody else got ahead of isn't written", %{tape: tape, faults: faults} do
     entry = fn id -> Entry.put_position(Entry.input_received(id, "hi"), {"main", 1}, @at) end

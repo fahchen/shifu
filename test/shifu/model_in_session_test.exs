@@ -80,7 +80,7 @@ defmodule Shifu.ModelInSessionTest do
     :ok = send_and_wait(session, "m1", "look for a")
     assert_receive {:shifu, _id, {:entry, %{type: :run_finished}}}, 1_000
 
-    assert_receive {:shifu, _id, {:notice, {:output, {"main", 7}, {:text, "found it"}}}}
+    assert_receive {:shifu, _id, {:notice, {:output, {"main", 10}, {:text, "found it"}}}}
 
     # The internal tools are not offered
     assert_receive {:request, 1, %{url: @url <> "/chat/completions", body: body}}
@@ -99,7 +99,7 @@ defmodule Shifu.ModelInSessionTest do
              messages(2)
 
     assert result == %{"role" => "tool", "tool_call_id" => "c0", "content" => ~s({"found":"a"})}
-    assert %{data: %{args: %{model: "large"}}} = Enum.at(entries(context), 1)
+    assert %{data: %{args: %{model: "large"}}} = Enum.at(entries(context), 2)
   end
 
   test "the streamed answer is there in full before the outcome, and nothing after it", context do
@@ -111,7 +111,7 @@ defmodule Shifu.ModelInSessionTest do
     :ok = Shifu.subscribe(session)
     :ok = send_and_wait(session, "m1", "count")
 
-    {streamed, %{value: %{text: text}}} = streamed({"main", 3})
+    {streamed, %{value: %{text: text}}} = streamed({"main", 4})
     assert streamed == pieces
     assert text == Enum.join(pieces)
     assert_receive {:shifu, _id, {:entry, %{type: :run_finished}}}
@@ -123,10 +123,10 @@ defmodule Shifu.ModelInSessionTest do
     session = start_model(context, service)
     :ok = Shifu.subscribe(session)
     :ok = send_and_wait(session, "m1", "hi")
-    assert_receive {:shifu, _id, {:notice, {:output, {"main", 3}, {:text, "a"}}}}
+    assert_receive {:shifu, _id, {:notice, {:output, {"main", 4}, {:text, "a"}}}}
     :ok = Shifu.stop(session, "s1", :run)
 
-    {streamed, %{outcome: :cancelled}} = streamed({"main", 3})
+    {streamed, %{outcome: :cancelled}} = streamed({"main", 4})
     assert Enum.uniq(streamed) in [[], ["a"]]
     assert_receive {:closed, 1}
     # The thread has gone through all that was sent before
@@ -170,7 +170,7 @@ defmodule Shifu.ModelInSessionTest do
 
     assert [_input, _answer, %{"role" => "tool", "content" => content}] = messages(2)
     assert content == "Running.\nIt goes on in the background. Its result comes later."
-    await(fn -> :run_finished in types(context) end)
+    await(fn -> Enum.count(types(context), &(&1 == :run_finished)) == 2 end)
 
     send(job, :done)
 
@@ -190,7 +190,7 @@ defmodule Shifu.ModelInSessionTest do
         end
       end)
 
-    for last <- 1..9 do
+    for last <- 1..13 do
       context = %{context | id: "#{context.id} #{last}"}
       session = start_model(context, service)
       :ok = send_and_wait(session, "m1", "look for a")
@@ -198,7 +198,7 @@ defmodule Shifu.ModelInSessionTest do
       :ok = Shifu.close_session(context.id)
 
       start_model(context, service)
-      await(fn -> :run_finished in types(context) end)
+      await_idle(context)
       :ok = Shifu.close_session(context.id)
 
       assert %{outcome: :ok, value: %{text: "found it"}} = finished(context)
@@ -214,8 +214,16 @@ defmodule Shifu.ModelInSessionTest do
   test "a request that a plugin denies is not repeated", context do
     session = start_model(context, FakeService.start([]), model_params: %{model: "forbidden"})
     :ok = send_and_wait(session, "m1", "hi")
-    await(fn -> Shifu.status(session)[:wait] == :model_failed end)
-    assert types(context) == [:input_received, :call_requested, :call_finished]
+    await(fn -> model_failed?(context) end)
+
+    assert types(context) == [
+             :run_started,
+             :input_received,
+             :call_requested,
+             :call_finished,
+             :run_finished
+           ]
+
     assert %{outcome: :denied, value: "too expensive"} = finished(context)
   end
 
@@ -229,9 +237,9 @@ defmodule Shifu.ModelInSessionTest do
     :ok = send_and_wait(session, "m1", "hi")
     assert_receive {:closed, 1}, 5_000
     assert_receive {:closed, 2}, 5_000
-    await(fn -> Shifu.status(session)[:wait] == :model_failed end)
+    await(fn -> model_failed?(context) end)
 
-    assert_receive {:shifu, _id, {:notice, {:retrying, {"main", 3}, :timeout}}}
+    assert_receive {:shifu, _id, {:notice, {:retrying, {"main", 4}, :timeout}}}
     assert [%{outcome: :error, value: :timeout}] = all_finished(context)
   end
 
@@ -241,11 +249,11 @@ defmodule Shifu.ModelInSessionTest do
     :ok = Shifu.subscribe(session)
     :ok = send_and_wait(session, "m1", "hi")
     assert_receive {:repeating, 1, _service}
-    Process.exit(worker(context, {"main", 3}), :kill)
+    Process.exit(worker(context, {"main", 4}), :kill)
     assert_receive {:closed, 1}
     await(fn -> :run_finished in types(context) end)
 
-    assert_receive {:shifu, _id, {:notice, {:retrying, {"main", 3}, {:exit, "killed"}}}}
+    assert_receive {:shifu, _id, {:notice, {:retrying, {"main", 4}, {:exit, "killed"}}}}
     assert [%{outcome: :ok, value: %{text: "again"}}] = all_finished(context)
   end
 
@@ -372,7 +380,7 @@ defmodule Shifu.ModelInSessionTest do
     await(fn -> :run_finished in types(context) end)
 
     # It is the same call, and says the same.
-    assert [%{call_id: {"main", 3}, outcome: :ok, value: %{text: "again"}}] =
+    assert [%{call_id: {"main", 4}, outcome: :ok, value: %{text: "again"}}] =
              all_finished(context)
 
     assert_receive {:request, 1, %{body: body}}
@@ -386,13 +394,13 @@ defmodule Shifu.ModelInSessionTest do
     session = start_model(context, service, model: [max_retries: 2])
     :ok = Shifu.subscribe(session)
     :ok = send_and_wait(session, "m1", "hi")
-    await(fn -> Shifu.status(session)[:wait] == :model_failed end)
+    await(fn -> model_failed?(context) end)
 
     assert [{:http_status, 500, "no"}, :cut_off] = failures()
     assert [%{outcome: :error, value: {:connection, _reason}}] = all_finished(context)
 
     :ok = Shifu.append(session, "r1", DefaultLoop.retry_model())
-    await(fn -> :run_finished in types(context) end)
+    await(fn -> Enum.count(types(context), &(&1 == :run_finished)) == 2 end)
     assert %{outcome: :ok, value: %{text: "ok"}} = finished(context)
   end
 
@@ -454,7 +462,7 @@ defmodule Shifu.ModelInSessionTest do
 
         session = start(context, plugins: [{Model, provider: provider}, DefaultLoop])
         :ok = send_and_wait(session, "m1", "hi")
-        await(fn -> Shifu.status(session)[:wait] == :model_failed end)
+        await(fn -> model_failed?(context) end)
       end)
 
     assert %{value: {:exit, text}} = finished(context)

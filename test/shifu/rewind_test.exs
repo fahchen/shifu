@@ -250,9 +250,8 @@ defmodule Shifu.RewindTest do
 
       assert [
                %{type: :thread_rewound},
-               %{type: :stop_requested, data: %{target: :run, stop_id: nil, all: true}},
                %{type: :call_finished, data: cancelled},
-               %{type: :run_finished, data: %{reason: :stopped}}
+               %{type: :run_finished, data: %{status: :cancelled, reason: :rewound}}
              ] = since(context, last)
 
       assert %{call_id: ^call, outcome: :cancelled, value: :rewound} = cancelled
@@ -272,7 +271,6 @@ defmodule Shifu.RewindTest do
 
       assert Enum.map(since(context, last), & &1.type) == [
                :thread_rewound,
-               :stop_requested,
                :run_finished
              ]
     end
@@ -292,7 +290,7 @@ defmodule Shifu.RewindTest do
       _state = rest(context)
 
       assert Enum.map(since(context, last), & &1.type) ==
-               [:thread_rewound, :stop_requested, :call_finished]
+               [:thread_rewound, :call_finished]
     end
 
     test "to a blank start keeps the list of now, also for the next opening", context do
