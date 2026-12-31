@@ -15,8 +15,9 @@ defmodule Shifu.Kernel.State do
   use TypedStructor
 
   alias Shifu.Entry
+  alias Shifu.Kernel.Callback
   alias Shifu.Kernel.Config
-  alias Shifu.Kernel.EntryPipeline
+  alias Shifu.Kernel.Draft
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Plugin
@@ -96,23 +97,22 @@ defmodule Shifu.Kernel.State do
   def skip(%__MODULE__{} = state, %PluginCrash{plugin: id} = crash),
     do: %{state | skipped: Map.put(state.skipped, id, crash)}
 
-  @doc "Lets a plugin update its part of the Session with an entry."
-  @spec apply_entry(t(), PluginConfig.t(), Entry.t()) :: {:ok, t()} | {:crash, PluginCrash.t()}
-  def apply_entry(%__MODULE__{session: session} = state, plugin, entry) do
+  @doc "Lets a plugin update its part of the Session with an entry, and asks it with `ask`."
+  @spec apply_entry(t(), PluginConfig.t(), Entry.t(), Draft.ask()) ::
+          {:ok, t()} | {:crash, PluginCrash.t()}
+  def apply_entry(%__MODULE__{session: session} = state, plugin, entry, ask) do
     id = PluginConfig.id(plugin)
     view = Session.view(session, id)
 
-    case PluginConfig.call(plugin, :apply_entry, [view, entry]) do
-      {:ok, %Session{} = returned} ->
-        changed = Session.ignored(view, returned)
-        if changed != [], do: EntryPipeline.tell({:ignored_change, id, changed})
-        {:ok, %{state | session: Session.merge(session, id, returned)}}
-
-      {:ok, other} ->
-        PluginConfig.wrong_answer(plugin, :apply_entry, {:not_a_session, other})
-
-      {:crash, crash} ->
-        {:crash, crash}
-    end
+    with {:ok, returned} <- ask.(plugin, :apply_entry, [view, entry], &returned(&1, id, view)),
+         do: {:ok, %{state | session: Session.merge(session, id, returned)}}
   end
+
+  defp returned(%Session{} = returned, id, view) do
+    changed = Session.ignored(view, returned)
+    if changed != [], do: Callback.tell({:ignored_change, id, changed})
+    {:ok, returned}
+  end
+
+  defp returned(other, _id, _view), do: {:error, {:not_a_session, other}}
 end

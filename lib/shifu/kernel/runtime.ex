@@ -355,7 +355,7 @@ defmodule Shifu.Kernel.Runtime do
 
   def change(%__MODULE__{} = runtime, from, %Setup{} = setup) do
     runtime = %{runtime | change: %{from: from, setup: setup, refused: nil}}
-    job = fn state, at -> {may_change(state, from, setup), Draft.new(state, at)} end
+    job = fn draft -> {may_change(draft.state, from, setup), draft} end
 
     Rounds.run(runtime, [], job, fn
       {:stuck, reason, runtime} ->
@@ -538,7 +538,7 @@ defmodule Shifu.Kernel.Runtime do
     do: %{state | config: config, session: %{state.session | tools: tools}}
 
   @doc """
-  Takes an entry from outside, see `Shifu.Kernel.Round.take/4`.
+  Takes an entry from outside, see `Shifu.Kernel.Round.take/3`.
 
   Plugins are asked about it, so what became of it is known later. That goes to
   `then`.
@@ -546,7 +546,7 @@ defmodule Shifu.Kernel.Runtime do
   @spec take(t(), Entry.t(), [Entry.t()], ({Shifu.reply() | {:refused, term()}, t()} -> t())) ::
           t()
   def take(%__MODULE__{} = runtime, entry, added \\ [], then) do
-    job = &Round.take(&1, entry, added, &2)
+    job = &Round.take(&1, entry, added)
     Rounds.run(runtime, @from_outside, job, &taken(&1, then))
   end
 

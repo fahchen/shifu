@@ -9,6 +9,8 @@ defmodule Shifu.Kernel.Draft do
       it was requested
     * `notices` - what to tell the application, newest first
     * `written_at` - the time all of it is written
+    * `ask` - how a plugin is asked: which process runs its callback is not up to the
+      draft
 
   Nothing here has happened yet. If the group can't be written, the draft is
   dropped and the state before it still holds.
@@ -17,6 +19,7 @@ defmodule Shifu.Kernel.Draft do
   use TypedStructor
 
   alias Shifu.Entry
+  alias Shifu.Kernel.Callback
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.State
@@ -27,19 +30,25 @@ defmodule Shifu.Kernel.Draft do
   typed_structor do
     field :state, State.t(), enforce: true
     field :written_at, DateTime.t(), enforce: true
+    field :ask, ask(), enforce: true
     field :entries, [Entry.t()], default: []
     field :requests, %{optional(Entry.call_id()) => Session.t()}, default: %{}
     field :notices, [notice()], default: []
   end
 
+  @typedoc "Calls a callback of a plugin, see `Shifu.Kernel.Callback.call/4`."
+  @type ask ::
+          (PluginConfig.t(), callback :: atom(), args :: [term()], Callback.check() ->
+             {:ok, term()} | {:crash, PluginCrash.t()})
+
   @type notice ::
           {:plugin_crashed, PluginCrash.t()}
           | {:invalid_proposal, Plugin.id(), reason :: term(), entry :: term()}
 
-  @doc "An empty group on top of `state`."
-  @spec new(State.t(), DateTime.t()) :: t()
-  def new(%State{} = state, %DateTime{} = written_at),
-    do: %__MODULE__{state: state, written_at: written_at}
+  @doc "An empty group on top of `state`, whose plugins are asked with `ask`."
+  @spec new(State.t(), DateTime.t(), ask()) :: t()
+  def new(%State{} = state, %DateTime{} = written_at, ask),
+    do: %__MODULE__{state: state, written_at: written_at, ask: ask}
 
   @doc "The group in the order of the Tape."
   @spec entries(t()) :: [Entry.t()]
@@ -115,7 +124,7 @@ defmodule Shifu.Kernel.Draft do
   defp apply_plugins(draft, _entry, []), do: {:ok, draft}
 
   defp apply_plugins(draft, entry, [plugin | plugins]) do
-    case State.apply_entry(draft.state, plugin, entry) do
+    case State.apply_entry(draft.state, plugin, entry, draft.ask) do
       {:ok, state} ->
         apply_plugins(%{draft | state: state}, entry, plugins)
 

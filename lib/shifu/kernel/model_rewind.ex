@@ -134,7 +134,7 @@ defmodule Shifu.Kernel.ModelRewind do
   # Asks the plugins about the two entries, and writes what came of that if it still
   # holds then.
   defp ask(runtime, id, rewind, list, refused, holds?) do
-    job = &group(&1, &2, id, rewind, list, runtime.new_input?)
+    job = &group(&1, id, rewind, list, runtime.new_input?)
 
     Rounds.run(runtime, @asked, job, fn
       {:stuck, reason, runtime} ->
@@ -186,8 +186,13 @@ defmodule Shifu.Kernel.ModelRewind do
     end)
   end
 
-  defp group(%State{session: session} = state, at, id, rewind, list, new_input?) do
-    draft = Draft.new(state, at)
+  defp group(
+         %Draft{state: %State{session: session} = state} = draft,
+         id,
+         rewind,
+         list,
+         new_input?
+       ) do
     outcome = Entry.call_finished(id, :ok, %{rewound_to: rewind.entry.data.from})
 
     with :ok <- ready(session, id, new_input?),

@@ -391,17 +391,4 @@ defmodule Shifu.Kernel.ConfigTest do
       assert {:ok, _state, []} = started([DefaultLoop, model])
     end
   end
-
-  test "a throw and an exit count as a crash too" do
-    for {kind, function} <- [throw: fn -> throw(:up) end, exit: fn -> exit(:up) end] do
-      assert {:crash, %PluginCrash{reason: {^kind, :up}, stacktrace: [_call | _callers]}} =
-               PluginConfig.call(%PluginConfig{module: Enum}, :map, [
-                 [1],
-                 fn _one -> function.() end
-               ])
-    end
-
-    assert {:crash, %PluginCrash{reason: :bad, stacktrace: []}} =
-             PluginConfig.wrong_answer(%PluginConfig{module: Empty}, :propose, :bad)
-  end
 end

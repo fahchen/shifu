@@ -37,14 +37,25 @@ defmodule Shifu.Kernel.Setup do
 
   @parts [:tools, :private, :children, :required_tools, :whole_tape]
 
-  @doc "Checks what `init` of a plugin answered."
-  @spec part(PluginConfig.t(), {:ok, term()} | {:crash, PluginCrash.t()}) ::
-          {:ok, part()} | {:crash, PluginCrash.t()}
-  def part(%PluginConfig{} = plugin, answer) do
-    with {:ok, brought} <- answer,
-         {:ok, brought} <- check(plugin, brought),
-         do: {:ok, {PluginConfig.id(plugin), brought}}
+  @doc "Checks what `init` of a plugin answered, see `t:Shifu.Kernel.Callback.check/0`."
+  @spec check(answer :: term()) :: {:ok, map()} | {:error, {:invalid_answer, term()}}
+  def check(answer),
+    do: if(parts?(answer), do: {:ok, answer}, else: {:error, {:invalid_answer, answer}})
+
+  defp parts?(%{} = parts) when not is_struct(parts) do
+    lists = Enum.map(@parts -- [:private, :whole_tape], &Map.get(parts, &1, []))
+
+    Map.keys(parts) -- @parts == [] and is_map(Map.get(parts, :private, %{})) and
+      is_boolean(Map.get(parts, :whole_tape, false)) and Enum.all?(lists, &is_list/1)
   end
+
+  defp parts?(_other), do: false
+
+  @doc "What a plugin brings, if its `init` worked."
+  @spec part(PluginConfig.t(), {:ok, map()} | {:crash, PluginCrash.t()}) ::
+          {:ok, part()} | {:crash, PluginCrash.t()}
+  def part(%PluginConfig{} = plugin, answer),
+    do: with({:ok, brought} <- answer, do: {:ok, {PluginConfig.id(plugin), brought}})
 
   @doc """
   Puts together what all plugins brought, for the Session with that ID.
@@ -80,18 +91,6 @@ defmodule Shifu.Kernel.Setup do
       [{name, plugin} | _more] -> {:error, {:missing_tool, name, plugin}}
     end
   end
-
-  defp check(plugin, %{} = parts) when not is_struct(parts) do
-    lists = Enum.map(@parts -- [:private, :whole_tape], &Map.get(parts, &1, []))
-
-    if Map.keys(parts) -- @parts == [] and is_map(Map.get(parts, :private, %{})) and
-         is_boolean(Map.get(parts, :whole_tape, false)) and Enum.all?(lists, &is_list/1),
-       do: {:ok, parts},
-       else: PluginConfig.wrong_answer(plugin, :init, {:invalid_answer, parts})
-  end
-
-  defp check(plugin, other),
-    do: PluginConfig.wrong_answer(plugin, :init, {:invalid_answer, other})
 
   defp pick(parts, key, default),
     do: for({plugin, brought} <- parts, do: {plugin, Map.get(brought, key, default)})

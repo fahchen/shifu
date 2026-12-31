@@ -49,9 +49,9 @@ defmodule Shifu.Kernel.Gate do
 
     with :ok <- registered(state, entry),
          {:ok, [prepared | rest] = group} <-
-           prepare(state, entry, added, Draft.next_position(draft)),
+           prepare(draft, entry, added),
          :ok <- valid_args(state, prepared),
-         :ok <- check(state, group) do
+         :ok <- check(draft, group) do
       put_all(draft, [prepared | background(draft, prepared) ++ rest])
     else
       {:crash, crash} -> {:crash, crash, Draft.crashed(draft, crash)}
@@ -70,72 +70,70 @@ defmodule Shifu.Kernel.Gate do
   defp registered(_state, _entry), do: :ok
 
   # What is added comes right after the entry it was added to, before what is left.
-  @spec prepare(State.t(), Entry.t(), [Entry.t()], Entry.position()) ::
+  @spec prepare(Draft.t(), Entry.t(), [Entry.t()]) ::
           {:ok, prepared()} | {:crash, PluginCrash.t()}
-  defp prepare(state, entry, added, position),
-    do: prepare_all(state, [{entry, added}], position, 0, [])
+  defp prepare(draft, entry, added),
+    do: prepare_all(draft, [{entry, added}], Draft.next_position(draft), 0, [])
 
-  defp prepare_all(_state, [], _position, _count, done), do: {:ok, Enum.reverse(done)}
+  defp prepare_all(_draft, [], _position, _count, done), do: {:ok, Enum.reverse(done)}
 
-  defp prepare_all(state, [{entry, added} | left], {line, number} = position, count, done) do
-    with {:ok, entry, added, count} <- prepare_one(state, entry, added, count),
-         {:ok, entry} <- revise(state, entry) do
+  defp prepare_all(draft, [{entry, added} | left], {line, number} = position, count, done) do
+    with {:ok, entry, added, count} <- prepare_one(draft, entry, added, count),
+         {:ok, entry} <- revise(draft, entry) do
       added = Enum.map(added, &{put_in(&1.data.beside, position), []})
       next = {line, number + if(background?(entry), do: 2, else: 1)}
-      prepare_all(state, added ++ left, next, count, [entry | done])
+      prepare_all(draft, added ++ left, next, count, [entry | done])
     end
   end
 
-  defp prepare_one(state, entry, added, count) do
+  defp prepare_one(%{state: state} = draft, entry, added, count) do
     state
     |> State.plugins(:prepare_entry)
     |> Enum.reduce_while({:ok, entry, added, count}, fn plugin, {:ok, entry, added, count} ->
-      with {:ok, answer} <- call(state, plugin, :prepare_entry, entry),
-           {:ok, entry, more} <- split(plugin, entry, answer),
-           {:ok, count} <- count(plugin, count + length(more)) do
-        {:cont, {:ok, complete(state, entry), added ++ more, count}}
-      else
-        crash -> {:halt, crash}
+      by = PluginConfig.id(plugin)
+
+      case ask(draft, plugin, :prepare_entry, entry, &prepared(&1, entry, by, count)) do
+        {:ok, {entry, more}} ->
+          {:cont, {:ok, complete(state, entry), added ++ more, count + length(more)}}
+
+        crash ->
+          {:halt, crash}
       end
     end)
   end
 
   # Nothing that is added depends on this, so it needn't wait for the others.
-  defp revise(state, entry) do
+  defp revise(%{state: state} = draft, entry) do
     state
     |> State.plugins(:revise_entry)
     |> Enum.reverse()
     |> Enum.reduce_while({:ok, entry}, fn plugin, {:ok, entry} ->
-      with {:ok, answer} <- call(state, plugin, :revise_entry, entry),
-           {:ok, entry} <- revised(plugin, entry, answer) do
-        {:cont, {:ok, complete(state, entry)}}
-      else
+      case ask(draft, plugin, :revise_entry, entry, &revised(&1, entry)) do
+        {:ok, entry} -> {:cont, {:ok, complete(state, entry)}}
         crash -> {:halt, crash}
       end
     end)
   end
 
-  defp revised(plugin, original, answer) do
-    if same?(answer, original),
-      do: {:ok, answer},
-      else: PluginConfig.wrong_answer(plugin, :revise_entry, {:invalid_answer, answer})
-  end
+  defp revised(answer, original),
+    do: if(same?(answer, original), do: {:ok, answer}, else: {:error, {:invalid_answer, answer}})
 
-  # Whoever goes over it. There is no telling which of two goes too far.
-  defp count(plugin, count) when count > @max_added,
-    do: PluginConfig.wrong_answer(plugin, :prepare_entry, {:too_many_added, @max_added})
+  # `count` is what was added before. Whoever goes over the limit is to blame: there is
+  # no telling which of two goes too far.
+  defp prepared({entry, added}, original, by, count) when is_list(added) do
+    cond do
+      not same?(entry, original) or not Enum.all?(added, &may_be_added?/1) ->
+        {:error, {:invalid_answer, {entry, added}}}
 
-  defp count(_plugin, count), do: {:ok, count}
+      count + length(added) > @max_added ->
+        {:error, {:too_many_added, @max_added}}
 
-  defp split(plugin, original, {entry, added}) when is_list(added) do
-    if same?(entry, original) and Enum.all?(added, &may_be_added?/1) do
-      {:ok, entry, Enum.map(added, &own(&1, PluginConfig.id(plugin)))}
-    else
-      PluginConfig.wrong_answer(plugin, :prepare_entry, {:invalid_answer, {entry, added}})
+      true ->
+        {:ok, {entry, Enum.map(added, &own(&1, by))}}
     end
   end
 
-  defp split(plugin, original, entry), do: split(plugin, original, {entry, []})
+  defp prepared(entry, original, by, count), do: prepared({entry, []}, original, by, count)
 
   # The ID is for what the application sends.
   defp own(%Entry{data: data} = entry, plugin_id) do
@@ -207,21 +205,19 @@ defmodule Shifu.Kernel.Gate do
   defp known_config(_state, _data), do: :ok
 
   # Everybody is asked, so that what a plugin says doesn't depend on its place.
-  @spec check(State.t(), prepared()) ::
+  @spec check(Draft.t(), prepared()) ::
           :ok | {:hold | :deny, term(), Entry.t()} | {:crash, PluginCrash.t()}
-  defp check(state, [original | _added] = group) do
+  defp check(draft, [original | _added] = group) do
     holds? = original.type == :call_requested
 
     questions =
-      for plugin <- State.plugins(state, :check_entry), entry <- group, do: {plugin, entry}
+      for plugin <- State.plugins(draft.state, :check_entry), entry <- group, do: {plugin, entry}
 
     verdict =
       Enum.reduce_while(questions, :ok, fn {plugin, entry}, verdict ->
-        with {:ok, answer} <- call(state, plugin, :check_entry, entry),
-             {:ok, answer} <- verdict(plugin, answer, holds?) do
-          {:cont, stricter(verdict, answer)}
-        else
-          {:crash, crash} -> {:halt, {:crash, crash}}
+        case ask(draft, plugin, :check_entry, entry, &verdict(&1, holds?)) do
+          {:ok, answer} -> {:cont, stricter(verdict, answer)}
+          crash -> {:halt, crash}
         end
       end)
 
@@ -231,12 +227,10 @@ defmodule Shifu.Kernel.Gate do
     end
   end
 
-  defp verdict(_plugin, :ok, _holds?), do: {:ok, :ok}
-  defp verdict(_plugin, {:hold, _reason} = verdict, true), do: {:ok, verdict}
-  defp verdict(_plugin, {:deny, _reason} = verdict, _holds?), do: {:ok, verdict}
-
-  defp verdict(plugin, other, _holds?),
-    do: PluginConfig.wrong_answer(plugin, :check_entry, {:invalid_answer, other})
+  defp verdict(:ok, _holds?), do: {:ok, :ok}
+  defp verdict({:hold, _reason} = verdict, true), do: {:ok, verdict}
+  defp verdict({:deny, _reason} = verdict, _holds?), do: {:ok, verdict}
+  defp verdict(other, _holds?), do: {:error, {:invalid_answer, other}}
 
   @spec stricter(verdict(), verdict()) :: verdict()
   defp stricter({:deny, _reason} = verdict, _answer), do: verdict
@@ -244,9 +238,9 @@ defmodule Shifu.Kernel.Gate do
   defp stricter({:hold, _reason} = verdict, _answer), do: verdict
   defp stricter(:ok, answer), do: answer
 
-  defp call(state, plugin, callback, entry) do
-    view = Session.view(state.session, PluginConfig.id(plugin))
-    PluginConfig.call(plugin, callback, [view, entry])
+  defp ask(draft, plugin, callback, entry, check) do
+    view = Session.view(draft.state.session, PluginConfig.id(plugin))
+    draft.ask.(plugin, callback, [view, entry], check)
   end
 
   defp background(draft, entry) do

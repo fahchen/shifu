@@ -39,8 +39,8 @@ defmodule Shifu do
   import Shifu.Entry, only: [is_from: 1]
 
   alias Shifu.Entry
+  alias Shifu.Kernel.Callback
   alias Shifu.Kernel.Crash
-  alias Shifu.Kernel.EntryPipeline
   alias Shifu.Kernel.LineName
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
@@ -779,7 +779,7 @@ defmodule Shifu do
   defp server(thread), do: thread
 
   defp refuse_inside_a_callback do
-    if EntryPipeline.inside?(),
+    if Callback.inside?(),
       do: raise("a plugin can't call a Session from a callback: the Session waits for it")
   end
 end

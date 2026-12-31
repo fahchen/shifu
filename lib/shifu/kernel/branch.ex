@@ -1021,7 +1021,7 @@ defmodule Shifu.Kernel.Branch do
   end
 
   defp ask_plugins(runtime) do
-    Rounds.run(%{runtime | idle: Runtime.idle()}, [:propose], &next/2, fn
+    Rounds.run(%{runtime | idle: Runtime.idle()}, [:propose], &next/1, fn
       {:stuck, _reason, runtime} ->
         runtime
 
@@ -1033,8 +1033,8 @@ defmodule Shifu.Kernel.Branch do
     end)
   end
 
-  defp next(state, at) do
-    case Round.next(state, at) do
+  defp next(draft) do
+    case Round.next(draft) do
       {:write, draft} -> {:write, draft}
       {:idle, idle, draft} -> {{:idle, idle}, draft}
     end

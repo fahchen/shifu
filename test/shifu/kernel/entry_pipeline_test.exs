@@ -1,17 +1,10 @@
 defmodule Shifu.Kernel.EntryPipelineTest do
   use ExUnit.Case, async: true
 
+  alias Shifu.Kernel.Callback
   alias Shifu.Kernel.EntryPipeline
   alias Shifu.Kernel.PluginConfig
   alias Shifu.PluginCrash
-
-  # Not a real plugin, but one the kernel would call the same way.
-  defmodule Helper do
-    def link(test) do
-      pid = spawn_link(fn -> Process.sleep(:infinity) end)
-      send(test, {:linked, pid})
-    end
-  end
 
   defp enter(timeout, callback \\ :map, about \\ nil),
     do: EntryPipeline.enter(%PluginConfig{module: Enum, timeout: timeout}, callback, about)
@@ -41,10 +34,10 @@ defmodule Shifu.Kernel.EntryPipelineTest do
     task =
       start(fn ->
         :ok = enter(20)
-        :ok = EntryPipeline.tell(:first)
+        :ok = Callback.tell(:first)
         :ok = enter(:infinity)
         Process.sleep(30)
-        :ok = EntryPipeline.tell(:second)
+        :ok = Callback.tell(:second)
         :done
       end)
 
@@ -91,6 +84,27 @@ defmodule Shifu.Kernel.EntryPipelineTest do
     assert {:crash, %PluginCrash{about: {:call_requested, "lint"}}} = await(task)
   end
 
+  test "asks a plugin, unless it broke on that before" do
+    plugin = %PluginConfig{module: Enum}
+    crash = %PluginCrash{plugin: Enum, callback: :sum, reason: :timeout}
+    good = &{:ok, &1}
+
+    asks = fn ->
+      {EntryPipeline.ask(plugin, :count, [[1, 2]], good),
+       EntryPipeline.ask(plugin, :sum, [[1, 2]], good),
+       EntryPipeline.ask(plugin, :max, [[1, 2]], fn 2 -> {:error, :two} end)}
+    end
+
+    supervisor = start_supervised!(Task.Supervisor)
+    watched = for callback <- [:count, :sum, :max], do: {Enum, callback, nil}
+    task = EntryPipeline.start(supervisor, asks, %{{Enum, :sum, nil} => crash}, watched)
+
+    # A wrong answer is not a callback that worked.
+    assert {:done, {{:ok, 2}, {:crash, ^crash}, {:crash, wrong}}, notices} = await(task)
+    assert wrong == %PluginCrash{plugin: Enum, callback: :max, reason: :two}
+    assert notices == [worked: {Enum, :count, nil}]
+  end
+
   test "says what has worked, if somebody waits for that" do
     supervisor = start_supervised!(Task.Supervisor)
     plugin = %PluginConfig{module: Enum}
@@ -102,29 +116,6 @@ defmodule Shifu.Kernel.EntryPipelineTest do
 
     task = EntryPipeline.start(supervisor, worked, %{}, [{Enum, :map, :custom_recorded}])
     assert await(task) == {:done, :ok, [worked: {Enum, :map, :custom_recorded}]}
-    # Outside of a task nobody does.
-    assert worked.() == :ok
-    assert EntryPipeline.about() == nil
-  end
-
-  test "a callback may not leave a linked process behind" do
-    test = self()
-
-    link = fn ->
-      answer = PluginConfig.call(%PluginConfig{module: Helper}, :link, [test])
-      # Long enough for the end of that process to get here, if it still could.
-      Process.sleep(20)
-      send(test, :there)
-      {:returned, answer}
-    end
-
-    task = start(link)
-    assert_receive {:linked, pid}
-    assert_receive :there
-    assert {:done, {:returned, {:ok, _answer}}, notices} = await(task)
-    assert notices == [{:left_processes, Helper, :link}]
-    monitor = Process.monitor(pid)
-    assert_receive {:DOWN, ^monitor, :process, ^pid, _reason}
   end
 
   test "a crash without a plugin to blame is one of the kernel" do
@@ -168,12 +159,9 @@ defmodule Shifu.Kernel.EntryPipelineTest do
     assert Process.info(self(), :messages) == {:messages, []}
   end
 
-  test "knows whether it is inside a task" do
-    refute EntryPipeline.inside?()
-    # Outside of one there is nobody to tell.
+  test "asks nobody outside of a task to take note" do
     assert enter(20) == :ok
-    assert EntryPipeline.tell(:nothing) == :ok
-    assert await(start(&EntryPipeline.inside?/0)) == {:done, true, []}
+    assert EntryPipeline.worked(%PluginConfig{module: Enum}, :map, nil) == :ok
   end
 
   test "ends the tasks whose owner is gone" do

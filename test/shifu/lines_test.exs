@@ -5,6 +5,7 @@ defmodule Shifu.LinesTest do
 
   alias Shifu.Entry
   alias Shifu.FaultyTape
+  alias Shifu.Kernel.Callback
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.Draft
   alias Shifu.Kernel.Index
@@ -535,7 +536,7 @@ defmodule Shifu.LinesTest do
   # a snapshot has saved that, 0 without one.
   defp load(tape, initial, to \\ nil) do
     {:ok, state, steps, last} = Storage.load(tape, initial, to)
-    {:ok, draft} = state |> Draft.new(@at) |> Draft.catch_up(steps)
+    {:ok, draft} = state |> Draft.new(@at, &Callback.call/4) |> Draft.catch_up(steps)
     assert draft.state.session.number == last
     {Lines.last(state.lines, "main"), draft.state}
   end

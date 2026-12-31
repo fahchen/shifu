@@ -4,6 +4,7 @@ defmodule Shifu.Kernel.DraftTest do
   import Shifu.Plugin, only: [assign: 3]
 
   alias Shifu.Entry
+  alias Shifu.Kernel.Callback
   alias Shifu.Kernel.Draft
   alias Shifu.Kernel.State
   alias Shifu.PluginCrash
@@ -24,7 +25,7 @@ defmodule Shifu.Kernel.DraftTest do
 
   defp draft(plugins) do
     {:ok, setup} = SetupHelper.new(id: "s_1", plugins: plugins, tools: %{})
-    Draft.new(setup.state, @at)
+    Draft.new(setup.state, @at, &Callback.call/4)
   end
 
   defp count(session, _entry),
@@ -85,7 +86,7 @@ defmodule Shifu.Kernel.DraftTest do
     assert {:crash, %PluginCrash{reason: {:not_a_session, :oops}} = crash, _draft} =
              Draft.put(draft, @input)
 
-    skipped = Draft.new(State.skip(draft.state, crash), draft.written_at)
+    skipped = Draft.new(State.skip(draft.state, crash), draft.written_at, &Callback.call/4)
     assert {:ok, %Draft{notices: []}} = Draft.put(skipped, @input)
   end
 

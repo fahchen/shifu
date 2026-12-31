@@ -13,6 +13,7 @@ defmodule Shifu.Kernel.EntryPipeline do
 
   use TypedStructor
 
+  alias Shifu.Kernel.Callback
   alias Shifu.Kernel.Crash
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Plugin
@@ -61,16 +62,8 @@ defmodule Shifu.Kernel.EntryPipeline do
   end
 
   defp inside(fun, known, watched, says) do
-    Process.put(__MODULE__, %{
-      known: known,
-      watched: watched,
-      says: says,
-      about: nil,
-      notices: []
-    })
-
-    result = fun.()
-    {result, Enum.reverse(Process.get(__MODULE__).notices)}
+    Process.put(__MODULE__, %{known: known, watched: watched, says: says})
+    Callback.inside(fun)
   end
 
   @doc "What a message says about the task. Those of tasks before it say nothing."
@@ -153,6 +146,23 @@ defmodule Shifu.Kernel.EntryPipeline do
   # In the task
 
   @doc """
+  Asks a plugin, see `t:Shifu.Kernel.Draft.ask/0`.
+
+  What broke in a task before this one is not called again, and is the same crash.
+  """
+  @spec ask(PluginConfig.t(), atom(), [term()], Callback.check()) ::
+          {:ok, term()} | {:crash, PluginCrash.t()}
+  def ask(plugin, callback, args, check) do
+    about = Callback.about(args)
+
+    with :ok <- enter(plugin, callback, about),
+         {:ok, answer} <- Callback.call(plugin, callback, args, check) do
+      :ok = worked(plugin, callback, about)
+      {:ok, answer}
+    end
+  end
+
+  @doc """
   Says that a callback of a plugin runs next, and what it is asked about.
 
   Outside of a task there is nobody to tell.
@@ -168,15 +178,10 @@ defmodule Shifu.Kernel.EntryPipeline do
       %{known: %{^key => crash}} ->
         {:crash, crash}
 
-      %{says: says} = inside ->
-        Process.put(__MODULE__, %{inside | about: about})
+      %{says: says} ->
         says.({%{plugin | opts: []}, callback, about})
     end
   end
-
-  @doc "What the callback that ran last was asked about."
-  @spec about() :: PluginCrash.about()
-  def about, do: with(%{about: about} <- Process.get(__MODULE__), do: about)
 
   @doc "Takes note that a callback worked, if somebody waits for that."
   @spec worked(PluginConfig.t(), atom(), PluginCrash.about()) :: :ok
@@ -185,21 +190,8 @@ defmodule Shifu.Kernel.EntryPipeline do
 
     with %{watched: watched} <- Process.get(__MODULE__),
          true <- key in watched,
-         do: tell({:worked, key})
+         do: Callback.tell({:worked, key})
 
     :ok
   end
-
-  @doc "Has whoever started the task learn of something. Outside of one nobody does."
-  @spec tell(term()) :: :ok
-  def tell(notice) do
-    with %{notices: notices} = inside <- Process.get(__MODULE__),
-         do: Process.put(__MODULE__, %{inside | notices: [notice | notices]})
-
-    :ok
-  end
-
-  @doc "Whether this process is such a task, so the Session waits for it."
-  @spec inside?() :: boolean()
-  def inside?, do: Process.get(__MODULE__) != nil
 end

@@ -44,8 +44,8 @@ defmodule Shifu.Kernel.Rounds do
     field :again, (Runtime.t() -> Runtime.t()), enforce: true
   end
 
-  @typedoc "What a round is about. It gets the state once plugins have caught up."
-  @type job :: (State.t(), DateTime.t() -> {answer :: term(), Draft.t()})
+  @typedoc "What a round is about. It gets an empty draft once plugins have caught up."
+  @type job :: (Draft.t() -> {answer :: term(), Draft.t()})
 
   @typedoc """
   What to do after a round.
@@ -69,14 +69,19 @@ defmodule Shifu.Kernel.Rounds do
     again = &run(&1, callbacks, job, then)
 
     if runtime.behind do
+      {_seen, entries} = runtime.behind
+
       # Plugins may be behind once more after a stop, so this starts over then.
       go_on = fn
         {:caught_up, _draft, runtime} -> again.(runtime)
         stuck -> then.(stuck)
       end
 
-      job = catch_up(runtime.behind)
-      start(runtime, [:apply_entry], %__MODULE__{job: job, then: go_on, again: again})
+      start(runtime, [:apply_entry], %__MODULE__{
+        job: catch_up(entries),
+        then: go_on,
+        again: again
+      })
     else
       start(runtime, callbacks, %__MODULE__{job: job, then: then, again: again})
     end
@@ -84,13 +89,19 @@ defmodule Shifu.Kernel.Rounds do
 
   defp start(%{kernel: state} = runtime, callbacks, round) do
     if Enum.all?(callbacks, &(State.plugins(state, &1) == [])),
-      do: finish(runtime, round, round.job.(state, Runtime.now())),
+      do: finish(runtime, round, round.job.(draft(runtime))),
       else: attempt(runtime, round)
   end
 
-  defp catch_up({state, entries}) do
-    fn _state, at ->
-      case state |> Draft.new(at) |> Draft.catch_up(entries) do
+  # Plugins catch up from the state they have last seen, not from the one of the kernel.
+  defp draft(%{behind: {seen, _entries}}), do: draft_on(seen)
+  defp draft(%{kernel: state}), do: draft_on(state)
+
+  defp draft_on(state), do: Draft.new(state, Runtime.now(), &EntryPipeline.ask/4)
+
+  defp catch_up(entries) do
+    fn %{state: state} = draft ->
+      case Draft.catch_up(draft, entries) do
         {:ok, draft} -> {:caught_up, %{draft | entries: []}}
         {:crash, crash, draft} -> {{:stuck, crash}, Draft.drop(draft, state)}
       end
@@ -101,11 +112,11 @@ defmodule Shifu.Kernel.Rounds do
     do: %{runtime | round: %{round | task: nil}}
 
   # The task gets a copy of what its function refers to, so not the whole round.
-  defp attempt(%{kernel: state} = runtime, %{job: job} = round) do
-    now = Runtime.now()
+  defp attempt(runtime, %{job: job} = round) do
+    draft = draft(runtime)
     supervisor = Names.via({:entry_pipelines, Runtime.line(runtime)})
     watched = Map.keys(runtime.tries)
-    task = EntryPipeline.start(supervisor, fn -> job.(state, now) end, round.known, watched)
+    task = EntryPipeline.start(supervisor, fn -> job.(draft) end, round.known, watched)
     %{runtime | round: %{round | task: task}}
   catch
     # The supervisor of the tasks isn't there.

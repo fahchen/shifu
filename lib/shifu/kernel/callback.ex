@@ -1,0 +1,112 @@
+defmodule Shifu.Kernel.Callback do
+  @moduledoc """
+  Runs one callback of a plugin, in the process that calls this.
+
+  Anything but a return with an answer that passes the check is a crash, which says
+  what the callback was asked about. That is `call/4`.
+
+  A callback that takes too long, or its process with it, is up to whoever started
+  that process with `inside/1`.
+  """
+
+  alias Shifu.Entry
+  alias Shifu.Kernel.Crash
+  alias Shifu.Kernel.PluginConfig
+  alias Shifu.PluginCrash
+  alias Shifu.Session
+
+  @typedoc """
+  Whether an answer is one that the callback may give, and what the kernel makes of
+  it. It is part of the callback: a wrong answer is a crash.
+  """
+  @type check :: (answer :: term() -> {:ok, term()} | {:error, reason :: term()})
+
+  @doc """
+  Calls a callback, and has `check` look at its answer.
+
+  Processes that it leaves linked are ended.
+  """
+  @spec call(PluginConfig.t(), atom(), [term()], check()) ::
+          {:ok, term()} | {:crash, PluginCrash.t()}
+  def call(%PluginConfig{} = plugin, callback, args, check) do
+    crash = %PluginCrash{
+      plugin: PluginConfig.id(plugin),
+      callback: callback,
+      about: about(args),
+      reason: nil
+    }
+
+    links = links()
+    result = run(plugin, args, crash)
+    end_left(crash, links() -- links)
+
+    with {:ok, answer} <- result,
+         {:error, reason} <- check.(answer),
+         do: {:crash, %{crash | reason: reason}}
+  end
+
+  @doc """
+  What a callback with these arguments is asked about.
+
+  Each kind of entry is counted by itself: a plugin may break on the calls of one tool
+  and work with all others.
+  """
+  @spec about([term()]) :: PluginCrash.about()
+  def about([%Session{calls: calls}, %Entry{type: type, data: data}]) do
+    case data do
+      %{tool: tool} -> {type, tool}
+      %{call_id: id} when is_map_key(calls, id) -> {type, calls[id].tool}
+      _other -> type
+    end
+  end
+
+  def about(_of_no_entry), do: nil
+
+  defp run(plugin, args, crash) do
+    {:ok, apply(plugin.module, crash.callback, args)}
+  catch
+    kind, reason ->
+      reason = normalize(kind, reason, __STACKTRACE__)
+      {:crash, %{crash | reason: reason, stacktrace: Crash.without_args(__STACKTRACE__)}}
+  end
+
+  defp normalize(:error, reason, stacktrace), do: Exception.normalize(:error, reason, stacktrace)
+  defp normalize(kind, reason, _stacktrace), do: {kind, Crash.without_args(reason)}
+
+  defp end_left(_crash, []), do: :ok
+
+  # If such a process died later, that would look like the crash of whichever
+  # plugin is asked by then.
+  defp end_left(crash, links) do
+    for link <- links do
+      Process.unlink(link)
+      Process.exit(link, :kill)
+    end
+
+    tell({:left_processes, crash.plugin, crash.callback})
+  end
+
+  defp links, do: self() |> Process.info(:links) |> elem(1) |> Enum.filter(&is_pid/1)
+
+  @doc """
+  Runs a function that calls callbacks, in a process that is there for that. It returns
+  what the function did, and what was told meanwhile, see `tell/1`.
+  """
+  @spec inside((-> result)) :: {result, [term()]} when result: term()
+  def inside(fun) do
+    Process.put(__MODULE__, [])
+    result = fun.()
+    {result, Enum.reverse(Process.get(__MODULE__))}
+  end
+
+  @doc "Whether this process runs `inside/1`, so the Session waits for it."
+  @spec inside?() :: boolean()
+  def inside?, do: Process.get(__MODULE__) != nil
+
+  @doc "Has whoever started the process learn of something. Outside of `inside/1` nobody does."
+  @spec tell(term()) :: :ok
+  def tell(notice) do
+    if inside?(), do: Process.put(__MODULE__, [notice | Process.get(__MODULE__)])
+    :ok
+  end
+end
