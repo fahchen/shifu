@@ -3,7 +3,7 @@ id: TDR-0032
 title: fork 和主线写在同一份 Tape 上，用线区分，只带回结论
 status: accepted
 date: 2026-12-27
-summary: 每条 Entry 注明在哪条线上，forked 写明从哪里分出来。fork 做完，结论就是开它的那个调用的结局，过程留在 Tape 上，不进主线的对话。
+summary: 每条 Entry 注明在哪条线上，forked 写明从哪里分出来。fork 空闲时，结论就是开它的那个调用的结局，过程留在 Tape 上，不进主线的对话。
 ---
 
 ## Context
@@ -27,6 +27,8 @@ summary: 每条 Entry 注明在哪条线上，forked 写明从哪里分出来。
 ## Decision
 
 都选 1，2026-12-27 确定。一条线从自己更早的位置接着写就是 rewind，见 [TDR-0035](TDR-0035-rewind-takes-back-the-whole-state.md)。
+
+fork 空闲以后留着、能接着做，2026-12-31 确定，见 [TDR-0053](../calls/TDR-0053-an-idle-fork-can-go-on.md)。
 
 规则见 [fork 和 rewind](../../architecture/forks.md)。
 

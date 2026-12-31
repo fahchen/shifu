@@ -45,6 +45,7 @@
 | [TDR-0049](calls/TDR-0049-retry-by-kind.md) | 按种类决定重试几次，都由 Plugin 去做 | 2026-12-31 |
 | [TDR-0051](calls/TDR-0051-an-unfinished-run-goes-on.md) | 没结束的 Run 接着跑，连续崩溃才放弃 | 2026-12-31 |
 | [TDR-0052](calls/TDR-0052-every-task-belongs-to-a-run.md) | 工具的 Task 属于一个 Run，后台的归常驻的 background Run | 2026-12-31 |
+| [TDR-0053](calls/TDR-0053-an-idle-fork-can-go-on.md) | fork 空闲时告诉开它的那条线，还能接着做 | 2026-12-31 |
 
 ## 插件
 

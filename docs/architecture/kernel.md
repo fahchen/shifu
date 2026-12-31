@@ -26,7 +26,7 @@ Run 拿到一条，和这条线现在的 Session
 - **没有前台 Run 时也能写。** 后台的结局由 background Run 走同样的几步。`append` 和 `assign` 不属于哪个 Run，`Thread` 开一个 Task 来走。`Thread` 自己不跑插件的代码。（提案）
 - **先写意图，再启动。** 调用先写进 Tape，再交给 `Plugin`。（已定，[TDR-0010](../tdr/calls/TDR-0010-ask-before-writing-the-intent.md)）
 - **停止不走这条路。** 不问插件，见[停止](calls.md#停止)。（已定）
-- **内核自己写的，只走 `apply_entry`。** 停止、`run_started`、`run_finished`、`forked`、`rewound`、`fork_finished` 和 `configured`。（已定）`closed` 连 `apply_entry` 也不走，因为写它时插件已经停了；下次重放时插件看得到它。（提案）
+- **内核自己写的，只走 `apply_entry`。** 停止、`run_started`、`run_finished`、`forked`、`rewound`、`fork_reported`、`fork_finished` 和 `configured`。（已定）`closed` 连 `apply_entry` 也不走，因为写它时插件已经停了；下次重放时插件看得到它。（提案）
 
 `Thread` 一次只处理一条消息，只在写 Tape 时停着等。Run 在跑、插件在答时，它照样回应 `status` 和停止。
 
@@ -46,7 +46,7 @@ Run 拿到一条，和这条线现在的 Session
 `Thread` 每次启动都这样做，不管是第一次、崩溃以后，还是节点重启：
 
 1. 读出 Tape，从 Snapshot 或开头重放这条线的[路径](tape.md#几条线)，得到 Session。
-2. 启动插件，把没做完的 fork 开回来，它们各自恢复。（已定）
+2. 启动插件，把在跑的 fork 开回来，它们各自恢复。（已定）[空闲的](forks.md#接着做)等用到时再开。（提案）
 3. 有没结束的 Run，就写一条 `run_restarted`，让它[接着跑](runs.md#崩溃以后接着跑)。没有就照平时看要不要[开下一个](runs.md#什么时候开)。（已定）
 4. 开 background Run。它给断掉的后台调用各补一条结局，每个只补一次，不重跑。（已定）
 

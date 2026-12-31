@@ -26,8 +26,7 @@ Run 3  带着结果请求模型 → “修好了”
 | `kind` | 开它做什么 |
 | --- | --- |
 | `:model` | 请求模型 |
-| `:call` | 只跑工具，不请求模型 |
-| `:wait` | 等一个转到前台的调用 |
+| `:call` | 只等工具，不请求模型。工具是应用要的，或刚转到前台的 |
 
 | `status` | 怎样结束的 | `reason` |
 | --- | --- | --- |
@@ -36,7 +35,7 @@ Run 3  带着结果请求模型 → “修好了”
 | `:failed` | 出错了 | 比如 `{:model_failed, reason}`，或 `{:plugin_crashed, plugin}` |
 | `:crashed` | 一直崩溃，不再试了，见[崩溃以后接着跑](#崩溃以后接着跑) | 最后一次崩溃的，`:run_crashed` 或 `:thread_restarted` |
 
-三种 `kind` 和四种 `status` 已定，`reason` 的写法是（提案）。
+两种 `kind` 和四种 `status` 已定，`reason` 的写法是（提案）。
 
 ```text
 main 12  run_started    kind: :model
@@ -134,7 +133,7 @@ background  deploy 完成，写下结局
 
 - **后台调用还在跑，也算空闲。** background Run 一直开着，不看它。不然只要有一个一直开着的服务，就永远等不到空闲。（已定）
 - **插件也用得上。** 比如 `Shifu.Secrets` 靠它决定[密钥遮到什么时候](secrets.md#遮)。
-- **fork 要空闲，后台调用也都有了结局，** 才算做完，见[带回结论](forks.md#带回结论)。（已定）
+- **fork 空闲，后台调用也都有了结局，** 就告诉开它的那条线，见[带回结论](forks.md#带回结论)。（已定）
 
 ## `Shifu.push`
 
@@ -224,12 +223,12 @@ end
 
 ```text
 deploy 在后台跑，属于 background Run，空闲
-应用：把 deploy 转到前台   → Run 2 开始，kind 是 :wait，deploy 交给它。只等，不请求模型
+应用：把 deploy 转到前台   → Run 2 开始，kind 是 :call，deploy 交给它。只等，不请求模型
 用户：部署好了吗？         → 排队
 deploy 完成                → Run 2 结束
 Run 3 开始                 → 模型拿到 deploy 的结果和用户的话，回答“部署好了”
 ```
 
 - **有前台 Run 在跑，** 就交给那个 Run。（已定）写一条 `call_awaited`。（提案）
-- **又转回后台，** 交回 background Run，`:wait` 的 Run 就结束，排队的马上开始下一个。（已定）
+- **又转回后台，** 交回 background Run。前台的 Run 没有别的要等，就结束，排队的马上开始下一个。（已定）
 - **在前台时，它跟着那个 Run。** 那个 Run 停止或崩溃，它也停掉。（已定）所以转到前台有风险：部署在后台跑了 7 分钟，转过来只是想等它，等它的 Run 一崩溃，部署就断在一半，留在后台就没事。

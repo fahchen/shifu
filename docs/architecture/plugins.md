@@ -211,7 +211,7 @@ plugins: [{MyApp.Approval, on_crash: :skip}]   # 以应用写的为准
 | 调用的结局 | 记 `result_denied`，不写内容，因为没人检查过。内容放在一条 `{:unchecked_result, call_id, result}` 通知里，只发给应用一次 |
 | 提议的调用，或 `propose` 自己 | 什么都不写 |
 | `apply_entry` | Entry 已经写了，内核自己的部分照样更新。插件还没看到的几条，修好以后再补 |
-| 没有 Run 时 | 没有什么可失败的，不再自动问，等下一条输入。fork 等不到，所以直接结束，开它的调用记 `error` |
+| 没有 Run 时 | 没有什么可失败的，不再自动问，等下一条输入。fork 也一样，这次空闲带回去的是 `error` |
 
 其余几种情况：
 

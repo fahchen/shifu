@@ -33,7 +33,7 @@ summary: 工具跑完再请求模型，是下一个 Run。每个 Run 在 Tape �
 
 都选 1，2026-12-31 确定。
 
-- 三种 Run：`:model` 请求模型，`:call` 只跑工具，`:wait` 等一个转到前台的调用。应用直接跑的工具也算 Run。
+- 两种 Run：`:model` 请求模型，`:call` 不请求模型，只等工具。工具是应用要的，或刚转到前台的，都一样。
 - 四种结束：`:completed`、`:cancelled`、`:failed`、`:crashed`。崩溃不算结束，同一个 Run 接着跑，一直崩溃才记 `:crashed`，见 [TDR-0051](TDR-0051-an-unfinished-run-goes-on.md)。
 - 停止、`:failed` 和 `:crashed` 之后，不接着做原来的事。有排队的输入才开下一个。
 - 后台调用还在跑，也算空闲。
@@ -43,7 +43,7 @@ summary: 工具跑完再请求模型，是下一个 Run。每个 Run 在 Tape �
 
 ## Consequences
 
-- 原来“到 Run 结束为止”的规则要重新选。遮密钥、fork 做完，都改成到空闲为止，见 [TDR-0050](../plugins/TDR-0050-redact-until-idle.md)。
+- 原来“到 Run 结束为止”的规则要重新选。遮密钥、fork 带回结论，都改成到空闲为止，见 [TDR-0050](../plugins/TDR-0050-redact-until-idle.md)。
 - 内核不认识模型（[TDR-0001](../architecture/TDR-0001-kernel-loop-application.md)）。`:model` 是 Loop 要求开 Run 时写下的，内核只记录（提案）。
 - 一个 Run 只请求一次模型，由 Loop 保证（提案）。
 - 界面要把连着的几个 Run 显示成一件事时，看空闲通知。

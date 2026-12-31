@@ -64,13 +64,13 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 | Entry | 一条记录，写进 Tape 才是事实。位置是“哪条线的第几条” | 已定 |
 | Session | 从 Tape 算出来的当前状态，每条线一份。相同的 Tape、代码和插件配置得到相同的 Session | 已定 |
 | Thread | 协调一条线的进程：对外的接口，保存 Session，写 Tape，启动插件，开 Run | 已定 |
-| Run | 一次模型请求加上它要的工具，或应用直接跑的工具，或等一个转到前台的调用。每条线同时最多一个，有一条开始和一条结束 | 已定 |
+| Run | 一次模型请求加上它要的工具，或不请求模型，只等应用要的、转到前台的工具。每条线同时最多一个，有一条开始和一条结束 | 已定 |
 | background Run | 每条线一个，常驻，管所有后台的调用 | 已定 |
 | 空闲 | 没有前台 Run 要跑了 | 已定 |
 | 调用 | 运行一次工具，请求模型也是。前台的属于当前的 Run，后台的属于 background Run | 已定 |
 | 插件 | 决定下一步，改写、放行或否决，并带来工具。每条线上每个插件一个 `Plugin` 进程，管它的每一次执行 | 已定 |
 | 工具 | 插件带来的 `%Shifu.Tool{}`，每次尝试都在自己的 `Task` 里 | 已定 |
-| fork | 从一条线的某个位置分出来的新线，像一个调用一样带回结论 | 已定 |
+| fork | 从一条线的某个位置分出来的新线。空闲时带回结论，还能接着做 | 已定 |
 | message | 发给模型的对话里的一条，每次请求前从 Entry 整理出来 | 已定 |
 
 ## 实现的顺序
@@ -85,7 +85,8 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 6. **Run 和 `Shifu.push`。** Run 进程，开始、结束和接着跑的记录，空闲，默认 Loop 跟着改，密钥遮到空闲。然后另一个 PR 做 `push` 和排队。
 7. **`Thread` 和新的监督树。** 一条线一个 `SessionSupervisor`，`Thread` 自己写 Tape。
 8. **background Run 和转到前台。**
-9. **收尾。** README、例子、压力测试，再查一遍旧的名字。
+9. **fork 接着做。** 空闲时报告，留着，不要了才结束。
+10. **收尾。** README、例子、压力测试，再查一遍旧的名字。
 
 ## 还没确认的写法
 
@@ -115,9 +116,9 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 
 **Tape 和 fork**
 
-- [`call_awaited`、`forked`、`rewound`、`fork_finished`、`closed`](tape.md#entry-有哪些)，[`line` 和 `number`，调用 ID 是位置，发起调用的 `source`](tape.md#结构)
+- [`call_awaited`、`forked`、`rewound`、`fork_reported`、`fork_finished`、`closed`](tape.md#entry-有哪些)，[`line` 和 `number`，调用 ID 是位置，发起调用的 `source`](tape.md#结构)
 - [每条线各记各的 ID](tape.md#去重)，[适配器的 `:timeout`](tape.md#存储)，[按线找 Snapshot](tape.md#snapshot)
-- [线的名字](forks.md#fork-和-rewind)，[放下没做完的 Run](forks.md#先放下没做完的)，[`assigns.conclusion`，结论里带上断掉的后台调用](forks.md#带回结论)，[模型 rewind 时写什么](forks.md#工具-mark-和-rewind)，[插件 `Shifu.Forking`](forks.md#让模型自己用)，[fork 里 `Plugin` 各开各的](forks.md#进程)
+- [线的名字](forks.md#fork-和-rewind)，[放下没做完的 Run](forks.md#先放下没做完的)，[`assigns.conclusion`，结论里带上断掉的后台调用](forks.md#带回结论)，[空闲的 fork 怎样接着做、怎样结束](forks.md#接着做)，[模型 rewind 时写什么](forks.md#工具-mark-和-rewind)，[插件 `Shifu.Forking`](forks.md#让模型自己用)，[fork 里 `Plugin` 各开各的](forks.md#进程)
 
 **插件和 Loop**
 

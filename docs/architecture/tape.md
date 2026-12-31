@@ -11,7 +11,7 @@ Tape 只记录发生过的事实，没有消费进度，也没有 Ack。（已�
 | Entry | 记录什么 | 谁写 |
 | --- | --- | --- |
 | `input_received` | 输入 ID、来源、内容 | 应用推来，或插件提议 |
-| `run_started` | `kind`，之前是不是空闲，`:wait` 时等哪个调用，见 [Run](runs.md#开始和结束) | 只有内核 |
+| `run_started` | `kind`，之前是不是空闲，见 [Run](runs.md#开始和结束) | 只有内核 |
 | `run_restarted` | 哪个 Run 在重启后接着跑，`reason` | 只有内核 |
 | `run_finished` | 哪个 Run，`status`，`reason` | 只有内核 |
 | `call_requested` | 工具的名字、参数、来源，是不是一启动就在后台 | 插件提议，或应用推来 |
@@ -24,10 +24,11 @@ Tape 只记录发生过的事实，没有消费进度，也没有 Ack。（已�
 | `configured` | 整份[插件列表](plugin-list.md) | 只有内核 |
 | `forked` | 新的线从哪个位置分出来，总是这条线的第 1 条 | 只有内核 |
 | `rewound` | 这条线改从哪个位置接着写 | 只有内核 |
-| `fork_finished` | 这个 fork 做完了，结局和结论 | 只有内核 |
+| `fork_reported` | fork 空闲了：结局、最后的话，断掉的后台调用。写在 fork 的线上；没有调用在等它时，开它的那条线上也写一条 | 只有内核 |
+| `fork_finished` | 这个 fork 不要了，以后不能再接着做，和原因 | 只有内核 |
 | `closed` | 正常关闭，那时还有没做完的，见[关闭](processes.md#关闭) | 只有内核 |
 
-`run_started` 和 `run_restarted` 已定。`call_awaited`、`forked`、`rewound`、`fork_finished` 和 `closed` 这几个类型和名字是（提案）。
+`run_started` 和 `run_restarted` 已定。`call_awaited`、`forked`、`rewound`、`fork_reported`、`fork_finished` 和 `closed` 这几个类型和名字是（提案）。
 
 ## 结构
 
@@ -88,7 +89,7 @@ main   13    结局：好的
 12     1     forked，从 {"main", 12} 接着写
 12     2     ……
 main   14    你：换个方案
-12     9     做完，结论：用 B 方案
+12     9     空闲了，结论：用 B 方案
 main   15    收到结论
 ```
 
