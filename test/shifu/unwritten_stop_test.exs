@@ -48,7 +48,7 @@ defmodule Shifu.UnwrittenStopTest do
   end
 
   defp stops(context), do: for(%{type: :stop_requested, data: data} <- entries(context), do: data)
-  # The agent hears that it is written after the Tape has it.
+  # The thread hears that it is written after the Tape has it.
   defp finished(context) do
     await(fn -> List.last(types(context)) == :run_finished end)
     rest(context)
@@ -201,7 +201,7 @@ defmodule Shifu.UnwrittenStopTest do
     worker = running({"main", 3})
     other = running({"main", 4})
     for _time <- 1..5, do: FaultyTape.break(context.faults, :read, :error)
-    :ok = miss_entry(context)
+    :ok = outdate(context)
     await(fn -> :sys.get_state(thread(context)).runtime.failures > 0 end)
     assert Shifu.stop(session, "s1", {"main", 3}) == {:error, :storage_down}
     await(fn -> not Process.alive?(worker) end)

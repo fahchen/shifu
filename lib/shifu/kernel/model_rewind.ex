@@ -129,7 +129,7 @@ defmodule Shifu.Kernel.ModelRewind do
 
   # A fork has asked nobody, so there is no change to note this on.
   defp answer(runtime, from, reason) do
-    :ok = Runtime.reply(runtime, from, {:error, reason})
+    :ok = Runtime.reply(from, {:error, reason})
     runtime
   end
 

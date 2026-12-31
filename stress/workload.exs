@@ -659,7 +659,7 @@ defmodule Stress.Workload do
     end
   end
 
-  # At rest: nothing open, nothing left for the plugin to do, and the agent is where
+  # At rest: nothing open, nothing left for the plugin to do, and the thread is where
   # the Tape ends. Calls that don't end by themselves are stopped.
   defp settle(spec, deadline, round) do
     Watchdog.waiting("the Session to come to rest, round #{round}")

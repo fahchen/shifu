@@ -5,7 +5,6 @@ defmodule Shifu.SessionCase do
 
   use ExUnit.CaseTemplate
 
-  alias Shifu.Entry
   alias Shifu.FaultyTape
   alias Shifu.Held
   alias Shifu.Kernel.Groups
@@ -93,10 +92,6 @@ defmodule Shifu.SessionCase do
     started(context, context.id)
   end
 
-  @doc "The process that owns the Session of the test."
-  @spec pid(map()) :: pid() | nil
-  def pid(context), do: Names.whereis({:agent, context.id})
-
   @doc "The process that holds the line of the Session of the test."
   @spec thread(map()) :: pid() | nil
   def thread(context), do: Names.whereis({:thread, context.id})
@@ -165,7 +160,7 @@ defmodule Shifu.SessionCase do
       ended? = calls_settled?(context)
       retrying? = retrying?(context)
       state = :sys.get_state(thread(context))
-      %{reading: reading, jobs: jobs} = :sys.get_state(pid(context))
+      %{reading: reading, jobs: jobs} = state.runtime.news
 
       if ended? and reading == nil and :queue.is_empty(jobs) and
            (at_rest?(state.runtime) or (retrying? and match?(%Task{}, state.runtime.group.task))),
@@ -214,11 +209,11 @@ defmodule Shifu.SessionCase do
     pid
   end
 
-  @doc "Kills the agent, and the line with it, and waits until the next one has read the Tape."
+  @doc "Kills the thread of the main line, and waits until the next one has read the Tape."
   @spec crash(map()) :: :ok
   def crash(context) do
     old = thread(context)
-    Process.exit(pid(context), :kill)
+    Process.exit(old, :kill)
     read_again(context, old)
   end
 
@@ -267,20 +262,12 @@ defmodule Shifu.SessionCase do
     :ok
   end
 
-  @doc "Kills the thread and waits until the next one has read the Tape."
-  @spec crash_thread(map()) :: :ok
-  def crash_thread(context) do
-    old = thread(context)
-    Process.exit(old, :kill)
-    read_again(context, old)
-  end
-
   @doc """
   Has the line read the Tape again, while whatever runs for it goes on, and waits until it has.
   """
   @spec reread(map()) :: :ok
   def reread(context) do
-    :ok = miss_entry(context)
+    :ok = outdate(context)
 
     await(fn ->
       %{runtime: runtime} = :sys.get_state(thread(context))
@@ -291,14 +278,15 @@ defmodule Shifu.SessionCase do
   end
 
   @doc """
-  Tells the line of what another one has written, but not of what came before that. So it
-  reads the Tape again.
+  Has the line take its state for outdated, as after a change of its plugins, so that it reads
+  the Tape again.
   """
-  @spec miss_entry(map()) :: :ok
-  def miss_entry(context) do
-    ahead = Entry.put_position(Entry.input_received("x", "x"), {"7", 3}, DateTime.utc_now())
-    send(thread(context), {Shifu.Kernel.Agent, :entries, [ahead]})
-    :ok
+  @spec outdate(map()) :: :ok
+  def outdate(context) do
+    thread = thread(context)
+    :sys.replace_state(thread, &put_in(&1.runtime.outdated?, true))
+    # Anything that has it look for what is due.
+    GenServer.cast(thread, {:heard, %{}, []})
   end
 
   # Or has found that it can't.
@@ -314,18 +302,18 @@ defmodule Shifu.SessionCase do
   end
 
   @doc """
-  Kills the agent, or everything in its Session. It is called by a line as it writes, which
-  may go on for a moment in the first case, though nobody hears of it.
+  Kills the thread of the main line, or everything in its Session. It is called by a line as
+  it writes. A fork may go on for a moment in the first case, though nobody hears of it.
 
-  The supervisor goes first. One that hears that the agent died while it is still
-  alive starts the next agent, which may lose a call of its own before it dies, too.
+  The supervisor goes first. One that hears that the thread died while it is still
+  alive starts the next one, which may lose a call of its own before it dies, too.
   """
-  @spec die(:agent | :session) :: nil | :ok
+  @spec die(:thread | :session) :: nil | :ok
   def die(what) do
     [{:thread, line}] = Registry.keys(Shifu.Registry, self())
     id = with {session_id, _fork} <- line, do: session_id
     if what == :session, do: Process.exit(Names.whereis({:session, id}), :kill)
-    Process.exit(Names.whereis({:agent, id}), :kill)
+    Process.exit(Names.whereis({:thread, id}), :kill)
     if what == :session, do: Process.sleep(:infinity)
   end
 

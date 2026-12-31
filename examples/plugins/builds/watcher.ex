@@ -22,7 +22,7 @@ defmodule Shifu.Examples.Builds.Watcher do
   alias Shifu.Entry
   alias Shifu.Tool.Context
 
-  # Until the agent is there.
+  # Until the thread is there.
   @pause 20
   # Until a result that may not have been written is sent again, twice as long each time.
   # All of it is less than half a minute.
@@ -53,7 +53,7 @@ defmodule Shifu.Examples.Builds.Watcher do
 
   def handle_info({:shifu, _id, {:notice, _notice}}, state), do: {:noreply, state}
 
-  # The agent forgets who listens when it restarts.
+  # The thread forgets who listens when it restarts.
   def handle_info({:DOWN, monitor, :process, _pid, _reason}, %{monitor: monitor} = state),
     do: {:noreply, subscribe(state)}
 

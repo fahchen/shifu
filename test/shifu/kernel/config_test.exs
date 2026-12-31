@@ -36,11 +36,11 @@ defmodule Shifu.Kernel.ConfigTest do
   defp tool(fields \\ []), do: struct!(@tool, fields)
   defp brings(parts), do: [init: fn _thread -> parts end]
 
-  # What the main line of a Session tells its agent, which is this process.
+  # As this process is told who waits for the start of a Session.
   defp started(plugins, tools \\ %{}) do
     with {:ok, _config} <- Config.new(plugins) do
       id = "config #{System.unique_integer([:positive])}"
-      {:ok, _owner} = Registry.register(Shifu.Registry, {:agent, id}, nil)
+      waiter = Process.alias()
       server = start_supervised!(Shifu.Tape.Memory, id: {:tapes, id})
       tape = Shifu.Tape.new(id, {Shifu.Tape.Memory, server: server})
 
@@ -53,7 +53,9 @@ defmodule Shifu.Kernel.ConfigTest do
         line: "main",
         given: fn -> given end,
         snapshot_every: 100,
-        max_proposals: 100
+        max_proposals: 100,
+        waiter: waiter,
+        worked: :atomics.new(1, [])
       ]
 
       start_supervised!({SessionSupervisor, {:fork, line}}, id: {:line, id})
@@ -61,10 +63,10 @@ defmodule Shifu.Kernel.ConfigTest do
       # A child that names no module is looked for on the whole code path, which takes
       # seconds while the other tests keep the code server busy.
       receive do
-        {:"$gen_cast", :set_up} ->
+        {^waiter, :ok} ->
           with(setup <- brought(id), do: {:ok, setup.state, setup.children})
 
-        {:"$gen_cast", {:not_set_up, reason}} ->
+        {^waiter, {:error, reason}} ->
           {:error, reason}
       after
         10_000 -> flunk("nothing from the line\n#{diagnosis(id)}")

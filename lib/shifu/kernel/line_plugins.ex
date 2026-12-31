@@ -49,9 +49,9 @@ defmodule Shifu.Kernel.LinePlugins do
   before asks an `init` that breaks up to 5 more times.
 
   After that `:on_crash` of the plugin counts: the line goes on without it, or is given up.
-  For the main line that is the Session, see `Shifu.Kernel.Agent`, and for a fork the call
-  that opened it. A Tape that can't be read doesn't count for that: the agent knows how long
-  that goes on.
+  For the main line that is the Session, see `Shifu.Kernel.Thread`, and for a fork the call
+  that opened it. A Tape that can't be read doesn't count for that: the main line knows how
+  long that goes on.
   """
 
   use TypedStructor
@@ -96,8 +96,7 @@ defmodule Shifu.Kernel.LinePlugins do
   What the line has to do about it.
 
     * `{:setup, setup}` - go by this
-    * `{:not_set_up, reason}` - decide what comes of it, as the plugins of a line that never
-      worked can't be had. `retry/1` has them asked again.
+    * `{:not_set_up, reason}` - end, as the plugins of a line that never worked can't be had
     * `{:give_up, reason}` - end, as they can't be had with the last try either
     * `:over_again` - ask no plugin until the next setup. A change that was handed over
       comes to nothing.
@@ -106,7 +105,7 @@ defmodule Shifu.Kernel.LinePlugins do
       or `not_written/2`
     * `{:refused, from, reason}` - tell who waits for a change
     * `{:notice, notice}` - tell the subscribers
-    * `{:storage_failed, reason}` - tell the agent
+    * `{:storage_failed, reason}` - tell the main line
     * `{:gone, plugin, pid}` - that process broke, and whatever it ran has ended
   """
   @type event ::
@@ -162,7 +161,6 @@ defmodule Shifu.Kernel.LinePlugins do
       * `setup` - what the line has now
       * `base` - the list on the Tape when that was read
       * `worked?` - the line has had a setup, maybe with another process than this one
-      * `error` - why there is none, while the line decides about that
       * `reading` - the task that reads the list
       * `unread?` - the Tape couldn't be read the last time
       * `tries` - how often what went wrong did: the `init` of each plugin, `:setup` for
@@ -207,7 +205,6 @@ defmodule Shifu.Kernel.LinePlugins do
     field :setup, Setup.t()
     field :base, PluginList.t()
     field :worked?, boolean(), default: false
-    field :error, {:error, term()}
     field :unread?, boolean(), default: false
     field :tries, %{optional(Shifu.Plugin.id() | :setup | :tape) => pos_integer()}, default: %{}
     field :broke, PluginConfig.t()
@@ -233,15 +230,16 @@ defmodule Shifu.Kernel.LinePlugins do
 
   @doc """
   Knows nothing yet, and waits for `supervised/1`. Takes the options of
-  `Shifu.Kernel.Thread`.
+  `Shifu.Kernel.Thread`, and whether another process of the line has had a setup.
   """
-  @spec new(keyword()) :: t()
-  def new(opts) do
+  @spec new(keyword(), boolean()) :: t()
+  def new(opts, worked?) do
     fork = opts[:fork]
 
     struct!(__MODULE__,
       session_id: opts[:id],
       line: opts[:line],
+      worked?: worked?,
       hibernate_after: Keyword.get(opts, :hibernate_after, :infinity),
       args: fork && fork.args,
       given: opts[:given] && opts[:given].(),
@@ -268,14 +266,6 @@ defmodule Shifu.Kernel.LinePlugins do
   @spec starting?(t()) :: boolean()
   def starting?(%__MODULE__{states: states}),
     do: Enum.any?(states, &match?({_plugin, :starting}, &1))
-
-  @doc "Has the plugins asked again that couldn't be had."
-  @spec retry(t()) :: t()
-  def retry(%__MODULE__{error: {:error, reason}} = plugins),
-    do: failed(%{plugins | worked?: true}, reason)
-
-  # An agent that started again has said so, too.
-  def retry(%__MODULE__{} = plugins), do: plugins
 
   @doc "Changes the list, once its turn comes. An event says what came of it."
   @spec change(t(), Runtime.from(), PluginList.change()) :: t()
@@ -468,7 +458,7 @@ defmodule Shifu.Kernel.LinePlugins do
     %Task{ref: ref} =
       Task.async(fn -> Crash.private(fn -> Storage.plugin_list(tape, line) end) end)
 
-    %{plugins | at: :list, error: nil, reading: ref}
+    %{plugins | at: :list, reading: ref}
   end
 
   defp decide(plugins, {:error, reason}), do: failed(plugins, reason)
@@ -607,7 +597,7 @@ defmodule Shifu.Kernel.LinePlugins do
   end
 
   # A rewind waits for the forks to be done, so what they still hold doesn't count.
-  defp ends_shared?(_plugins, {_ref, _rewind}, _ids), do: false
+  defp ends_shared?(_plugins, {_from, %{}}, _ids), do: false
 
   defp ends_shared?(plugins, _from, ids) do
     held = plugins.sharers |> Map.values() |> Enum.concat()
@@ -650,7 +640,7 @@ defmodule Shifu.Kernel.LinePlugins do
        when worked? or (line != @main and (base != nil or unread?)) do
     what = what(plugins, reason)
     count = Map.get(plugins.tries, what, 0) + 1
-    plugins = %{plugins | error: nil, tries: Map.put(plugins.tries, what, count)}
+    plugins = %{plugins | tries: Map.put(plugins.tries, what, count)}
 
     # Only what went wrong this time is counted, as it may hide another one.
     plugins =
@@ -675,7 +665,7 @@ defmodule Shifu.Kernel.LinePlugins do
   end
 
   defp failed(plugins, reason),
-    do: event(%{plugins | error: {:error, reason}}, {:not_set_up, reason})
+    do: event(plugins, {:not_set_up, reason})
 
   defp what(%{unread?: true}, _reason), do: :tape
   defp what(_plugins, %PluginCrash{plugin: id}), do: id

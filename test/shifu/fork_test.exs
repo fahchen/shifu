@@ -236,10 +236,10 @@ defmodule Shifu.ForkTest do
     passed_on_once(context, session, first, written)
   end
 
-  test "a conclusion is passed on once if the agent is killed right after it is written",
+  test "a conclusion is passed on once if the thread is killed right after it is written",
        context do
     {session, tool, first} = concluding(context)
-    report(context, tool, first, {:after, fn -> die(:agent) end})
+    report(context, tool, first, {:after, fn -> die(:thread) end})
     passed_on_once(context, session, first, line(context, first))
   end
 
@@ -263,10 +263,12 @@ defmodule Shifu.ForkTest do
     report(context, tool, first, {:after, fn -> Process.exit(self(), :kill) end})
     assert_receive {:reading, reader}
     fork = Names.whereis({:thread, Names.line(context.id, first)})
-    :ok = GenServer.cast(fork, {:request, make_ref(), {:rewind, "r", {"main", 0}, %{}}})
-    waits? = &match?({:call, {:rewind, "r", _from, _meta}, _ref}, &1)
+    rewind = {:rewind, Entry.thread_rewound({"main", 0}, "r")}
+    asked = Task.async(fn -> GenServer.call(fork, rewind) end)
+    waits? = &match?({:call, ^rewind, _from}, &1)
     await(fn -> :queue.any(waits?, :sys.get_state(fork).put_off) end)
     send(reader, :go)
+    assert Task.await(asked) == {:rejected, :fork_finished}
     passed_on_once(context, session, first, line(context, first))
   end
 

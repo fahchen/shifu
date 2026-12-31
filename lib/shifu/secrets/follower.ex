@@ -6,6 +6,8 @@ defmodule Shifu.Secrets.Follower do
 
   use GenServer
 
+  alias Shifu.Kernel.LineName
+
   @doc """
   Follows the Session for the calling process: the lines in `seen` after those numbers,
   and the others from now on.
@@ -32,9 +34,12 @@ defmodule Shifu.Secrets.Follower do
   # Notices, and the answer to subscribing.
   def handle_info(_other, state), do: {:noreply, state}
 
-  # Without waiting for the answer: the agent may be busy with the storage.
+  # At the main line, whichever one the keeper is of, and without waiting for the answer: it
+  # may be busy with the storage.
   defp subscribe(state) do
-    case GenServer.whereis(state.thread) do
+    {session_id, _line} = LineName.line(state.thread)
+
+    case session_id |> Shifu.thread() |> GenServer.whereis() do
       nil ->
         Process.send_after(self(), :subscribe, 10)
 

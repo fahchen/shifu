@@ -48,12 +48,14 @@ defmodule Shifu.Kernel.Thread do
   only reports. The fork is ended once the other line has it. Asked to end before, it
   stops what it has open and reports then.
 
-  ## The agent
+  ## The other lines, and the application
 
-  What comes from outside arrives from the `Shifu.Kernel.Agent`, and the answer
-  goes back to it. It is told what was written, too. This process says hello to the
-  agent when it starts, and ends with it. Neither ever waits for the other, so the agent
-  goes on while this process is busy.
+  Applications send what is for a line to its process. The one of the main line answers
+  for a line that has none, holds the subscribers, and has the whole Session end if its
+  plugins can't be had or the storage doesn't work for a minute.
+
+  A line hears of the others from its neighbours in the tree, see `Shifu.Kernel.News`. The
+  processes of lines only cast to each other, so none ever waits for another one.
 
   ## The Tape
 
@@ -75,8 +77,9 @@ defmodule Shifu.Kernel.Thread do
   use GenServer
   use TypedStructor
 
+  require Logger
+
   alias Shifu.Entry
-  alias Shifu.Kernel.Agent
   alias Shifu.Kernel.CallFlow
   alias Shifu.Kernel.Calls
   alias Shifu.Kernel.Closing
@@ -87,9 +90,11 @@ defmodule Shifu.Kernel.Thread do
   alias Shifu.Kernel.LinePlugins
   alias Shifu.Kernel.ModelRewind
   alias Shifu.Kernel.Names
+  alias Shifu.Kernel.News
   alias Shifu.Kernel.Replay
   alias Shifu.Kernel.Rules
   alias Shifu.Kernel.Runtime
+  alias Shifu.Kernel.SessionSupervisor
   alias Shifu.Kernel.Setup
   alias Shifu.Kernel.State
   alias Shifu.Kernel.Status
@@ -113,6 +118,9 @@ defmodule Shifu.Kernel.Thread do
       * `closing` - what a fork that is to end reports once it has
       * `reported` - what it has reported
       * `deadline` - the timer of its time limit, once that is known
+      * `waiter` - who waits until the plugins of the main line have said what they bring
+      * `worked` - whether they have at least once, which the next process has to know, too
+      * `given_up?` - this process has the Session end
     """
 
     field :runtime, Runtime.t(), enforce: true
@@ -124,6 +132,9 @@ defmodule Shifu.Kernel.Thread do
     field :closing, outcome()
     field :reported, outcome()
     field :deadline, reference()
+    field :waiter, reference()
+    field :worked, :atomics.atomics_ref()
+    field :given_up?, boolean(), default: false
   end
 
   @typedoc "What a fork reports."
@@ -139,8 +150,14 @@ defmodule Shifu.Kernel.Thread do
     * `:max_proposals` - how many in a row, without a message in between
     * `:hibernate_after` - milliseconds without a message
 
-  For the main line also `:given`, a function that returns the plugins the application has
-  given, see `Shifu.Kernel.PluginList.given/1`, and for a fork `:fork`.
+  For the main line also
+
+    * `:given` - a function that returns the plugins the application has given, see
+      `Shifu.Kernel.PluginList.given/1`
+    * `:waiter` - an alias that is told how asking the plugins went
+    * `:worked` - an `:atomics` with a 0, which outlives this process
+
+  and for a fork `:fork`.
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) do
@@ -168,6 +185,7 @@ defmodule Shifu.Kernel.Thread do
       line: name,
       initial: put_in(state.session.line, name),
       tape: Keyword.fetch!(opts, :tape),
+      news: News.new(Keyword.fetch!(opts, :tape)),
       calls: %Calls{session_id: session_id, line: name, fork_opts: fork_opts, config: config},
       snapshot_every: Keyword.fetch!(opts, :snapshot_every),
       max_proposals: Keyword.fetch!(opts, :max_proposals)
@@ -176,67 +194,107 @@ defmodule Shifu.Kernel.Thread do
     thread = %__MODULE__{
       fork: opts[:fork],
       runtime: runtime,
-      plugins: LinePlugins.new(opts),
-      asked: Closing.new()
+      plugins: LinePlugins.new(opts, worked?(opts[:worked])),
+      asked: Closing.new(),
+      waiter: opts[:waiter],
+      worked: opts[:worked]
     }
 
-    :ok = cast_agent(thread, {:thread, name, self()})
     {:ok, thread}
   end
 
-  # What the agent hands over. None of the answers waits for a group.
+  # Of a fork nobody has to know here: it is on the Tape if it has worked.
+  defp worked?(nil), do: false
+  defp worked?(worked), do: :atomics.get(worked, 1) == 1
+
+  # From outside. None of the answers waits for a group.
 
   @impl GenServer
-  def handle_cast({:request, ref, :status}, thread) do
+  def handle_call(:status, _from, %{reported: reported} = thread) when reported != nil,
+    do: {:reply, {:rejected, :fork_finished}, thread}
+
+  def handle_call(:status, _from, thread) do
     status =
       if untold?(thread),
         do: Status.starting(LinePlugins.states(thread.plugins)),
         else: Status.of(thread.runtime, LinePlugins.states(thread.plugins))
 
-    Runtime.reply(thread.runtime, ref, status)
-    {:noreply, thread}
+    {:reply, status, thread}
   end
+
+  # A call and not a cast, so that a tool goes no faster than this process.
+  def handle_call({:output, call_id, try, piece}, _from, thread) do
+    %{runtime: %{line: line, calls: calls} = runtime} = thread
+
+    if Calls.shown?(calls, call_id, try),
+      do: Runtime.announce(runtime, line, {:output, call_id, piece})
+
+    {:reply, :ok, thread}
+  end
+
+  # What only the main line is asked.
+
+  def handle_call(:forks, _from, thread),
+    do: {:reply, Runtime.open_forks(thread.runtime), thread}
+
+  def handle_call({:on, line, request}, _from, thread),
+    do: {:reply, Runtime.without_process(thread.runtime, line, request), thread}
+
+  # With `:now` it wants of the lines that aren't in `seen` only what comes from now on.
+  def handle_call({:subscribe, pid, seen, others}, from, thread),
+    do: {:noreply, hear(thread, &Runtime.subscribe(&1, pid, seen, others, from))}
 
   # A fork that ends takes nothing more.
-  def handle_cast({:request, ref, _request}, %{closing: closing, reported: reported} = thread)
-      when closing != nil or reported != nil do
-    Runtime.reply(thread.runtime, ref, {:rejected, :fork_finished})
-    {:noreply, thread}
-  end
+  def handle_call(request, _from, %{closing: closing, reported: reported} = thread)
+      when closing != nil or reported != nil,
+      do: {:reply, Runtime.fork_finished(thread.runtime, request), thread}
 
   # A stop before there is anything to stop waits, or it would be what opens the line.
-  def handle_cast({:request, ref, {:stop, entry} = request}, %{fork: %{}} = thread) do
+  def handle_call({:stop, entry} = request, from, %{fork: %{}} = thread) do
     session = Runtime.session(thread.runtime)
 
     if session == nil or not told?(thread, session),
-      do: {:noreply, arrived(thread, {:call, request, ref})},
-      else: {:noreply, stop_now(thread, entry, ref)}
+      do: {:noreply, arrived(thread, {:call, request, from})},
+      else: {:noreply, stop_now(thread, entry, from)}
   end
 
-  # The line that opened this fork, or its time limit, wants it to end.
-  def handle_cast({:close, outcome}, thread), do: {:noreply, close(thread, outcome)}
+  def handle_call({:stop, entry}, from, thread),
+    do: {:noreply, stop_now(thread, entry, from)}
 
-  def handle_cast({:request, ref, {:stop, entry}}, thread),
-    do: {:noreply, stop_now(thread, entry, ref)}
-
-  def handle_cast({:request, ref, {:set_timeout, id, timeout}}, thread) do
-    :ok = Runtime.reply(thread.runtime, ref, CallFlow.set_timeout(thread.runtime, id, timeout))
-    {:noreply, thread}
-  end
+  def handle_call({:set_timeout, id, timeout}, _from, thread),
+    do: {:reply, CallFlow.set_timeout(thread.runtime, id, timeout), thread}
 
   # That is what a group may wait for.
-  def handle_cast({:request, ref, :ask_again}, thread) do
-    Runtime.reply(thread.runtime, ref, :ok)
+  def handle_call(:ask_again, from, thread) do
+    GenServer.reply(from, :ok)
     :ok = Groups.retry_now(thread.runtime)
     {:noreply, message(thread, &Runtime.advance/1)}
   end
 
   # The plugins are asked while this goes on.
-  def handle_cast({:request, ref, {:configure, change}}, thread),
-    do: {:noreply, coordinate(thread, &LinePlugins.change(&1, ref, change))}
+  def handle_call({:configure, change}, from, thread),
+    do: {:noreply, coordinate(thread, &LinePlugins.change(&1, from, change))}
 
-  def handle_cast({:request, ref, request}, thread),
-    do: {:noreply, arrived(thread, {:call, request, ref})}
+  def handle_call(request, from, thread),
+    do: {:noreply, arrived(thread, {:call, request, from})}
+
+  # From the other lines.
+
+  @impl GenServer
+  def handle_cast({:heard, last, entries}, thread),
+    do: {:noreply, hear(thread, &Runtime.heard(&1, last, entries))}
+
+  def handle_cast({:notice, line, notice}, thread),
+    do: {:noreply, update(thread, &Runtime.announce(&1, line, notice))}
+
+  def handle_cast({:storage_failed, reason}, thread) do
+    {how, news} = News.storage_failed(thread.runtime.news)
+    thread = put_in(thread.runtime.news, news)
+    {:noreply, if(how == :over, do: give_up(thread, {:storage, reason}), else: thread)}
+  end
+
+  # The line that opened this fork, or its time limit, wants it to end.
+  def handle_cast({:close, outcome}, thread), do: {:noreply, close(thread, outcome)}
 
   # How calls have ended. That is noted at once, whatever goes on.
 
@@ -245,6 +303,15 @@ defmodule Shifu.Kernel.Thread do
 
   def handle_cast({:fork, pid, outcome}, thread),
     do: {:noreply, thread |> message(&CallFlow.reported(&1, pid, outcome)) |> settle()}
+
+  # Nobody could check the reason, so it isn't logged.
+  def handle_cast(
+        {:plugin, _pid, _plugin, {:retrying, {line, _number} = id, try, reason}},
+        thread
+      ) do
+    thread = update(thread, &%{&1 | calls: Calls.retrying(&1.calls, id, try)})
+    {:noreply, update(thread, &Runtime.announce(&1, line, {:retrying, id, reason}))}
+  end
 
   # What concerns the plugins. None of it waits for a group, which may be waiting for the next
   # try of what broke.
@@ -260,9 +327,6 @@ defmodule Shifu.Kernel.Thread do
 
   def handle_cast({:plugin, pid, plugin, news}, thread),
     do: {:noreply, heard(thread, LinePlugins.hear(thread.plugins, pid, plugin, news))}
-
-  # From the agent: the plugins can't be had, but the Session has worked before.
-  def handle_cast(:retry, thread), do: {:noreply, coordinate(thread, &LinePlugins.retry/1)}
 
   # From a fork of this line.
   def handle_cast({:share, fork}, thread),
@@ -295,8 +359,12 @@ defmodule Shifu.Kernel.Thread do
     {:noreply, thread |> update(&Runtime.have_read(&1, about, answer)) |> settle()}
   end
 
-  def handle_info({Agent, :entries, entries}, thread),
-    do: {:noreply, thread |> update(&Runtime.heard(&1, entries)) |> settle()}
+  def handle_info({ref, answer}, %{runtime: %{news: %{reading: ref}}} = thread) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, hear(thread, &Runtime.have_read_news(&1, answer))}
+  end
+
+  def handle_info(:read_news, thread), do: {:noreply, hear(thread, &Runtime.read_news/1)}
 
   def handle_info({:close_timeout, pid}, thread),
     do: {:noreply, thread |> update(&CallFlow.close_timeout(&1, pid)) |> settle()}
@@ -317,8 +385,8 @@ defmodule Shifu.Kernel.Thread do
     end
   end
 
-  defp cast_agent(thread, message),
-    do: GenServer.cast(Names.via({:agent, Runtime.session_id(thread.runtime)}), message)
+  # What others have written is recorded as soon as nothing goes on that is computed without it.
+  defp hear(thread, fun), do: thread |> update(fun) |> settle()
 
   # Goes on with what waited for the Tape or for a group.
   defp settle(thread),
@@ -387,19 +455,19 @@ defmodule Shifu.Kernel.Thread do
 
   defp conclude(thread), do: thread
 
-  defp written?(%{from: {_ref, rewind}}, session),
+  defp written?(%{from: {_from, %{} = rewind}}, session),
     do: Session.find_duplicate(session, rewind.proof) != nil
 
   defp written?(%{setup: setup}, session), do: session.configured == setup.data
 
   defp drop(thread, %{from: from, refused: reason}) do
-    Runtime.reply(thread.runtime, from, {:error, reason || :not_written})
+    Runtime.reply(from, {:error, reason || :not_written})
     coordinate(thread, &LinePlugins.not_written(&1, from))
   end
 
   defp adopt(thread, %{from: from, setup: setup}) do
     setup = %{setup | base: setup.data}
-    Runtime.reply(thread.runtime, from, :ok)
+    Runtime.reply(from, :ok)
 
     # The next change may be ready by then, and waits until the Tape is read.
     thread
@@ -580,32 +648,25 @@ defmodule Shifu.Kernel.Thread do
 
   defp happened(thread, {:setup, setup}) do
     thread = update(%{thread | answered?: true}, &Runtime.set_up(&1, setup))
-    :ok = if thread.fork, do: :ok, else: cast_agent(thread, :set_up)
-    settle(thread)
+    thread |> set_up() |> settle()
   end
 
-  # The agent decides what comes of that. A fork whose plugins can't be had before it is
-  # opened ends with that.
+  # A Session that never worked ends, and whoever waits for it hears why. A fork whose plugins
+  # can't be had before it is opened ends with that.
   defp happened(%{fork: nil} = thread, {:not_set_up, reason}) do
-    :ok = cast_agent(thread, {:not_set_up, reason})
-    thread
+    :ok = SessionSupervisor.give_up(Runtime.session_id(thread.runtime), thread.waiter, reason)
+    %{thread | given_up?: true}
   end
 
   defp happened(thread, {:not_set_up, reason}), do: report(thread, {:error, reason})
 
-  # Whoever follows the Session hears first what broke. Whatever runs is ended with it.
-  defp happened(%{fork: nil} = thread, {:give_up, reason}) do
-    :ok = cast_agent(thread, {:give_up, reason})
-    thread
-  end
+  defp happened(%{fork: nil} = thread, {:give_up, reason}), do: give_up(thread, reason)
 
   defp happened(thread, {:give_up, reason}),
     do: report(thread, thread.reported || {:error, reason})
 
-  defp happened(thread, {:storage_failed, _reason} = message) do
-    :ok = cast_agent(thread, message)
-    thread
-  end
+  defp happened(thread, {:storage_failed, reason}),
+    do: update(thread, &Runtime.storage_failed(&1, reason))
 
   defp happened(thread, {:gone, plugin, pid}),
     do: message(thread, &CallFlow.plugin_gone(&1, pid, plugin))
@@ -613,7 +674,7 @@ defmodule Shifu.Kernel.Thread do
   defp happened(thread, {:notice, notice}), do: update(thread, &Runtime.notify(&1, notice))
 
   defp happened(thread, {:refused, from, reason}) do
-    Runtime.reply(thread.runtime, from, {:error, reason})
+    Runtime.reply(from, {:error, reason})
     thread
   end
 
@@ -630,10 +691,31 @@ defmodule Shifu.Kernel.Thread do
     writing = if thread.runtime.change, do: [thread.runtime.change.from], else: []
 
     for from <- writing ++ for({:change, {from, _setup}} <- changes, do: from),
-        do: Runtime.reply(thread.runtime, from, {:error, :restarted})
+        do: Runtime.reply(from, {:error, :restarted})
 
     thread = %{thread | answered?: false, put_off: :queue.from_list(others)}
     update(thread, &Groups.park(%{&1 | starting?: true, change: nil}))
+  end
+
+  # Whoever waits for `init` doesn't wait for the Tape.
+  defp set_up(%{fork: nil} = thread) do
+    :ok = SessionSupervisor.set_up(thread.waiter)
+    :ok = :atomics.put(thread.worked, 1, 1)
+    %{thread | waiter: nil}
+  end
+
+  defp set_up(thread), do: thread
+
+  # Whoever follows the Session hears of it before that ends. Once is enough, also if more
+  # goes wrong while it does.
+  defp give_up(%{given_up?: true} = thread, _reason), do: thread
+
+  defp give_up(%{runtime: %{line: line} = runtime} = thread, reason) do
+    session_id = Runtime.session_id(runtime)
+    Logger.error("the shifu Session #{session_id} is given up: #{inspect(reason)}")
+    _runtime = Runtime.announce(runtime, line, {:session_failed, reason})
+    :ok = SessionSupervisor.give_up(session_id, thread.waiter, reason)
+    %{thread | given_up?: true}
   end
 
   defp asked(thread, message) do
@@ -644,7 +726,10 @@ defmodule Shifu.Kernel.Thread do
     end
   end
 
+  # It may have been a follower.
   defp info(thread, {:DOWN, monitor, :process, pid, reason}) do
+    thread = update(thread, &%{&1 | news: News.unsubscribe(&1.news, pid)})
+
     if Calls.find(thread.runtime.calls, pid),
       do: ask(thread, {:fork, pid, reason}),
       else: arrived(thread, {:info, {:DOWN, monitor, :process, pid, reason}})
@@ -702,7 +787,7 @@ defmodule Shifu.Kernel.Thread do
 
   # Nothing can be written, and nobody knows for how long.
   defp refuse({:call, _request, from}, thread) do
-    Runtime.reply(thread.runtime, from, {:error, :storage_down})
+    Runtime.reply(from, {:error, :storage_down})
     thread
   end
 
@@ -768,8 +853,9 @@ defmodule Shifu.Kernel.Thread do
   end
 
   # What came while the last entry of a fork was being written.
-  defp handle(%{reported: reported} = thread, {:call, _request, from}) when reported != nil do
-    Runtime.reply(thread.runtime, from, {:rejected, :fork_finished})
+  defp handle(%{reported: reported, runtime: %{kernel: kernel}} = thread, {:call, request, from})
+       when reported != nil or kernel.reported != nil do
+    Runtime.reply(from, Runtime.fork_finished(thread.runtime, request))
     thread
   end
 
@@ -785,7 +871,7 @@ defmodule Shifu.Kernel.Thread do
         do: :ok,
         else: {:error, :busy}
 
-    Runtime.reply(thread.runtime, from, reply)
+    Runtime.reply(from, reply)
     thread
   end
 
@@ -818,7 +904,7 @@ defmodule Shifu.Kernel.Thread do
   defp handle(thread, _late), do: thread
 
   defp answer({reply, runtime}, from) do
-    Runtime.reply(runtime, from, reply)
+    Runtime.reply(from, reply)
     runtime
   end
 

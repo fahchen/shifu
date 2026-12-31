@@ -31,7 +31,10 @@ defmodule Shifu.PluginProcessesTest do
   end
 
   defp now(session, some),
-    do: await(fn -> same?(some, Shifu.status(session).plugins) end)
+    do:
+      await(fn ->
+        with(%{plugins: all} <- Shifu.status(session), do: same?(some, all)) == true
+      end)
 
   describe "a process that takes long to end" do
     defp slow(context) do
@@ -180,7 +183,7 @@ defmodule Shifu.PluginProcessesTest do
     refute_received {:shifu, _id, {:notice, _notice}}
 
     # The next thread tries again.
-    crash_thread(context)
+    crash(context)
     now(session, %{Echo => :running, {Echo, :docs} => :running})
   end
 
@@ -261,7 +264,7 @@ defmodule Shifu.PluginProcessesTest do
     children = Names.whereis({:plugin_children, context.id, Echo})
     ended = for pid <- [process, children, child_of(children)], do: Process.monitor(pid)
 
-    crash_thread(context)
+    crash(context)
     for monitor <- ended, do: assert_receive({:DOWN, ^monitor, :process, _pid, _reason})
     now(session, states)
     assert plugin(context, Echo) not in [nil, process]

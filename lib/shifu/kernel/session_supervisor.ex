@@ -3,8 +3,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
   The processes of one line of a Session, the main one or a fork.
 
       SessionSupervisor        rest_for_one
-      ├─ Agent                 whom the application talks to, on the main line only
-      ├─ Thread                coordinates the line
+      ├─ Thread                coordinates the line, and is what the application talks to
       ├─ Plugins               one Plugin for each, and the processes they bring along
       ├─ Workers               a task for each try of a call or a callback, and one for the group
       │                        of entries that is computed, or the replay of the Tape
@@ -34,7 +33,6 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
   use Supervisor, restart: :temporary
 
-  alias Shifu.Kernel.Agent
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginList
@@ -107,6 +105,29 @@ defmodule Shifu.Kernel.SessionSupervisor do
     :exit, _closed -> false
   end
 
+  @doc "Tells who waits for the start of a Session, if anybody does, that its plugins are there."
+  @spec set_up(reference() | nil) :: :ok
+  def set_up(waiter), do: answer(waiter, :ok)
+
+  @doc """
+  Has a whole Session end that can't go on, without waiting for that, and tells who waits for
+  its start.
+  """
+  @spec give_up(String.t(), reference() | nil, term()) :: :ok
+  def give_up(id, waiter, reason) do
+    :ok = answer(waiter, {:error, reason})
+    # A supervisor can't stop while its child is what stops it.
+    {:ok, _pid} = Task.start(Supervisor, :stop, [Names.whereis({:session, id}), :shutdown])
+    :ok
+  end
+
+  defp answer(nil, _answer), do: :ok
+
+  defp answer(waiter, answer) do
+    send(waiter, {waiter, answer})
+    :ok
+  end
+
   @doc """
   Ends a Session of `Shifu.Sessions`, in the process that asks for that, so no other
   Session waits for it.
@@ -147,7 +168,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
   defp start_tree(arg, line),
     do: Supervisor.start_link(__MODULE__, arg, name: Names.via({:session, line}))
 
-  # The agent answers through the alias, also one that started again. A Session that
+  # The thread answers through the alias, also one that started again. A Session that
   # can't start ends itself.
   defp await({:ok, pid}, waiter) do
     monitor = Process.monitor(pid)
@@ -179,37 +200,26 @@ defmodule Shifu.Kernel.SessionSupervisor do
   @impl Supervisor
   def init({:prepared, given, opts}) do
     id = opts[:id]
-    tape = Tape.new(id, opts[:tape])
-
-    agent = [
-      id: id,
-      tape: tape,
-      request_timeout: Keyword.get(tape.opts, :timeout, 5_000),
-      waiter: opts[:waiter],
-      worked: :atomics.new(1, []),
-      hibernate_after: @hibernate_after
-    ]
 
     # A function, so that no log of a supervisor shows the options of the plugins.
-    line = [
+    init_line(
       id: id,
-      tape: tape,
+      tape: Tape.new(id, opts[:tape]),
       line: Lines.main(),
       given: fn -> given end,
       snapshot_every: opts[:snapshot_every],
       max_proposals: opts[:max_proposals],
-      hibernate_after: @hibernate_after
-    ]
-
-    :ok = gone(Names.whereis({:agent, id}))
-    init_line([{Agent, agent}], line)
+      hibernate_after: @hibernate_after,
+      waiter: opts[:waiter],
+      worked: :atomics.new(1, [])
+    )
   end
 
-  def init({:fork, opts}), do: init_line([], opts)
+  def init({:fork, opts}), do: init_line(opts)
 
   # The name of this process is taken by now, so whatever has one of those below it is left
   # by one that was killed.
-  defp init_line(first, opts) do
+  defp init_line(opts) do
     line = line(opts)
     # Its forks first, as when it closes.
     for part <- [:forks, :workers, :plugins, :thread], do: gone(Names.whereis({part, line}))
@@ -226,7 +236,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
       Supervisor.child_spec({DynamicSupervisor, forks}, id: :forks)
     ]
 
-    Supervisor.init(first ++ children, strategy: :rest_for_one, max_restarts: 10, max_seconds: 5)
+    Supervisor.init(children, strategy: :rest_for_one, max_restarts: 10, max_seconds: 5)
   end
 
   defp line(opts), do: Names.line(Keyword.fetch!(opts, :id), Keyword.fetch!(opts, :line))

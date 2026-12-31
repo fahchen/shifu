@@ -474,9 +474,8 @@ defmodule Shifu.LimitsTest do
   describe "a storage that doesn't work" do
     # As if that went on for so long already.
     defp earlier(context, ms) do
-      :sys.replace_state(pid(context), fn %{down: {since, last}} = agent ->
-        %{agent | down: {since - ms, last - 10}}
-      end)
+      down = fn {since, last} -> {since - ms, last - 10} end
+      :sys.replace_state(thread(context), &update_in(&1.runtime.news.down, down))
     end
 
     defp keep_breaking(context, callback),
@@ -520,9 +519,9 @@ defmodule Shifu.LimitsTest do
       session = start(context)
       FaultyTape.break(context.faults, :append, :error)
       assert {:error, :broken} = send_and_wait(session, "m1", "hi")
-      assert {_since, _last} = :sys.get_state(pid(context)).down
+      assert {_since, _last} = :sys.get_state(thread(context)).runtime.news.down
       await(fn -> send_and_wait(session, "m1", "hi") == :ok end)
-      assert :sys.get_state(pid(context)).down == nil
+      assert :sys.get_state(thread(context)).runtime.news.down == nil
 
       FaultyTape.break(context.faults, :append, :error)
       assert {:error, :broken} = send_and_wait(session, "m2", "hi")
@@ -531,12 +530,11 @@ defmodule Shifu.LimitsTest do
       FaultyTape.break(context.faults, :append, :error)
 
       # Longer than one request may take, and 15 seconds.
-      :sys.replace_state(pid(context), fn %{down: {since, last}} = agent ->
-        %{agent | down: {since - 100_000, last - 21_000}}
-      end)
+      down = fn {since, last} -> {since - 100_000, last - 21_000} end
+      :sys.replace_state(thread(context), &update_in(&1.runtime.news.down, down))
 
       await(fn -> send_and_wait(session, "m2", "hi") == {:error, :broken} end)
-      {since, last} = :sys.get_state(pid(context)).down
+      {since, last} = :sys.get_state(thread(context)).runtime.news.down
       assert last - since < 1_000
       await(fn -> send_and_wait(session, "m2", "hi") == :ok end)
     end
@@ -551,12 +549,11 @@ defmodule Shifu.LimitsTest do
       FaultyTape.break(context.faults, :append, :error)
 
       # More than 15 seconds, but not more than that and what the adapter may take.
-      :sys.replace_state(pid(context), fn %{down: {since, last}} = agent ->
-        %{agent | down: {since - 21_000, last - 21_000}}
-      end)
+      down = fn {since, last} -> {since - 21_000, last - 21_000} end
+      :sys.replace_state(thread(context), &update_in(&1.runtime.news.down, down))
 
       await(fn -> send_and_wait(session, "m1", "hi") == {:error, :broken} end)
-      {since, last} = :sys.get_state(pid(context)).down
+      {since, last} = :sys.get_state(thread(context)).runtime.news.down
       assert last - since >= 21_000
     end
 
@@ -569,8 +566,22 @@ defmodule Shifu.LimitsTest do
         await(fn -> send_and_wait(session, "m1", "hi") == {:error, :broken} end)
       end
 
-      assert {_since, _last} = :sys.get_state(pid(context)).down
+      assert {_since, _last} = :sys.get_state(thread(context)).runtime.news.down
     end
+  end
+
+  test "a Session that ends says so once, whatever else goes wrong meanwhile", context do
+    session = start(context)
+    :ok = Shifu.subscribe(session, %{"main" => 1})
+    now = System.monotonic_time(:millisecond)
+
+    :sys.replace_state(thread(context), fn state ->
+      put_in(%{state | given_up?: true}.runtime.news.down, {now - 60_000, now})
+    end)
+
+    GenServer.cast(thread(context), {:storage_failed, :broken})
+    assert %{state: :ready} = Shifu.status(session)
+    refute_received {:shifu, _id, _any}
   end
 
   describe "init that keeps breaking after a restart" do
@@ -587,10 +598,13 @@ defmodule Shifu.LimitsTest do
 
     defp broken(context, plugins, switch) do
       session = start(context, plugins: plugins)
-      :ok = Shifu.subscribe(session)
       {:ok, ref} = Shifu.monitor_session(context.id)
       set(switch, true)
+      # `init` waits until somebody follows, who has to do so again with the next thread.
+      :ok = :sys.suspend(switch)
       restart_line(context)
+      :ok = Shifu.subscribe(session)
+      :ok = :sys.resume(switch)
       {session, ref}
     end
 

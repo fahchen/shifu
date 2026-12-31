@@ -141,7 +141,7 @@ defmodule Shifu.GroupsInSessionTest do
         session =
           start(context, plugins: [Last, {Bad, [timeout: timeout(unquote(way))] ++ script}])
 
-        pid = pid(context)
+        pid = thread(context)
         :ok = Shifu.subscribe(session)
 
         input = Task.async(fn -> send_and_wait(session, "m1", "hi") end)
@@ -154,7 +154,7 @@ defmodule Shifu.GroupsInSessionTest do
         assert Task.await(input) == :ok
         assert seen(context) == ["m1"]
         await(fn -> Shifu.status(session).broken == [] end)
-        assert pid(context) == pid
+        assert thread(context) == pid
         tasks = Names.via({:workers, context.id})
         await(fn -> Task.Supervisor.children(tasks) == [] end)
       end
@@ -163,7 +163,7 @@ defmodule Shifu.GroupsInSessionTest do
     test "is not blamed for messages it gets or sends", context do
       talk = fn _session, entry ->
         send(self(), {:stray, 1})
-        send(Names.whereis({:agent, context.id}), {:stray, 2})
+        send(Names.whereis({:thread, context.id}), {:stray, 2})
         entry
       end
 
@@ -506,7 +506,7 @@ defmodule Shifu.GroupsInSessionTest do
       assert contents.() == ["pr", "pr"]
 
       # What is on the Tape is applied after a restart, and not revised again.
-      Process.exit(pid(context), :kill)
+      Process.exit(thread(context), :kill)
       await(fn -> match?(%{state: :ready, behind: 0}, Shifu.status(session)) end)
       assert contents.() == ["pr", "pr"]
       refute_received {:hanging, _pid}
@@ -544,7 +544,7 @@ defmodule Shifu.GroupsInSessionTest do
 
     defp put_off(context), do: :queue.len(:sys.get_state(thread(context)).put_off)
 
-    # Those that the agent didn't take from its mailbox yet.
+    # Those that the thread didn't take from its mailbox yet.
     test "a result is not lost, and a stop ends other calls at once", context do
       hang = hangs(self(), &(&1.type == :call_finished))
 
@@ -656,7 +656,7 @@ defmodule Shifu.GroupsInSessionTest do
       refute_received {:started, {"main", 3}}
     end
 
-    test "a crash of the agent ends it", context do
+    test "a crash of the thread ends it", context do
       hang = hangs(self(), fn _entry -> true end)
 
       check = fn _session, entry ->

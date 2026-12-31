@@ -45,10 +45,12 @@ defmodule Shifu.Kernel.ForksTest do
     on(session, Keyword.get(opts, :line, "main"), {:start, entry})
   end
 
-  defp on(session, "main", request), do: GenServer.call(Shifu.thread(session), request)
-
-  defp on(session, line, request),
-    do: GenServer.call(Shifu.thread(session), {:on, line, request})
+  defp on(session, line, request) do
+    case GenServer.whereis(Shifu.thread(session, line)) do
+      nil -> GenServer.call(Shifu.thread(session), {:on, line, request})
+      pid -> GenServer.call(pid, request)
+    end
+  end
 
   defp stop(session, stop_id, target, line \\ "main"),
     do: on(session, line, {:stop, Entry.stop_requested(target, stop_id)})
@@ -81,13 +83,13 @@ defmodule Shifu.Kernel.ForksTest do
         do: pid
   end
 
-  # Kills the agent instead of writing how the call of a fork ended on the main
+  # Kills the thread instead of writing how the call of a fork ended on the main
   # line, once. Every other group goes through.
   defp break_conclusion(faults, test) do
     FaultyTape.break(faults, :append, fn _id, _line, _at, entries, _opts ->
       if Enum.any?(entries, &match?(%{type: :call_finished, line: "main"}, &1)) do
         send(test, :writing)
-        Shifu.SessionCase.die(:agent)
+        Shifu.SessionCase.die(:thread)
         raise "the storage failed"
       else
         break_conclusion(faults, test)
@@ -117,7 +119,7 @@ defmodule Shifu.Kernel.ForksTest do
       :forks
     ]
 
-    assert ids(process(context, :session, "main")) == [Shifu.Kernel.Agent | line]
+    assert ids(process(context, :session, "main")) == line
 
     second = name(context, "f2")
     assert ids(process(context, :session, first)) == line
@@ -307,7 +309,7 @@ defmodule Shifu.Kernel.ForksTest do
     fork = process(context, :thread, name(context, "f1"))
     main = process(context, :thread, "main")
     :ok = :sys.suspend(main)
-    :ok = miss_entry(context)
+    :ok = outdate(context)
     send(tool, {:say, "found"})
     await(fn -> :sys.get_state(fork).reported != nil end)
     :ok = :sys.resume(main)
@@ -368,7 +370,7 @@ defmodule Shifu.Kernel.ForksTest do
     over = Process.monitor(supervisor)
     test = context.owner
 
-    # The conclusion is on its way to the Tape when the agent is killed.
+    # The conclusion is on its way to the Tape when the thread is killed.
     break_conclusion(context.faults, test)
 
     send(tool, {:say, "found"})
@@ -475,12 +477,12 @@ defmodule Shifu.Kernel.ForksTest do
     {Slow, check_entry: check, timeout: 30_000}
   end
 
-  # Until the agent knows, what is for the fork is still handed to it.
-  defp line_gone(context, name),
-    do: await(fn -> not is_map_key(:sys.get_state(pid(context)).lines, name) end)
-
-  defp held_requests(context),
-    do: await(fn -> :queue.len(:sys.get_state(pid(context)).held) > 0 end)
+  # The name of a process is free only once the registry has heard of its end.
+  defp line_gone(context, name) do
+    await(fn ->
+      Registry.lookup(Shifu.Registry, {:thread, Names.line(context.id, name)}) == []
+    end)
+  end
 
   test "a fork that is done takes no more requests, an unknown one none at all", context do
     session = open(context)
@@ -492,7 +494,7 @@ defmodule Shifu.Kernel.ForksTest do
     assert status(session, "999") == {:error, {:no_such_line, "999"}}
   end
 
-  test "what is for a fork whose process isn't there waits for the next one", context do
+  test "what is for a fork whose process isn't there is to be sent again", context do
     session = open(context)
     :ok = fork(session, "f1", "wait a")
     waiting("a")
@@ -502,34 +504,79 @@ defmodule Shifu.Kernel.ForksTest do
     Process.exit(process(context, :thread, first), :kill)
     line_gone(context, first)
 
-    asked = Task.async(fn -> input(session, first, "m1", "hi") end)
-    held_requests(context)
+    assert input(session, first, "m1", "hi") == {:error, :restarting}
+    assert Shifu.status(session).forks == %{first => %{state: :starting}}
     :ok = :sys.resume(supervisor)
-    assert Task.await(asked) == :ok
+    await(fn -> input(session, first, "m1", "hi") == :ok end)
   end
 
-  test "what waits for a fork is refused if that ends first", context do
+  test "what was sent to a fork before it finished is there, whoever answers", context do
     session = open(context)
     :ok = fork(session, "f1", "wait a")
-    :ok = fork(session, "f2", "wait b")
     waiting("a")
-    waiting("b")
-    [first, second] = [name(context, "f1"), name(context, "f2")]
-    :ok = :sys.suspend(process(context, :session, first))
-    Process.exit(process(context, :thread, first), :kill)
-    line_gone(context, first)
+    first = name(context, "f1")
+    :ok = input(session, first, "m1", "hi")
+    thread = process(context, :thread, first)
+    # So the fork stays after its report.
+    main = suspend(context)
+    send(thread, :fork_timeout)
+    await(fn -> :sys.get_state(thread).reported != nil end)
+    assert input(session, first, "m1", "hi") == :ok
+    assert input(session, first, "m2", "hi") == {:rejected, :fork_finished}
 
-    request = {:on, first, {:take, Entry.input_received("m1", "hi")}}
-    asked = Task.async(fn -> GenServer.call(Shifu.thread(session), request, 15_000) end)
-    held_requests(context)
-    # Another line that goes down leaves it waiting.
-    other = process(context, :thread, second)
-    Process.exit(other, :kill)
-    await(fn -> process(context, :thread, second) not in [nil, other] end)
+    :ok = :sys.resume(main)
+    assert run_of(context, "f1") == {:error, :timeout}
+    await(fn -> process(context, :thread, first) == nil end)
+    assert input(session, first, "m1", "hi") == :ok
+    assert input(session, first, "m2", "hi") == {:rejected, :fork_finished}
+  end
 
-    :ok = stop(session, "s1", call(context, "f1"))
-    assert Task.await(asked, 8_000) == {:rejected, :fork_finished}
+  test "a fork that is to end before it has read the Tape takes nothing more", context do
+    session = open(context)
+    :ok = fork(session, "f1", "wait a")
+    waiting("a")
+    first = name(context, "f1")
+    old = process(context, :thread, first)
+    rest(context)
+    test = self()
+
+    FaultyTape.break(context.faults, :read, fn _id, _seen, _opts ->
+      send(test, {:reading, self()})
+      receive(do: (:go_on -> :ok))
+    end)
+
+    Process.exit(old, :kill)
+    assert_receive {:reading, reader}
+    thread = process(context, :thread, first)
+    :ok = GenServer.cast(thread, {:close, {:cancelled, nil}})
+    assert input(session, first, "m1", "hi") == {:rejected, :fork_finished}
+    send(reader, :go_on)
     assert run_of(context, "f1") == {:cancelled, nil}
+  end
+
+  test "what a fork in a fork wrote as all of them broke is told by the next ones", context do
+    session = open(context)
+    :ok = fork(session, "f1", "wait a")
+    waiting("a")
+    first = name(context, "f1")
+    :ok = fork(session, "f2", "wait b", line: first)
+    waiting("b")
+    second = name(context, "f2")
+    rest(context)
+    :ok = Shifu.subscribe(session)
+    above = process(context, :thread, first)
+    monitor = Process.monitor(above)
+
+    # The one it tells is gone, and so is itself after that.
+    FaultyTape.after_group(context.faults, 1, fn ->
+      Process.exit(above, :kill)
+      receive(do: (:never -> :ok))
+    end)
+
+    change = {:take, Entry.assigns_changed(%{b: 1})}
+    spawn(fn -> on(session, second, change) end)
+    assert_receive {:DOWN, ^monitor, :process, ^above, _killed}
+    assert_receive {:shifu, _id, {:entry, %{line: ^second, type: :assigns_changed}}}, 2_000
   end
 
   test "a notice of a fork says which one it is of", context do
@@ -785,18 +832,19 @@ defmodule Shifu.Kernel.ForksTest do
     await(fn -> match?(%{assigns: %{b: 1}}, status(session, second)) end)
   end
 
-  test "an agent that can't read the Tape says so to who asks a fork", context do
+  test "a line that can't read the Tape says so to who asks a fork", context do
     session = open(context)
     :ok = fork(session, "f1", "wait a")
     waiting("a")
     rest(context)
     fork = name(context, "f1")
-    # Neither of the two lines can read it for the next agent.
-    for _time <- 1..4, do: FaultyTape.break(context.faults, :read, :error)
-    old = pid(context)
+    # The next thread finds the list of plugins, and nothing after that.
+    FaultyTape.break(context.faults, :read, fn _id, _seen, _opts -> :ok end)
+    for _time <- 1..20, do: FaultyTape.break(context.faults, :read, :error)
+    old = thread(context)
     Process.exit(old, :kill)
-    await(fn -> pid(context) not in [nil, old] end)
-    assert status(session, fork) == {:error, :storage_down}
+    await(fn -> thread(context) not in [nil, old] end)
+    await(fn -> status(session, fork) == {:error, :storage_down} end)
   end
 
   test "a time limit for a call that is over says nothing", context do

@@ -9,14 +9,19 @@ defmodule Shifu.Kernel.LineNameTest do
   defp manages(id, line, keys),
     do: {:ok, _owner} = Registry.register(Shifu.Registry, {:thread, {id, line}}, keys)
 
-  test "each line of a Session has the same agent" do
+  test "the name of a line is that of its thread, and tells the line" do
     id = "#{__MODULE__} #{System.unique_integer()}"
     names = for line <- ["main", "1", "1/2"], name <- [:thread, :own], do: {name, [id, line]}
     whereis = fn {name, args} -> LineName |> apply(name, args) |> GenServer.whereis() end
 
     for name <- names, do: assert(whereis.(name) == nil)
-    {:ok, _owner} = Registry.register(Shifu.Registry, {:agent, id}, nil)
-    for name <- names, do: assert(whereis.(name) == self())
+    {:ok, _owner} = Registry.register(Shifu.Registry, {:thread, id}, nil)
+    {:ok, _owner} = Registry.register(Shifu.Registry, {:thread, {id, "1"}}, nil)
+
+    for {name, args} = view <- names do
+      assert LineName.line(apply(LineName, name, args)) == List.to_tuple(args)
+      assert whereis.(view) == if("1/2" in args, do: nil, else: self())
+    end
   end
 
   test "a name of a line finds its own process, and else that of a line further up" do

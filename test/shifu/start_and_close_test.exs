@@ -40,7 +40,7 @@ defmodule Shifu.StartAndCloseTest do
 
   defp session(context), do: Names.whereis({:session, context.id})
 
-  # How many messages the agent has put off.
+  # How many messages the thread has put off.
   defp put_off(session),
     do: :queue.len(:sys.get_state(Names.whereis({:thread, session})).put_off)
 
@@ -92,7 +92,6 @@ defmodule Shifu.StartAndCloseTest do
       end
 
     assert Enum.reverse(started) == [
-             {Shifu.Kernel.Agent, pid(context), :permanent},
              {Shifu.Kernel.Thread, thread(context), :permanent},
              {Shifu.Kernel.Plugins, Names.whereis({:plugins, context.id}), :permanent},
              {:workers, Names.whereis({:workers, context.id}), :permanent},
@@ -213,7 +212,7 @@ defmodule Shifu.StartAndCloseTest do
       assert_receive {:DOWN, ^monitor, :process, ^session, :shutdown}, 2_000
     end
 
-    test "is waited for also if the agent breaks meanwhile", context do
+    test "is waited for also if the thread breaks meanwhile", context do
       options = options(context, [{First, init: gated(self())}])
 
       for {brought, result} <- [{:wrong, :error}, {%{}, :ok}] do
@@ -243,9 +242,9 @@ defmodule Shifu.StartAndCloseTest do
     end
 
     defp crash_while_starting(context) do
-      pid = pid(context)
+      pid = thread(context)
       Process.exit(pid, :kill)
-      await(fn -> pid(context) not in [nil, pid] end)
+      await(fn -> thread(context) not in [nil, pid] end)
     end
   end
 
@@ -346,7 +345,7 @@ defmodule Shifu.StartAndCloseTest do
   end
 
   describe "closing" do
-    test "ends the calls, then the processes of plugins, then the agent", context do
+    test "ends the calls, then the processes of plugins, then the thread", context do
       plugin = fn -> Agent.start_link(fn -> nil end) end
 
       plugins = [
@@ -362,7 +361,7 @@ defmodule Shifu.StartAndCloseTest do
         tool => :tool,
         child(context, Starting) => :first,
         child(context, {Starting, :last}) => :last,
-        pid(context) => :agent
+        thread(context) => :thread
       }
 
       for pid <- Map.keys(names), do: Process.monitor(pid)
@@ -374,7 +373,7 @@ defmodule Shifu.StartAndCloseTest do
           names[pid]
         end
 
-      assert [:tool, one, two, :agent] = order
+      assert [:tool, one, two, :thread] = order
       assert Enum.sort([one, two]) == [:first, :last]
     end
 
@@ -602,7 +601,7 @@ defmodule Shifu.StartAndCloseTest do
       answer(asked(), fn -> :wrong end)
       answer(asked(), fn -> :wrong end)
 
-      # The agent takes that try along, and still knows that the plugins have worked.
+      # The thread takes that try along, and still knows that the plugins have worked.
       _gone_with_it = asked()
       crash_while_starting(context)
       assert %{state: :starting} = Shifu.status(session)
@@ -612,7 +611,7 @@ defmodule Shifu.StartAndCloseTest do
       assert session(context) == supervisor
     end
 
-    test "the agent, and then the Tape: the Session stays", context do
+    test "the thread, and then the Tape: the Session stays", context do
       session = start(context)
       supervisor = session(context)
       FaultyTape.break(context.faults, :read, :error)
@@ -744,7 +743,7 @@ defmodule Shifu.StartAndCloseTest do
       test = self()
       run = ran(test)
       session = start(context, toolbox: tool(run))
-      pid = pid(context)
+      pid = thread(context)
       supervisor = Names.whereis({:session, context.id})
       thread = suspend(context)
 
@@ -763,13 +762,13 @@ defmodule Shifu.StartAndCloseTest do
 
       :ok = :sys.resume(supervisor)
       assert_receive :ran
-      assert pid(context) == pid
+      assert thread(context) == pid
     end
 
     test "a group waits while the supervisor of its task is gone", context do
       check = fn _supervisor, _entry -> :ok end
       session = start(context, plugins: [{First, check_entry: check}])
-      pid = pid(context)
+      pid = thread(context)
       supervisor = Names.whereis({:session, context.id})
       _state = rest(context)
       hold(supervisor, context, :workers)
@@ -778,7 +777,7 @@ defmodule Shifu.StartAndCloseTest do
       assert Task.yield(input, 30) == nil
       :ok = :sys.resume(supervisor)
       assert Task.await(input) == :ok
-      assert pid(context) == pid
+      assert thread(context) == pid
     end
 
     # Kills a part of the Session and keeps its supervisor from starting it again.
@@ -888,7 +887,7 @@ defmodule Shifu.StartAndCloseTest do
       end
 
       session = held_up(context, check_entry: check)
-      pid = pid(context)
+      pid = thread(context)
       :ok = send_and_wait(session, "m0", "hi")
       input = Task.async(fn -> send_and_wait(session, "m1", "hi") end)
       assert_receive :asking
@@ -904,12 +903,12 @@ defmodule Shifu.StartAndCloseTest do
       send(child, :go_on)
       assert Task.yield(input, 30) == nil
       assert %{state: :storage_down} = Shifu.status(session)
-      assert pid(context) == pid
+      assert thread(context) == pid
 
       :atomics.put(up, 1, 1)
       assert Task.await(input) == :ok
       await(fn -> match?(%{state: :ready}, Shifu.status(session)) end)
-      assert pid(context) == pid
+      assert thread(context) == pid
     end
 
     # A fault that stays until `up` is set.
@@ -937,14 +936,14 @@ defmodule Shifu.StartAndCloseTest do
       await(fn -> match?(%{state: :ready}, Shifu.status(session)) end)
     end
 
-    test "the agent over and over: the Session ends, and can be opened again", context do
+    test "the thread over and over: the Session ends, and can be opened again", context do
       session = start(context)
       :ok = send_and_wait(session, "m1", "hi")
       supervisor = session(context)
       monitor = Process.monitor(supervisor)
 
       for _time <- 1..10, do: crash_while_starting(context)
-      Process.exit(pid(context), :kill)
+      Process.exit(thread(context), :kill)
       assert_receive {:DOWN, ^monitor, :process, ^supervisor, :shutdown}
 
       start_again(context, [])

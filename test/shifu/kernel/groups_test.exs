@@ -8,6 +8,7 @@ defmodule Shifu.Kernel.GroupsTest do
   alias Shifu.Entry
   alias Shifu.Kernel.Calls
   alias Shifu.Kernel.Groups
+  alias Shifu.Kernel.News
   alias Shifu.Kernel.Runtime
   alias Shifu.SetupHelper
 
@@ -19,8 +20,11 @@ defmodule Shifu.Kernel.GroupsTest do
     id = "groups"
     {:ok, setup} = SetupHelper.new(id: id, plugins: plugins, tools: %{})
 
+    tape = Shifu.Tape.new(id, Shifu.Tape.Memory)
+
     %Runtime{
-      tape: Shifu.Tape.new(id, Shifu.Tape.Memory),
+      tape: tape,
+      news: News.new(tape),
       line: "main",
       initial: setup.state,
       kernel: setup.state,

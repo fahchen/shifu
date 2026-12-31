@@ -253,7 +253,7 @@ defmodule Shifu.ForkPluginsTest do
     assert tag(context, session, "main", :one, "t2") == "main"
     assert tag(context, session, first, :two, "t3") == "shared"
     assert held.thread != session
-    assert {"main", _number} = Shifu.status(held.thread).position
+    assert {^first, _number} = Shifu.status(held.thread).position
 
     # What it shares stays as long as it is there, what it doesn't can change.
     assert Shifu.update_plugin(session, {Tagged, :two}, key: :two, tag: "new") == {:error, :busy}
@@ -487,7 +487,7 @@ defmodule Shifu.ForkPluginsTest do
     test "with a main line whose process started again", context do
       %{session: session, fork: first} = context
       shared = processes(context, "main", {Tagged, :main})
-      crash_thread(context)
+      crash(context)
       await(fn -> sharing?(context) end)
       assert Shifu.remove_plugin(session, {Tagged, :main}) == {:error, :busy}
       assert tag(context, session, first, :main, "t1") == "main"

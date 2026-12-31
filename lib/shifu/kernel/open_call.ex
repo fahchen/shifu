@@ -20,6 +20,7 @@ defmodule Shifu.Kernel.OpenCall do
   Of a tool:
 
     * `plugin` - whose tool it is, and the process that has it, or had
+    * `try` - the first one whose output still counts
 
   Of a fork:
 
@@ -42,6 +43,7 @@ defmodule Shifu.Kernel.OpenCall do
     field :result, result()
     field :stop?, boolean(), default: false
     field :plugin, {pid(), Shifu.Plugin.id()}
+    field :try, pos_integer(), default: 1
     field :line, String.t()
     field :worker, {pid(), reference()}
     field :forks, pid()

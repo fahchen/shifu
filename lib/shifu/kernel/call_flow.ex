@@ -41,7 +41,7 @@ defmodule Shifu.Kernel.CallFlow do
   @spec resume(Runtime.t()) :: Runtime.t()
   def resume(%Runtime{} = runtime) do
     ids = open_ids(runtime)
-    runtime = close_outputs(%{runtime | calls: Calls.keep(runtime.calls, ids)})
+    runtime = %{runtime | calls: Calls.keep(runtime.calls, ids)}
 
     {again, lost} =
       ids
@@ -58,12 +58,6 @@ defmodule Shifu.Kernel.CallFlow do
   defp again?(_runtime, %{stopping: true}), do: false
   defp again?(_runtime, %{fork: true}), do: true
   defp again?(%{calls: %{config: config}}, %{tool: tool}), do: Config.resend?(config, tool)
-
-  # One with its result streams nothing more, which the agent has to hear again.
-  defp close_outputs(runtime) do
-    done = for {id, %{status: :finished}} <- runtime.calls.open, do: id
-    Enum.reduce(done, runtime, &Runtime.close_output(&2, &1))
-  end
 
   @doc """
   Does what is due, and `then` what comes after it: ends the calls that are stopped,
@@ -243,8 +237,7 @@ defmodule Shifu.Kernel.CallFlow do
 
   defp finished(runtime, open, {outcome, value, added}) do
     result = {Entry.call_finished(open.id, outcome, value), added}
-    runtime = %{runtime | calls: Calls.finished(runtime.calls, open, result)}
-    Runtime.close_output(runtime, open.id)
+    %{runtime | calls: Calls.finished(runtime.calls, open, result)}
   end
 
   defp write_result(runtime, %{result: {_entry, {:rewind, _to, _text}}} = open, then),

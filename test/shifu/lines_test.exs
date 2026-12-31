@@ -8,7 +8,6 @@ defmodule Shifu.LinesTest do
   alias Shifu.Kernel.Callback
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.Draft
-  alias Shifu.Kernel.Index
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.State
   alias Shifu.Kernel.Storage
@@ -500,11 +499,15 @@ defmodule Shifu.LinesTest do
       lines = all(entries)
       assert lines.forks == %{"21" => :finished, "22" => :open}
       assert open(lines) == [{"main", 22}]
-
-      # The agent keeps the same, for the output of the calls.
-      index = Index.add(%Index{lines: %Lines{}, open: %{}}, entries)
-      assert index == %Index{lines: lines, open: Map.new(lines.open, &{&1, 0})}
     end
+  end
+
+  test "the neighbour of a line on the way to another one" do
+    way = fn line -> Enum.map(["main", "2", "2/3", "2/3/4", "5"], &Lines.toward(line, &1)) end
+    assert way.("main") == [nil, "2", "2", "2", "5"]
+    assert way.("2") == ["main", nil, "2/3", "2/3", "main"]
+    assert way.("2/3") == ["2", "2", nil, "2/3/4", "2"]
+    assert way.("22") == List.duplicate("main", 5)
   end
 
   test "what the application has sent to a fork is known by its ID" do
@@ -609,12 +612,12 @@ defmodule Shifu.LinesTest do
       receive(do: (:go -> :ok))
     end)
 
-    # The next agent knows of no line until the first one has read the Tape.
-    agent = pid(context)
-    Process.exit(agent, :kill)
+    # The next thread knows of no line until it has read the Tape.
+    old = thread(context)
+    Process.exit(old, :kill)
     assert_receive {:reading, reader}
-    agent = await(fn -> pid(context) not in [nil, agent] && pid(context) end)
-    from_now = Task.async(fn -> GenServer.call(agent, {:subscribe, test, %{}, :now}) end)
+    thread = await(fn -> thread(context) not in [nil, old] && thread(context) end)
+    from_now = Task.async(fn -> GenServer.call(thread, {:subscribe, test, %{}, :now}) end)
     # From an entry on it needs none.
     assert Shifu.subscribe(session, %{"main" => 2}) == :ok
     assert Task.yield(from_now, 0) == nil

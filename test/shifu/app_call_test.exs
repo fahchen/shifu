@@ -211,7 +211,7 @@ defmodule Shifu.AppCallTest do
     pid = thread(context)
     assert send_and_wait(session, "m1", "hi") == :ok
 
-    # Both are there before the agent gets to end the Run.
+    # Both are there before the thread gets to end the Run.
     :ok = :sys.suspend(pid)
     stop = queued(pid, 1, fn -> Shifu.stop(session, "s1", :run) end)
     send_it = fn -> Shifu.call(session, "deploy", %{env: "prod"}, id: "d_1") end

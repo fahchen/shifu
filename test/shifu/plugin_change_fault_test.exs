@@ -281,10 +281,9 @@ defmodule Shifu.PluginChangeFaultTest do
       assert Shifu.status(context.session).assigns == %{counted: 1}
     end
 
-    test "a new agent doesn't know whether it is there", context do
-      kill(context, :agent)
+    test "a new thread doesn't know whether it is there", context do
+      kill(context, :thread)
       assert {:error, _reason} = Task.await(context.adding)
-      send(context.writer, :go_on)
       status = settled(context, context.session)
       assert Map.keys(status.plugins) == List.last(lists(context))
     end
@@ -377,7 +376,7 @@ defmodule Shifu.PluginChangeFaultTest do
 
     # The line reads its state as well, with what it knows of its plugins by now.
     hold_read(context)
-    :ok = miss_entry(context)
+    :ok = outdate(context)
     assert_receive {:reading, state}, 2_000
     send(list, :go_on)
     await(fn -> :sys.get_state(line).runtime.outdated? end)
@@ -576,10 +575,10 @@ defmodule Shifu.PluginChangeFaultTest do
     defp make(session, {:remove, id}), do: Shifu.remove_plugin(session, id)
     defp make(session, {:update, id}), do: Shifu.update_plugin(session, id, step: 2)
 
-    # The supervisors give up after more than 3 restarts in 5 seconds, and a plugin is
+    # The supervisors give up after more than 10 restarts in 5 seconds, and a plugin is
     # started again up to 5 times in a row.
     defp kill_at_random(context, kills) do
-      [:agent, :agent, :plugin, :plugin, :thread, :thread]
+      [:plugin, :plugin, :thread, :thread, :thread, :thread]
       |> Enum.shuffle()
       |> Enum.take(kills)
       |> Enum.each(fn part ->

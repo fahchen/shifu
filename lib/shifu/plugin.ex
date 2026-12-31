@@ -455,7 +455,7 @@ defmodule Shifu.Plugin do
   same key: `name/2` finds that of the line first, and else the shared one.
   """
   @spec name(Shifu.thread(), term()) :: GenServer.name()
-  def name({:via, Registry, {registry, {:agent, session_id}}}, key),
+  def name({:via, Registry, {registry, {:thread, session_id}}}, key),
     do: {:via, Registry, {registry, {:child, session_id, key}}}
 
   # What `init` of a plugin with processes of its own gets on a fork.

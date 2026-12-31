@@ -48,7 +48,7 @@ defmodule Shifu.SendInputTest do
   defp ready(session), do: await(fn -> match?(%{state: :ready}, Shifu.status(session)) end)
 
   # Its answer is the next message for `ref`, and there is no second one. By the
-  # time the status is back, the agent has said all it had to say before.
+  # time the status is back, the thread has said all it had to say before.
   defp answered_once(session, ref) do
     answer = Shifu.await_reply(ref)
     _status = Shifu.status(session)
@@ -83,7 +83,7 @@ defmodule Shifu.SendInputTest do
     assert answered_once(session, ref) == {:rejected, :rude}
   end
 
-  test "without an agent there is one error, and the same input is written once", context do
+  test "without a thread there is one error, and the same input is written once", context do
     session = start(context)
     :ok = Shifu.close_session(context.id)
     {:ok, ref} = Shifu.send_input(session, "m1", "hi")
@@ -95,7 +95,7 @@ defmodule Shifu.SendInputTest do
     assert inputs(context) == ["m1"]
   end
 
-  test "an agent that crashes before it is written: one error", context do
+  test "a thread that crashes while it writes: one error", context do
     session = start(context)
     hang_append(context)
     {:ok, ref} = Shifu.send_input(session, "m1", "hi")
@@ -106,19 +106,18 @@ defmodule Shifu.SendInputTest do
     ready(session)
     hang_append(context)
     {:ok, ref} = Shifu.send_input(session, "m1", "hi")
-    assert_receive {:held, writer}
-    kill(:agent, context)
-    send(writer, :fail)
+    assert_receive {:held, _writer}
+    kill(:thread, context)
     assert {:error, {:no_reply, :killed}} = Shifu.await_reply(ref)
     refute_received _second
 
-    await(fn -> Names.whereis({:agent, context.id}) != nil end)
+    await(fn -> Names.whereis({:thread, context.id}) != nil end)
     ready(session)
     assert send_and_wait(session, "m1", "hi") == :ok
     assert inputs(context) == ["m1"]
   end
 
-  test "a thread that crashes before it is written: one error", context do
+  test "a thread that crashes before it writes: one error", context do
     test = self()
     asked = :counters.new(1, [])
 
@@ -136,7 +135,7 @@ defmodule Shifu.SendInputTest do
     {:ok, ref} = Shifu.send_input(session, "m1", "hi")
     assert_receive {:asking, _pipeline}
     kill(:thread, context)
-    assert answered_once(session, ref) == {:error, :killed}
+    assert answered_once(session, ref) == {:error, {:no_reply, :killed}}
 
     ready(session)
     assert send_and_wait(session, "m1", "hi") == :ok
@@ -145,7 +144,7 @@ defmodule Shifu.SendInputTest do
 
   for number <- 1..5 do
     @tag :random
-    test "20 inputs while the agent is killed at random, Session #{number} of 5", context do
+    test "20 inputs while the thread is killed at random, Session #{number} of 5", context do
       seed = :erlang.phash2({ExUnit.configuration()[:seed], unquote(number)})
       :rand.seed(:exsss, seed)
       session = start(context)
@@ -156,7 +155,7 @@ defmodule Shifu.SendInputTest do
         for id <- 1..20, into: %{} do
           if id in kills do
             Process.sleep(:rand.uniform(5) - 1)
-            pid = await(fn -> Names.whereis({:agent, context.id}) end)
+            pid = await(fn -> Names.whereis({:thread, context.id}) end)
             Process.exit(pid, :kill)
           end
 
@@ -165,7 +164,7 @@ defmodule Shifu.SendInputTest do
         end
 
       answers = one_answer_each(refs, %{}, seed)
-      await(fn -> Names.whereis({:agent, context.id}) != nil end)
+      await(fn -> Names.whereis({:thread, context.id}) != nil end)
       ready(session)
       assert Process.info(self(), :messages) == {:messages, []}, "seed #{seed}"
 

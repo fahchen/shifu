@@ -82,6 +82,7 @@ defmodule Shifu.Kernel.Plugin do
   """
   @type news ::
           {:result, Entry.call_id(), Execution.outcome()}
+          | {:retrying, Entry.call_id(), pos_integer(), term()}
           | {:crashed, PluginCrash.t()}
           | {:notice, term()}
           | {:init, PluginConfig.t(), {:ok, Setup.part()} | {:crash, PluginCrash.t()}}
@@ -359,8 +360,7 @@ defmodule Shifu.Kernel.Plugin do
   # Nobody could check the reason, so only the subscribers get it.
   defp went(state, id, {:retrying, reason, execution}) do
     Logger.warning("the call #{inspect(id)} of #{state.session_id} is tried again")
-    agent = Names.via({:agent, state.session_id})
-    :ok = GenServer.cast(agent, {:retrying, id, execution.try, reason})
+    tell(state, {:retrying, id, execution.try, reason})
     put_in(state.executions[id], execution)
   end
 

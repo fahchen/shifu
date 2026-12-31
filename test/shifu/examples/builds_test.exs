@@ -66,7 +66,7 @@ defmodule Shifu.Examples.BuildsTest do
     assert outcome(context, "start_build") == [ok: %{build: 1}]
     assert BuildService.builds(context.service) == [{"main", nil}]
 
-    # The watcher has to listen to the next agent.
+    # The watcher has to listen to the next thread.
     crash(context)
     :ok = send_and_wait(context.session, "m2", "build next")
     idle(context, 2)
@@ -89,7 +89,7 @@ defmodule Shifu.Examples.BuildsTest do
     :ok = send_and_wait(context.session, "m1", "build main")
     idle(context, 1)
 
-    # The watcher and the agent first, then everything.
+    # The watcher and the thread first, then everything.
     Process.exit(watcher(context), :kill)
     crash(context)
     :ok = Shifu.close_session(context.id)
@@ -186,7 +186,7 @@ defmodule Shifu.Examples.BuildsTest do
     assert BuildService.builds(context.service) == []
   end
 
-  test "a watcher that is there before the agent waits for it", context do
+  test "a watcher that is there before the thread waits for it", context do
     id = context.id <> " later"
     on_exit(fn -> Shifu.close_session(id) end)
     {:ok, 1} = BuildService.start(context.service, "main", "key")

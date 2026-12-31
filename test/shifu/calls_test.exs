@@ -63,11 +63,11 @@ defmodule Shifu.CallsTest do
   end
 
   describe "a call" do
-    test "runs outside of the agent, and its result is written", context do
+    test "runs outside of the thread, and its result is written", context do
       run(context, [{"lint", []}], %{"lint" => [run: waits()]})
 
       worker = running({"main", 3})
-      assert worker != pid(context)
+      assert worker != thread(context)
       send(worker, {:return, {:ok, ["unused variable"]}})
 
       assert outcome({"main", 4}) == {{"main", 3}, :ok, ["unused variable"]}
@@ -144,7 +144,7 @@ defmodule Shifu.CallsTest do
       refute_received {:shifu, _id, {:notice, {:output, _call_id, _piece}}}
     end
 
-    test "shows its output at the pace of the agent, so a stop needn't wait", context do
+    test "shows its output at the pace of the thread, so a stop needn't wait", context do
       flood = fn _args, %{call_id: id, emit: emit} ->
         for n <- Stream.iterate(1, &(&1 + 1)), do: emit.({id, n})
       end
@@ -153,7 +153,7 @@ defmodule Shifu.CallsTest do
       assert notice(:output) == {:output, {"main", 3}, {{"main", 3}, 1}}
 
       for _look <- 1..50 do
-        assert {:message_queue_len, left} = Process.info(pid(context), :message_queue_len)
+        assert {:message_queue_len, left} = Process.info(thread(context), :message_queue_len)
         assert left <= 3
       end
 
@@ -192,6 +192,30 @@ defmodule Shifu.CallsTest do
       assert outcome({"main", 5}) == {{"main", 3}, :ok, 1}
     end
 
+    test "shows only the output of its last try, and none once it is over", context do
+      test = self()
+
+      run = fn _args, context ->
+        send(test, {:emit, self(), context.emit})
+        receive(do: ({:return, result} -> result))
+      end
+
+      tool = [run: run, max_retries: 1, retry_delay: 1]
+      run(context, [{"a", []}], %{"a" => tool})
+      assert_receive {:emit, first, late}
+      send(first, {:return, {:error, :down}})
+      notice(:retrying)
+      assert_receive {:emit, second, emit}, 2_000
+      :ok = late.("one")
+      :ok = emit.("two")
+      assert notice(:output) == {:output, {"main", 3}, "two"}
+
+      send(second, {:return, {:ok, 1}})
+      assert outcome({"main", 4}) == {{"main", 3}, :ok, 1}
+      :ok = emit.("three")
+      refute_received {:shifu, _id, {:notice, {:output, _call, _piece}}}
+    end
+
     test "goes on if nobody is there for its output", context do
       test = self()
 
@@ -206,22 +230,20 @@ defmodule Shifu.CallsTest do
       assert emit.("lost") == :ok
     end
 
-    test "is known to the agent as long as it has no outcome", context do
+    test "is known to the thread as long as it has no outcome", context do
       run(context, [{"lint", []}, {"none", []}], %{"lint" => [run: waits()]})
       running({"main", 3})
       assert outcome({"main", 5}) == {{"main", 4}, :denied, :not_registered}
       plugin = plugin(context, Shifu.Toolbox)
 
-      assert %Shifu.Kernel.Thread{runtime: %Runtime{calls: %Calls{open: open}}} =
+      assert %Shifu.Kernel.Thread{runtime: %Runtime{calls: %Calls{open: open}, news: news}} =
                :sys.get_state(thread(context))
-
-      assert %Shifu.Kernel.Agent{subscribers: followers} = :sys.get_state(pid(context))
 
       assert %{{"main", 3} => %OpenCall{status: :running, plugin: {^plugin, Shifu.Toolbox}}} =
                open
 
       assert map_size(open) == 1
-      assert %Subscribers{seen: seen} = followers
+      assert %Subscribers{seen: seen} = news.subscribers
       assert seen == %{self() => %{"main" => 5}}
     end
 
@@ -346,7 +368,7 @@ defmodule Shifu.CallsTest do
       session = run(context, [{"lint", []}], %{"lint" => [run: waits()]})
       worker = running({"main", 3})
       old = suspend(context)
-      :ok = miss_entry(context)
+      :ok = outdate(context)
       send(worker, {:raise, "oops"})
       await(fn -> Process.info(old, :message_queue_len) == {:message_queue_len, 2} end)
       :ok = :sys.resume(old)
@@ -985,7 +1007,7 @@ defmodule Shifu.CallsTest do
       assert outcome({"main", 5}) == {{"main", 3}, :result_denied, %{was: :ok, reason: :secret}}
     end
 
-    test "is carried on after the agent broke right after it", context do
+    test "is carried on after the thread broke right after it", context do
       session = run(context, [{"model", []}], %{"model" => [run: waits()]})
       worker = running({"main", 3})
       FaultyTape.break(context.faults, :append, &__MODULE__.write_and_kill/5)
@@ -1024,7 +1046,7 @@ defmodule Shifu.CallsTest do
         match?({:message_queue_len, n} when n > 0, Process.info(old, :message_queue_len))
       end)
 
-      crash_thread(context)
+      crash(context)
       :ok = Shifu.subscribe(session, %{"main" => 3})
 
       assert outcome({"main", 4}) == {{"main", 3}, :unknown, :lost}
@@ -1170,7 +1192,7 @@ defmodule Shifu.CallsTest do
 
     for {what, break} <- [
           {"the line", :crash_thread},
-          {"the agent", :crash},
+          {"the thread", :crash},
           {"the Session", :close}
         ] do
       test "runs again after a restart of #{what}, as the same one", context do
@@ -1191,7 +1213,7 @@ defmodule Shifu.CallsTest do
               running({"main", 3})
 
             :crash_thread ->
-              crash_thread(context)
+              crash(context)
               assert seen() == seen
               running({"main", 3})
 
@@ -1246,13 +1268,19 @@ defmodule Shifu.CallsTest do
         second
       end
 
+      # Whoever follows hears nothing of the next thread until it does so again.
+      crash = fn ->
+        crash(context)
+        :ok = Shifu.subscribe(context.id, %{"main" => 3})
+      end
+
       second.()
-      crash_thread(context)
+      crash.()
 
       # That one is known to be over when the line breaks.
       send(second.(), {:return, {:ok, "held"}})
       assert_receive :held
-      crash_thread(context)
+      crash.()
 
       assert_receive {:emit, first, emit}, 2_000
       :ok = emit.("one")
@@ -1337,13 +1365,13 @@ defmodule Shifu.CallsTest do
     ]
 
     def kill(_id, _line, _expected, _entries, _opts) do
-      die(:agent)
+      die(:thread)
       exit(:gone)
     end
 
     def write_and_kill(id, line, expected, entries, opts) do
       :ok = FaultyTape.append(id, line, expected, entries, opts)
-      die(:agent)
+      die(:thread)
       exit(:gone)
     end
 

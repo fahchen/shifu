@@ -129,7 +129,7 @@ defmodule Shifu.ModelInSessionTest do
     {streamed, %{outcome: :cancelled}} = streamed({"main", 3})
     assert Enum.uniq(streamed) in [[], ["a"]]
     assert_receive {:closed, 1}
-    # The agent has gone through all that was sent before
+    # The thread has gone through all that was sent before
     _state = rest(context)
     refute_received {:shifu, _id, {:notice, {:output, _call, _piece}}}
   end
@@ -329,7 +329,7 @@ defmodule Shifu.ModelInSessionTest do
     :ok = send_and_wait(session, "m1", "hi")
     assert_receive {:repeating, 1, service}
 
-    # The stop is first in line, the answer comes before the agent gets to it
+    # The stop is first in line, the answer comes before the thread gets to it
     pid = suspend(context)
     stop = Task.async(fn -> Shifu.stop(session, "s1", :run) end)
     await(fn -> Process.info(pid, :message_queue_len) != {:message_queue_len, 0} end)

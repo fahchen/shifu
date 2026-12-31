@@ -82,7 +82,7 @@ defmodule Shifu.DefaultLoop.FailedRequestTest do
 
     test "the Session can be closed, and sends it at once when it is back", context do
       :ok = Shifu.close_session(context.id)
-      assert pid(context) == nil
+      assert thread(context) == nil
 
       start(context, context.opts, [answer("hello")])
       await(fn -> :run_finished in types(context) end)

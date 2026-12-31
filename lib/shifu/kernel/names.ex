@@ -16,7 +16,6 @@ defmodule Shifu.Kernel.Names do
 
   @type key ::
           {:session, line()}
-          | {:agent, String.t()}
           | {:thread, line()}
           | {:forks, line()}
           | {:plugins, line()}

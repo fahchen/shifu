@@ -154,12 +154,12 @@ defmodule Shifu.MergeTest do
     end
   end
 
-  # Kills the agent instead of writing how the fork ended on the main line, once.
+  # Kills the thread instead of writing how the fork ended on the main line, once.
   defp fail_on_conclusion(faults, test) do
     FaultyTape.break(faults, :append, fn _id, line, _expected, entries, _opts ->
       if line == "main" and Enum.any?(entries, &(&1.type == :call_finished)) do
         send(test, :writing)
-        Shifu.SessionCase.die(:agent)
+        Shifu.SessionCase.die(:thread)
         raise "the storage failed"
       else
         fail_on_conclusion(faults, test)
@@ -242,12 +242,12 @@ defmodule Shifu.MergeTest do
     assert [_one] = told(context, name)
   end
 
-  # Kills the agent instead of writing what the fork is told, once.
+  # Kills the thread instead of writing what the fork is told, once.
   defp fail_on_told(faults, test) do
     FaultyTape.break(faults, :append, fn _id, _line, _expected, entries, _opts ->
       if Enum.any?(entries, &match?(%Entry{type: :input_received}, &1)) do
         send(test, :telling)
-        Shifu.SessionCase.die(:agent)
+        Shifu.SessionCase.die(:thread)
         raise "the storage failed"
       else
         fail_on_told(faults, test)

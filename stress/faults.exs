@@ -22,9 +22,7 @@ defmodule Stress.Faults do
   alias Shifu.Kernel.Names
   alias Stress.Workload
 
-  # Only the main line has an agent.
   @kinds [
-    :agent,
     :session,
     :forks,
     :thread,
@@ -81,7 +79,7 @@ defmodule Stress.Faults do
       :rand.uniform(2 * spec.options.kill_every) ->
         kind = Enum.random(@kinds)
 
-        line = if kind == :agent, do: spec.id, else: line(spec.id)
+        line = line(spec.id)
 
         with pid when pid != nil <- find(kind, line) do
           Process.exit(pid, :kill)

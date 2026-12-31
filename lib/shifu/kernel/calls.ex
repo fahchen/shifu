@@ -59,6 +59,28 @@ defmodule Shifu.Kernel.Calls do
         if match?({^pid, _monitor}, call.worker), do: call
       end)
 
+  @doc "The forks that calls have open."
+  @spec forks(t()) :: [Entry.line()]
+  def forks(%__MODULE__{open: open}),
+    do: for({_id, %{line: line}} when line != nil <- open, do: line)
+
+  @doc "Takes note that a call is tried once more. What the tries before show is too late."
+  @spec retrying(t(), Entry.call_id(), pos_integer()) :: t()
+  def retrying(%__MODULE__{open: open} = calls, id, try) when is_map_key(open, id),
+    do: put_in(calls.open[id].try, try)
+
+  # Its end is written already.
+  def retrying(%__MODULE__{} = calls, _id, _try), do: calls
+
+  @doc "Whether output of that try of a call is still to be shown."
+  @spec shown?(t(), Entry.call_id(), pos_integer()) :: boolean()
+  def shown?(%__MODULE__{open: open}, id, try) do
+    case open do
+      %{^id => %{status: :running, stop?: false, try: first}} -> try >= first
+      _over -> false
+    end
+  end
+
   @doc """
   Follows what was written: requests open a call, outcomes close it.
   """

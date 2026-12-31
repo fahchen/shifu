@@ -35,12 +35,12 @@ defmodule Shifu.Kernel.ToolCall do
     })
   end
 
-  # A call and not a cast, so that a tool goes no faster than the agent. What piles up
+  # A call and not a cast, so that a tool goes no faster than the thread. What piles up
   # there would keep a stop waiting, and take up memory without end.
   defp emit(about, try, piece) do
     GenServer.call(about.thread, {:output, about.call_id, try, piece}, :infinity)
   catch
-    # The agent is restarting, or even its names are gone, because Shifu has stopped.
+    # The thread is restarting, or even its names are gone, because Shifu has stopped.
     # Such a piece is lost, and what sends it goes on.
     _kind, _reason -> :ok
   end

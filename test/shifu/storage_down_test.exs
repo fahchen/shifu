@@ -115,7 +115,7 @@ defmodule Shifu.StorageDownTest do
       %{storage: {FaultyTape, opts}} = context
       context = %{context | storage: {FaultyTape, [timeout: 50] ++ opts}}
       session = start(context)
-      {agent, line} = {pid(context), thread(context)}
+      line = thread(context)
       _state = rest(context)
 
       :ok = :sys.suspend(opts[:server])
@@ -126,7 +126,7 @@ defmodule Shifu.StorageDownTest do
       assert send_and_wait(session, "m1", "hi") == :ok
       # Also if the storage has got to the first one after all.
       assert [%{data: %{input_id: "m1"}}] = entries(context)
-      assert {pid(context), thread(context)} == {agent, line}
+      assert thread(context) == line
     end
 
     test "may write after all, and nothing is written twice", context do
@@ -220,7 +220,7 @@ defmodule Shifu.StorageDownTest do
         refute_received {:shifu, _id, {:entry, _another}}
       end)
 
-    await(fn -> :queue.len(:sys.get_state(pid(context)).jobs) == 1 end)
+    await(fn -> :queue.len(:sys.get_state(thread(context)).runtime.news.jobs) == 1 end)
     assert send_and_wait(session, "m2", "hi") == :ok
     assert %{state: :ready, position: {"main", 3}} = Shifu.status(session)
     send(reader, :go_on)
@@ -233,7 +233,7 @@ defmodule Shifu.StorageDownTest do
       {session, tool} = running(context)
       _state = rest(context)
       hang(context, :read)
-      :ok = miss_entry(context)
+      :ok = outdate(context)
       reader = held()
       monitor = Process.monitor(tool)
       stop = Task.async(fn -> Shifu.stop(Shifu.thread(context.id), "s1", {"main", 3}) end)
@@ -432,9 +432,8 @@ defmodule Shifu.StorageDownTest do
       assert types(context) == [:input_received, :call_requested]
 
       # As if it had been so for 30 seconds.
-      :sys.replace_state(pid(context), fn %{down: {since, last}} = agent ->
-        %{agent | down: {since - 30_000, last}}
-      end)
+      down = fn {since, last} -> {since - 30_000, last} end
+      :sys.replace_state(thread(context), &update_in(&1.runtime.news.down, down))
 
       :atomics.put(up, 1, 1)
       await(fn -> List.last(types(context)) == :run_finished end, 1_200)
@@ -483,7 +482,7 @@ defmodule Shifu.StorageDownTest do
     session = start(context)
     :ok = send_and_wait(session, "m1", "whisper")
 
-    for process <- [pid(context), thread(context)] do
+    for process <- [thread(context), thread(context)] do
       status = inspect(:sys.get_status(process), limit: :infinity)
       assert status =~ context.id
       refute status =~ "faults"

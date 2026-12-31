@@ -33,7 +33,7 @@ defmodule Shifu.Examples.SlackBridge.Listener do
   end
 
   # Its own posts come back as messages. Taking them as inputs would have the
-  # agent talk to itself.
+  # Session talk to itself.
   @impl GenServer
   def handle_info({:slack, %{from_me: true} = message}, state) do
     state.slack.ack(message)
