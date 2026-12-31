@@ -104,12 +104,13 @@ defmodule Shifu.PluginProcessesTest do
       now(session, %{Shifu.SlowToEnd => :running})
     end
 
-    # Takes the 5 seconds that are waited.
     test "holds up the Session only for so long", context do
       %{session: session, old: old} = slow(context)
       monitor = Process.monitor(Names.whereis({:plugins, context.id}))
-      opening = opened_again(old, context)
-      assert_receive {:DOWN, ^monitor, :process, _plugins, :killed}, 5_500
+      end_it(old, :session, context)
+      opts = [plugins: [{Shifu.SlowToEnd, test: self()}], leftover_timeout: 50]
+      opening = Task.async(fn -> start_again(context, opts) end)
+      assert_receive {:DOWN, ^monitor, :process, _plugins, :killed}, 1_000
 
       send(old, :end)
       assert Task.await(opening) == session

@@ -527,14 +527,13 @@ defmodule Shifu.Kernel.PluginTest do
       assert_receive {:started, _next}
     end
 
-    # Takes the 5 seconds that are waited.
     test "doesn't wait for ever for what one that was killed has left", context do
-      session = open(context, [{Shifu.SlowToEnd, test: self()}])
+      session = open(context, [{Shifu.SlowToEnd, test: self()}], leftover_timeout: 50)
       assert_receive {:started, slow}
       now(session, %{Shifu.SlowToEnd => :running})
       Process.exit(plugin(context, Shifu.SlowToEnd), :kill)
       assert_receive {:ending, ^slow}
-      assert_receive {:started, _next}, 5_500
+      assert_receive {:started, _next}, 1_000
     end
 
     test "says nothing of a call whose task ended with the line", context do

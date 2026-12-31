@@ -328,12 +328,10 @@ defmodule Shifu.SessionProcessTest do
       end
     end
 
-    test "rejects invalid plugin restart delays", context do
-      for delay <- [-1, "200", nil] do
-        options = [id: context.id, tape: context.storage, plugin_restart_delay: delay]
-
-        assert Shifu.start_session(options) ==
-                 {:error, {:invalid_option, {:plugin_restart_delay, delay}}}
+    test "rejects invalid plugin restart delays and leftover timeouts", context do
+      for option <- [:plugin_restart_delay, :leftover_timeout], value <- [-1, "200", nil] do
+        options = [{option, value}, id: context.id, tape: context.storage]
+        assert Shifu.start_session(options) == {:error, {:invalid_option, {option, value}}}
       end
     end
 
@@ -740,6 +738,7 @@ defmodule Shifu.SessionProcessTest do
         snapshot_every: 100,
         max_proposals: 100,
         max_run_restarts: 5,
+        leftover_timeout: 5_000,
         worked: :atomics.new(1, [])
       ]
 

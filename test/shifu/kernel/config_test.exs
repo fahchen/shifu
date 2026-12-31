@@ -55,6 +55,7 @@ defmodule Shifu.Kernel.ConfigTest do
         snapshot_every: 100,
         max_proposals: 100,
         max_run_restarts: 5,
+        leftover_timeout: 5_000,
         waiter: waiter,
         worked: :atomics.new(1, [])
       ]

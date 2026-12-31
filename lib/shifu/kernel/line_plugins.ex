@@ -187,6 +187,7 @@ defmodule Shifu.Kernel.LinePlugins do
     field :line, Entry.line(), enforce: true
     field :hibernate_after, timeout(), enforce: true
     field :plugin_restart_delay, non_neg_integer(), default: @first_retry
+    field :leftover_timeout, non_neg_integer(), enforce: true
     field :args, (-> map())
     field :given, PluginList.given()
     field :tape, Tape.t(), enforce: true
@@ -243,6 +244,7 @@ defmodule Shifu.Kernel.LinePlugins do
       worked?: worked?,
       hibernate_after: Keyword.get(opts, :hibernate_after, :infinity),
       plugin_restart_delay: Keyword.get(opts, :plugin_restart_delay, @first_retry),
+      leftover_timeout: Keyword.fetch!(opts, :leftover_timeout),
       args: fork && fork.args,
       given: opts[:given] && opts[:given].(),
       tape: opts[:tape]
@@ -703,7 +705,10 @@ defmodule Shifu.Kernel.LinePlugins do
       hibernate_after: plugins.hibernate_after
     }
 
-    put_in(plugins.processes[id], {:starting, Plugins.start_plugin(arg)})
+    put_in(
+      plugins.processes[id],
+      {:starting, Plugins.start_plugin(arg, plugins.leftover_timeout)}
+    )
   end
 
   defp started(plugins, id, {:ok, pid}) do

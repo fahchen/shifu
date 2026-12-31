@@ -83,6 +83,7 @@ defmodule Shifu do
           | {:max_proposals, pos_integer() | :infinity}
           | {:max_run_restarts, non_neg_integer()}
           | {:plugin_restart_delay, non_neg_integer()}
+          | {:leftover_timeout, non_neg_integer()}
 
   @doc """
   Starts a Session, or continues the one that is on the Tape.
@@ -110,6 +111,9 @@ defmodule Shifu do
       that ends in any other way than `:failed` has the count begin anew.
     * `:plugin_restart_delay` - milliseconds before the first plugin restart, 200 by
       default. Each subsequent restart waits twice as long.
+    * `:leftover_timeout` - milliseconds that each process which a killed Session, or a
+      killed process of a plugin, has left behind may take to end, 5000 by default. Then it
+      is killed, too. What replaces it starts only after that.
 
   ## The list of plugins
 

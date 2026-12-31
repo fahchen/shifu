@@ -906,7 +906,8 @@ defmodule Shifu.Kernel.ForksTest do
       given: fn -> %{} end,
       snapshot_every: 100,
       max_proposals: 100,
-      max_run_restarts: 5
+      max_run_restarts: 5,
+      leftover_timeout: 5_000
     ]
 
     assert {:ok, pid} = Forks.start(context.id, opts)

@@ -25,7 +25,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
   Killed, it leaves its children ending what they hold, under the names the next ones
   take. So whoever starts the Session again waits until they are gone, and no other Session
   waits for that. The next supervisor looks once more before it starts any. One that takes
-  longer than 5 seconds is killed.
+  longer than `:leftover_timeout` is killed.
 
   All of them start at once. What takes a while, asking plugins above all, comes
   after that. So nobody who starts another Session waits for it, only who started
@@ -45,7 +45,8 @@ defmodule Shifu.Kernel.SessionSupervisor do
     snapshot_every: 100,
     max_proposals: 100,
     max_run_restarts: 5,
-    plugin_restart_delay: 200
+    plugin_restart_delay: 200,
+    leftover_timeout: 5_000
   ]
   @required [:id, :tape]
   # Without a default, because it matters whether they are given.
@@ -54,9 +55,6 @@ defmodule Shifu.Kernel.SessionSupervisor do
   # In milliseconds. What a Session has handled stays in the memory of a process until
   # that collects its garbage, which one without messages never does.
   @hibernate_after 15_000
-
-  # In milliseconds, for each of those left by the one before.
-  @patience 5_000
 
   @typep prepared :: {:prepared, PluginList.given() | nil, keyword()}
 
@@ -72,6 +70,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
     with :ok <- max_proposals(opts[:max_proposals]),
          :ok <- max_run_restarts(opts[:max_run_restarts]),
          :ok <- plugin_restart_delay(opts[:plugin_restart_delay]),
+         :ok <- leftover_timeout(opts[:leftover_timeout]),
          {:ok, given} <- PluginList.given(opts),
          do: {:ok, {:prepared, given, Keyword.drop(opts, @list)}}
   end
@@ -87,6 +86,9 @@ defmodule Shifu.Kernel.SessionSupervisor do
   defp plugin_restart_delay(other),
     do: {:error, {:invalid_option, {:plugin_restart_delay, other}}}
 
+  defp leftover_timeout(timeout) when is_integer(timeout) and timeout >= 0, do: :ok
+  defp leftover_timeout(other), do: {:error, {:invalid_option, {:leftover_timeout, other}}}
+
   @doc """
   Starts a Session under `Shifu.Sessions`, and waits until its plugins have said what
   they bring. See `Shifu.start_session/1`.
@@ -98,7 +100,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
   # Waits for what a killed Session of the same ID left, for one that is closing, and then for
   # init.
   defp start({:prepared, given, opts} = prepared, start_tree) do
-    :ok = left_gone(opts[:id])
+    :ok = left_gone(opts[:id], opts[:leftover_timeout])
     waiter = Process.alias()
 
     case start_tree.({:prepared, given, Keyword.put(opts, :waiter, waiter)}) do
@@ -114,9 +116,9 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
   # Looked up before it is certain that nobody has the Session open. The other way round, they
   # might belong to one that somebody has just started, and be killed.
-  defp left_gone(id) do
+  defp left_gone(id, timeout) do
     left = parts(id)
-    if Names.whereis({:session, id}), do: :ok, else: Enum.each(left, &gone/1)
+    if Names.whereis({:session, id}), do: :ok, else: Enum.each(left, &gone(&1, timeout))
   end
 
   # One that is closing answers nothing, and this returns once it is gone.
@@ -233,6 +235,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
       max_proposals: opts[:max_proposals],
       max_run_restarts: opts[:max_run_restarts],
       plugin_restart_delay: opts[:plugin_restart_delay],
+      leftover_timeout: opts[:leftover_timeout],
       hibernate_after: @hibernate_after,
       waiter: opts[:waiter],
       worked: :atomics.new(1, [])
@@ -245,7 +248,8 @@ defmodule Shifu.Kernel.SessionSupervisor do
   # by one that was killed.
   defp init_line(opts) do
     line = line(opts)
-    Enum.each(parts(line), &gone/1)
+    timeout = Keyword.fetch!(opts, :leftover_timeout)
+    Enum.each(parts(line), &gone(&1, timeout))
 
     idle = Keyword.take(opts, [:hibernate_after])
     workers = [name: Names.via({:workers, line})] ++ idle
@@ -283,12 +287,12 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
   # They are ending already, for the same reason: with `:shutdown` a thread would write that
   # its Session was closed.
-  defp gone(pid) do
-    GenServer.stop(pid, :killed, @patience)
+  defp gone(pid, timeout) do
+    GenServer.stop(pid, :killed, timeout)
   catch
     :exit, {:timeout, _call} ->
       Process.exit(pid, :kill)
-      gone(pid)
+      gone(pid, timeout)
 
     :exit, _gone ->
       :ok

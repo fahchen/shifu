@@ -147,6 +147,7 @@ defmodule Shifu.Kernel.Thread do
     * `:max_proposals` - how many in a row, without a message in between
     * `:max_run_restarts` - how often in a row a Run may be cut off by a crash
     * `:plugin_restart_delay` - milliseconds before the first plugin restart
+    * `:leftover_timeout` - milliseconds that what a killed process has left may take to end
     * `:hibernate_after` - milliseconds without a message
 
   For the main line also
@@ -188,6 +189,7 @@ defmodule Shifu.Kernel.Thread do
         :max_proposals,
         :max_run_restarts,
         :plugin_restart_delay,
+        :leftover_timeout,
         :hibernate_after
       ])
 
