@@ -40,7 +40,8 @@ summary: 进程的名字由 Session ID 推出，ID 不同就互不相干，不�
 
 ## Consequences
 
-- 等待挪到调用方，这一条还没有实现。做的时候要加一个测试：一个 Session 在等旧进程时，另一个能马上启动。
-- 会启动 Session 的测试要用唯一的 ID。`readme_test.exs` 和 `tape/jsonl_test.exs` 现在都用 `"s_1"`，而且都是 async，要改掉后一个。
+- 等待已经挪到调用方。`plugin_processes_test.exs` 里有测试守着：一个 Session 在等旧进程时，另一个能马上启动。
+- 等待会杀掉拖得太久的进程，所以先查出旧进程的 pid，再确认这个 ID 没有 Session 开着。反过来查，可能杀掉别人刚启动的。
+- 会启动 Session 的测试要用唯一的 ID。`readme_test.exs` 和 `tape/jsonl_test.exs` 都是 async，原来都用 `"s_1"`，后一个已经改掉。
 - `capture_log` 在 async 测试里也会收到别的测试的日志，ID 隔离不了它。断言日志时要带上 Session ID，或别的只有这个测试才有的内容。
 - 放在自己 supervisor 下的 Session，等旧进程时仍会拖住那个 supervisor。

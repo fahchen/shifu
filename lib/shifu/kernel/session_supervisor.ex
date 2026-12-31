@@ -23,7 +23,8 @@ defmodule Shifu.Kernel.SessionSupervisor do
   When this supervisor closes, it doesn't answer, which tells the thread so.
 
   Killed, it leaves its children ending what they hold, under the names the next ones
-  take. So the next one waits until they are gone, before it starts any. One that takes
+  take. So whoever starts the Session again waits until they are gone, and no other Session
+  waits for that. The next supervisor looks once more before it starts any. One that takes
   longer than 5 seconds is killed.
 
   All of them start at once. What takes a while, asking plugins above all, comes
@@ -94,8 +95,10 @@ defmodule Shifu.Kernel.SessionSupervisor do
   def start(prepared),
     do: start(prepared, &DynamicSupervisor.start_child(Shifu.Sessions, {__MODULE__, &1}))
 
-  # Waits for a Session of the same ID that is closing, and then for init.
+  # Waits for what a killed Session of the same ID left, for one that is closing, and then for
+  # init.
   defp start({:prepared, given, opts} = prepared, start_tree) do
+    :ok = left_gone(opts[:id])
     waiter = Process.alias()
 
     case start_tree.({:prepared, given, Keyword.put(opts, :waiter, waiter)}) do
@@ -107,6 +110,13 @@ defmodule Shifu.Kernel.SessionSupervisor do
       result ->
         await(result, waiter)
     end
+  end
+
+  # Looked up before it is certain that nobody has the Session open. The other way round, they
+  # might belong to one that somebody has just started, and be killed.
+  defp left_gone(id) do
+    left = parts(id)
+    if Names.whereis({:session, id}), do: :ok, else: Enum.each(left, &gone/1)
   end
 
   # One that is closing answers nothing, and this returns once it is gone.
@@ -235,8 +245,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
   # by one that was killed.
   defp init_line(opts) do
     line = line(opts)
-    # Its forks first, as when it closes.
-    for part <- [:forks, :workers, :plugins, :thread], do: gone(Names.whereis({part, line}))
+    Enum.each(parts(line), &gone/1)
 
     idle = Keyword.take(opts, [:hibernate_after])
     workers = [name: Names.via({:workers, line})] ++ idle
@@ -263,7 +272,12 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
   defp line(opts), do: Names.line(Keyword.fetch!(opts, :id), Keyword.fetch!(opts, :line))
 
-  defp gone(nil), do: :ok
+  # Forks first, as when it closes.
+  defp parts(line) do
+    for part <- [:forks, :workers, :plugins, :thread],
+        pid = Names.whereis({part, line}),
+        do: pid
+  end
 
   defp gone(pid) do
     monitor = Process.monitor(pid)

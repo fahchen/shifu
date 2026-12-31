@@ -60,18 +60,36 @@ defmodule Shifu.PluginProcessesTest do
       refute_received {:started, _new}
 
       send(old, :end)
-      assert_receive {:started, new}, 300
+      assert_receive {:started, new}
       assert new != old
       now(session, %{Shifu.SlowToEnd => :running})
     end
 
     # Killed, the supervisor of the Session leaves the others behind.
     defp opened_again(old, context) do
+      left = Names.whereis({:plugins, context.id})
       end_it(old, :session, context)
+      monitored_by = monitored_by(left)
       opts = [plugins: [{Shifu.SlowToEnd, test: self()}]]
       opening = Task.async(fn -> start_again(context, opts) end)
-      await(fn -> Names.whereis({:session, context.id}) end)
+      await(fn -> monitored_by(left) -- monitored_by != [] end)
       opening
+    end
+
+    defp monitored_by(pid), do: pid |> Process.info(:monitored_by) |> elem(1)
+
+    test "holds up no other Session", context do
+      %{session: session, old: old} = slow(context)
+      opening = opened_again(old, context)
+      other = "#{context.id}, another"
+      on_exit(fn -> Shifu.close_session(other) end)
+      opts = [id: other, tape: context.storage, plugins: [Echo]]
+      starting = Task.async(fn -> Shifu.start_session(opts) end)
+      assert {:ok, {:ok, _other}} = Task.yield(starting, 1_000)
+      assert Task.yield(opening, 0) == nil
+
+      send(old, :end)
+      assert Task.await(opening) == session
     end
 
     test "is waited for before the Session is opened again", context do

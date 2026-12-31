@@ -105,7 +105,7 @@ Run 怎样开始和结束、消息怎样排队，见 [Run 和输入](runs.md)。
 4. 都试过一次，`Thread` 开 background Run（提案），从 `:starting` 变成 `:ready`，开始处理排队的消息。（已定）
 
 - **就绪之前。** 发来的输入先排队，`status` 和停止一直能用。（已定）
-- **`start_session` 等到问完所有的 `init`。** 有一个失败，就返回那个错误，Session 不启动。不等插件自带的进程。（已定）等的是调用它的进程，不是监督树，所以慢的插件挡不住别的 Session。
+- **`start_session` 等到问完所有的 `init`。** 有一个失败，就返回那个错误，Session 不启动。不等插件自带的进程。（已定）等的是调用它的进程，不是监督树，所以慢的插件挡不住别的 Session。同一个 ID 的上一个被强行杀掉时，留下的进程也由它来等，每个最多 5 秒，见 [TDR-0054](../tdr/architecture/TDR-0054-isolate-by-session-id.md)。（已定）
 - **插件自带的进程起不来，** 只停这个插件的进程，记 `:stopped`，通知应用，不挡住别的。它们一共最多用 `init_timeout`，默认 30 秒。（已定）
 - **自带的进程在启动时不能等 Session 的回答，** 两边会互相等。放到它的 `handle_continue` 里。（已定）
 - **运行时加、改、去掉插件，也由 `Thread` 来做，** 见[运行时改](plugin-list.md#运行时改)。（已定）
