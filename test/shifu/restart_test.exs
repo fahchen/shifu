@@ -118,25 +118,26 @@ defmodule Shifu.RestartTest do
     assert thread(context) == line
   end
 
-  test "but not with a call that was to stop meanwhile, which ends once", context do
-    tools = %{"a" => blocks(self(), max_retries: 1)}
-    session = start(context, plugins: [{Caller, calls: [{"a", %{}, []}]}], toolbox: tools)
-    :ok = send_and_wait(session, "m1", "hi")
-    assert_receive {:runs, id, _pid}
+  for {what, target} <- [{"a call", :call}, {"the Run", :run}] do
+    @target target
+    test "but not if #{what} was to stop meanwhile, and the call ends once", context do
+      tools = %{"a" => blocks(self(), max_retries: 1)}
+      session = open(context, tools, [{"a", %{}, []}])
+      :ok = send_and_wait(session, "m1", "hi")
+      assert_receive {:runs, id, _pid}
 
-    # The stop comes after the end of the Run, and before the thread hears how the call ended.
-    {run, _monitor} = :sys.get_state(thread(context)).runtime.run
-    toolbox = plugin(context, Shifu.Toolbox)
-    :ok = :sys.suspend(toolbox)
-    monitor = Process.monitor(run)
-    Process.exit(run, :kill)
-    assert_receive {:DOWN, ^monitor, :process, ^run, :killed}
-    await(fn -> :sys.get_state(thread(context)).runtime.run == :broken end)
-    assert Shifu.stop(session, "s1", id) == :ok
-    :ok = :sys.resume(toolbox)
-    await(fn -> :run_finished in types(context) end)
-    assert outcomes(context) == [{id, :cancelled, nil}]
-    refute_received {:runs, _id, _pid}
+      # The stop comes after the end of the Run, and before the thread hears how the call ended.
+      {run, _monitor} = :sys.get_state(thread(context)).runtime.run
+      toolbox = plugin(context, Shifu.Toolbox)
+      :ok = :sys.suspend(toolbox)
+      Process.exit(run, :kill)
+      await(fn -> :sys.get_state(thread(context)).runtime.run == :broken end)
+      assert Shifu.stop(session, "s1", if(@target == :run, do: :run, else: id)) == :ok
+      :ok = :sys.resume(toolbox)
+      await(fn -> :run_finished in types(context) end)
+      assert outcomes(context) == [{id, :cancelled, nil}]
+      refute_received {:runs, _id, _pid}
+    end
   end
 
   test "after the thread broke, and nobody has written how the call ended", context do

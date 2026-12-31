@@ -306,7 +306,8 @@ defmodule Shifu.SecretsTest do
 
     test "a source that hangs times out at startup and when it is used", context do
       vault = vault(fn -> Process.sleep(:infinity) end)
-      opts = [source_timeout: 50, secrets: %{"slow" => {Vault, vault}}]
+      # Longer than it looks after its caller.
+      opts = [source_timeout: 120, secrets: %{"slow" => {Vault, vault}}]
       {session, log} = with_log(fn -> session(context, opts, [Shifu.secret("slow")]) end)
       assert log =~ ~s(can't reach the source of the secret "slow")
 

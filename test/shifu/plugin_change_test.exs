@@ -8,6 +8,7 @@ defmodule Shifu.PluginChangeTest do
   alias Shifu.Entry
   alias Shifu.FaultyTape
   alias Shifu.Held
+  alias Shifu.Kernel.LinePlugins
   alias Shifu.Listed.Counter
   alias Shifu.PluginCrash
   alias Shifu.Secrets
@@ -229,6 +230,15 @@ defmodule Shifu.PluginChangeTest do
 
       assert %{data: %{call_id: ^id, outcome: :ok, value: "done"}} =
                Enum.find(entries(context), &(&1.type == :call_finished))
+    end
+
+    test "doesn't come back if it broke and was about to", context do
+      _session = running(context, [])
+      %{plugins: plugins} = :sys.get_state(thread(context))
+      processes = Map.put(plugins.processes, Brings, {:waiting, make_ref()})
+      # Its last tool is done by then.
+      gone = LinePlugins.drain(%{plugins | draining: [Brings], processes: processes}, [])
+      assert gone.processes == plugins.processes
     end
 
     test "has a call of its tool that did not start denied", context do

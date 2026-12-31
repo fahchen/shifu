@@ -85,6 +85,16 @@ defmodule Shifu.PushTest do
     assert Shifu.await_reply(two, 0) == {:error, :timeout}
   end
 
+  test "is written once if the open Run has taken the same by then", context do
+    {session, tool} = busy(context)
+    {:ok, ref} = Shifu.push(session, {:user, "two"}, id: "m2")
+    await(fn -> in_queue(context) == 1 end)
+    :ok = say_inside(session, "m2", "two")
+    send(tool, {:ok, 1})
+    assert Shifu.await_reply(ref, 3_000) == :ok
+    assert [_one, %{content: "two"}] = entry(context, :input_received)
+  end
+
   test "from inside of a tool nothing waits for the Run", context do
     test = self()
 

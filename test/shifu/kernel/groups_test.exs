@@ -10,6 +10,7 @@ defmodule Shifu.Kernel.GroupsTest do
   alias Shifu.Kernel.Job
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.News
+  alias Shifu.Kernel.Queue
   alias Shifu.Kernel.Run
   alias Shifu.Kernel.Runtime
   alias Shifu.SetupHelper
@@ -165,5 +166,17 @@ defmodule Shifu.Kernel.GroupsTest do
       assert log =~ "Last message"
       refute log =~ "whisper"
     end
+  end
+
+  test "a fork that has concluded refuses what waits, and a stop" do
+    concluded = %{runtime().kernel | reported: {:ok, nil}}
+    runtime = %{runtime() | kernel: concluded, outdated?: false}
+    pushed = Runtime.push(runtime, Entry.input_received("m1", "hi"), {self(), :pushed})
+    assert %{queue: queue} = Runtime.refuse_pushed(pushed)
+    assert Queue.count(queue) == 0
+    assert_receive {:pushed, {:rejected, :fork_finished}}
+
+    assert %{stops: []} = Runtime.stop(runtime, Entry.stop_requested(:run), {self(), :stopped})
+    assert_receive {:stopped, {:rejected, :fork_finished}}
   end
 end
