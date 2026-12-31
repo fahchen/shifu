@@ -89,12 +89,8 @@ defmodule Shifu.RewindTest do
     over(context, session)
   end
 
-  defp over(context, session) do
-    # A Session that is starting says nothing of a Run.
-    await(fn -> match?(%{run: nil}, Shifu.status(session)) end)
-    _state = rest(context)
-    :ok
-  end
+  # No Run is open between two that follow from each other either.
+  defp over(context, _session), do: await_idle(context)
 
   defp ran(context), do: Agent.get(context.runs, &length/1)
 
