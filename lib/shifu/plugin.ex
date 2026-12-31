@@ -138,7 +138,7 @@ defmodule Shifu.Plugin do
   A plugin that breaks on what is on the Tape already, such as after a restart, has the
   same pauses.
 
-  Shifu has a process for each plugin, which runs `c:init/2` and the tools it brings, and
+  Shifu has a process for each plugin, which runs its callbacks and the tools it brings, and
   starts the processes in `:children`. If that one breaks, the calls of those tools end as
   an error. It is started again after the same pauses, with what `init` brought before, and
   the processes start again with it. The Session does nothing meanwhile, and the

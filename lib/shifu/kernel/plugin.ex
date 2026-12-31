@@ -23,6 +23,9 @@ defmodule Shifu.Kernel.Plugin do
   waits for the answer: if that is gone, the callback is ended, and nobody hears of it. The
   line gets to know of each try that fails right away, not only of the last one.
 
+  Only `init` belongs to nobody but the line, which has it asked and hears of the answer as
+  of anything else. It has one try, because the line decides whether there is another.
+
   ## The processes of the plugin
 
   A child spec is code of the plugin, and so is what a process does as it starts. So they
@@ -41,9 +44,9 @@ defmodule Shifu.Kernel.Plugin do
   require Logger
 
   alias Shifu.Entry
+  alias Shifu.Kernel.Callback
   alias Shifu.Kernel.Closing
   alias Shifu.Kernel.Crash
-  alias Shifu.Kernel.EntryPipeline
   alias Shifu.Kernel.Execution
   alias Shifu.Kernel.LineName
   alias Shifu.Kernel.Names
@@ -89,13 +92,15 @@ defmodule Shifu.Kernel.Plugin do
   # A callback that somebody has asked for.
   @typep callback :: {:callback, reference()}
 
+  # By what an execution is known here: a call, a callback, or `init` with a configuration.
+  @typep id :: Entry.call_id() | callback() | {:init, PluginConfig.t()}
+
   # A process as `init` names it, and as it was started.
   @typep child :: {term(), Supervisor.child_spec()}
 
   typed_structor do
     @typedoc """
-      * `inits` - that are being asked, each with a configuration
-      * `executions` - the calls and callbacks that go on
+      * `executions` - the calls and callbacks that go on, `init` among them
       * `askers` - who waits for each callback, and a monitor of that process
       * `asked` - about those whose task is gone
       * `starting` - the task that starts processes, and the timer for all of it
@@ -107,8 +112,7 @@ defmodule Shifu.Kernel.Plugin do
     field :line, Entry.line(), enforce: true
     field :id, Plugin.id(), enforce: true
     field :owner, pid(), enforce: true
-    field :inits, [{PluginConfig.t(), EntryPipeline.t()}], default: []
-    field :executions, %{optional(Entry.call_id() | callback()) => Execution.t()}, default: %{}
+    field :executions, %{optional(id()) => Execution.t()}, default: %{}
     field :askers, %{optional(callback()) => {GenServer.from(), reference()}}, default: %{}
     field :asked, Closing.t(), enforce: true
     field :starting, {Task.t(), reference() | nil}
@@ -178,9 +182,9 @@ defmodule Shifu.Kernel.Plugin do
 
   @impl GenServer
   def handle_cast({:init, plugin}, state) do
-    if List.keymember?(state.inits, plugin, 0),
+    if is_map_key(state.executions, {:init, plugin}),
       do: {:noreply, state},
-      else: {:noreply, start_init(state, plugin)}
+      else: {:noreply, execute(state, init_job(state, plugin))}
   end
 
   def handle_cast({:run, job}, state), do: {:noreply, execute(state, job)}
@@ -218,10 +222,6 @@ defmodule Shifu.Kernel.Plugin do
     do: {:noreply, start_children(state, children, timeout)}
 
   def handle_cast(:stop, state), do: {:stop, :normal, state}
-
-  # From a task that asks `init`.
-  def handle_cast({EntryPipeline, _id, _news} = message, state),
-    do: {:noreply, init_news(state, message)}
 
   # Only the kernel casts to this or calls it, so that is a bug in it. Stopping this way
   # keeps the state out of the log.
@@ -268,7 +268,7 @@ defmodule Shifu.Kernel.Plugin do
     with :none <- asker_gone(state, message),
          :none <- execution_news(state, message),
          :none <- Closing.answer(state.asked, message) do
-      {:noreply, init_news(state, message)}
+      {:noreply, state}
     else
       {:broke, {id, reason}, asked} ->
         {:noreply, broke(%{state | asked: asked}, id, reason)}
@@ -283,7 +283,6 @@ defmodule Shifu.Kernel.Plugin do
 
   @impl GenServer
   def terminate(_reason, state) do
-    for {_plugin, task} <- state.inits, do: EntryPipeline.kill(task)
     for {_id, execution} <- state.executions, do: Execution.kill(execution)
 
     # Whoever closes the Session doesn't wait for a process that is starting.
@@ -329,27 +328,24 @@ defmodule Shifu.Kernel.Plugin do
     end
   end
 
-  defp went(state, {:callback, _ref} = id, {:done, {kind, result, notices}}) do
+  defp went(state, {:callback, _ref} = id, {:done, {_kind, _result, notices} = outcome}) do
     for notice <- notices, do: tell(state, {:notice, notice})
-
-    answer =
-      case kind do
-        :ok ->
-          {:ok, result}
-
-        :error ->
-          tell(state, {:crashed, result})
-          {:crash, result}
-      end
-
+    answer = answer(outcome)
+    with {:crash, crash} <- answer, do: tell(state, {:crashed, crash})
     {from, _monitor} = state.askers[id]
     GenServer.reply(from, answer)
     forget(state, id)
   end
 
+  defp went(state, {:init, plugin} = id, {:done, {_kind, _result, notices} = outcome}) do
+    warn(notices)
+    tell(state, {:init, plugin, Setup.part(plugin, answer(outcome))})
+    over(state, id)
+  end
+
   defp went(state, id, {:done, outcome}) do
     tell(state, {:result, id, outcome})
-    %{state | executions: Map.delete(state.executions, id)}
+    over(state, id)
   end
 
   defp went(state, id, {:goes_on, execution}), do: put_in(state.executions[id], execution)
@@ -372,6 +368,11 @@ defmodule Shifu.Kernel.Plugin do
     put_in(state.executions[id], execution)
   end
 
+  defp answer({:ok, answer, _notices}), do: {:ok, answer}
+  defp answer({:error, crash, _notices}), do: {:crash, crash}
+
+  defp over(state, id), do: %{state | executions: Map.delete(state.executions, id)}
+
   defp asker_gone(state, {:DOWN, monitor, :process, _pid, _reason}) do
     Enum.find_value(state.askers, :none, fn {id, {_from, asked}} ->
       if asked == monitor do
@@ -386,42 +387,16 @@ defmodule Shifu.Kernel.Plugin do
   defp forget(state, id) do
     {{_from, monitor}, askers} = Map.pop!(state.askers, id)
     Process.demonitor(monitor, [:flush])
-    %{state | askers: askers, executions: Map.delete(state.executions, id)}
+    over(%{state | askers: askers}, id)
   end
 
   # `init`
 
-  defp start_init(state, plugin) do
-    thread = LineName.own(state.session_id, state.line)
-    # It may fetch what it needs, and only who waits for that does.
-    patient = %{plugin | timeout: plugin.init_timeout}
-    fun = fn -> EntryPipeline.ask(patient, :init, [thread, patient.opts], &Setup.check/1) end
-    task = EntryPipeline.start(Names.via({:entry_pipelines, key(state)}), fun)
-    %{state | inits: [{plugin, task} | state.inits]}
-  end
-
-  # What a task says, or what has become of it.
-  defp init_news(state, message) do
-    Enum.find_value(state.inits, state, fn {plugin, task} = init ->
-      left = List.delete(state.inits, init)
-
-      case EntryPipeline.news(task, message) do
-        :none ->
-          nil
-
-        {:goes_on, task} ->
-          %{state | inits: [{plugin, task} | left]}
-
-        {:done, answer, notices} ->
-          warn(notices)
-          tell(state, {:init, plugin, Setup.part(plugin, answer)})
-          %{state | inits: left}
-
-        {:crash, _crash} = crash ->
-          tell(state, {:init, plugin, crash})
-          %{state | inits: left}
-      end
-    end)
+  # It may fetch what it needs, and only who waits for that does.
+  defp init_job(state, plugin) do
+    args = [LineName.own(state.session_id, state.line), plugin.opts]
+    job = Callback.job(plugin, :init, args, &Setup.check/1)
+    %{job | id: {:init, plugin}, timeout: plugin.init_timeout, max_retries: 0}
   end
 
   # Nobody follows the Session yet.

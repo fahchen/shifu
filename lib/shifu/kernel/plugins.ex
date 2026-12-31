@@ -13,7 +13,7 @@ defmodule Shifu.Kernel.Plugins do
 
   use DynamicSupervisor
 
-  alias Shifu.Kernel.EntryPipeline
+  alias Shifu.Kernel.Execution
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.Plugin
   alias Shifu.Kernel.PluginChildren
@@ -43,10 +43,7 @@ defmodule Shifu.Kernel.Plugins do
     :ok
   end
 
-  defp end_orphans(line) do
-    for tasks <- [:workers, :entry_pipelines],
-        do: :ok = EntryPipeline.end_orphans(Names.via({tasks, line}))
-  end
+  defp end_orphans(line), do: Execution.end_orphans(Names.via({:workers, line}))
 
   @doc """
   Starts the process of a plugin, once whatever one that was killed has left is gone.

@@ -30,14 +30,12 @@ defmodule Stress.Faults do
              :branch_supervisor,
              :branches,
              :branch,
-             :entry_pipelines,
-             :entry_pipeline,
              :plugins,
              :plugin,
              :plugin_children,
              :child,
              :workers,
-             :call
+             :task
            ]
 
   @spec main([String.t()]) :: :ok
@@ -112,19 +110,15 @@ defmodule Stress.Faults do
 
   defp find(:child, line), do: Names.whereis({:child, line, Enum.random([:a, :b, :c])})
 
-  # A task that asks plugins about entries, or for `init`.
-  defp find(:entry_pipeline, line), do: task(:entry_pipelines, line)
-  # One that runs a tool.
-  defp find(:call, line), do: task(:workers, line)
-
-  defp find(kind, id), do: Names.whereis({kind, id})
-
-  defp task(part, line) do
-    with supervisor when supervisor != nil <- Names.whereis({part, line}),
+  # One that runs a tool or a callback, computes a group of entries, or replays the Tape.
+  defp find(:task, line) do
+    with supervisor when supervisor != nil <- Names.whereis({:workers, line}),
          do: random(Task.Supervisor.children(supervisor))
   catch
     :exit, _gone -> nil
   end
+
+  defp find(kind, id), do: Names.whereis({kind, id})
 
   defp random([]), do: nil
   defp random(list), do: Enum.random(list)

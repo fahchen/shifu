@@ -75,12 +75,12 @@ defmodule Shifu.Kernel.ConfigTest do
   # whether the search is slow or a message was lost.
   defp diagnosis(id) do
     branch = Names.whereis({:branch, id})
-    pipelines = Names.via({:entry_pipelines, id})
+    workers = Names.via({:workers, id})
 
     parts =
       [branch: branch] ++
         for(name <- [:code_server, :erl_prim_loader], do: {name, Process.whereis(name)}) ++
-        for pid <- Task.Supervisor.children(pipelines), do: {:pipeline, pid}
+        for pid <- Task.Supervisor.children(workers), do: {:task, pid}
 
     at =
       for {part, pid} <- parts,

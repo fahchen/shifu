@@ -947,7 +947,7 @@ defmodule Shifu.Kernel.Branch do
        when pid != nil do
     writer = Names.whereis({:tape_writer, Runtime.session_id(branch.runtime)})
 
-    if writer && Enum.all?([:entry_pipelines, :workers], &there?(branch.runtime, &1)) do
+    if writer && Names.whereis({:workers, Runtime.line(branch.runtime)}) do
       settle(%{update(branch, &read_tape/1) | tried?: true})
     else
       Process.send_after(self(), :rebuild, 10)
@@ -965,8 +965,6 @@ defmodule Shifu.Kernel.Branch do
       {:error, runtime} -> runtime
     end)
   end
-
-  defp there?(runtime, part), do: Names.whereis({part, Runtime.line(runtime)}) != nil
 
   # Gets ready if nothing is missing.
   defp ready(%{runtime: %{starting?: true, storing: nil}, answered?: true, tried?: true} = branch) do

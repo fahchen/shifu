@@ -109,7 +109,6 @@ defmodule Shifu.LineTest do
     assert ids(context, :branch_supervisor) ==
              [
                Shifu.Kernel.Branch,
-               :entry_pipelines,
                Shifu.Kernel.Plugins,
                :workers,
                :branches

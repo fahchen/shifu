@@ -723,8 +723,7 @@ defmodule Shifu.SessionProcessTest do
         worked: :atomics.new(1, [])
       ]
 
-      start_supervised!({Task.Supervisor, name: Names.via({:entry_pipelines, context.id})})
-      start_supervised!({Task.Supervisor, name: Names.via({:workers, context.id})}, id: :workers)
+      start_supervised!({Task.Supervisor, name: Names.via({:workers, context.id})})
       start_supervised!({Shifu.Kernel.Agent, [hibernate_after: 50] ++ options})
       start_supervised!({Shifu.Kernel.TapeWriter, options})
 

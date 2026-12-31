@@ -108,7 +108,6 @@ defmodule Shifu.StartAndCloseTest do
 
     assert Enum.reverse(in_line) == [
              {Shifu.Kernel.Branch, branch(context), :permanent},
-             {:entry_pipelines, Names.whereis({:entry_pipelines, context.id}), :permanent},
              {Shifu.Kernel.Plugins, Names.whereis({:plugins, context.id}), :permanent},
              {:workers, Names.whereis({:workers, context.id}), :permanent},
              {:branches, Names.whereis({:branches, context.id}), :permanent}
@@ -759,16 +758,14 @@ defmodule Shifu.StartAndCloseTest do
       assert branch(context) == branch
     end
 
-    test "the supervisors of calls and of groups: the Session goes on", context do
+    test "the supervisor of the tasks: the Session goes on", context do
       session = start(context)
       supervisor = session(context)
 
-      for {part, id} <- [workers: "m1", entry_pipelines: "m2"] do
-        pid = Names.whereis({part, context.id})
-        Process.exit(pid, :kill)
-        await(fn -> Names.whereis({part, context.id}) not in [nil, pid] end)
-        await(fn -> send_and_wait(session, id, "hi") == :ok end)
-      end
+      workers = Names.whereis({:workers, context.id})
+      Process.exit(workers, :kill)
+      await(fn -> Names.whereis({:workers, context.id}) not in [nil, workers] end)
+      await(fn -> send_and_wait(session, "m1", "hi") == :ok end)
 
       assert session(context) == supervisor
     end

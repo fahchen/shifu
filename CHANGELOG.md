@@ -221,7 +221,7 @@ The first version. Nothing is released yet.
   the Session. The processes of a plugin have its `:init_timeout` to start, and one that
   hangs no longer keeps `Shifu.close_session/1` waiting. On closing, the processes of all
   plugins are ended at the same time.
-- **Each plugin has a process of Shifu's own**, which asks its `init` and starts its
+- **Each plugin has a process of Shifu's own**, which runs its callbacks and starts its
   processes. If that one breaks, only this plugin starts again, after a pause, and `init`
   isn't asked again. The application gets `{:plugin_crashed, crash}` with `nil` as the
   callback. The sixth time in a row the plugin is skipped, or the Session ends, as

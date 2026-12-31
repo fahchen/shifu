@@ -26,7 +26,6 @@ defmodule Shifu.Kernel.Names do
           | {:plugin_children, line(), Plugin.id()}
           | {:child, line(), term()}
           | {:workers, line()}
-          | {:entry_pipelines, line()}
 
   @doc "The line of a Session."
   @spec line(String.t(), Entry.line()) :: line()

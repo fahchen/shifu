@@ -112,7 +112,6 @@ defmodule Shifu.Kernel.BranchesTest do
 
     line = [
       Shifu.Kernel.Branch,
-      :entry_pipelines,
       Shifu.Kernel.Plugins,
       :workers,
       :branches

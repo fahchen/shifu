@@ -181,6 +181,36 @@ defmodule Shifu.Kernel.Execution do
     :ok
   end
 
+  @doc "Ends the tasks under a supervisor whose owner is gone."
+  @spec end_orphans(Supervisor.supervisor()) :: :ok
+  def end_orphans(supervisor), do: end_orphans_of(Task.Supervisor.children(supervisor))
+
+  # A task says who owns it only once it has the function to run, which its owner
+  # may have sent and died right after. So look again at one that doesn't say yet.
+  # It won't stay like that: without the function it ends by itself.
+  defp end_orphans_of(pids) do
+    case Enum.filter(pids, &silent?/1) do
+      [] ->
+        :ok
+
+      silent ->
+        Process.sleep(1)
+        end_orphans_of(silent)
+    end
+  end
+
+  # Whether it has yet to say who owns it. It is killed if it says and that is gone.
+  defp silent?(pid) do
+    with {:dictionary, dictionary} <- Process.info(pid, :dictionary),
+         {:"$callers", [owner | _callers]} <- List.keyfind(dictionary, :"$callers", 0) do
+      unless Process.alive?(owner), do: Process.exit(pid, :kill)
+      false
+    else
+      # It is gone, or has no `$callers` yet.
+      nil -> Process.alive?(pid)
+    end
+  end
+
   # Tries
 
   defp attempt(%{job: %{run: run} = job, try: try} = execution) do

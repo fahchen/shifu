@@ -4,7 +4,6 @@ defmodule Shifu.Kernel.BranchSupervisor do
 
       BranchSupervisor         rest_for_one
       ├─ Branch                coordinates the line
-      ├─ EntryPipelines        ask the `init` of plugins
       ├─ Plugins               one Plugin for each, and the processes they bring along
       ├─ Workers               a task for each try of a call or a callback, and one for the group
       │                        of entries that is computed, or the replay of the Tape
@@ -43,7 +42,7 @@ defmodule Shifu.Kernel.BranchSupervisor do
   def start_link(opts) do
     line = line(opts)
     # Its forks first, as when it closes.
-    parts = [:branches, :workers, :plugins, :entry_pipelines, :branch]
+    parts = [:branches, :workers, :plugins, :branch]
     for part <- parts, do: gone(Names.whereis({part, line}))
     name = Names.via({:branch_supervisor, line})
     Supervisor.start_link(__MODULE__, opts, name: name)
@@ -72,9 +71,6 @@ defmodule Shifu.Kernel.BranchSupervisor do
 
     children = [
       {Branch, opts},
-      Supervisor.child_spec({Task.Supervisor, name: Names.via({:entry_pipelines, line})},
-        id: :entry_pipelines
-      ),
       {Plugins, line},
       Supervisor.child_spec({Task.Supervisor, workers}, id: :workers),
       # Last, so branches are ended first: they may need what is above.

@@ -79,14 +79,9 @@ defmodule Shifu.Kernel.Callback do
     }
   end
 
-  @doc """
-  What a callback with these arguments is asked about.
-
-  Each kind of entry is counted by itself: a plugin may break on the calls of one tool
-  and work with all others.
-  """
-  @spec about([term()]) :: PluginCrash.about()
-  def about([%Session{calls: calls}, %Entry{type: type, data: data}]) do
+  # For a call that names the tool, because a plugin may break on the calls of one and work
+  # with all others.
+  defp about([%Session{calls: calls}, %Entry{type: type, data: data}]) do
     case data do
       %{tool: tool} -> {type, tool}
       %{call_id: id} when is_map_key(calls, id) -> {type, calls[id].tool}
@@ -94,7 +89,7 @@ defmodule Shifu.Kernel.Callback do
     end
   end
 
-  def about(_of_no_entry), do: nil
+  defp about(_of_no_entry), do: nil
 
   defp run(plugin, args, crash) do
     {:ok, apply(plugin.module, crash.callback, args)}

@@ -780,5 +780,59 @@ defmodule Shifu.Kernel.PluginTest do
       assert {:normal, _call} = Task.await(asker)
       gone(task)
     end
+
+    # What `init` does is up to the test, as with the others.
+    defp init(fields \\ []),
+      do: struct!(%PluginConfig{module: __MODULE__.Tells, opts: [init: tries(self())]}, fields)
+
+    defp brought(plugin, config) do
+      assert_receive {:"$gen_cast", {:plugin, ^plugin, Asked, {:init, ^config, result}}}
+      result
+    end
+
+    test "is asked once if it is init, whatever comes of it", %{asked: plugin} do
+      config = init()
+      parts = %{private: %{n: 1}}
+
+      for {code, result} <- [
+            {fn -> parts end, {:ok, {__MODULE__.Tells, parts}}},
+            {fn -> :wrong end, {:crash, {:invalid_answer, :wrong}}},
+            {fn -> Process.exit(self(), :kill) end, {:crash, {:exit, :killed}}}
+          ] do
+        :ok = Plugin.ask_init(plugin, config)
+        task = trying()
+        # It is at it already.
+        :ok = Plugin.ask_init(plugin, config)
+        send(task, code)
+
+        case brought(plugin, config) do
+          {:crash, crash} ->
+            assert %PluginCrash{plugin: __MODULE__.Tells, callback: :init} = crash
+            assert {:crash, crash.reason} == result
+
+          answer ->
+            assert answer == result
+        end
+
+        assert idle?(plugin)
+        refute_received {:"$gen_cast", _news}
+        refute_received {:runs, _another}
+      end
+    end
+
+    test "has the time for init if it is that, and ends with the process", %{asked: plugin} do
+      config = init(init_timeout: 20)
+      :ok = Plugin.ask_init(plugin, config)
+      task = trying()
+      assert {:crash, %PluginCrash{callback: :init, reason: :timeout}} = brought(plugin, config)
+      gone(task)
+
+      # The time for the other callbacks doesn't count.
+      :ok = Plugin.ask_init(plugin, init(timeout: 1))
+      task = trying()
+      refute_receive {:"$gen_cast", _news}, 30
+      :ok = Plugin.stop(plugin)
+      gone(task)
+    end
   end
 end
