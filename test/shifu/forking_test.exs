@@ -246,7 +246,7 @@ defmodule Shifu.ForkingTest do
       script(context, [[rewind("back"), {"wait", %{}}]])
       {:ok, ref} = Shifu.push(session, {:user, "look"}, id: "m1")
       assert_receive {:running, worker}
-      :ok = Shifu.await_reply(ref)
+      :ok = Shifu.await_reply(ref, 3_000)
       _state = rest(context)
       assert went_back(context) == 0
       send(worker, :go)
@@ -256,19 +256,18 @@ defmodule Shifu.ForkingTest do
       assert outcomes(context, "wait") == [{:ok, "waited"}]
     end
 
-    test "leaves no input behind that came while the model was answering", context do
+    test "leaves what came while the model was answering for the next Run", context do
       session = open_session(context)
       script(context, [{:held, [rewind("back")]}])
       {:ok, ref} = Shifu.push(session, {:user, "look"}, id: "m1")
       assert_receive {:answering, model}
-      :ok = send_and_wait(session, "m2", "stop that")
+      :ok = send_on(session, "m2", "stop that")
       send(model, :go)
-      :ok = Shifu.await_reply(ref)
+      :ok = Shifu.await_reply(ref, 3_000)
       over(context, session)
 
-      assert outcomes(context, "rewind") == [{:error, :new_input}]
-      assert went_back(context) == 0
-      assert users(context) == ["look", "stop that"]
+      assert went_back(context) == 1
+      assert users(context) == ["look", "back", "stop that"]
     end
 
     test "is refused with a call in the background", context do
@@ -556,7 +555,8 @@ defmodule Shifu.ForkingTest do
       crash(context)
       over(context, session)
       assert went_back(context) == 0
-      assert [{:unknown, :lost}] = outcomes(context, "rewind")
+      # So the model is asked again.
+      assert {_id, :unknown, :lost} = context |> outcomes() |> List.last()
     end
 
     test "are asked again after the process of a plugin is gone, and it goes back once",
@@ -610,7 +610,7 @@ defmodule Shifu.ForkingTest do
       assert went_back(context) == 0
     end
 
-    test "takes so long that an input comes, which is not left behind", context do
+    test "takes so long that an input comes, which waits for the next Run", context do
       %{session: session, answer: answer} = removed(context)
 
       Agent.update(answer, fn _was ->
@@ -623,13 +623,12 @@ defmodule Shifu.ForkingTest do
 
       :ok = send_and_wait(session, "m2", "go on")
       assert_receive {:init, pipeline}
-      :ok = send_and_wait(session, "m3", "stop that")
+      :ok = send_on(session, "m3", "stop that")
       send(pipeline, :go)
       over(context, session)
 
-      assert outcomes(context, "rewind") == [{:error, :new_input}]
-      assert went_back(context) == 0
-      assert users(context) == ["look", "go on", "stop that"]
+      assert went_back(context) == 1
+      assert users(context) == ["look", "back", "stop that"]
     end
 
     test "is not waited for by what starts meanwhile, which keeps the line", context do
@@ -730,8 +729,6 @@ defmodule Shifu.ForkingTest do
       :ok = send_and_wait(session, "m1", "look")
       assert_receive {:running, worker}
       _state = rest(context)
-      # The inputs are read first, then the line where they were.
-      FaultyTape.break(context.faults, :read, fn _id, _seen, _opts -> :ok end)
       FaultyTape.break(context.faults, :read, :error)
       send(worker, :go)
       over(context, session)

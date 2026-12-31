@@ -42,7 +42,7 @@ defmodule Shifu.Kernel.ForksTest do
     args = if opts[:timeout], do: Map.put(args, :timeout, opts[:timeout]), else: args
     background = Keyword.get(opts, :background, true)
     entry = Entry.fork_requested(args, source: {:app, id}, background: background, wake: true)
-    on(session, Keyword.get(opts, :line, "main"), {:start, entry})
+    on(session, Keyword.get(opts, :line, "main"), {:take, entry})
   end
 
   defp on(session, line, request) do
@@ -55,8 +55,12 @@ defmodule Shifu.Kernel.ForksTest do
   defp stop(session, stop_id, target, line \\ "main"),
     do: on(session, line, {:stop, Entry.stop_requested(target, stop_id)})
 
+  # For the next Run of the line.
   defp input(session, line, id, content),
-    do: on(session, line, {:take, Entry.input_received(id, content)})
+    do: on(session, line, {:push, Entry.input_received(id, content)})
+
+  defp assign(session, line, values),
+    do: on(session, line, {:take, Entry.assigns_changed(values)})
 
   defp waiting(name) do
     assert_receive {:waiting, ^name, pid, context}
@@ -137,7 +141,7 @@ defmodule Shifu.Kernel.ForksTest do
     test = context.owner
 
     check = fn state, entry ->
-      if entry.type == :input_received and entry.data.content == "slow" do
+      if match?(%{type: :assigns_changed, data: %{assigns: %{slow: true}}}, entry) do
         send(test, {:asking, state.line, self()})
         receive(do: (:go_on -> :ok))
       else
@@ -152,9 +156,9 @@ defmodule Shifu.Kernel.ForksTest do
     waiting("b")
     [first, second] = [name(context, "f1"), name(context, "f2")]
 
-    slow = Task.async(fn -> input(session, first, "slow", "slow") end)
+    slow = Task.async(fn -> assign(session, first, %{slow: true}) end)
     assert_receive {:asking, ^first, pipeline}
-    assert input(session, second, "quick", "hi") == :ok
+    assert assign(session, second, %{quick: true}) == :ok
     assert input(session, "main", "main", "hi") == :ok
     send(pipeline, :go_on)
     assert Task.await(slow) == :ok
@@ -406,14 +410,14 @@ defmodule Shifu.Kernel.ForksTest do
     assert_receive {:DOWN, ^inner, :process, _pid, _reason}
     assert outcome(context, "f1") == nil
 
-    assert Enum.filter(
-             tape(context),
-             &match?(
-               %{type: :call_finished, data: %{outcome: outcome}}
-               when outcome == :error or outcome == :unknown,
-               &1
-             )
-           ) == []
+    # The call of the tool is cut off, and the fork itself isn't.
+    failed = fn
+      %{type: :call_finished, data: %{outcome: outcome}} -> outcome in [:error, :unknown]
+      _entry -> false
+    end
+
+    assert [%{line: ^first, data: %{outcome: :unknown, value: :lost}}] =
+             Enum.filter(tape(context), failed)
 
     _session = open(context)
     assert {:ok, _value} = run_of(context, "f1")
@@ -505,9 +509,10 @@ defmodule Shifu.Kernel.ForksTest do
     line_gone(context, first)
 
     assert input(session, first, "m1", "hi") == {:error, :restarting}
+    assert assign(session, first, %{a: 1}) == {:error, :restarting}
     assert Shifu.status(session).forks == %{first => %{state: :starting}}
     :ok = :sys.resume(supervisor)
-    await(fn -> input(session, first, "m1", "hi") == :ok end)
+    await(fn -> assign(session, first, %{a: 1}) == :ok end)
   end
 
   test "what was sent to a fork before it finished is there, whoever answers", context do
@@ -515,19 +520,19 @@ defmodule Shifu.Kernel.ForksTest do
     :ok = fork(session, "f1", "wait a")
     waiting("a")
     first = name(context, "f1")
-    :ok = input(session, first, "m1", "hi")
+    {told, text} = {{:shifu_fork, first}, "wait a"}
     thread = process(context, :thread, first)
     # So the fork stays after its report.
     main = suspend(context)
     send(thread, :fork_timeout)
     await(fn -> :sys.get_state(thread).reported != nil end)
-    assert input(session, first, "m1", "hi") == :ok
+    assert input(session, first, told, text) == :ok
     assert input(session, first, "m2", "hi") == {:rejected, :fork_finished}
 
     :ok = :sys.resume(main)
     assert run_of(context, "f1") == {:error, :timeout}
     await(fn -> process(context, :thread, first) == nil end)
-    assert input(session, first, "m1", "hi") == :ok
+    assert input(session, first, told, text) == :ok
     assert input(session, first, "m2", "hi") == {:rejected, :fork_finished}
   end
 
@@ -570,7 +575,7 @@ defmodule Shifu.Kernel.ForksTest do
     # The one it tells is gone, and so is itself after that.
     FaultyTape.after_group(context.faults, 1, fn ->
       Process.exit(above, :kill)
-      receive(do: (:never -> :ok))
+      gone_with_the_rest()
     end)
 
     change = {:take, Entry.assigns_changed(%{b: 1})}
@@ -865,7 +870,8 @@ defmodule Shifu.Kernel.ForksTest do
       fork: %{parent: context.id, call: {"main", 77}, args: args},
       given: fn -> %{} end,
       snapshot_every: 100,
-      max_proposals: 100
+      max_proposals: 100,
+      max_run_restarts: 5
     ]
 
     assert {:ok, pid} = Forks.start(context.id, opts)

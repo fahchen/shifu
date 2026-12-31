@@ -118,7 +118,7 @@ defmodule Shifu.GroupsInSessionTest do
         session = start(context, run: :stays_open, plugins: [{Bad, script}, Last])
         :ok = Shifu.subscribe(session)
 
-        for id <- ["m1", "m2"], do: assert(send_and_wait(session, id, "hi") == :ok)
+        for id <- ["m1", "m2"], do: assert(say_inside(session, id, "hi") == :ok)
         assert seen(context) == ["m1", "m2"]
         assert_receive {:shifu, _id, {:notice, {:left_processes, Bad, unquote(callback)}}}
 
@@ -473,7 +473,7 @@ defmodule Shifu.GroupsInSessionTest do
       :ok = send_and_wait(session, "m1", "hi")
       assert_receive {:checked, "m1", _assigns}
 
-      input = Task.async(fn -> send_and_wait(session, "m2", "hi") end)
+      input = Task.async(fn -> say_inside(session, "m2", "hi") end)
       first = hanging()
       assert %{position: {"main", 3}, state: :ready} = Shifu.status(session)
 
@@ -503,7 +503,7 @@ defmodule Shifu.GroupsInSessionTest do
       plugins = [{Bad, prepare_entry: add.("p"), revise_entry: add.("r")}]
       session = start(context, run: :stays_open, plugins: plugins)
       :ok = send_and_wait(session, "m1", "")
-      input = Task.async(fn -> send_and_wait(session, "m2", "") end)
+      input = Task.async(fn -> say_inside(session, "m2", "") end)
       first = hanging()
       assert Shifu.stop(session, "s1", :run) == :ok
       await(fn -> not Process.alive?(first) end)
@@ -538,7 +538,7 @@ defmodule Shifu.GroupsInSessionTest do
           if id == 1, do: send(test_pid(), {:first, hanging()})
           waiting = id - 1
 
-          await(fn -> put_off(context) == waiting end)
+          await(fn -> Shifu.status(session).queue == waiting end)
 
           task
         end
@@ -551,7 +551,6 @@ defmodule Shifu.GroupsInSessionTest do
 
     defp test_pid, do: self()
 
-    defp put_off(context), do: :queue.len(:sys.get_state(thread(context)).runtime.asked)
 
     # Those that the thread didn't take from its mailbox yet.
     test "a result is not lost, and a stop ends other calls at once", context do
@@ -615,7 +614,7 @@ defmodule Shifu.GroupsInSessionTest do
 
       :ok = send_and_wait(session, "m1", "hi")
       assert_receive {:tool, a}
-      spawn(fn -> send_and_wait(session, "m2", "hi") end)
+      spawn(fn -> say_inside(session, "m2", "hi") end)
       group = hanging()
       send(a, {:ok, "a"})
 
@@ -649,7 +648,7 @@ defmodule Shifu.GroupsInSessionTest do
 
       # The input arrives while the call is being written.
       send_input = fn _id, _line, _expected, _entries, _opts ->
-        meanwhile(fn -> send_and_wait(session, "m2", "hi") end)
+        meanwhile(fn -> say_inside(session, "m2", "hi") end)
       end
 
       FaultyTape.break(context.faults, :append, fn _id, _line, _expected, _entries, _opts ->
@@ -696,7 +695,7 @@ defmodule Shifu.GroupsInSessionTest do
       session = start(context, run: :stays_open, plugins: [{Bad, check_entry: check}])
       :ok = send_and_wait(session, "m1", "hi")
 
-      input = Task.async(fn -> send_and_wait(session, "m2", "hi") end)
+      input = Task.async(fn -> say_inside(session, "m2", "hi") end)
       hanging()
       FaultyTape.break(context.faults, :append, :error)
       assert Shifu.stop(session, "s1", :run) == {:error, :broken}
@@ -776,16 +775,16 @@ defmodule Shifu.GroupsInSessionTest do
       end
 
       session = start(context, run: :stays_open, plugins: [{Bad, apply_entry: apply}])
-      for id <- 1..3, do: :ok = send_and_wait(session, id, "hi")
+      for id <- 1..3, do: :ok = say_inside(session, id, "hi")
 
       :persistent_term.put({context.id, :hang}, true)
       on_exit(fn -> :persistent_term.erase({context.id, :hang}) end)
       crash(context)
       hanging()
-      assert %{position: {"main", 5}, behind: 5, assigns: %{}} = Shifu.status(session)
+      assert %{position: {"main", 6}, behind: 6, assigns: %{}} = Shifu.status(session)
 
       # A Tape that fails meanwhile is read again.
-      input = Task.async(fn -> send_and_wait(session, 4, "hi") end)
+      input = Task.async(fn -> say_inside(session, 4, "hi") end)
       FaultyTape.break(context.faults, :append, :error)
       assert Shifu.stop(session, "s1", :run) == {:error, :broken}
       hanging()
@@ -809,7 +808,8 @@ defmodule Shifu.GroupsInSessionTest do
       assert Shifu.stop(session, "s1", :run) == :ok
 
       await(fn ->
-        types(context) == [:run_started, :input_received, :stop_requested, :run_finished]
+        types(context) == [:run_started, :input_received, :session_closed, :run_restarted] ++
+                 [:stop_requested, :run_finished]
       end)
     end
 

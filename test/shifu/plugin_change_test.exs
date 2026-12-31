@@ -286,7 +286,7 @@ defmodule Shifu.PluginChangeTest do
       assert %{plugins: %{Brings => :starting}} = Shifu.status(session)
 
       # The rest goes on: it is written, a call waits, and a stop works.
-      :ok = send_and_wait(session, "m1", "hi")
+      :ok = Shifu.append(session, "n1", Entry.custom_recorded("note", nil))
       :ok = push_and_wait(session, {:call, "b", %{}}, id: "1")
       :ok = push_and_wait(session, {:call, "b", %{}}, id: "2")
       _state = rest(context)

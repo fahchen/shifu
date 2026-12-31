@@ -13,6 +13,7 @@ defmodule Shifu.EntryTest do
   test "every type has a constructor, and none of them fills in a position" do
     entries = [
       Entry.run_started(:model, true),
+      Entry.run_restarted({"main", 1}, :run_crashed),
       Entry.run_finished({"main", 1}, :completed),
       Entry.input_received("m1", "hi"),
       Entry.call_requested("model", %{}),
@@ -24,7 +25,8 @@ defmodule Shifu.EntryTest do
       Entry.plugins_changed(@list),
       Entry.fork_started({"main", 2}),
       Entry.thread_rewound({"main", 0}, "r1"),
-      Entry.fork_reported("2", :ok, "done")
+      Entry.fork_reported("2", :ok, "done"),
+      Entry.session_closed()
     ]
 
     assert Enum.map(entries, & &1.type) == Entry.types()
@@ -37,8 +39,9 @@ defmodule Shifu.EntryTest do
 
     entries = [
       Entry.run_started(:model, true, meta),
+      Entry.run_restarted({"main", 1}, :run_crashed, [], meta),
       Entry.run_finished({"main", 1}, :failed, :down, meta),
-      Entry.input_received("m1", "hi", meta),
+      Entry.input_received("m1", "hi", meta: meta),
       Entry.call_requested("model", %{}, user: "U7"),
       Entry.call_deferred(@call, meta),
       Entry.call_finished(@call, :ok, "done", meta),
@@ -48,14 +51,15 @@ defmodule Shifu.EntryTest do
       Entry.plugins_changed(@list),
       Entry.fork_started({"main", 2}),
       Entry.thread_rewound({"main", 0}, "r1"),
-      Entry.fork_reported("2", :ok, "done")
+      Entry.fork_reported("2", :ok, "done"),
+      Entry.session_closed()
     ]
 
     assert Enum.map(entries, & &1.type) == Entry.types()
-    # Only the kernel writes the last four, and here with no metadata.
-    {others, own} = Enum.split(entries, -4)
+    # Only the kernel writes the last five, and here with no metadata.
+    {others, own} = Enum.split(entries, -5)
     assert Enum.all?(others, &(&1.data.meta == meta))
-    assert Enum.map(own, & &1.data.meta) == [%{}, %{}, %{}, %{}]
+    assert Enum.map(own, & &1.data.meta) == [%{}, %{}, %{}, %{}, %{}]
   end
 
   test "a call without a source or metadata" do

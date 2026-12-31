@@ -54,6 +54,7 @@ defmodule Shifu.Kernel.ConfigTest do
         given: fn -> given end,
         snapshot_every: 100,
         max_proposals: 100,
+        max_run_restarts: 5,
         waiter: waiter,
         worked: :atomics.new(1, [])
       ]

@@ -50,7 +50,7 @@ defmodule Shifu.SendInputTest do
   # Its answer is the next message for `ref`, and there is no second one. By the
   # time the status is back, the thread has said all it had to say before.
   defp answered_once(session, ref) do
-    answer = Shifu.await_reply(ref)
+    answer = Shifu.await_reply(ref, 3_000)
     _status = Shifu.status(session)
     assert Process.info(self(), :messages) == {:messages, []}
     answer
@@ -87,7 +87,7 @@ defmodule Shifu.SendInputTest do
     session = start(context)
     :ok = Shifu.close_session(context.id)
     {:ok, ref} = Shifu.push(session, {:user, "hi"}, id: "m1")
-    assert Shifu.await_reply(ref) == {:error, {:no_reply, :noproc}}
+    assert Shifu.await_reply(ref, 3_000) == {:error, {:no_reply, :noproc}}
     refute_received _second
 
     ^session = start(context)
@@ -108,7 +108,7 @@ defmodule Shifu.SendInputTest do
     {:ok, ref} = Shifu.push(session, {:user, "hi"}, id: "m1")
     assert_receive {:held, _writer}
     kill(:thread, context)
-    assert {:error, {:no_reply, :killed}} = Shifu.await_reply(ref)
+    assert {:error, {:no_reply, :killed}} = Shifu.await_reply(ref, 3_000)
     refute_received _second
 
     await(fn -> Names.whereis({:thread, context.id}) != nil end)

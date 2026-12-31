@@ -34,7 +34,7 @@ defmodule Shifu.PushTest do
     assert Shifu.await_reply(two, 20) == {:error, :timeout}
     assert %{queue: 3} = Shifu.status(session)
     send(tool, {:ok, 1})
-    for ref <- [two, again, three, four], do: assert(Shifu.await_reply(ref) == :ok)
+    for ref <- [two, again, three, four], do: assert(Shifu.await_reply(ref, 3_000) == :ok)
 
     assert [_one, %{content: "two", source: "user"}, %{content: %{t: 62}, source: "sensor"}] =
              entry(context, :input_received)

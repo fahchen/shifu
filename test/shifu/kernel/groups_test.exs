@@ -33,7 +33,8 @@ defmodule Shifu.Kernel.GroupsTest do
       starting?: false,
       calls: %Calls{session_id: id, line: "main", config: setup.state.config},
       snapshot_every: 100,
-      max_proposals: 100
+      max_proposals: 100,
+      max_run_restarts: 5
     }
   end
 

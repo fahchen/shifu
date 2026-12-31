@@ -120,7 +120,7 @@ defmodule Shifu.RunsTest do
     :ok = Shifu.subscribe(session)
     :ok = send_and_wait(session, "m1", "hi")
     assert_receive {:running, _id, first}
-    :ok = send_and_wait(session, "m2", "and?")
+    :ok = send_on(session, "m2", "and?")
     # A stop is only of this Run.
     assert Shifu.stop(session, "s1", :run) == :ok
     assert_receive {:running, _id, second}

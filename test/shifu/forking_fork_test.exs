@@ -411,7 +411,7 @@ defmodule Shifu.ForkingForkTest do
       assert name != "main"
     end
 
-    test "leaves no input of its own behind unseen", context do
+    test "leaves what it was sent meanwhile for its next Run", context do
       session = open_session(context)
 
       forks(context, [fork("a")], fn
@@ -424,16 +424,12 @@ defmodule Shifu.ForkingForkTest do
       pid = waiting("a")
       [{name, _status}] = Map.to_list(Shifu.status(session).forks)
       {:ok, ref} = Shifu.push(session, {:user, "wait"}, id: "m2", line: name)
-      :ok = Shifu.await_reply(ref)
       send(pid, {:say, [rewind("seen")]})
+      :ok = Shifu.await_reply(ref, 3_000)
       over(context, session)
 
-      assert went_back(context) == []
-
-      assert Enum.any?(
-               own(context, name),
-               &match?(%{data: %{outcome: :error, value: :new_input}}, &1)
-             )
+      assert [%{line: ^name}] = went_back(context)
+      assert Enum.any?(own(context, name), &match?(%{data: %{content: "wait"}}, &1))
     end
 
     test "can be denied its text", context do

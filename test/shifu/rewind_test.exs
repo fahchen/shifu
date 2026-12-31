@@ -196,7 +196,7 @@ defmodule Shifu.RewindTest do
       assert Shifu.rewind(session, "r1", {"main", 0}) == {:error, :busy}
       assert all_entries(context) == before
       send(worker, :go)
-      :ok = Shifu.await_reply(ref)
+      :ok = Shifu.await_reply(ref, 3_000)
       over(context, session)
 
       # A call in the background goes on after the Run.
@@ -239,7 +239,7 @@ defmodule Shifu.RewindTest do
       {:ok, ref} = Shifu.push(session, {:user, "use wait"}, id: "m1")
       assert_receive {:running, worker}
       send(worker, :go)
-      :ok = Shifu.await_reply(ref)
+      :ok = Shifu.await_reply(ref, 3_000)
       over(context, session)
       call = requested(context, "wait")
       last = at(session)
@@ -399,7 +399,7 @@ defmodule Shifu.RewindTest do
 
       assert Task.await(first) == {:error, :busy}
       send(worker, :go)
-      :ok = Shifu.await_reply(ref)
+      :ok = Shifu.await_reply(ref, 3_000)
       refute Enum.any?(all_entries(context), &(&1.type == :thread_rewound))
     end
 

@@ -5,6 +5,7 @@ defmodule Shifu.SessionCase do
 
   use ExUnit.CaseTemplate
 
+  alias Shifu.Entry
   alias Shifu.FaultyTape
   alias Shifu.Held
   alias Shifu.Kernel.Groups
@@ -12,6 +13,8 @@ defmodule Shifu.SessionCase do
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.Runtime
   alias Shifu.Model
+  alias Shifu.Plugin
+  alias Shifu.Session
   alias Shifu.StaysOpen
   alias Shifu.Tape
   alias Shifu.Toolbox
@@ -77,21 +80,80 @@ defmodule Shifu.SessionCase do
   @spec send_and_wait(Shifu.session(), term(), term(), map()) :: Shifu.reply()
   def send_and_wait(session, input_id, content, meta \\ %{}) do
     {:ok, ref} = Shifu.push(session, {:user, content}, id: input_id, meta: meta)
-    Shifu.await_reply(ref)
+    Shifu.await_reply(ref, 3_000)
   end
 
-  @doc "Pushes something and waits for its answer."
+  @doc """
+  Has an input written into the Run that is open, as one that a plugin proposes is, or sends it
+  if there is none. For what is about entries, whatever the Runs are.
+  """
+  @spec say_inside(Shifu.session(), term(), term()) :: Shifu.reply()
+  def say_inside(session, input_id, content) do
+    if run_open?(session, nil),
+      do: take(session, Entry.input_received(input_id, content), []),
+      else: send_and_wait(session, input_id, content)
+  end
+
+  @doc "Sends an input that is to wait for the next Run, and doesn't wait for its answer."
+  @spec send_on(Shifu.session(), term(), term()) :: :ok
+  def send_on(session, input_id, content) do
+    {:ok, _ref} = Shifu.push(session, {:user, content}, id: input_id)
+    :ok
+  end
+
+  @doc """
+  Pushes something and waits for its answer.
+
+  While a Run is open, a call is written into that Run, as one from inside is. Pushed, it would
+  wait for the next Run.
+  """
   @spec push_and_wait(Shifu.session(), tuple(), keyword()) :: Shifu.reply()
   def push_and_wait(session, what, opts) do
-    {:ok, ref} = Shifu.push(session, what, opts)
-    Shifu.await_reply(ref)
+    with {:call, tool, args} <- what, true <- run_open?(session, opts[:line]) do
+      call = [source: {:app, Keyword.fetch!(opts, :id)}, background: opts[:background]]
+      take(session, Entry.call_requested(tool, args, call), opts)
+    else
+      _pushed ->
+        {:ok, ref} = Shifu.push(session, what, opts)
+        Shifu.await_reply(ref, 3_000)
+    end
   end
 
-  @doc "Opens a fork and waits for the answer to that."
+  defp run_open?(session, line), do: match?(%{run: %{}}, Shifu.status(session, line: line))
+
+  defp take(session, entry, opts) do
+    entry = put_in(entry.data.meta, Keyword.get(opts, :meta, %{}))
+    GenServer.call(Shifu.thread(session, opts[:line] || "main"), {:take, entry})
+  end
+
+  @doc "How all calls of the main line have ended, also those that nobody wrote that of."
+  @spec outcomes(map()) :: [{Entry.call_id(), Entry.outcome(), term()}]
+  def outcomes(context) do
+    [%{number: first} | _more] = entries = entries(context)
+    session = %{Session.new(context.id) | number: first - 1}
+
+    {all, _session} =
+      Enum.reduce(entries, {[], session}, fn entry, {all, session} ->
+        session = Session.record(session, entry)
+        lost = Plugin.lost_calls(entry, session)
+        ended = for %{type: :call_finished, data: data} <- [entry | lost], do: data
+        {all ++ for(d <- ended, do: {d.call_id, d.outcome, d.value}), session}
+      end)
+
+    all
+  end
+
+  @doc "Opens a fork and waits for the answer to that, as `push_and_wait/3` does with a call."
   @spec fork_and_wait(Shifu.session(), term(), keyword()) :: Shifu.reply()
   def fork_and_wait(session, text, opts) do
-    {:ok, ref} = Shifu.fork(session, text, opts)
-    Shifu.await_reply(ref)
+    if run_open?(session, opts[:line]) do
+      args = Map.new([text: text, from: opts[:from]] ++ Keyword.take(opts, [:timeout, :plugins]))
+      call = [source: {:app, opts[:id]}, background: Keyword.get(opts, :background, true)]
+      take(session, Entry.fork_requested(args, call), opts)
+    else
+      {:ok, ref} = Shifu.fork(session, text, opts)
+      Shifu.await_reply(ref, 3_000)
+    end
   end
 
   @doc "The plugins, with a model that sends a failed request again at once by default."
@@ -333,7 +395,17 @@ defmodule Shifu.SessionCase do
     id = with {session_id, _fork} <- line, do: session_id
     if what == :session, do: Process.exit(Names.whereis({:session, id}), :kill)
     Process.exit(Names.whereis({:thread, id}), :kill)
-    if what == :session, do: Process.sleep(:infinity)
+    if what == :session, do: gone_with_the_rest()
+  end
+
+  @doc "Has the line that is writing right now, which calls this, end once its supervisor does."
+  @spec gone_with_the_rest() :: no_return()
+  def gone_with_the_rest do
+    receive do
+      {:EXIT, _supervisor, _reason} -> Process.exit(self(), :kill)
+    end
+
+    Process.sleep(:infinity)
   end
 
   @doc """

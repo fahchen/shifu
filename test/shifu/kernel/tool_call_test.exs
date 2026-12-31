@@ -24,7 +24,7 @@ defmodule Shifu.Kernel.ToolCallTest do
       session: nil
     }
 
-    ToolCall.job({tool, nil, output}, %{"a" => 1}, about)
+    ToolCall.job({tool, nil, output}, %{"a" => 1}, about, 0)
   end
 
   # As the kernel has it run.

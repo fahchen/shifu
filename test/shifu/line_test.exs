@@ -65,6 +65,9 @@ defmodule Shifu.LineTest do
     {Gate, check_entry: check}
   end
 
+  # Something that is written while a Run is open.
+  defp note(session, id), do: Shifu.append(session, id, Entry.custom_recorded("note", nil))
+
   # A storage call that waits for the test, which says `:go_on` or `:fail`.
   defp held(test) do
     send(test, {:held, self()})
@@ -88,7 +91,7 @@ defmodule Shifu.LineTest do
   end
 
   defp finished(context) do
-    for %{type: :call_finished, data: data} <- entries(context), do: {data.call_id, data.outcome}
+    for {id, outcome, _value} <- outcomes(context), do: {id, outcome}
   end
 
   # Of the children of a supervisor, in the order they start.
@@ -124,7 +127,7 @@ defmodule Shifu.LineTest do
     assert named(:session, context) == supervisor
     await(fn -> :run_finished in types(context) end)
     assert finished(context) == [{{"main", 4}, :unknown}]
-    assert [:lost] = for(%{type: :call_finished, data: data} <- entries(context), do: data.value)
+    assert [{_id, :unknown, :lost}] = outcomes(context)
     refute_received {:running, _again}
     # The Run this opens calls the tool too, so nothing is refuted after it.
     assert send_and_wait(session, "m2", "again") == :ok
@@ -142,7 +145,7 @@ defmodule Shifu.LineTest do
     await(fn -> finished(context) == [{{"main", 3}, :unknown}] end)
     ready(session)
     assert push_and_wait(session, {:call, "a", %{}}, id: "c1") == :ok
-    assert [:run_started, :call_requested, :call_finished | _run] = types(context)
+    assert [:run_started, :call_requested, :run_restarted | _run] = types(context)
     refute_received {:running, _pid}
   end
 
@@ -185,7 +188,7 @@ defmodule Shifu.LineTest do
 
     assert_receive {:DOWN, ^tool_monitor, :process, ^tool, :shutdown}
     await(fn -> finished(context) == [{{"main", 4}, :unknown}] end)
-    assert [:lost] = for(%{type: :call_finished, data: data} <- entries(context), do: data.value)
+    assert [{_id, :unknown, :lost}] = outcomes(context)
     assert named(:session, context) == supervisor
     ready(session)
 
@@ -230,10 +233,10 @@ defmodule Shifu.LineTest do
     _state = rest(context)
     write_elsewhere(context)
 
-    assert send_and_wait(session, "m2", "hi") == {:error, :conflict}
-    await(fn -> send_and_wait(session, "m2", "hi") == :ok end)
+    assert note(session, "n1") == {:error, :conflict}
+    await(fn -> note(session, "n1") == :ok end)
 
-    assert [_run, %{number: 3}, %{number: 4}, %{number: 5, data: %{input_id: "m2"}}] =
+    assert [_run, %{number: 3}, %{number: 4}, %{number: 5, data: %{entry_id: "n1"}}] =
              entries(context)
   end
 
@@ -281,7 +284,7 @@ defmodule Shifu.LineTest do
     :ok = outdate(context)
     assert_receive {:shifu, _id, {:entry, ^late}}
     await(fn -> match?(%{state: :ready, position: {"main", 4}}, Shifu.status(session)) end)
-    assert send_and_wait(session, "m2", "hi") == :ok
+    assert note(session, "n1") == :ok
     assert length(entries(context)) == 4
   end
 
@@ -365,7 +368,7 @@ defmodule Shifu.LineTest do
     GenServer.cast(thread(context), {:heard, %{"7" => 2}, [two]})
     assert_receive {:held, reader}
     # The line goes on meanwhile.
-    assert send_and_wait(session, "m2", "hi") == :ok
+    assert note(session, "n1") == :ok
     refute_received {:shifu, _id, {:entry, _any}}
     send(reader, :go_on)
 
@@ -380,7 +383,8 @@ defmodule Shifu.LineTest do
     assert {:error, {:no_reply, _killed}} = send_and_wait(session, "m1", "hi")
     await(fn -> Shifu.subscribe(session) == :ok end)
     assert_receive {:shifu, _id, {:entry, %Entry{number: 3}}}
-    await(fn -> match?(%{state: :ready, position: {"main", 3}}, Shifu.status(session)) end)
+    await(fn -> match?(%{state: :ready, position: {"main", 4}}, Shifu.status(session)) end)
+    assert List.last(types(context)) == :run_restarted
   end
 
   test "a tool that was done when a stop came while the Tape was read keeps its result",
@@ -436,7 +440,7 @@ defmodule Shifu.LineTest do
     assert_receive {:starting, child}
     assert_receive {:held, reader}
     input = Task.async(fn -> send_and_wait(session, "m2", "hi") end)
-    await(fn -> :queue.len(:sys.get_state(thread(context)).runtime.asked) == 1 end)
+    await(fn -> match?(%{queue: 1}, Shifu.status(session)) end)
     send(reader, :go_on)
     # It is read by then, but there is no Session to ask about.
     await(fn -> match?(%{reading: nil, kernel: %{}}, :sys.get_state(thread(context)).runtime) end)
