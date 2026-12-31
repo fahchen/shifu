@@ -69,8 +69,10 @@ defmodule Shifu.Examples.Files do
   # Writes a copy first, so there is never half a file.
   defp edit(path, old, new) do
     with {:ok, content} <- File.read(path),
+         {:ok, %{mode: mode}} <- File.stat(path),
          [before, later] <- String.split(content, old),
          :ok <- File.write(path <> ".new", [before, new, later]),
+         :ok <- File.chmod(path <> ".new", mode),
          :ok <- File.rename(path <> ".new", path) do
       {:ok, "edited"}
     else

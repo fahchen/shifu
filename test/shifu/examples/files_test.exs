@@ -61,8 +61,11 @@ defmodule Shifu.Examples.FilesTest do
     context = %{context | id: context.id <> " and again"}
     on_exit(fn -> Shifu.close_session(context.id) end)
     edit = {"edit_file", %{"path" => "lib/a.ex", "old" => "two", "new" => "2"}}
+    File.chmod!(Path.join(dir, "lib/a.ex"), 0o755)
     assert ask(context, [edit]) == [ok: "edited"]
     assert File.read!(Path.join(dir, "lib/a.ex")) == "one 2"
+    # Whoever could run it still can.
+    assert Bitwise.band(File.stat!(Path.join(dir, "lib/a.ex")).mode, 0o777) == 0o755
   end
 
   test "stays away from secrets and other directories, and needs all arguments", context do
