@@ -30,9 +30,8 @@ defmodule Shifu.Kernel.Branch do
   after each read.
 
   A tool runner or a process of a plugin that is gone may have broken, or the line is
-  closing, and the reason doesn't tell. So this process first asks the
-  `Shifu.Kernel.BranchSupervisor`, which answers only if it isn't closing. Until
-  then, and if it is, nothing is written about them.
+  closing, and the reason doesn't tell. So this process finds that out first, see
+  `Shifu.Kernel.Closing`. Until then, and if it is closing, nothing is written about them.
 
   ## Forks
 
@@ -79,6 +78,7 @@ defmodule Shifu.Kernel.Branch do
   alias Shifu.Kernel.Agent
   alias Shifu.Kernel.CallFlow
   alias Shifu.Kernel.Calls
+  alias Shifu.Kernel.Closing
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.Crash
   alias Shifu.Kernel.EntryPipeline
@@ -127,7 +127,7 @@ defmodule Shifu.Kernel.Branch do
     field :set_up?, boolean(), default: false
     field :tried?, boolean(), default: false
     field :plugins, LinePlugins.t(), enforce: true
-    field :asked, :gen_server.request_id_collection(), enforce: true
+    field :asked, Closing.t(), enforce: true
     field :fork, %{parent: Names.line(), args: (-> map())}
     field :closing, outcome()
     field :reported, outcome()
@@ -184,7 +184,7 @@ defmodule Shifu.Kernel.Branch do
       fork: opts[:fork],
       runtime: runtime,
       plugins: LinePlugins.new(opts),
-      asked: :gen_server.reqids_new()
+      asked: Closing.new()
     }
 
     {:ok, attach(branch)}
@@ -701,14 +701,10 @@ defmodule Shifu.Kernel.Branch do
   end
 
   defp asked(branch, message) do
-    case :gen_server.check_response(message, branch.asked, true) do
-      {answer, label, asked} ->
-        branch = %{branch | asked: asked}
-        # An error says that it is closing.
-        if match?({:reply, _}, answer), do: broke(branch, label), else: branch
-
-      _not_an_answer ->
-        info(branch, message)
+    case Closing.answer(branch.asked, message) do
+      {:broke, label, asked} -> broke(%{branch | asked: asked}, label)
+      {:closing, asked} -> %{branch | asked: asked}
+      :none -> info(branch, message)
     end
   end
 
@@ -720,10 +716,8 @@ defmodule Shifu.Kernel.Branch do
 
   defp info(branch, message), do: arrived(branch, {:info, message})
 
-  defp ask(branch, label) do
-    session = Names.via({:branch_supervisor, Runtime.line(branch.runtime)})
-    %{branch | asked: :gen_server.send_request(session, :count_children, label, branch.asked)}
-  end
+  defp ask(branch, label),
+    do: %{branch | asked: Closing.ask(branch.asked, Runtime.line(branch.runtime), label)}
 
   defp broke(branch, {:lost, loss}), do: coordinate(branch, &LinePlugins.broke(&1, loss))
 
