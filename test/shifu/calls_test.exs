@@ -484,7 +484,9 @@ defmodule Shifu.CallsTest do
       tool = [run: fails(1), max_retries: 1, retry_delay: 60_000]
       session = run(context, [{"read", []}], %{"read" => tool})
       notice(:retrying)
-      assert %{wait: :calls, calls: %{{"main", 3} => _waits}} = Shifu.status(session)
+      # The tool may be that fast that the plugins are still asked what comes next.
+      await(fn -> match?(%{wait: :calls}, Shifu.status(session)) end)
+      assert %{calls: %{{"main", 3} => %{outcome: nil}}} = Shifu.status(session)
       assert Shifu.stop(session, "s1", :run) == :ok
       assert %{type: :stop_requested} = entry({"main", 4})
       assert outcome({"main", 5}) == {{"main", 3}, :cancelled, nil}

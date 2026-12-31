@@ -190,7 +190,9 @@ defmodule Shifu.World do
   defp over?(world, id, worker) do
     finished? = &match?(%{type: :call_finished, data: %{call_id: ^id}}, &1)
 
-    Enum.any?(entries(world), finished?) or worker(world, id) not in [nil, worker] or
+    # Asking every plugin for the worker costs more than all the rest, so only if it is gone.
+    Enum.any?(entries(world), finished?) or
+      (not Process.alive?(worker) and worker(world, id) not in [nil, worker]) or
       Names.whereis({:session, world.id}) == nil
   end
 
@@ -488,7 +490,7 @@ defmodule Shifu.World do
   end
 
   defp attempt(world, fun, try) do
-    case fun.() do
+    case patiently(world, Task.async(fun)) do
       {:error, _reason} ->
         if rem(try, 10) == 1, do: mend(world)
         restart(world)
@@ -496,6 +498,18 @@ defmodule Shifu.World do
 
       answer ->
         {:answered, answer}
+    end
+  end
+
+  # The answer waits for a plugin that broke until that has been asked again.
+  defp patiently(world, task) do
+    case Task.yield(task, 10) do
+      {:ok, answer} ->
+        answer
+
+      nil ->
+        mend(world)
+        patiently(world, task)
     end
   end
 
@@ -532,12 +546,18 @@ defmodule Shifu.World do
 
   @doc false
   # Public, so that a test can ask about a Session that has no branch right now.
+  #
+  # What a plugin has told the branch meanwhile may have started something there, so that
+  # is looked at after the plugins. It is also looked at before them, which is a lot cheaper
+  # than asking them all in vain.
   @spec quiet?(%{:id => String.t(), optional(atom()) => term()}) :: boolean()
-  def quiet?(%{id: id} = world) do
-    settled? = calls_settled?(world)
+  def quiet?(%{id: id} = world),
+    do: branch_quiet?(id) and calls_settled?(world) and branch_quiet?(id)
+
+  defp branch_quiet?(id) do
     %{runtime: runtime} = :sys.get_state(Names.whereis({:branch, id}))
 
-    settled? and not runtime.advancing? and runtime.group == nil and runtime.storing == nil and
+    not runtime.advancing? and runtime.group == nil and runtime.storing == nil and
       runtime.kernel != nil and
       Enum.all?(runtime.calls.open, fn {_id, open} -> open.status == :running end)
   catch

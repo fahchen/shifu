@@ -127,6 +127,51 @@ defmodule Shifu.PluginChangeFaultTest do
     end
   end
 
+  test "a change that waits until plugins have caught up is over if they start over", context do
+    test = self()
+    {:ok, way} = Agent.start_link(fn -> :break end)
+
+    apply_entry = fn state, entry ->
+      case entry.type == :stop_requested and Agent.get(way, & &1) do
+        :break ->
+          raise "oops"
+
+        :wait ->
+          send(test, {:catches_up, self()})
+          receive(do: (:go_on -> state))
+
+        false ->
+          state
+      end
+    end
+
+    guard = {Step, on_crash: :fail_run, apply_entry: apply_entry}
+    session = running(context, [guard, Counter])
+    plugin = gated()
+    adding = Task.async(fn -> Shifu.add_plugin(session, plugin) end)
+    assert_receive {:init, init}
+
+    # Step stays behind, as the line doesn't go on without it.
+    :ok = send_and_wait(session, "m1", "hi")
+    :ok = Shifu.stop(session, "s1", :run)
+    %{runtime: %{group: nil, behind: {_seen, _entries}}} = more_tries(context)
+
+    :ok = Agent.update(way, fn _break -> :wait end)
+    send(init, :go_on)
+    assert_receive {:catches_up, first}
+    assert %{runtime: %{change: %{}}} = :sys.get_state(branch(context))
+
+    last_try(context, Counter)
+    Process.exit(plugin(context, Counter), :kill)
+    assert Task.await(adding) == {:error, :restarted}
+    assert_receive {:catches_up, second}
+    assert second != first
+    send(second, :go_on)
+
+    assert %{behind: 0} = settled(context, session)
+    assert lists(context) == [[Step, Counter]]
+  end
+
   describe "a change that is ready while something else goes on" do
     setup context do
       test = self()

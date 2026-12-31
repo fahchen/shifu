@@ -474,11 +474,15 @@ defmodule Shifu.SecretsRedactTest do
 
       send(held, :go_on)
       assert_receive {:shifu, _id, {:notice, {:plugin_crashed, %{plugin: Secrets}}}}
-      assert {:error, _crash} = Shifu.call(session, "say", %{}, id: "c2")
+      waiting = Task.async(fn -> Shifu.call(session, "say", %{}, id: "c2") end)
+      await(fn -> not :queue.is_empty(:sys.get_state(branch(context)).put_off) end)
+      _state = more_tries(context, 4)
+      assert Task.yield(waiting, 0) == nil
       assert on_tape(context) == before
 
       # A stop asks no plugin, and what the Run has read goes with it.
       :ok = Shifu.stop(session, "s1", :run)
+      assert Task.await(waiting) == {:error, :stopping}
       run_over(session)
       call(session, "say", "c3")
       assert result_of(context, "c3").value == "fine"
