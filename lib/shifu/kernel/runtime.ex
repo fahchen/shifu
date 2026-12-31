@@ -648,8 +648,17 @@ defmodule Shifu.Kernel.Runtime do
     %{runtime | down: nil, rewinding: nil}
     |> if_current(&write_list/1)
     |> write_stops()
+    |> if_current(&answer_written/1)
     |> if_current(&CallFlow.resume/1)
     |> advance()
+  end
+
+  # What was pushed before the Tape was read may have been there all along. It would wait for
+  # the next Run otherwise, while the one that has taken it goes on.
+  defp answer_written(%{kernel: %{session: session}} = runtime) do
+    {written, queue} = Queue.written(runtime.queue, &Session.find_duplicate(session, &1))
+    for {_entry, froms} <- written, from <- froms, do: reply(from, :ok)
+    %{runtime | queue: queue}
   end
 
   # Before anything else, also before a stop: on a new Tape it comes first.

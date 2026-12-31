@@ -47,6 +47,13 @@ defmodule Shifu.Kernel.Queue do
       else: %{queue | waiting: [{entry, []} | waiting]}
   end
 
+  @doc "Takes out what waits and `written?` says is on the Tape, and says who waits for each."
+  @spec written(t(), (Entry.t() -> as_boolean(term()))) :: {[item()], t()}
+  def written(%__MODULE__{} = queue, written?) do
+    {there, waiting} = Enum.split_with(queue.waiting, fn {entry, _froms} -> written?.(entry) end)
+    {there, %{queue | waiting: waiting}}
+  end
+
   defp has?(items, entry), do: Enum.any?(items, &same?(&1, entry))
 
   defp join(items, entry, from) do

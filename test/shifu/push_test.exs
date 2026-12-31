@@ -62,6 +62,29 @@ defmodule Shifu.PushTest do
     assert {:error, {:no_reply, _killed}} = Shifu.await_reply(two)
   end
 
+  test "sent again while the Tape is read, it is there if it was written before", context do
+    session = start(context, run: :stays_open)
+    :ok = send_and_wait(session, "m1", "hi")
+    test = self()
+
+    FaultyTape.break(context.faults, :read, fn _id, _seen, _opts ->
+      send(test, {:reading, self()})
+      receive(do: (:go_on -> :ok))
+    end)
+
+    Process.exit(thread(context), :kill)
+    assert_receive {:reading, reader}
+    {:ok, again} = Shifu.push(session, {:user, "hi"}, id: "m1")
+    {:ok, two} = Shifu.push(session, {:user, "two"}, id: "m2")
+    assert Shifu.await_reply(again, 20) == {:error, :timeout}
+    send(reader, :go_on)
+
+    # The Run goes on, so what is new waits.
+    assert Shifu.await_reply(again, 1_000) == :ok
+    assert %{queue: 1, run: %{}} = Shifu.status(session)
+    assert Shifu.await_reply(two, 0) == {:error, :timeout}
+  end
+
   test "from inside of a tool nothing waits for the Run", context do
     test = self()
 
