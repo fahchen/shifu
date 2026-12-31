@@ -276,7 +276,8 @@ defmodule Shifu.SessionProcessTest do
       Process.sleep(20)
       assert length(types(context)) == 100
       assert Shifu.ask_again(session) == :ok
-      assert_receive {:shifu, ^id, {:notice, {:too_many_steps, 100}}}
+      # That is another hundred groups.
+      assert_receive {:shifu, ^id, {:notice, {:too_many_steps, 100}}}, 2_000
       assert length(types(context)) == 200
     end
 

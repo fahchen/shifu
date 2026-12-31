@@ -86,6 +86,8 @@ defmodule Shifu.ForkingForkTest do
       status.run == nil and not is_map_key(status, :forks)
     end)
 
+    # The answer to the conclusions may be a Run that has yet to start.
+    await_idle(context)
     rest(context).runtime.kernel.session
   end
 
