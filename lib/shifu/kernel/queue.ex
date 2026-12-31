@@ -39,6 +39,14 @@ defmodule Shifu.Kernel.Queue do
     end
   end
 
+  @doc "Has something that nobody has sent wait before all others, unless it is there."
+  @spec first(t(), Entry.t()) :: t()
+  def first(%__MODULE__{waiting: waiting, taken: taken} = queue, %Entry{} = entry) do
+    if has?(taken, entry) or has?(waiting, entry),
+      do: queue,
+      else: %{queue | waiting: [{entry, []} | waiting]}
+  end
+
   defp has?(items, entry), do: Enum.any?(items, &same?(&1, entry))
 
   defp join(items, entry, from) do

@@ -548,8 +548,8 @@ defmodule Shifu.Kernel.Thread do
   defp drain(thread),
     do: coordinate(thread, &LinePlugins.drain(&1, Calls.plugins(thread.runtime.calls)))
 
-  # What a fork does of its own accord: open its line, take what it is told, and
-  # report once it is done.
+  # What a fork does of its own accord: open its line, have what it is told wait for its
+  # first Run, and report once it is done. All else goes as on the main line.
   defp carry_on(%{fork: %{}, reported: nil, runtime: %{starting?: false}} = thread) do
     %{runtime: %{kernel: %{forked_at: forked_at}} = runtime} = thread
 
@@ -575,9 +575,8 @@ defmodule Shifu.Kernel.Thread do
   defp tell(%{closing: nil, runtime: %{refused: nil}} = thread) do
     %{text: text} = thread.fork.args.()
 
-    begin(thread, %Job{
-      about: {:tell, Entry.input_received(told_id(thread), text, source: "parent")}
-    })
+    told = Entry.input_received(told_id(thread), text, source: "parent")
+    %{update(thread, &%{&1 | queue: Queue.first(&1.queue, told)}) | look?: true}
   end
 
   defp tell(%{closing: nil} = thread),
@@ -639,7 +638,8 @@ defmodule Shifu.Kernel.Thread do
   # The last word is up to the Loop.
   defp conclusion({:completed, _reason}, assigns), do: {:ok, assigns[:conclusion]}
   defp conclusion({:cancelled, _reason}, _assigns), do: {:cancelled, nil}
-  defp conclusion({_failed_or_crashed, reason}, _assigns), do: {:error, reason}
+  defp conclusion({:failed, reason}, _assigns), do: {:error, reason}
+  defp conclusion({:crashed, _reason}, _assigns), do: {:error, :crashed}
 
   # Whatever has come meanwhile is refused, so it reports before that has its turn. If it isn't
   # written, `carry_on/1` tries again once the Tape works.
@@ -1064,7 +1064,7 @@ defmodule Shifu.Kernel.Thread do
         do: Runtime.write(runtime, draft),
         else: {Job.refusal(nil, answer), runtime}
 
-    Runtime.pushed(runtime, entry, reply)
+    runtime |> Runtime.pushed(entry, reply) |> refused(entry, answer)
   end
 
   # Whoever asked waits for the outcome.
@@ -1139,15 +1139,15 @@ defmodule Shifu.Kernel.Thread do
     end
   end
 
-  defp came_of(runtime, %{about: {:tell, _entry}}, {answer, draft}) do
-    case answer do
-      :ok -> runtime |> Runtime.write(draft) |> elem(1)
-      # It can't be told, so there is nothing for it to do.
-      {:rejected, _reason} -> Runtime.advance(%{runtime | refused: {:error, answer}})
-      # A plugin was given up.
-      {:crash, _crash} -> runtime
-    end
-  end
+  # A fork that can't be told what to do has nothing to do.
+  defp refused(
+         runtime,
+         %{data: %{input_id: {:shifu_fork, _line}}},
+         {:rejected, _reason} = answer
+       ),
+       do: %{runtime | refused: {:error, answer}}
+
+  defp refused(runtime, _entry, _answer), do: runtime
 
   # Gets ready if nothing is missing.
   defp ready(%{runtime: %{starting?: true} = runtime, answered?: true} = thread) do

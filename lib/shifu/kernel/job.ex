@@ -24,7 +24,6 @@ defmodule Shifu.Kernel.Job do
     * `{:go_back, call_id, rewind, setup}` - that rewind, once its plugins are ready
     * `:look` - what to do next
     * `{:open, from}` - what a fork goes on from
-    * `{:tell, entry}` - what a fork is told
   """
 
   use TypedStructor
@@ -70,7 +69,6 @@ defmodule Shifu.Kernel.Job do
           | {:go_back, Entry.call_id(), map(), Setup.t() | :kept}
           | :look
           | {:open, Entry.from() | nil}
-          | {:tell, Entry.t()}
 
   @typedoc "What it needs to know besides the state."
   @type context :: %{
@@ -105,7 +103,6 @@ defmodule Shifu.Kernel.Job do
     do: compute_about(about, draft, context)
 
   defp compute_about(:look, draft, _context), do: Group.next(draft)
-  defp compute_about({:tell, entry}, draft, _context), do: Group.take(draft, entry)
 
   defp compute_about({:result, entry, added}, draft, _context),
     do: Group.take(draft, entry, added)
