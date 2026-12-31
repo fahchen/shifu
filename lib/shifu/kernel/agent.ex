@@ -209,7 +209,8 @@ defmodule Shifu.Kernel.Agent do
   defp cast({:branch, line, pid}, agent) do
     # One that is replaced before its end was heard of.
     agent = if agent.lines[line], do: line_down(agent, line, :restarted), else: agent
-    agent = put_in(agent.lines[line], {pid, Process.monitor(pid)})
+    index = agent.index && Index.again(agent.index, line)
+    agent = put_in(%{agent | index: index}.lines[line], {pid, Process.monitor(pid)})
 
     mine? = &match?({^line, _ref, _request}, &1)
     mine = :queue.filter(mine?, agent.held)

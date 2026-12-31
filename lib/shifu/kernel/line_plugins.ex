@@ -35,7 +35,8 @@ defmodule Shifu.Kernel.LinePlugins do
   the Tape is what counts, also after whatever broke in between.
 
   A plugin that is gone keeps its `Shifu.Kernel.Plugin` and its processes until the last
-  call of one of its tools has ended.
+  call of one of its tools has ended. So does one that a fork goes on without because the
+  line it is from does.
 
   ## Trying again
 
@@ -169,7 +170,8 @@ defmodule Shifu.Kernel.LinePlugins do
       * `without` - the crash of each plugin that the line goes on without
       * `change` - asked and on its way to the Tape
       * `queue` - the changes that wait
-      * `draining` - the plugins that are gone, which stay while one of their tools runs
+      * `draining` - the plugins that are gone or left out, which stay while one of their
+        tools runs
       * `processes` - the `Shifu.Kernel.Plugin` of each plugin
       * `crashes` - how often in a row that broke, and since when it is back, `nil` while it
         isn't
@@ -747,6 +749,9 @@ defmodule Shifu.Kernel.LinePlugins do
         has: Map.delete(plugins.has, id)
     }
 
+  defp told_no_more(%{telling: id} = plugins, id), do: %{plugins | telling: nil}
+  defp told_no_more(plugins, _id), do: plugins
+
   # Ends those that nobody needs.
   defp tidy(plugins) do
     needed = needed(plugins)
@@ -758,7 +763,8 @@ defmodule Shifu.Kernel.LinePlugins do
 
   defp leave(plugins, id, {:up, pid, monitor}) do
     :ok = Plugin.stop(pid)
-    put_in(forget(plugins, id).processes[id], {:leaving, monitor})
+    # It says no more what came of what it was told.
+    put_in(forget(told_no_more(plugins, id), id).processes[id], {:leaving, monitor})
   end
 
   defp leave(plugins, id, {:waiting, _ref}), do: forget(plugins, id)
@@ -791,13 +797,12 @@ defmodule Shifu.Kernel.LinePlugins do
     :ok = Plugins.end_tasks(key(plugins))
     if processes(plugins.setup, id) != [], do: tell_sharers(plugins)
     crash = %PluginCrash{plugin: id, callback: nil, reason: {:exit, Crash.without_args(reason)}}
-    telling = if plugins.telling != id, do: plugins.telling
-    plugins = refuse(%{forget(plugins, id) | telling: telling}, id, crash)
+    plugins = plugins |> told_no_more(id) |> forget(id) |> refuse(id, crash)
 
     case configured(plugins, id) do
-      # The last call of a plugin that is gone, or a change that isn't written, goes on
-      # without it.
-      nil -> next(%{plugins | draining: List.delete(plugins.draining, id)})
+      # The last call of a plugin that is gone or left out, or a change that isn't written,
+      # goes on without it.
+      nil -> go_on(%{plugins | draining: List.delete(plugins.draining, id)})
       plugin -> plugins |> event({:notice, {:plugin_crashed, crash}}) |> try_again(plugin, crash)
     end
   end
@@ -845,7 +850,10 @@ defmodule Shifu.Kernel.LinePlugins do
         _a_change_or_none -> []
       end
 
-    Enum.find(asked ++ configs, &(PluginConfig.id(&1) == id))
+    Enum.find(
+      asked ++ configs,
+      &(PluginConfig.id(&1) == id and not is_map_key(plugins.without, &1))
+    )
   end
 
   defp try_again(plugins, plugin, crash) do
@@ -888,8 +896,8 @@ defmodule Shifu.Kernel.LinePlugins do
     left = for id <- wanted(plugins), plugins.has[id] != to_tell(plugins, id), do: id
     states = Map.new(ids(plugins.setup), &{&1, state(plugins, &1, &1 in left)})
 
-    # Those that are gone stay until none of their tools runs.
-    draining = Map.keys(plugins.has) -- ids(plugins.setup)
+    # Those that are gone, or left out, stay until none of their tools runs.
+    draining = Map.keys(plugins.has) -- wanted(plugins)
 
     %{plugins | left: left, states: states, draining: draining}
     |> tidy()

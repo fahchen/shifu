@@ -227,6 +227,8 @@ The first version. Nothing is released yet.
   callback. The sixth time in a row the plugin is skipped, or the Session ends, as
   `:on_crash` says. That process also runs the tools of the plugin, so their calls end with
   it, those in the background too, as `{:error, {:plugin_crashed, plugin}}`.
+  A fork that has to go on without a plugin that the main line has skipped lets the calls
+  of its tools that run there come to their end.
 - **What a plugin broke on waits for its next try.**
   - Whoever sent an input, a call or an entry used to get the crash at once, and had to send it
     again. If the plugin works within its 6 tries, or is skipped after that, the answer is
@@ -247,7 +249,8 @@ The first version. Nothing is released yet.
     on the Tape. Plugins don't hear of the failures before the last one, so
     `Shifu.Examples.Budget` counts all of that once.
   - A request that is cut off by a crash or a restart is sent again under its call ID. It
-    used to be `:unknown` with `:lost`, and a new one followed.
+    used to be `:unknown` with `:lost`, and a new one followed. Its output is shown again
+    from the start.
   - During the wait `Shifu.status/1` says `wait: :calls`, not `:retry_delay`, and
     `Shifu.DefaultLoop.retry_model/0` doesn't cut it short. It isn't continued after a
     restart: the request is sent at once.

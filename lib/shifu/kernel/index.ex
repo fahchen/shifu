@@ -16,11 +16,11 @@ defmodule Shifu.Kernel.Index do
   typed_structor do
     @typedoc """
       * `lines` - of the Tape
-      * `open` - calls without an outcome, unless they are over already, and which try of
-        each is the last one that is known of, 0 for none
+      * `open` - calls without an outcome, and which try of each is the last one that is
+        known of, 0 for none, or `:over` if only the outcome is still to be written
     """
     field :lines, Lines.t(), enforce: true
-    field :open, %{optional(Entry.call_id()) => non_neg_integer()}, enforce: true
+    field :open, %{optional(Entry.call_id()) => non_neg_integer() | :over}, enforce: true
   end
 
   @doc "The index of a Tape that leads to this state."
@@ -34,19 +34,32 @@ defmodule Shifu.Kernel.Index do
   @doc "Takes note that a call is over, though its outcome may not be written yet."
   @spec close(t(), Entry.call_id()) :: t()
   def close(%__MODULE__{} = index, call_id),
-    do: %{index | open: Map.delete(index.open, call_id)}
+    do: %{index | open: Map.replace(index.open, call_id, :over)}
+
+  @doc """
+  Takes note that a line has another process. What ran for it before has ended, so a call
+  that is sent again begins with the first try, also one that was over.
+  """
+  @spec again(t(), Entry.line()) :: t()
+  def again(%__MODULE__{open: open} = index, line) do
+    again = for {{^line, _number} = id, _try} <- open, into: open, do: {id, 0}
+    %{index | open: again}
+  end
 
   @doc "Takes note that a call is tried once more."
   @spec retrying(t(), Entry.call_id(), pos_integer()) :: t()
   def retrying(%__MODULE__{} = index, call_id, try),
-    do: %{index | open: Map.replace(index.open, call_id, try)}
+    do: %{index | open: Map.replace_lazy(index.open, call_id, &last(&1, try))}
+
+  defp last(:over, _late), do: :over
+  defp last(_before, next), do: next
 
   @doc "Whether output of that try of a call is still to be shown."
   @spec shown?(t(), Entry.call_id(), pos_integer()) :: boolean()
   def shown?(%__MODULE__{open: open}, call_id, try) do
     case open do
-      %{^call_id => last} -> try >= last
-      _over -> false
+      %{^call_id => last} when last != :over -> try >= last
+      _over_or_ended -> false
     end
   end
 
@@ -61,8 +74,8 @@ defmodule Shifu.Kernel.Index do
          line: line,
          data: %{call_id: {line, _number} = id}
        }) do
-    index = close(index, id)
-    %{index | open: Map.reject(index.open, fn {id, _try} -> Lines.finished?(index.lines, id) end)}
+    over? = fn {open, _try} -> open == id or Lines.finished?(index.lines, open) end
+    %{index | open: Map.reject(index.open, over?)}
   end
 
   defp calls(index, %Entry{}), do: index

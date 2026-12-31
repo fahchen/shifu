@@ -493,10 +493,16 @@ defmodule Shifu.Kernel.Runtime do
     end)
   end
 
-  defp load(runtime, number, then) do
-    store(runtime, {:load, runtime.initial}, [], fn
+  defp load(%{initial: initial} = runtime, number, then) do
+    asked = plugins_of(initial)
+
+    store(runtime, {:load, initial}, [], fn
+      # There may be another list since the Tape was asked for, or a plugin less. What was
+      # read has nothing of what its new plugins start with.
       {:ok, state, steps, ^number}, runtime ->
-        loaded(runtime, state, steps, then)
+        if plugins_of(runtime.initial) == asked,
+          do: loaded(runtime, state, steps, then),
+          else: rebuild(runtime, then)
 
       # Nobody but this line writes to it.
       {:ok, _state, _steps, other}, runtime ->
@@ -508,11 +514,8 @@ defmodule Shifu.Kernel.Runtime do
     end)
   end
 
-  # There may be another list since the Tape was asked for. What
-  # was read has nothing of what its new plugins start with.
-  defp loaded(%{initial: %{config: %{plugins: now}}} = runtime, state, _steps, then)
-       when state.config.plugins != now,
-       do: rebuild(runtime, then)
+  defp plugins_of(%State{config: config, skipped: skipped}),
+    do: {config.plugins, Map.keys(skipped)}
 
   defp loaded(runtime, state, steps, then) do
     state = current(state, runtime.initial)

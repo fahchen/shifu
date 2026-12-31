@@ -112,6 +112,7 @@ defmodule Shifu.Kernel.Branch do
       * `answered?` - plugins have said what they bring, and don't have to start over
       * `set_up?` - they have said it at least once
       * `tried?` - the Tape was read, or couldn't be
+      * `setup` - what plugins have brought while the storage was at work, for after that
       * `plugins` - what this process knows of them
       * `asked` - the questions about what is gone that aren't answered yet
       * `fork` - the line that a fork is opened for and the arguments of the call
@@ -127,6 +128,7 @@ defmodule Shifu.Kernel.Branch do
     field :answered?, boolean(), default: false
     field :set_up?, boolean(), default: false
     field :tried?, boolean(), default: false
+    field :setup, Setup.t()
     field :plugins, LinePlugins.t(), enforce: true
     field :asked, Closing.t(), enforce: true
     field :fork, %{parent: Names.line(), args: (-> map())}
@@ -404,6 +406,9 @@ defmodule Shifu.Kernel.Branch do
     do: GenServer.cast(Names.via({:agent, Runtime.session_id(branch.runtime)}), message)
 
   # Goes on with what waited for the storage.
+  defp settle(%{setup: %Setup{} = setup, runtime: %{storing: nil}} = branch),
+    do: set_up(%{branch | setup: nil}, setup)
+
   defp settle(branch),
     do: branch |> update(&Runtime.absorb/1) |> follow_tape() |> ready() |> catch_up()
 
@@ -728,7 +733,7 @@ defmodule Shifu.Kernel.Branch do
     for from <- writing ++ for({:change, {from, _setup}} <- changes, do: from),
         do: Runtime.reply(branch.runtime, from, {:error, :restarted})
 
-    branch = %{branch | answered?: false, put_off: :queue.from_list(others)}
+    branch = %{branch | answered?: false, setup: nil, put_off: :queue.from_list(others)}
     update(branch, &Groups.park(%{&1 | starting?: true, change: nil}))
   end
 
@@ -923,6 +928,12 @@ defmodule Shifu.Kernel.Branch do
 
   defp request({:background, call_id, meta}, runtime, then),
     do: CallFlow.background(runtime, call_id, meta, then)
+
+  # What is being written was computed without it. A state that is being read is compared
+  # with it once it is there.
+  defp set_up(%{runtime: %{storing: storing, kernel: kernel}} = branch, %Setup{} = setup)
+       when storing != nil and kernel != nil,
+       do: %{branch | setup: setup}
 
   defp set_up(branch, %Setup{} = setup) do
     # The state at hand may be of another list.

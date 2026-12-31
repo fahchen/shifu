@@ -1221,6 +1221,52 @@ defmodule Shifu.CallsTest do
       end
     end
 
+    test "shows its output again from the first try on", context do
+      test = self()
+
+      run = fn _args, context ->
+        send(test, {:emit, self(), context.emit})
+        receive(do: ({:return, result} -> result))
+      end
+
+      # The result of the second try breaks a plugin, which hangs with it.
+      check = fn _session, entry ->
+        if entry.type == :call_finished and entry.data.value == "held" do
+          send(test, :held)
+          Process.sleep(:infinity)
+        end
+
+        :ok
+      end
+
+      tool = [run: run, resend: true, max_retries: 1, retry_delay: 1]
+      run(context, [{"ask", []}], %{"ask" => tool}, plugins: [{Gate, check_entry: check}])
+
+      second = fn ->
+        assert_receive {:emit, first, _emit}, 2_000
+        send(first, {:return, {:error, :down}})
+        notice(:retrying)
+        assert_receive {:emit, second, emit}, 2_000
+        :ok = emit.("two")
+        assert notice(:output) == {:output, {"main", 3}, "two"}
+        second
+      end
+
+      second.()
+      crash_branch(context)
+
+      # That one is known to be over when the line breaks.
+      send(second.(), {:return, {:ok, "held"}})
+      assert_receive :held
+      crash_branch(context)
+
+      assert_receive {:emit, first, emit}, 2_000
+      :ok = emit.("one")
+      assert notice(:output) == {:output, {"main", 3}, "one"}
+      send(first, {:return, {:ok, 1}})
+      assert outcome({"main", 4}) == {{"main", 3}, :ok, 1}
+    end
+
     test "waits for a plugin that breaks as it catches up", context do
       session = again(context)
       :ok = send_and_wait(session, "m1", "go")

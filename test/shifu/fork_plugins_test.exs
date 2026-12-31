@@ -575,6 +575,66 @@ defmodule Shifu.ForkPluginsTest do
     end
   end
 
+  describe "a fork that runs a tool of a plugin which the line it is from gives up" do
+    setup context do
+      tools = %{"slow" => Forked.held(self(), "slow")}
+      session = open(context, plugins: [{Toolbox, as: :slow, tools: tools, on_crash: :skip}])
+      {_tool, _held, fork} = running(context, session, "a")
+      :ok = Shifu.call(session, "slow", %{}, id: "c1", line: fork)
+      assert_receive {:waiting, "slow", tool, %{call_id: call_id}}
+      :ok = Shifu.subscribe(session)
+
+      _state = rest(context)
+      :ok = last_try(context, {Toolbox, :slow})
+      Process.exit(plugin(context, {Toolbox, :slow}), :kill)
+
+      await(fn ->
+        status = Shifu.status(session, line: fork)
+        match?(%{state: :ready, broken: [%{plugin: {Toolbox, :slow}}]}, status)
+      end)
+
+      own = Names.whereis({:plugin, Names.line(context.id, fork), {Toolbox, :slow}})
+      %{session: session, fork: fork, tool: tool, call_id: call_id, own: own}
+    end
+
+    defp result(context, line, call_id) do
+      Enum.find_value(line(context, line), fn
+        %{type: :call_finished, data: %{call_id: ^call_id} = data} -> {data.outcome, data.value}
+        _another -> nil
+      end)
+    end
+
+    test "gets the result, and the plugin stays until then", context do
+      %{fork: fork, own: own, call_id: call_id} = context
+      monitor = Process.monitor(own)
+      send(context.tool, {:return, {:ok, "slowly"}})
+      assert await(fn -> result(context, fork, call_id) end) == {:ok, "slowly"}
+      assert_receive {:DOWN, ^monitor, :process, ^own, _reason}
+      # It is there for that call only.
+      again = Shifu.call(context.session, "slow", %{}, id: "c2", line: fork)
+      assert again == {:rejected, :not_registered}
+    end
+
+    test "can stop it", context do
+      %{session: session, fork: fork, call_id: call_id} = context
+      :ok = Shifu.stop(session, "s1", call_id, %{}, line: fork)
+      assert await(fn -> result(context, fork, call_id) end) == {:cancelled, nil}
+    end
+
+    test "has the call fail if the plugin breaks there, too, and doesn't try that again",
+         context do
+      %{session: session, fork: fork, call_id: call_id, own: own} = context
+      Process.exit(own, :kill)
+
+      assert {:error, {:plugin_crashed, {Toolbox, :slow}}} =
+               await(fn -> result(context, fork, call_id) end)
+
+      assert %{state: :ready} = Shifu.status(session, line: fork)
+      assert Names.whereis({:plugin, Names.line(context.id, fork), {Toolbox, :slow}}) == nil
+      refute_received {:shifu, _id, {:notice, {:fork, ^fork, {:plugin_crashed, _crash}}}}
+    end
+  end
+
   test "another service gets the text and tools, not what the first one thought", context do
     test = self()
     events = {:response, 200, [{"content-type", "text/event-stream"}]}

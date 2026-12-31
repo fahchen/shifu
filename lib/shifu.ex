@@ -616,6 +616,7 @@ defmodule Shifu do
     * `:ok` if the call was still running
     * `{:rejected, :not_open}` if it has ended, or there is none of that ID
     * `{:rejected, :fork}` for the call of a fork, which has the `:timeout` of `fork/3`
+    * `{:rejected, :fork_finished}` for a call on a fork that has finished
     * `{:error, :not_running}` if it is on the Tape and hasn't started. Try again.
     * `{:error, :rebuilding}` as long as nobody knows, because the Tape can't be read
   """
