@@ -281,15 +281,16 @@ defmodule Shifu.Kernel.SessionSupervisor do
         do: pid
   end
 
+  # They are ending already, for the same reason: with `:shutdown` a thread would write that
+  # its Session was closed.
   defp gone(pid) do
-    monitor = Process.monitor(pid)
+    GenServer.stop(pid, :killed, @patience)
+  catch
+    :exit, {:timeout, _call} ->
+      Process.exit(pid, :kill)
+      gone(pid)
 
-    receive do
-      {:DOWN, ^monitor, :process, ^pid, _reason} -> :ok
-    after
-      @patience ->
-        Process.exit(pid, :kill)
-        receive(do: ({:DOWN, ^monitor, :process, ^pid, _reason} -> :ok))
-    end
+    :exit, _gone ->
+      :ok
   end
 end
