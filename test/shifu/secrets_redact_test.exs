@@ -146,7 +146,7 @@ defmodule Shifu.SecretsRedactTest do
       }
 
       session = session(context, toolbox, more: [{Scripted, prepare_entry: added}])
-      call(session, "hold", "c0")
+      call(session, "hold", "c0", background: true)
       assert_receive {:holding, held}
 
       for tool <- ["ok", "error", "raise"] do
@@ -222,7 +222,7 @@ defmodule Shifu.SecretsRedactTest do
     test "of the answer of the model, which isn't refused for it", context do
       model = {Shifu.Model, provider: {Echoes, env: @env}}
       session = session(context, %{"hold" => holding(self())}, more: [model])
-      call(session, "hold", "c1")
+      call(session, "hold", "c1", background: true)
       assert_receive {:holding, held}
 
       :ok = push_and_wait(session, {:call, "model", %{}}, id: "r1")
@@ -490,22 +490,21 @@ defmodule Shifu.SecretsRedactTest do
 
       send(held, :go_on)
       assert_receive {:shifu, _id, {:notice, {:plugin_crashed, %{plugin: Secrets}}}}
-      waiting = Task.async(fn -> push_and_wait(session, {:call, "say", %{}}, id: "c2") end)
-      await(fn -> not :queue.is_empty(:sys.get_state(thread(context)).runtime.asked) end)
+      {:ok, waiting} = Shifu.push(session, {:call, "say", %{}}, id: "c2")
+      assert %{queue: 1} = Shifu.status(session)
       _state = more_tries(context, 4)
-      assert Task.yield(waiting, 0) == nil
+      assert Shifu.await_reply(waiting, 0) == {:error, :timeout}
       assert on_tape(context) == before
 
       # A stop asks no plugin, and what the Run has read goes with it.
       :ok = Shifu.stop(session, "s1", :run)
-      assert Task.await(waiting) == {:error, :stopping}
-      run_over(session)
-      call(session, "say", "c3")
-      assert result_of(context, "c3").value == "fine"
+      assert_receive {:shifu, _id, {:notice, {:plugin_crashed, %{plugin: Secrets}}}}
+      _state = more_tries(context)
+      assert {:error, %Shifu.PluginCrash{plugin: Secrets}} = Shifu.await_reply(waiting)
       refute_on_tape(context, "made up")
     end
 
-    test "stops with the Session, and nothing is written any more", context do
+    test "stops with the Session and records the lost call", context do
       session = session(context, %{"hold" => holding(self())})
       call(session, "hold", "c1")
       assert_receive {:holding, held}
@@ -520,6 +519,26 @@ defmodule Shifu.SecretsRedactTest do
                on_tape(context) -- before
 
       refute_on_tape(context, "made up")
+    end
+
+    test "gives a value once the read is written even if the follower is late", context do
+      session = session(context, %{"hold" => holding(self())})
+      call(session, "hold", "c1", background: true)
+      assert_receive {:holding, _held}
+      %{follower: follower} = :sys.get_state(keeper(context))
+      :ok = :sys.suspend(follower)
+
+      try do
+        reading =
+          Task.async(fn -> Secrets.fetch(Shifu.thread(session), Shifu.secret("github")) end)
+
+        assert Task.await(reading) == {:ok, @token}
+
+        reads = for %{data: %{value: @placeholder}} = entry <- on_tape(context), do: entry
+        assert length(reads) == 2
+      after
+        :ok = :sys.resume(follower)
+      end
     end
 
     defp alone(context) do

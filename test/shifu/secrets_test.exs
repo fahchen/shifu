@@ -660,7 +660,7 @@ defmodule Shifu.SecretsTest do
       assert Task.await(task) == {:ok, "made-up-slow"}
     end
 
-    test "is the only one who gets the value", context do
+    test "takes the answer of its own read only once", context do
       keeper = keeper(context)
 
       :ok = Secrets.Keeper.expect(keeper, :mine)
@@ -668,6 +668,17 @@ defmodule Shifu.SecretsTest do
       assert Secrets.Keeper.take(keeper, :another) == :none
       assert {:ok, value} = Secrets.Keeper.take(keeper, :mine)
       assert value.() == "made-up"
+      assert Secrets.Keeper.take(keeper, :mine) == :none
+      assert :sys.get_state(keeper).follower == nil
+    end
+
+    test "takes nothing if there is no answer", context do
+      keeper = keeper(context)
+
+      :ok = Secrets.Keeper.expect(keeper, :mine)
+      assert Secrets.Keeper.take(keeper, :mine) == :none
+
+      :ok = deliver(keeper, :mine, "made-up")
       assert Secrets.Keeper.take(keeper, :mine) == :none
     end
 
