@@ -372,7 +372,7 @@ defmodule Shifu.PluginChangeFaultTest do
     Process.exit(plugin(context, Step), :kill)
     send(writer, :go_on)
     assert {:error, _reason} = Task.await(adding)
-    assert_receive {:init, second}, 2_000
+    assert_receive {:init, second}
     send(second, :go_on)
 
     settled(context, session)
@@ -396,12 +396,12 @@ defmodule Shifu.PluginChangeFaultTest do
     hold_read(context)
     last_try(context, Step)
     Process.exit(plugin(context, Step), :kill)
-    assert_receive {:reading, list}, 2_000
+    assert_receive {:reading, list}
 
     # The line reads its state as well, with what it knows of its plugins by now.
     hold_read(context)
     :ok = outdate(context)
-    assert_receive {:reading, state}, 2_000
+    assert_receive {:reading, state}
     send(list, :go_on)
     await(fn -> :sys.get_state(line).runtime.outdated? end)
 
@@ -575,7 +575,7 @@ defmodule Shifu.PluginChangeFaultTest do
           _reply = make(session, change)
         end
 
-        assert_receive {:DOWN, ^monitor, :process, ^killer, _reason}, 30_000
+        assert_receive {:DOWN, ^monitor, :process, ^killer, _reason}, 1_000
 
         await(fn -> send_and_wait(session, "m2", "hi") == :ok end, 2_000)
         status = settled(context, session)

@@ -64,7 +64,7 @@ defmodule Shifu.LimitsTest do
       send(test, {:reply, id, push_and_wait(session, {:call, "delete_files", %{}}, id: id)})
     end)
 
-    assert_receive {:shifu, _id, {:notice, {:plugin_crashed, _crash}}}, 1_000
+    assert_receive {:shifu, _id, {:notice, {:plugin_crashed, _crash}}}
   end
 
   defp tools(test) do
@@ -254,7 +254,7 @@ defmodule Shifu.LimitsTest do
 
       for happen <- happens do
         happen.()
-        assert_receive {:shifu, _id, {:notice, {:plugin_crashed, _crash}}}, 1_000
+        assert_receive {:shifu, _id, {:notice, {:plugin_crashed, _crash}}}
         more_tries(context)
         assert {:plugin_failed, Guard} in notices()
         assert [%PluginCrash{callback: :propose}] = Shifu.status(session).broken
@@ -410,8 +410,7 @@ defmodule Shifu.LimitsTest do
       set(switch, true)
       {:ok, _input} = Shifu.push(session, {:user, "hi"}, id: "m10")
 
-      assert_receive {:shifu, _id, {:notice, {:plugin_crashed, %PluginCrash{plugin: Guard}}}},
-                     1_000
+      assert_receive {:shifu, _id, {:notice, {:plugin_crashed, %PluginCrash{plugin: Guard}}}}
     end
   end
 
@@ -450,7 +449,7 @@ defmodule Shifu.LimitsTest do
     toolbox = {Shifu.Toolbox, tools: Forked.toolbox(self())}
     own = Held.name([guard, Shifu.DefaultLoop, toolbox])
     :ok = fork_and_wait(session, "wait here", id: "f1", plugins: own)
-    assert_receive {:waiting, "here", _model, _context}, 2_000
+    assert_receive {:waiting, "here", _model, _context}
 
     :ok = Shifu.close_session(context.id)
     set(switch, true)
@@ -485,8 +484,8 @@ defmodule Shifu.LimitsTest do
 
           _down = earlier(context, 1_000)
           await(fn -> send_and_wait(session, "m1", "hi") not in [{:error, :storage_down}] end)
-          assert_receive {:shifu, _id, {:notice, {:session_failed, {:storage, :broken}}}}, 2_000
-          assert_receive {:DOWN, ^ref, :process, _pid, :shutdown}, 2_000
+          assert_receive {:shifu, _id, {:notice, {:session_failed, {:storage, :broken}}}}
+          assert_receive {:DOWN, ^ref, :process, _pid, :shutdown}
         end)
 
       assert log =~ "is given up: {:storage, :broken}"
@@ -500,7 +499,7 @@ defmodule Shifu.LimitsTest do
       FaultyTape.break(context.faults, :append, :error)
       assert {:error, :broken} = send_and_wait(session, "m1", "hi")
       _down = earlier(context, 60_000)
-      assert_receive {:shifu, _id, {:notice, {:session_failed, {:storage, _reason}}}}, 2_000
+      assert_receive {:shifu, _id, {:notice, {:session_failed, {:storage, _reason}}}}
     end
 
     test "works again once a group is written, or after a while without an error", context do
@@ -599,7 +598,7 @@ defmodule Shifu.LimitsTest do
     test "is told each time, and the Session goes on without the plugin", context do
       switch = switch(false)
       {session, _ref} = broken(context, [{Guard, init: init(switch)}, {Bot, []}], switch)
-      assert_receive {:shifu, _id, {:notice, {:plugin_failed, Guard}}}, 10_000
+      assert_receive {:shifu, _id, {:notice, {:plugin_failed, Guard}}}
 
       told = notices()
       crash = %PluginCrash{plugin: Guard, callback: :init, reason: nil}
@@ -621,8 +620,8 @@ defmodule Shifu.LimitsTest do
       plugins = [{Guard, on_crash: :fail_run, init: init(switch)}]
       {_session, ref} = broken(context, plugins, switch)
       failed = {:session_failed, {:plugin_crashed, Guard}}
-      assert_receive {:shifu, _id, {:notice, ^failed}}, 10_000
-      assert_receive {:DOWN, ^ref, :process, _pid, :shutdown}, 2_000
+      assert_receive {:shifu, _id, {:notice, ^failed}}
+      assert_receive {:DOWN, ^ref, :process, _pid, :shutdown}
       assert {:plugin_failed, Guard} in notices()
     end
 
@@ -633,9 +632,9 @@ defmodule Shifu.LimitsTest do
       needs = fn _thread -> %{required_tools: ["t"]} end
       plugins = [{Guard, init: brings}, {Bot, init: needs}]
       {_session, _ref} = broken(context, plugins, switch)
-      assert_receive {:shifu, _id, {:notice, {:plugin_failed, Guard}}}, 10_000
+      assert_receive {:shifu, _id, {:notice, {:plugin_failed, Guard}}}
       failed = {:session_failed, {:missing_tool, "t", Bot}}
-      assert_receive {:shifu, _id, {:notice, ^failed}}, 10_000
+      assert_receive {:shifu, _id, {:notice, ^failed}}
     end
 
     test "doesn't count a Tape that can't be read, which has a limit of its own", context do

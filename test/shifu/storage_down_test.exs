@@ -57,7 +57,7 @@ defmodule Shifu.StorageDownTest do
 
   # What calls the storage: the line if it writes, and a task if it reads.
   defp held do
-    assert_receive {:held, caller}, 2_000
+    assert_receive {:held, caller}
     caller
   end
 
@@ -80,7 +80,7 @@ defmodule Shifu.StorageDownTest do
     plugins = [{Caller, calls: [{"a", %{}, []}]}]
     session = start(context, plugins: plugins, toolbox: %{"a" => [run: run]})
     :ok = send_and_wait(session, "m1", "go")
-    assert_receive {:running, tool}, 2_000
+    assert_receive {:running, tool}
     {session, tool}
   end
 
@@ -250,7 +250,7 @@ defmodule Shifu.StorageDownTest do
       reader = held()
       monitor = Process.monitor(tool)
       stop = Task.async(fn -> Shifu.stop(Shifu.thread(context.id), "s1", {"main", 4}) end)
-      assert_receive {:DOWN, ^monitor, :process, ^tool, :killed}, 2_000
+      assert_receive {:DOWN, ^monitor, :process, ^tool, :killed}
       assert Task.yield(stop, 20) == nil
       %{session: session, reader: reader, stop: stop}
     end
@@ -346,7 +346,7 @@ defmodule Shifu.StorageDownTest do
       for _time <- 1..2, do: FaultyTape.break(context.faults, :read, :error)
 
       assert {:error, {:exit, :timeout}} = push_and_wait(session, {:call, "a", %{}}, id: "c1")
-      assert_receive {:runs, {"main", 3}}, 2_000
+      assert_receive {:runs, {"main", 3}}, 400
 
       await(fn ->
         types(context) == [:run_started, :call_requested, :call_finished, :run_finished]
@@ -458,7 +458,7 @@ defmodule Shifu.StorageDownTest do
       :atomics.put(up, 1, 1)
       await(fn -> List.last(types(context)) == :run_finished end, 1_200)
       assert [_run, _input, _call, %{data: %{value: "done"}}, _end] = entries(context)
-      for n <- 1..5, do: assert_receive({:shifu, _id, {:entry, %{number: ^n}}}, 2_000)
+      for n <- 1..5, do: assert_receive({:shifu, _id, {:entry, %{number: ^n}}})
       assert Shifu.add_plugin(session, {Caller, as: :b}) == :ok
     end
 

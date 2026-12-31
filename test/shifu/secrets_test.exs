@@ -119,8 +119,7 @@ defmodule Shifu.SecretsTest do
     do: :ok = push_and_wait(session, {:call, "open_issue", %{}}, [id: id] ++ opts)
 
   defp finished(call) do
-    assert_receive {:shifu, _id, {:entry, %{type: :call_finished, data: %{call_id: ^call} = d}}},
-                   10_000
+    assert_receive {:shifu, _id, {:entry, %{type: :call_finished, data: %{call_id: ^call} = d}}}
 
     d
   end
@@ -128,7 +127,7 @@ defmodule Shifu.SecretsTest do
   defp run(context, secrets_opts, refs) do
     session = session(context, secrets_opts, refs)
     open_issue(session)
-    assert_receive {:fetched, answers}, 10_000
+    assert_receive {:fetched, answers}
     answers
   end
 
@@ -206,7 +205,7 @@ defmodule Shifu.SecretsTest do
       session = start(context, plugins: plugins, toolbox: toolbox)
       :ok = Shifu.subscribe(session)
       :ok = send_and_wait(session, "m1", "open an issue")
-      assert_receive {:shifu, _id, {:notice, {:idle, "main"}}}, 1_000
+      assert_receive {:shifu, _id, {:notice, {:idle, "main"}}}
 
       assert_received {:asked_model, ["open_issue"]}
       assert_received {:asked_model, ["open_issue"]}
@@ -492,7 +491,7 @@ defmodule Shifu.SecretsTest do
       session = session(context, opts, refs, [{Guard, check_entry: check}])
       open_issue(session)
 
-      assert_receive {:fetched, answers}, 1_000
+      assert_receive {:fetched, answers}
       assert answers == [error: {:rejected, "not you"}, error: {:held, "ask first"}]
       finished({"main", 3})
       assert length(without_runs(on_tape(context))) == 2
@@ -593,7 +592,7 @@ defmodule Shifu.SecretsTest do
       open_issue(session, "c1", background: true)
 
       assert_receive {:asked, asking}
-      assert_receive {:shifu, _id, {:entry, %{type: :run_finished}}}, 1_000
+      assert_receive {:shifu, _id, {:entry, %{type: :run_finished}}}
       send(asking, {:answer, {:ok, "made-up-slow"}})
       assert_receive {:fetched, [ok: "made-up-slow"]}
 

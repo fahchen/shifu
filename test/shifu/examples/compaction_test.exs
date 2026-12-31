@@ -326,7 +326,7 @@ defmodule Shifu.Examples.CompactionTest do
 
     {session, _options} = start_with(context, summarize: wait)
     :ok = send_and_wait(session, "one", "one")
-    assert_receive :summarizing, 2_000
+    assert_receive :summarizing
     before = Shifu.status(session).assigns
     [{id, %{tool: "compact"}}] = Enum.to_list(Shifu.status(session).calls)
     :ok = Shifu.stop(session, "s1", id)

@@ -65,7 +65,7 @@ defmodule Shifu.RandomKillTest do
         if :rand.uniform(3) == 1, do: rewind_until(session, id, seed)
       end
 
-      assert_receive {:DOWN, ^monitor, :process, ^killer, _reason}, 30_000
+      assert_receive {:DOWN, ^monitor, :process, ^killer, _reason}, 1_000
       status = settle(context, session, seed)
 
       check(context, status, Agent.get(runs, & &1), seed)
@@ -95,7 +95,7 @@ defmodule Shifu.RandomKillTest do
         send_until(context, session, id, seed)
       end
 
-      assert_receive {:DOWN, ^monitor, :process, ^killer, _reason}, 30_000
+      assert_receive {:DOWN, ^monitor, :process, ^killer, _reason}, 1_000
       await(fn -> Enum.all?(1..@forks, &Shifu.Forked.outcome(context, &1)) end, 2_000)
       _status = settle(context, session, seed)
       check_forks(context, seed)

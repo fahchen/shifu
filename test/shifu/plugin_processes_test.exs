@@ -60,7 +60,7 @@ defmodule Shifu.PluginProcessesTest do
       refute_received {:started, _new}
 
       send(old, :end)
-      assert_receive {:started, new}, 2_000
+      assert_receive {:started, new}, 300
       assert new != old
       now(session, %{Shifu.SlowToEnd => :running})
     end
@@ -91,7 +91,7 @@ defmodule Shifu.PluginProcessesTest do
       %{session: session, old: old} = slow(context)
       monitor = Process.monitor(Names.whereis({:plugins, context.id}))
       opening = opened_again(old, context)
-      assert_receive {:DOWN, ^monitor, :process, _plugins, :killed}, 6_000
+      assert_receive {:DOWN, ^monitor, :process, _plugins, :killed}, 5_500
 
       send(old, :end)
       assert Task.await(opening) == session
@@ -308,7 +308,7 @@ defmodule Shifu.PluginProcessesTest do
     refute_received :ran
 
     :ok = :sys.resume(supervisor)
-    assert_receive :ran, 2_000
+    assert_receive :ran, 300
     await(fn -> rest(context).runtime.calls.open == %{} end)
     refute_received :ran
   end
@@ -323,7 +323,7 @@ defmodule Shifu.PluginProcessesTest do
     for pid <- [thread(context), plugin(context, Echo)], do: Process.exit(pid, :kill)
     :ok = :sys.resume(supervisor)
 
-    assert_receive {:DOWN, ^monitor, :process, ^children, _reason}, 2_000
+    assert_receive {:DOWN, ^monitor, :process, ^children, _reason}
     now(session, %{Echo => :running})
     assert Names.whereis({:plugin_children, context.id, Echo}) != children
   end

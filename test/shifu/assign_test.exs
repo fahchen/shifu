@@ -42,7 +42,7 @@ defmodule Shifu.AssignTest do
   end
 
   defp running(id) do
-    assert_receive {:running, ^id, pid}, 2_000
+    assert_receive {:running, ^id, pid}
     pid
   end
 
@@ -183,7 +183,7 @@ defmodule Shifu.AssignTest do
       monitor = Process.monitor(worker)
       :ok = Shifu.stop(session, "s1", :run)
       # Until then its result would still count.
-      assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}, 2_000
+      assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}
       send(worker, {:return, {:ok, 1, assigns: %{a: 1}}})
       finished(context)
       assert assigns(context) == %{}
@@ -327,7 +327,7 @@ defmodule Shifu.AssignTest do
 
         assert_receive {:shifu, _id,
                         {:notice, {:plugin_crashed, %PluginCrash{callback: ^callback} = crash}}},
-                       2_000
+                       300
 
         # The list of plugins is on the Tape already, and the input waits behind that.
         about = if callback == :apply_entry, do: :plugins_changed, else: :input_received
@@ -348,7 +348,7 @@ defmodule Shifu.AssignTest do
       session = start(context, plugins: [{First, prepare_entry: add}])
       :ok = Shifu.subscribe(session)
       {:ok, _input} = Shifu.push(session, {:user, "hi"}, id: "m1")
-      assert_receive {:shifu, _id, {:notice, {:plugin_crashed, crash}}}, 2_000
+      assert_receive {:shifu, _id, {:notice, {:plugin_crashed, crash}}}
       assert %PluginCrash{reason: {:too_many_added, 100}} = crash
     end
   end

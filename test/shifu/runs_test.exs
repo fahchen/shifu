@@ -39,7 +39,7 @@ defmodule Shifu.RunsTest do
   defp says(text), do: {:ok, %{text: text}}
   defp asks_for(name), do: {:ok, %{tools: [%{name: name, args: %{}}]}}
 
-  defp idle, do: assert_receive({:shifu, _id, {:notice, {:idle, "main"}}}, 2_000)
+  defp idle, do: assert_receive({:shifu, _id, {:notice, {:idle, "main"}}})
   defp no_notice, do: refute_received({:shifu, _id, {:notice, {:idle, _line}}})
 
   # The Runs on the main line: what each was for, whether the line was idle before, and how

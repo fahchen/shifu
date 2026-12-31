@@ -366,7 +366,7 @@ defmodule Shifu.ForkPluginsTest do
     refute outcome(context, "a")
     GenServer.cast(answers, :ok)
 
-    assert_receive {:waiting, "a", tool, _held}, 2_000
+    assert_receive {:waiting, "a", tool, _held}, 500
     send(tool, {:say, "a"})
     assert await(fn -> outcome(context, "a") end) == {:ok, "a"}
   end
@@ -416,7 +416,7 @@ defmodule Shifu.ForkPluginsTest do
     Process.exit(thread(context), :kill)
     assert {:error, _reason} = Task.await(change)
 
-    assert_receive {:waiting, "a", _tool, _held}, 2_000
+    assert_receive {:waiting, "a", _tool, _held}
   end
 
   test "what a fork shares is there while a plugin without processes is told", context do
@@ -529,7 +529,7 @@ defmodule Shifu.ForkPluginsTest do
       await(fn -> :sys.get_state(fork).runtime.replays > 0 end)
       :ok = :counters.put(mood, 1, 1)
       adding = Task.async(fn -> Shifu.add_plugin(session, Notes, line: second) end)
-      assert_receive :hangs, 2_000
+      assert_receive :hangs
 
       await(fn ->
         put_off = :queue.to_list(:sys.get_state(fork).runtime.asked)
@@ -753,7 +753,7 @@ defmodule Shifu.ForkPluginsTest do
     :ok = :sys.resume(plugins)
     await(fn -> GenServer.whereis(name) end)
     :ok = push_and_wait(keepers.session, {:call, "fetch", %{}}, id: "c1", line: first)
-    assert_receive {:fetched, {:ok, @other}}, 2_000
+    assert_receive {:fetched, {:ok, @other}}
     written_without_secrets(context, keepers)
   end
 

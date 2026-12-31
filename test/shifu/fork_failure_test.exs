@@ -80,7 +80,7 @@ defmodule Shifu.ForkFailureTest do
              Shifu.append(session, make_ref(), Entry.custom_recorded("note", nil), opts)
   end
 
-  defp ends(model), do: assert_receive({:DOWN, _monitor, :process, ^model, _reason}, 2_000)
+  defp ends(model), do: assert_receive({:DOWN, _monitor, :process, ^model, _reason})
 
   defp open(context),
     do: start(context, plugins: Forked.plugins(), toolbox: context.toolbox)
@@ -88,7 +88,7 @@ defmodule Shifu.ForkFailureTest do
   # A fork whose model waits until the test says what to answer.
   defp running(context, session, id, opts \\ []) do
     :ok = fork_and_wait(session, "wait #{id}", [id: id, from: {"main", 0}] ++ opts)
-    assert_receive {:waiting, ^id, model, _context}, 2_000
+    assert_receive {:waiting, ^id, model, _context}
     {model, name(context, id)}
   end
 
@@ -180,7 +180,7 @@ defmodule Shifu.ForkFailureTest do
     :ok =
       fork_and_wait(session, "wait b", id: "b", from: {"main", 0}, line: line, background: false)
 
-    assert_receive {:waiting, "b", below, _context}, 2_000
+    assert_receive {:waiting, "b", below, _context}
     # The call of the fork is written, and the fork below it has its word.
     Enum.each([model, below], &Process.monitor/1)
 
@@ -202,7 +202,7 @@ defmodule Shifu.ForkFailureTest do
     await(fn -> Shifu.status(session).run == nil end)
 
     :ok = fork_and_wait(session, "go on", id: "a")
-    assert_receive {:proposing, group}, 2_000
+    assert_receive {:proposing, group}
     [{call, _fork}] = Map.to_list(Shifu.status(session).calls)
     :ok = Shifu.stop(session, "s1", call)
     send(group, :go_on)

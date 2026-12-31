@@ -34,12 +34,12 @@ defmodule Shifu.BackgroundCallTest do
   end
 
   defp running(id) do
-    assert_receive {:running, ^id, pid}, 2_000
+    assert_receive {:running, ^id, pid}
     pid
   end
 
   defp entry({line, number}) do
-    assert_receive {:shifu, _id, {:entry, %Entry{line: ^line, number: ^number} = entry}}, 2_000
+    assert_receive {:shifu, _id, {:entry, %Entry{line: ^line, number: ^number} = entry}}
     entry
   end
 
@@ -176,13 +176,13 @@ defmodule Shifu.BackgroundCallTest do
     server = running({"main", 6})
 
     # The model goes on at once, and hears of the server later.
-    assert_receive {:asked, [{:running, nil}]}, 2_000
+    assert_receive {:asked, [{:running, nil}]}
     send(running({"main", 12}), {:return, {:ok, "a.ex"}})
-    assert_receive {:asked, [{:running, nil}, {:ok, "a.ex"}]}, 2_000
+    assert_receive {:asked, [{:running, nil}, {:ok, "a.ex"}]}
     await_idle(context)
 
     send(server, {:return, {:error, "port taken"}})
-    assert_receive {:asked, [{:running, nil}, {:ok, "a.ex"}, {:error, "port taken"}]}, 2_000
+    assert_receive {:asked, [{:running, nil}, {:ok, "a.ex"}, {:error, "port taken"}]}
   end
 
   # What the request and the tool say was for the start.

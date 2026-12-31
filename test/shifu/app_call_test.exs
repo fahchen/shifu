@@ -52,7 +52,7 @@ defmodule Shifu.AppCallTest do
     session
   end
 
-  defp ended, do: assert_receive({:shifu, _id, {:entry, %Entry{type: :run_finished}}}, 2_000)
+  defp ended, do: assert_receive({:shifu, _id, {:entry, %Entry{type: :run_finished}}})
 
   describe "a call of the application" do
     test "is on the Tape, runs, and the model learns of it", context do

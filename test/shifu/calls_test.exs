@@ -42,23 +42,23 @@ defmodule Shifu.CallsTest do
     end
   end
 
-  defp running(id) do
-    assert_receive {:running, ^id, pid}, 2_000
+  defp running(id, timeout \\ 100) do
+    assert_receive {:running, ^id, pid}, timeout
     pid
   end
 
-  defp entry({line, number}) do
-    assert_receive {:shifu, _id, {:entry, %Entry{line: ^line, number: ^number} = entry}}, 2_000
+  defp entry({line, number}, timeout \\ 100) do
+    assert_receive {:shifu, _id, {:entry, %Entry{line: ^line, number: ^number} = entry}}, timeout
     entry
   end
 
-  defp notice(kind) do
-    assert_receive {:shifu, _id, {:notice, notice}} when elem(notice, 0) == kind, 2_000
+  defp notice(kind, timeout \\ 100) do
+    assert_receive {:shifu, _id, {:notice, notice}} when elem(notice, 0) == kind, timeout
     notice
   end
 
-  defp outcome(position) do
-    assert %Entry{type: :call_finished, data: data} = entry(position)
+  defp outcome(position, timeout \\ 100) do
+    assert %Entry{type: :call_finished, data: data} = entry(position, timeout)
     {data.call_id, data.outcome, data.value}
   end
 
@@ -211,7 +211,7 @@ defmodule Shifu.CallsTest do
       assert_receive {:emit, first, late}
       send(first, {:return, {:error, :down}})
       notice(:retrying)
-      assert_receive {:emit, second, emit}, 2_000
+      assert_receive {:emit, second, emit}
       :ok = late.("one")
       :ok = emit.("two")
       assert notice(:output) == {:output, {"main", 4}, "two"}
@@ -418,7 +418,7 @@ defmodule Shifu.CallsTest do
       Process.sleep(300)
       reread(context)
       :ok = Shifu.subscribe(session, %{"main" => 3})
-      assert outcome({"main", 5}) == {{"main", 4}, :error, :timeout}
+      assert outcome({"main", 5}, 400) == {{"main", 4}, :error, :timeout}
       assert System.monotonic_time(:millisecond) - started < 900
       refute Process.alive?(worker)
     end
@@ -582,7 +582,7 @@ defmodule Shifu.CallsTest do
       plugin = plugin(context, Shifu.Toolbox)
       Process.exit(plugin, :kill)
       assert push_and_wait(session, {:call, "lint", %{}}, id: "1") == :ok
-      send(running({"main", 3}), {:return, {:ok, 1}})
+      send(running({"main", 3}, 300), {:return, {:ok, 1}})
       await(fn -> types(context) == [:run_started, :call_requested, :call_finished] end)
       assert %{data: %{outcome: :ok}} = List.last(entries(context))
     end
@@ -624,13 +624,13 @@ defmodule Shifu.CallsTest do
       session = run(context, [{"deploy", []}], %{"deploy" => [run: waits(), timeout: 600_000]})
       worker = running({"main", 4})
       FaultyTape.break(context.faults, :append, :error)
-      for _time <- 1..4, do: FaultyTape.break(context.faults, :read, :error)
+      for _time <- 1..2, do: FaultyTape.break(context.faults, :read, :error)
       assert {:error, _reason} = Shifu.append(session, "a1", Entry.custom_recorded("note", nil))
       assert %{state: :storage_down} = Shifu.status(session)
       assert Shifu.set_timeout(session, {"main", 10}, 1) == {:rejected, :not_open}
       assert Shifu.set_timeout(session, {"main", 4}, 1) == :ok
       await(fn -> not Process.alive?(worker) end)
-      assert outcome({"main", 5}) == {{"main", 4}, :error, :timeout}
+      assert outcome({"main", 5}, 400) == {{"main", 4}, :error, :timeout}
     end
 
     test "is not to be had for what doesn't run", context do
@@ -1189,7 +1189,7 @@ defmodule Shifu.CallsTest do
     end
 
     defp seen do
-      assert_receive {:sees, args, context}, 2_000
+      assert_receive {:sees, args, context}
       {args, Map.drop(context, [:emit])}
     end
 
@@ -1274,10 +1274,10 @@ defmodule Shifu.CallsTest do
       run(context, [{"ask", []}], %{"ask" => tool}, plugins: [{Gate, check_entry: check}])
 
       second = fn ->
-        assert_receive {:emit, first, _emit}, 2_000
+        assert_receive {:emit, first, _emit}
         send(first, {:return, {:error, :down}})
         notice(:retrying)
-        assert_receive {:emit, second, emit}, 2_000
+        assert_receive {:emit, second, emit}
         :ok = emit.("two")
         assert notice(:output) == {:output, {"main", 4}, "two"}
         second
@@ -1297,7 +1297,7 @@ defmodule Shifu.CallsTest do
       assert_receive :held
       crash.()
 
-      assert_receive {:emit, first, emit}, 2_000
+      assert_receive {:emit, first, emit}
       :ok = emit.("one")
       assert notice(:output) == {:output, {"main", 4}, "one"}
       send(first, {:return, {:ok, 1}})
@@ -1314,7 +1314,7 @@ defmodule Shifu.CallsTest do
 
       broken = start_supervised!({Agent, fn -> true end})
       session = again(context, break: fn -> if Agent.get(broken, & &1), do: raise("oops") end)
-      notice(:plugin_crashed)
+      notice(:plugin_crashed, 300)
       _state = rest(context)
       refute_received {:running, _id, _pid}
       assert Shifu.set_timeout(session, {"main", 4}, 1) == {:error, :not_running}

@@ -283,13 +283,13 @@ defmodule Shifu.SendInputTest do
       # though the first try has failed.
       hang_append(context)
       send(writer, :fail)
-      assert_receive {:held, writer}, 2_000
+      assert_receive {:held, writer}, 300
       _state = :sys.get_state(listener)
       refute_received {:acked, "m1"}
       refute_received {:acked, "m2"}
 
       send(writer, :go_on)
-      for id <- ["m1", "m2", "rude"], do: assert_receive({:acked, ^id}, 2_000)
+      for id <- ["m1", "m2", "rude"], do: assert_receive({:acked, ^id})
       assert Enum.sort(inputs(context)) == ["m1", "m2"]
       assert %{waiting: waiting} = :sys.get_state(listener)
       assert waiting == %{}
@@ -308,7 +308,7 @@ defmodule Shifu.SendInputTest do
       refute_receive {:acked, _id}, 250
 
       ^session = start(context)
-      assert_receive {:acked, "m1"}, 2_000
+      assert_receive {:acked, "m1"}, 600
       assert inputs(context) == ["m1"]
     end
   end

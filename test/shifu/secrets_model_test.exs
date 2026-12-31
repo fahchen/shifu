@@ -91,14 +91,13 @@ defmodule Shifu.SecretsModelTest do
   defp ask(session, params \\ %{model: "m"}, id \\ "c1") do
     :ok = push_and_wait(session, {:call, "model", params}, id: id)
 
-    assert_receive {:shifu, _id, {:entry, %{type: :call_requested, data: %{tool: "model"}} = e}},
-                   10_000
+    assert_receive {:shifu, _id, {:entry, %{type: :call_requested, data: %{tool: "model"}} = e}}
 
     call = Entry.position(e)
 
     assert_receive {:shifu, _id,
                     {:entry, %{type: :call_finished, data: %{call_id: ^call} = data}}},
-                   10_000
+                   500
 
     data
   end
@@ -222,7 +221,7 @@ defmodule Shifu.SecretsModelTest do
     loop = {DefaultLoop, model_params: %{model: "m"}}
     session = session(context, Enum.concat(plugins, [loop]))
     :ok = send_and_wait(session, "m1", "hi")
-    assert_receive {:shifu, _id, {:entry, %{type: :run_finished}}}, 10_000
+    assert_receive {:shifu, _id, {:entry, %{type: :run_finished}}}, 500
 
     for %{data: %{tool: "model"}} = entry <- on_tape(context),
         do: outcome(context, Entry.position(entry))
@@ -246,8 +245,7 @@ defmodule Shifu.SecretsModelTest do
     :ok = send_and_wait(session, "m1", "hi")
 
     assert_receive {:shifu, _id,
-                    {:entry, %{type: :call_finished, data: %{value: {:no_retry, _reason}}}}},
-                   10_000
+                    {:entry, %{type: :call_finished, data: %{value: {:no_retry, _reason}}}}}
 
     # All that the loop does about it is done.
     _state = rest(context)

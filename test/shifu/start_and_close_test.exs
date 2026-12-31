@@ -32,7 +32,7 @@ defmodule Shifu.StartAndCloseTest do
   defp answer(pid, fun \\ fn -> %{} end), do: send(pid, {:answer, fun})
 
   defp asked do
-    assert_receive {:init, pid}, 2_000
+    assert_receive {:init, pid}, 500
     pid
   end
 
@@ -210,7 +210,7 @@ defmodule Shifu.StartAndCloseTest do
 
       monitor = Process.monitor(session)
       answer(init, fn -> :wrong end)
-      assert_receive {:DOWN, ^monitor, :process, ^session, :shutdown}, 2_000
+      assert_receive {:DOWN, ^monitor, :process, ^session, :shutdown}
     end
 
     test "is waited for also if the thread breaks meanwhile", context do
@@ -586,7 +586,7 @@ defmodule Shifu.StartAndCloseTest do
       supervisor = session(context)
 
       for plugin <- [First, Starting], do: Process.exit(plugin(context, plugin), :kill)
-      assert_receive {:starting, two}, 2_000
+      assert_receive {:starting, two}, 300
       refute_received {:init, _pid}
       assert %{state: :starting} = Shifu.status(session)
       input = Task.async(fn -> send_and_wait(session, "m1", "hi") end)
@@ -661,7 +661,7 @@ defmodule Shifu.StartAndCloseTest do
       assert_receive {:asking, pipeline}
       monitor = Process.monitor(pipeline)
       Process.exit(plugin(context, Starting), :kill)
-      assert_receive {:starting, child}, 2_000
+      assert_receive {:starting, child}, 300
       assert_receive {:DOWN, ^monitor, :process, ^pipeline, _reason}
       # A stop doesn't wait, and the group doesn't start over before it is ready.
       assert Shifu.stop(session, "s1", :run) == :ok
@@ -702,7 +702,7 @@ defmodule Shifu.StartAndCloseTest do
 
       Process.exit(Names.whereis({:plugins, context.id}), :kill)
       assert_receive {:DOWN, ^monitor, :process, ^runner, _reason}
-      assert_receive {:starting, two}, 2_000
+      assert_receive {:starting, two}, 300
       assert %{state: :starting, plugins: %{Starting => :starting}} = Shifu.status(session)
 
       send(two, :go_on)
@@ -843,11 +843,11 @@ defmodule Shifu.StartAndCloseTest do
       late = Process.monitor(late)
 
       Process.exit(plugin(context, Starting), :kill)
-      assert_receive {:starting, two}, 2_000
+      assert_receive {:starting, two}, 300
       send(finishes, :go_on)
       Process.exit(breaks, :kill)
       # Its time limit holds while the Session starts.
-      assert_receive {:DOWN, ^late, :process, _pid, :killed}, 1_000
+      assert_receive {:DOWN, ^late, :process, _pid, :killed}
       await(fn -> for(n <- 3..5, do: done?(context, {"main", n})) == [true, true, true] end)
       assert context |> types() |> without_runs() |> Enum.uniq() == [:call_requested]
 
@@ -905,7 +905,7 @@ defmodule Shifu.StartAndCloseTest do
       input = Task.async(fn -> send_and_wait(session, "m1", "hi") end)
       assert_receive :asking
       Process.exit(plugin(context, Starting), :kill)
-      assert_receive {:starting, child}, 2_000
+      assert_receive {:starting, child}, 300
 
       # The Tape stays broken until the test says otherwise.
       up = :atomics.new(1, [])
@@ -938,7 +938,7 @@ defmodule Shifu.StartAndCloseTest do
       session = held_up(context)
       :ok = send_and_wait(session, "m1", "hi")
       Process.exit(plugin(context, Starting), :kill)
-      assert_receive {:starting, child}, 2_000
+      assert_receive {:starting, child}, 300
 
       FaultyTape.break(context.faults, :append, :error)
       assert Shifu.stop(session, "s1", :run) == {:error, :broken}

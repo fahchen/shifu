@@ -78,7 +78,7 @@ defmodule Shifu.ModelInSessionTest do
 
     :ok = Shifu.subscribe(session)
     :ok = send_and_wait(session, "m1", "look for a")
-    assert_receive {:shifu, _id, {:entry, %{type: :run_finished}}}, 1_000
+    assert_receive {:shifu, _id, {:entry, %{type: :run_finished}}}
 
     assert_receive {:shifu, _id, {:notice, {:output, {"main", 10}, {:text, "found it"}}}}
 
@@ -235,8 +235,8 @@ defmodule Shifu.ModelInSessionTest do
     session = start_model(context, service, model: model)
     :ok = Shifu.subscribe(session)
     :ok = send_and_wait(session, "m1", "hi")
-    assert_receive {:closed, 1}, 5_000
-    assert_receive {:closed, 2}, 5_000
+    assert_receive {:closed, 1}, 600
+    assert_receive {:closed, 2}, 600
     await(fn -> model_failed?(context) end)
 
     assert_receive {:shifu, _id, {:notice, {:retrying, {"main", 4}, :timeout}}}
@@ -435,9 +435,9 @@ defmodule Shifu.ModelInSessionTest do
         service = FakeService.start([garbage, denied, hangs, hangs])
         session = start_model(context, service, snapshot_every: 1)
         :ok = send_and_wait(session, "m1", "hi")
-        assert_receive {:repeating, 3, _service}, 1_000
+        assert_receive {:repeating, 3, _service}
         crash(context)
-        assert_receive {:repeating, 4, _service}, 1_000
+        assert_receive {:repeating, 4, _service}
         :ok = Shifu.stop(session, "s1", :run)
         await(fn -> :run_finished in types(context) end)
         # What the log shows of a process that crashes with its state
@@ -534,7 +534,7 @@ defmodule Shifu.ModelInSessionTest do
 
   # What a request told the model
   defp messages(number) do
-    assert_receive {:request, ^number, %{body: body}}, 1_000
+    assert_receive {:request, ^number, %{body: body}}
     JSON.decode!(body)["messages"]
   end
 

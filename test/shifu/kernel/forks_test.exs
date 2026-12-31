@@ -68,7 +68,7 @@ defmodule Shifu.Kernel.ForksTest do
   end
 
   defp waiting_any do
-    assert_receive {:waiting, name, pid, _context}, 2_000
+    assert_receive {:waiting, name, pid, _context}
     {name, pid}
   end
 
@@ -586,7 +586,7 @@ defmodule Shifu.Kernel.ForksTest do
     change = {:take, Entry.assigns_changed(%{b: 1})}
     spawn(fn -> on(session, second, change) end)
     assert_receive {:DOWN, ^monitor, :process, ^above, _killed}
-    assert_receive {:shifu, _id, {:entry, %{line: ^second, type: :assigns_changed}}}, 2_000
+    assert_receive {:shifu, _id, {:entry, %{line: ^second, type: :assigns_changed}}}
   end
 
   test "a notice of a fork says which one it is of", context do

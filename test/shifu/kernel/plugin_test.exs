@@ -57,7 +57,7 @@ defmodule Shifu.Kernel.PluginTest do
   end
 
   defp failed(plugin) do
-    assert_receive {:shifu, _id, {:notice, {:plugin_processes_failed, ^plugin, reason}}}, 1_000
+    assert_receive {:shifu, _id, {:notice, {:plugin_processes_failed, ^plugin, reason}}}, 500
     reason
   end
 
@@ -196,7 +196,7 @@ defmodule Shifu.Kernel.PluginTest do
       # A change waits until all of them are there, but the end of the process doesn't.
       :ok = Plugin.stop(plugin(context, Brings))
       gone(supervisor)
-      assert_receive {:starting, :hangs, again}, 2_000
+      assert_receive {:starting, :hangs, again}, 300
       send(again, :go_on)
       now(session, %{Brings => :running})
     end
@@ -207,7 +207,7 @@ defmodule Shifu.Kernel.PluginTest do
       assert_receive {:starting, :hangs, supervisor}
       Process.exit(plugin(context, Brings), :kill)
       gone(supervisor)
-      assert_receive {:starting, :hangs, again}, 2_000
+      assert_receive {:starting, :hangs, again}, 300
       send(again, :go_on)
       now(session, %{Brings => :running, {Brings, :later} => :running})
     end
@@ -365,8 +365,8 @@ defmodule Shifu.Kernel.PluginTest do
       :ok = last_try(context, Brings)
       Process.exit(plugin(context, Brings), :kill)
       failed = {:session_failed, {:plugin_crashed, Brings}}
-      assert_receive {:shifu, ^session, {:notice, ^failed}}, 2_000
-      assert_receive {:DOWN, ^ref, :process, _pid, :shutdown}, 2_000
+      assert_receive {:shifu, ^session, {:notice, ^failed}}
+      assert_receive {:DOWN, ^ref, :process, _pid, :shutdown}
     end
 
     test "that has run for a while begins to count anew", context do
@@ -397,7 +397,7 @@ defmodule Shifu.Kernel.PluginTest do
       assert_receive {:init, first}
       Process.exit(plugin(context, Tells), :kill)
       gone(first)
-      assert_receive {:init, second}, 2_000
+      assert_receive {:init, second}, 300
       send(second, :go_on)
       assert {:ok, _session} = Task.await(starting)
     end
@@ -534,7 +534,7 @@ defmodule Shifu.Kernel.PluginTest do
       now(session, %{Shifu.SlowToEnd => :running})
       Process.exit(plugin(context, Shifu.SlowToEnd), :kill)
       assert_receive {:ending, ^slow}
-      assert_receive {:started, _next}, 7_000
+      assert_receive {:started, _next}, 5_500
     end
 
     test "says nothing of a call whose task ended with the line", context do

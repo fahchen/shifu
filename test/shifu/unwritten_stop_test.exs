@@ -29,7 +29,7 @@ defmodule Shifu.UnwrittenStopTest do
   end
 
   defp running(id) do
-    assert_receive {:running, ^id, pid}, 2_000
+    assert_receive {:running, ^id, pid}
     pid
   end
 

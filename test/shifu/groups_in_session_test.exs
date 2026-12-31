@@ -72,7 +72,7 @@ defmodule Shifu.GroupsInSessionTest do
   defp set(switch, on?), do: Agent.update(switch, fn _before -> on? end)
 
   defp crash_notice do
-    assert_receive {:shifu, _id, {:notice, {:plugin_crashed, %PluginCrash{} = crash}}}, 2_000
+    assert_receive {:shifu, _id, {:notice, {:plugin_crashed, %PluginCrash{} = crash}}}, 300
     crash
   end
 
@@ -87,7 +87,7 @@ defmodule Shifu.GroupsInSessionTest do
   end
 
   defp hanging do
-    assert_receive {:hanging, pid}, 2_000
+    assert_receive {:hanging, pid}
     pid
   end
 
@@ -314,7 +314,7 @@ defmodule Shifu.GroupsInSessionTest do
       groups = Names.whereis({:workers, id})
       1 = :erlang.trace(groups, true, [:procs])
       :ok = send_and_wait(session, "m1", "hi")
-      assert_receive {:shifu, ^id, {:entry, %Entry{number: 2}}}, 2_000
+      assert_receive {:shifu, ^id, {:entry, %Entry{number: 2}}}
       _state = rest(context)
       1 = :erlang.trace(groups, false, [:procs])
       _delivered = :erlang.trace_delivered(groups)
@@ -380,7 +380,7 @@ defmodule Shifu.GroupsInSessionTest do
         )
 
       :ok = fork_and_wait(session, "wait here", id: "f1")
-      assert_receive {:waiting, "here", _model, _context}, 2_000
+      assert_receive {:waiting, "here", _model, _context}
       _state = rest(context)
 
       note = Task.async(fn -> Shifu.append(session, "a1", custom("note", 1)) end)

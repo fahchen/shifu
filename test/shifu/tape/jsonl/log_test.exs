@@ -324,7 +324,7 @@ defmodule Shifu.Tape.Jsonl.LogTest do
           end
         end)
 
-      assert_receive :started, 5_000
+      assert_receive :started
 
       for number <- 2..40,
           do: assert(Log.append(path, number - 1, [entry(number, "x")]) == :ok)
