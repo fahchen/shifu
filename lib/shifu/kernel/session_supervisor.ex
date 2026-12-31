@@ -43,7 +43,8 @@ defmodule Shifu.Kernel.SessionSupervisor do
   @defaults [
     snapshot_every: 100,
     max_proposals: 100,
-    max_run_restarts: 5
+    max_run_restarts: 5,
+    plugin_restart_delay: 200
   ]
   @required [:id, :tape]
   # Without a default, because it matters whether they are given.
@@ -69,6 +70,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
     with :ok <- max_proposals(opts[:max_proposals]),
          :ok <- max_run_restarts(opts[:max_run_restarts]),
+         :ok <- plugin_restart_delay(opts[:plugin_restart_delay]),
          {:ok, given} <- PluginList.given(opts),
          do: {:ok, {:prepared, given, Keyword.drop(opts, @list)}}
   end
@@ -78,6 +80,11 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
   defp max_run_restarts(max) when is_integer(max) and max >= 0, do: :ok
   defp max_run_restarts(other), do: {:error, {:invalid_option, {:max_run_restarts, other}}}
+
+  defp plugin_restart_delay(delay) when is_integer(delay) and delay >= 0, do: :ok
+
+  defp plugin_restart_delay(other),
+    do: {:error, {:invalid_option, {:plugin_restart_delay, other}}}
 
   @doc """
   Starts a Session under `Shifu.Sessions`, and waits until its plugins have said what
@@ -215,6 +222,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
       snapshot_every: opts[:snapshot_every],
       max_proposals: opts[:max_proposals],
       max_run_restarts: opts[:max_run_restarts],
+      plugin_restart_delay: opts[:plugin_restart_delay],
       hibernate_after: @hibernate_after,
       waiter: opts[:waiter],
       worked: :atomics.new(1, [])

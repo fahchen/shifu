@@ -82,6 +82,7 @@ defmodule Shifu do
           | {:snapshot_every, pos_integer()}
           | {:max_proposals, pos_integer() | :infinity}
           | {:max_run_restarts, non_neg_integer()}
+          | {:plugin_restart_delay, non_neg_integer()}
 
   @doc """
   Starts a Session, or continues the one that is on the Tape.
@@ -107,6 +108,8 @@ defmodule Shifu do
     * `:max_run_restarts` - how often in a row a Run is cut off by a crash and goes on, 5 by
       default. The next time it ends as `:crashed`, and the line waits for an input. A Run
       that ends in any other way than `:failed` has the count begin anew.
+    * `:plugin_restart_delay` - milliseconds before the first plugin restart, 200 by
+      default. Each subsequent restart waits twice as long.
 
   ## The list of plugins
 

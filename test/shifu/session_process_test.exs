@@ -327,6 +327,15 @@ defmodule Shifu.SessionProcessTest do
       end
     end
 
+    test "rejects invalid plugin restart delays", context do
+      for delay <- [-1, "200", nil] do
+        options = [id: context.id, tape: context.storage, plugin_restart_delay: delay]
+
+        assert Shifu.start_session(options) ==
+                 {:error, {:invalid_option, {:plugin_restart_delay, delay}}}
+      end
+    end
+
     test "shows the calls that a plugin holds", context do
       hold = [check_entry: fn _session, _entry -> {:hold, :approval} end]
       call = Shifu.Plugin.call("deploy", %{to: "prod"})

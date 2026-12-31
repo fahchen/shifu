@@ -45,9 +45,9 @@ defmodule Shifu.Kernel.PluginTest do
   end
 
   # Doesn't wait until the processes are there.
-  defp open(context, plugins) do
+  defp open(context, plugins, extra \\ []) do
     opts = [id: context.id, tape: context.storage, plugins: Held.name(plugins)]
-    {:ok, session} = Shifu.start_session(opts)
+    {:ok, session} = Shifu.start_session(opts ++ extra)
     :ok = Shifu.subscribe(session)
     session
   end
@@ -326,11 +326,11 @@ defmodule Shifu.Kernel.PluginTest do
     test "that breaks six times in a row is given up, and the line goes on without it", context do
       child = {Child, {1, &right/1, &runs/1}}
       plugins = [{Brings, children: [child]}, {Tells, init: counted(self())}]
-      session = open(context, plugins)
+      session = open(context, plugins, plugin_restart_delay: 5)
       now(session, %{Brings => :running})
       started = System.monotonic_time(:millisecond)
       for _time <- 1..5, do: crash_plugin_slowly(context, Brings)
-      assert System.monotonic_time(:millisecond) - started >= 6_200
+      assert System.monotonic_time(:millisecond) - started >= 155
       assert {:plugin_failed, Brings} not in notices()
       now(session, %{Brings => :running})
       Process.exit(plugin(context, Brings), :kill)
