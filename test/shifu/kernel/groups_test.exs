@@ -6,6 +6,7 @@ defmodule Shifu.Kernel.GroupsTest do
 
   alias Shifu.Entry
   alias Shifu.Kernel.Calls
+  alias Shifu.Kernel.Crash
   alias Shifu.Kernel.Groups
   alias Shifu.Kernel.Job
   alias Shifu.Kernel.Names
