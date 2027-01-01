@@ -1,7 +1,7 @@
 defmodule Shifu.Examples.KeepUnclearTest do
   use Shifu.SessionCase, async: true
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Examples.KeepUnclear
 
   # Pays, checks the balance, and says what it was told last.

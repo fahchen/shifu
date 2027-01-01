@@ -70,11 +70,11 @@ defmodule Shifu.Examples.VaultTest do
     refute inspect(:sys.get_status(context.name)) =~ "made-up-1"
   end
 
-  test "is a source of Shifu.Secrets", context do
+  test "is a source of Shifu.Plugins.Secrets", context do
     opts = %{"github" => {Vault, context.key}}
 
     assert %{tools: [_secret, _variable]} =
-             Shifu.Secrets.init(Shifu.thread("vault example"), secrets: opts)
+             Shifu.Plugins.Secrets.init(Shifu.thread("vault example"), secrets: opts)
 
     assert_received {:asked, @path}
   end

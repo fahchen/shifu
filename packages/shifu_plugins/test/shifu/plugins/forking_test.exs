@@ -1,12 +1,12 @@
-defmodule Shifu.ForkingTest do
-  @moduledoc "`Shifu.Forking`: the model marks a point and goes back."
+defmodule Shifu.Plugins.ForkingTest do
+  @moduledoc "`Shifu.Plugins.Forking`: the model marks a point and goes back."
 
   use Shifu.SessionCase, async: true
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.FaultyTape
-  alias Shifu.Forking
+  alias Shifu.Plugins.Forking
   alias Shifu.PluginCrash
 
   # What it does is up to the test.
@@ -843,13 +843,13 @@ defmodule Shifu.ForkingTest do
         ])
 
       provider =
-        {Shifu.Model.OpenAI,
+        {Shifu.Plugins.Model.OpenAI,
          base_url: "http://service.test/v1", api_key: &__MODULE__.key/0, req_options: service}
 
       session =
         open_session(%{context | toolbox: Map.delete(context.toolbox, "model")}, [
           Forking,
-          {Shifu.Model, provider: provider},
+          {Shifu.Plugins.Model, provider: provider},
           {DefaultLoop, model_params: %{model: "large"}}
         ])
 

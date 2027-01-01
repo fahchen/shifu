@@ -1,16 +1,16 @@
-defmodule Shifu.Model.Provider do
+defmodule Shifu.Plugins.Model.Provider do
   @moduledoc """
   Sends one request to a service that runs models.
 
-  `Shifu.Model` does what is the same for every service, and a provider the
+  `Shifu.Plugins.Model` does what is the same for every service, and a provider the
   rest: the format of the request, the connection and the format of the answer.
   To use another service, write a provider and name it in the options of
-  `Shifu.Model`. If the service wants more back than text and tools, see
-  `Shifu.Model.Native`.
+  `Shifu.Plugins.Model`. If the service wants more back than text and tools, see
+  `Shifu.Plugins.Model.Native`.
   """
 
-  alias Shifu.DefaultLoop
-  alias Shifu.Model.Conversation
+  alias Shifu.Plugins.DefaultLoop
+  alias Shifu.Plugins.Model.Conversation
   alias Shifu.Tool
 
   @typedoc "A tool the model may ask for, as in the `tools` of `Shifu.Session`."
@@ -46,12 +46,12 @@ defmodule Shifu.Model.Provider do
 
   @doc """
   Checks the options, once when the Session starts. If they hold references to
-  secrets or variables, `Shifu.Model` calls it without them then, and again with the
+  secrets or variables, `Shifu.Plugins.Model` calls it without them then, and again with the
   values for each request, see there.
 
   It raises if they are wrong. The message goes to the application and maybe to
   the log, so it must not contain a key. What has to be a secret should be a
-  function anyway, see `Shifu.Model.OpenAI`.
+  function anyway, see `Shifu.Plugins.Model.OpenAI`.
   """
   @callback init(opts :: keyword()) :: config()
 

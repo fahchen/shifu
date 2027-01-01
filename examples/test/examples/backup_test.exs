@@ -1,7 +1,7 @@
 defmodule Shifu.Examples.BackupTest do
   use Shifu.ExampleCase, async: true
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Examples.Backup
 
   @scenarios %{

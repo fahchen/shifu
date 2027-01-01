@@ -55,7 +55,7 @@ Shifu.Supervisor                rest_for_one
 Thread          没有 Run，写 run_started，开 Run 1
   Run 1         让各个插件过一遍这条输入，交给 Thread 写进 Tape，通知发送的人
   Run 1         问插件下一步，Loop 提议请求模型
-  Run 1 → Shifu.Model 的 Plugin → Task   请求模型 → 要读文件
+  Run 1 → Shifu.Plugins.Model 的 Plugin → Task   请求模型 → 要读文件
   Run 1 → Files 的 Plugin → Task         读文件 → 内容
   Run 1         没有下一步了
 Thread          写 run_finished。Loop 说还有模型没看过的结果，开 Run 2
@@ -89,7 +89,7 @@ Run 怎样开始和结束、消息怎样排队，见 [Run 和输入](runs.md)。
 | --- | --- | --- |
 | 工具 | 不重试，因为可能有副作用。工具可以写 `max_retries` | 错误就是结局，交给模型 |
 | 回调 | 再试 5 次，隔 0.2、0.4、0.8、1.6、3.2 秒 | 跳过这个插件，标了 `:fail_run` 的让 Run 失败，见[插件坏了](plugins.md#插件坏了) |
-| 请求模型 | 它也是工具，由 `Shifu.Model` 写次数，见[模型](model.md#失败和重试) | 这次请求失败，Run 记 `:failed` |
+| 请求模型 | 它也是工具，由 `Shifu.Plugins.Model` 写次数，见[模型](model.md#失败和重试) | 这次请求失败，Run 记 `:failed` |
 
 （已定，[TDR-0049](../tdr/calls/TDR-0049-retry-by-kind.md)）
 

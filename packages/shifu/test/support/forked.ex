@@ -7,7 +7,7 @@ defmodule Shifu.Forked do
   Anything else is answered with `"done: "` and itself.
   """
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Kernel.Lines
   alias Shifu.Tape

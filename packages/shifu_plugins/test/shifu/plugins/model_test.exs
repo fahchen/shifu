@@ -1,19 +1,19 @@
-defmodule Shifu.ModelTest do
+defmodule Shifu.Plugins.ModelTest do
   use ExUnit.Case, async: true
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Fold
-  alias Shifu.Model
+  alias Shifu.Plugins.Model
   alias Shifu.Tool
 
   defmodule Provider do
-    @behaviour Shifu.Model.Provider
+    @behaviour Shifu.Plugins.Model.Provider
 
-    @impl Shifu.Model.Provider
+    @impl Shifu.Plugins.Model.Provider
     def init(opts), do: Map.new(opts)
 
-    @impl Shifu.Model.Provider
+    @impl Shifu.Plugins.Model.Provider
     def request(request, emit, config) do
       emit.({:text, "hel"})
       emit.({:text, "lo"})

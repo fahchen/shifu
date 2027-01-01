@@ -1,4 +1,4 @@
-defmodule Shifu.DefaultLoop do
+defmodule Shifu.Plugins.DefaultLoop do
   @moduledoc """
   The loop Shifu ships with: decides when to ask the model.
 
@@ -6,7 +6,7 @@ defmodule Shifu.DefaultLoop do
   application can replace it with its own. Configure it last, so that other
   plugins get to propose something first.
 
-      plugins: [MyApp.Approval, {Shifu.DefaultLoop, model_params: %{model: "large"}}]
+      plugins: [MyApp.Approval, {Shifu.Plugins.DefaultLoop, model_params: %{model: "large"}}]
 
   A Run asks the model at most once. So to read a file and to answer takes two:
 
@@ -32,7 +32,7 @@ defmodule Shifu.DefaultLoop do
       when the loop starts and stays the same for the Session. It is written to
       the Tape as the arguments of the call, so keep secrets out of it: they go
       in the options of the plugin that brings the tool `"model"`, such as
-      `Shifu.Model`. `%{}` by default.
+      `Shifu.Plugins.Model`. `%{}` by default.
     * `:max_repeats` - how often a tool may fail with the same arguments before the
       model is told to do something else. 3 by default.
 
@@ -47,21 +47,21 @@ defmodule Shifu.DefaultLoop do
   request that succeeded. There is one request at a time: it can't be moved to
   the background.
 
-  The loop doesn't bring the tool. A plugin does, usually `Shifu.Model`:
+  The loop doesn't bring the tool. A plugin does, usually `Shifu.Plugins.Model`:
 
       plugins: [
         MyApp.Files,
-        {Shifu.Model, provider: {Shifu.Model.OpenAI, base_url: url}, system: "..."},
-        {Shifu.DefaultLoop, model_params: %{model: "qwen3"}}
+        {Shifu.Plugins.Model, provider: {Shifu.Plugins.Model.OpenAI, base_url: url}, system: "..."},
+        {Shifu.Plugins.DefaultLoop, model_params: %{model: "qwen3"}}
       ]
 
   Without one the Session doesn't start, with
-  `{:missing_tool, "model", Shifu.DefaultLoop}`. A tool of your own has to be
+  `{:missing_tool, "model", Shifu.Plugins.DefaultLoop}`. A tool of your own has to be
   `internal: true`, or the model is offered itself, and should use
   `answer_schema/0`. An answer that doesn't fit counts as a failed request. So does one
   with strings as keys, which the schema allows and the loop can't read.
 
-  How often a request is tried is up to the tool, see `Shifu.Model`, and "Trying again" in
+  How often a request is tried is up to the tool, see `Shifu.Plugins.Model`, and "Trying again" in
   `Shifu.Tool` for one of your own. The loop hears only of the outcome. If that is a
   failure, it doesn't ask again: the Run ends as `:failed`, with `{:model_failed, value}` as
   the reason. The next input has the model asked again, and so does `retry_model/0`. A fork
@@ -503,7 +503,7 @@ defmodule Shifu.DefaultLoop do
   defp warn(plugin, name) do
     Logger.warning(
       "#{inspect(plugin)} wrote a custom entry #{inspect(name)} that " <>
-        "Shifu.DefaultLoop can't read, so it changes nothing"
+        "Shifu.Plugins.DefaultLoop can't read, so it changes nothing"
     )
   end
 

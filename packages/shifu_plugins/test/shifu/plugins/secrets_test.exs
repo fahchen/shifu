@@ -1,12 +1,12 @@
-defmodule Shifu.SecretsTest do
+defmodule Shifu.Plugins.SecretsTest do
   use Shifu.SessionCase, async: false
 
   import ExUnit.CaptureLog
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Kernel.Names
-  alias Shifu.Secrets
+  alias Shifu.Plugins.Secrets
   alias Shifu.Tape
 
   @moduletag :tmp_dir
@@ -30,9 +30,9 @@ defmodule Shifu.SecretsTest do
 
   # A source that does what the Agent behind the key says.
   defmodule Vault do
-    @behaviour Shifu.Secrets.Source
+    @behaviour Shifu.Plugins.Secrets.Source
 
-    @impl Shifu.Secrets.Source
+    @impl Shifu.Plugins.Secrets.Source
     def fetch(session), do: Elixir.Agent.get(session, & &1).()
   end
 
@@ -150,7 +150,7 @@ defmodule Shifu.SecretsTest do
     test "gives the tool the value, which is nowhere on the Tape", context do
       secrets = [secrets: %{"github" => {:env, @env}}]
 
-      assert run(context, secrets, [Shifu.secret("github")]) == [{:ok, @token}]
+      assert run(context, secrets, [Secrets.secret("github")]) == [{:ok, @token}]
       assert %{outcome: :ok} = finished({"main", 3})
       refute_on_tape(context, @token)
       assert raw(context) =~ "[secret:github]"
@@ -163,7 +163,7 @@ defmodule Shifu.SecretsTest do
       vault = vault(gives("small"))
       opts = [variables: %{"model" => {Vault, vault}}]
 
-      assert run(context, opts, [Shifu.variable("model")]) == [{:ok, "small"}]
+      assert run(context, opts, [Secrets.variable("model")]) == [{:ok, "small"}]
       assert %{outcome: :ok} = finished({"main", 3})
       change(vault, gives("large"))
 
@@ -172,7 +172,7 @@ defmodule Shifu.SecretsTest do
     end
 
     test "is on the Tape between the request and the outcome of the call that reads", context do
-      run(context, [secrets: %{"github" => {:env, @env}}], [Shifu.secret("github")])
+      run(context, [secrets: %{"github" => {:env, @env}}], [Secrets.secret("github")])
       finished({"main", 3})
 
       assert [
@@ -199,7 +199,7 @@ defmodule Shifu.SecretsTest do
           else: {:ok, %{text: nil, tools: [%{name: "open_issue", args: %{}}]}}
       end
 
-      toolbox = Map.put(reads([Shifu.secret("github")]), "model", run: model)
+      toolbox = Map.put(reads([Secrets.secret("github")]), "model", run: model)
       plugins = [{Secrets, secrets: %{"github" => {:env, @env}}}, DefaultLoop]
       session = start(context, plugins: plugins, toolbox: toolbox)
       :ok = Shifu.subscribe(session)
@@ -227,8 +227,8 @@ defmodule Shifu.SecretsTest do
         }
       ]
 
-      refs = Enum.map(["env", "module", "function"], &Shifu.secret/1)
-      refs = refs ++ [Shifu.variable("org"), Shifu.variable("tags")]
+      refs = Enum.map(["env", "module", "function"], &Secrets.secret/1)
+      refs = refs ++ [Secrets.variable("org"), Secrets.variable("tags")]
 
       assert run(context, opts, refs) == [
                {:ok, @token},
@@ -242,7 +242,7 @@ defmodule Shifu.SecretsTest do
     test "asks the source each time, so a new value counts at once", context do
       test = self()
       vault = vault(tells(test, "made-up-first"))
-      session = session(context, [secrets: %{"a" => {Vault, vault}}], [Shifu.secret("a")])
+      session = session(context, [secrets: %{"a" => {Vault, vault}}], [Secrets.secret("a")])
       # The check at the start
       assert_received :asked
 
@@ -307,7 +307,7 @@ defmodule Shifu.SecretsTest do
       vault = vault(fn -> Process.sleep(:infinity) end)
       # Longer than it looks after its caller.
       opts = [source_timeout: 120, secrets: %{"slow" => {Vault, vault}}]
-      {session, log} = with_log(fn -> session(context, opts, [Shifu.secret("slow")]) end)
+      {session, log} = with_log(fn -> session(context, opts, [Secrets.secret("slow")]) end)
       assert log =~ ~s(can't reach the source of the secret "slow")
 
       open_issue(session)
@@ -356,8 +356,8 @@ defmodule Shifu.SecretsTest do
       ]
 
       refs =
-        Enum.map(["gone", "down", "githbu"], &Shifu.secret/1) ++
-          Enum.map(["gone", "down", "githbu", "empty"], &Shifu.variable/1)
+        Enum.map(["gone", "down", "githbu"], &Secrets.secret/1) ++
+          Enum.map(["gone", "down", "githbu", "empty"], &Secrets.variable/1)
 
       session = session(context, opts, refs)
       change(not_found, fn -> {:error, :not_found} end)
@@ -391,7 +391,7 @@ defmodule Shifu.SecretsTest do
     end
 
     test "not configured", context do
-      session = start(context, toolbox: reads([Shifu.secret("a"), Shifu.variable("a")]))
+      session = start(context, toolbox: reads([Secrets.secret("a"), Secrets.variable("a")]))
       open_issue(session)
 
       assert_receive {:fetched, [error: :not_configured, error: :not_configured]}
@@ -428,7 +428,7 @@ defmodule Shifu.SecretsTest do
 
     test "a source that is gone while the Session runs counts as unavailable", context do
       vault = vault(gives("made-up"))
-      session = session(context, [secrets: %{"a" => {Vault, vault}}], [Shifu.secret("a")])
+      session = session(context, [secrets: %{"a" => {Vault, vault}}], [Secrets.secret("a")])
       change(vault, Function.capture(Missing, :token, 0))
 
       log =
@@ -454,7 +454,7 @@ defmodule Shifu.SecretsTest do
 
         log =
           capture_log([colors: [enabled: false]], fn ->
-            session = session(context, [secrets: %{"a" => {Vault, vault}}], [Shifu.secret("a")])
+            session = session(context, [secrets: %{"a" => {Vault, vault}}], [Secrets.secret("a")])
             open_issue(session)
             assert_receive {:fetched, [error: {:secret_unavailable, "a"}]}
             finished({"main", 3})
@@ -469,7 +469,7 @@ defmodule Shifu.SecretsTest do
       # What the source links to logs for itself, so only the Tape is looked at.
       context = %{context | id: "#{context.id} linked"}
       context = %{context | tape: Tape.new(context.id, context.storage)}
-      session = session(context, [secrets: %{"a" => {Vault, vault(linked)}}], [Shifu.secret("a")])
+      session = session(context, [secrets: %{"a" => {Vault, vault(linked)}}], [Secrets.secret("a")])
       open_issue(session)
       assert_receive {:fetched, [error: {:secret_unavailable, "a"}]}
       finished({"main", 3})
@@ -485,7 +485,7 @@ defmodule Shifu.SecretsTest do
       end
 
       opts = [secrets: %{"a" => {:env, @env}, "b" => {:env, @env}}]
-      refs = [Shifu.secret("a"), Shifu.secret("b")]
+      refs = [Secrets.secret("a"), Secrets.secret("b")]
       session = session(context, opts, refs, [{Guard, check_entry: check}])
       open_issue(session)
 
@@ -506,7 +506,7 @@ defmodule Shifu.SecretsTest do
       end
 
       opts = [secrets: %{"a" => {:env, @env}}]
-      session = session(context, opts, [Shifu.secret("a")], [{Guard, check_entry: check}])
+      session = session(context, opts, [Secrets.secret("a")], [{Guard, check_entry: check}])
       open_issue(session)
       assert_receive {:fetched, [error: {:rejected, "not to be seen"}]}, 1_000
     end
@@ -516,7 +516,7 @@ defmodule Shifu.SecretsTest do
       session = session(context, [secrets: %{"a" => {Vault, vault}}], [], [Bridge])
       change(vault, hangs(self()))
 
-      task = Task.async(fn -> Bridge.fetch(Shifu.thread(session), Shifu.secret("a")) end)
+      task = Task.async(fn -> Bridge.fetch(Shifu.thread(session), Secrets.secret("a")) end)
       assert_receive {:asked, asking}
       monitor = Process.monitor(asking)
 
@@ -529,7 +529,7 @@ defmodule Shifu.SecretsTest do
 
     test "and so does a stop while a tool reads", context do
       vault = vault(gives("made-up"))
-      session = session(context, [secrets: %{"a" => {Vault, vault}}], [Shifu.secret("a")])
+      session = session(context, [secrets: %{"a" => {Vault, vault}}], [Secrets.secret("a")])
       change(vault, hangs(self()))
       open_issue(session)
       assert_receive {:asked, asking}
@@ -547,7 +547,7 @@ defmodule Shifu.SecretsTest do
       vault = vault(gives("made-up"))
       session = session(context, [secrets: %{"a" => {Vault, vault}}], [])
       change(vault, hangs(self()))
-      task = Task.async(fn -> Secrets.fetch(Shifu.thread(session), Shifu.secret("a")) end)
+      task = Task.async(fn -> Secrets.fetch(Shifu.thread(session), Secrets.secret("a")) end)
       assert_receive {:asked, _asking}
 
       :ok = Shifu.close_session(context.id)
@@ -556,7 +556,7 @@ defmodule Shifu.SecretsTest do
     end
 
     test "without the processes of the plugin", context do
-      session = session(context, [secrets: %{"a" => {:env, @env}}], [Shifu.secret("a")])
+      session = session(context, [secrets: %{"a" => {:env, @env}}], [Secrets.secret("a")])
       stop_keeper(context)
       assert_receive {:shifu, _id, {:notice, {:plugin_processes_stopped, Secrets}}}
 
@@ -576,7 +576,7 @@ defmodule Shifu.SecretsTest do
       :ok = Shifu.close_session(context.id)
 
       assert {:error, {:no_reply, _reason}} =
-               Secrets.fetch(Shifu.thread(context.id), Shifu.secret("a"))
+               Secrets.fetch(Shifu.thread(context.id), Secrets.secret("a"))
     end
   end
 
@@ -584,7 +584,7 @@ defmodule Shifu.SecretsTest do
     test "a call reads there as well, and the Run doesn't wait", context do
       vault = vault(gives("made-up-slow"))
       loop = {Guard, propose: fn _session -> :pass end}
-      session = session(context, [secrets: %{"a" => {Vault, vault}}], [Shifu.secret("a")], [loop])
+      session = session(context, [secrets: %{"a" => {Vault, vault}}], [Secrets.secret("a")], [loop])
       change(vault, hangs(self()))
 
       open_issue(session, "c1", background: true)
@@ -600,7 +600,7 @@ defmodule Shifu.SecretsTest do
 
     test "a read moves along with the call that was moved while it read", context do
       vault = vault(gives("made-up-slow"))
-      session = session(context, [secrets: %{"a" => {Vault, vault}}], [Shifu.secret("a")])
+      session = session(context, [secrets: %{"a" => {Vault, vault}}], [Secrets.secret("a")])
       change(vault, hangs(self()))
       open_issue(session)
       assert_receive {:asked, asking}
@@ -617,7 +617,7 @@ defmodule Shifu.SecretsTest do
     test "a process that a plugin brings reads with the name of the Session", context do
       session = session(context, [secrets: %{"a" => {:env, @env}}], [], [Bridge])
 
-      assert Bridge.fetch(Shifu.thread(session), Shifu.secret("a")) == {:ok, @token}
+      assert Bridge.fetch(Shifu.thread(session), Secrets.secret("a")) == {:ok, @token}
 
       assert [_run, %{data: %{tool: "read_secret", args: args}} | _rest] = on_tape(context)
       assert args == %{name: "a"}
@@ -637,7 +637,7 @@ defmodule Shifu.SecretsTest do
       session = session(context, [secrets: %{"a" => {Vault, vault}}], [])
       change(vault, hangs(test))
 
-      task = Task.async(fn -> Secrets.fetch(Shifu.thread(session), Shifu.secret("a")) end)
+      task = Task.async(fn -> Secrets.fetch(Shifu.thread(session), Secrets.secret("a")) end)
       assert_receive {:asked, asking}
 
       Shifu.FaultyTape.break(context.faults, :read, fn _id, _seen, _opts ->

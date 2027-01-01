@@ -1,7 +1,7 @@
-defmodule Shifu.DefaultLoop.AppEntryTest do
+defmodule Shifu.Plugins.DefaultLoop.AppEntryTest do
   use Shifu.SessionCase, async: true
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
 
   test "one that is wrong isn't written, and can be sent again with the same ID", context do

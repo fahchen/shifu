@@ -8,10 +8,10 @@ defmodule Shifu.RealModelTest do
   # See "Test against a real model" in the README.
   use Shifu.SessionCase, async: true
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
-  alias Shifu.Model.Anthropic
-  alias Shifu.Model.OpenAI
+  alias Shifu.Plugins.Model.Anthropic
+  alias Shifu.Plugins.Model.OpenAI
 
   # The provider, and what the limit of an answer is called there.
   @providers %{
@@ -127,7 +127,7 @@ defmodule Shifu.RealModelTest do
     provider = {provider, base_url: @base_url, api_key: api_key}
 
     plugins = [
-      {Shifu.Model, provider: provider, max_retries: 0},
+      {Shifu.Plugins.Model, provider: provider, max_retries: 0},
       {DefaultLoop, model_params: Map.put(model_params, :model, @model)}
     ]
 

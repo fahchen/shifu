@@ -1,6 +1,6 @@
 # 默认 Loop
 
-`Shifu.DefaultLoop` 是普通插件，应用可以换掉。（已定，[TDR-0001](../tdr/architecture/TDR-0001-kernel-loop-application.md)）下面都是它的做法，不是内核规则。
+`Shifu.Plugins.DefaultLoop` 是普通插件，应用可以换掉。（已定，[TDR-0001](../tdr/architecture/TDR-0001-kernel-loop-application.md)）下面都是它的做法，不是内核规则。
 
 ## 下一步做什么
 
@@ -24,7 +24,7 @@
 
 ## 请求模型的工具
 
-请求模型就是调用一个叫 `model` 的工具。默认 Loop 不带它，只用 `required_tools` 说明离不开它。它由一个插件带来，通常是 `Shifu.Model`，见[模型](model.md)。没有插件带来，启动失败。（已定）
+请求模型就是调用一个叫 `model` 的工具。默认 Loop 不带它，只用 `required_tools` 说明离不开它。它由一个插件带来，通常是 `Shifu.Plugins.Model`，见[模型](model.md)。没有插件带来，启动失败。（已定）
 
 - **自己写的，** 要写 `internal: true`，`output_schema` 用 `DefaultLoop.answer_schema()`。不合格的回答就算一次失败的请求。（已定）
 - **回答可以缺 `text` 或 `tools`，** 当作没有。（已定）Loop 在写入前补上 `nil` 和 `[]`，所以从 Tape 上读到的两个都有。
@@ -35,7 +35,7 @@
 
 （已定，[TDR-0049](../tdr/calls/TDR-0049-retry-by-kind.md)）
 
-- **模型请求的重试不归 Loop。** 由 `Shifu.Model` 写次数，它的 `Plugin` 去做，见[失败和重试](model.md#失败和重试)。Loop 看到的已经是最后的结局。
+- **模型请求的重试不归 Loop。** 由 `Shifu.Plugins.Model` 写次数，它的 `Plugin` 去做，见[失败和重试](model.md#失败和重试)。Loop 看到的已经是最后的结局。
 - **还是失败，这个 Run 就记 `:failed`，** 不自动开下一个。应用推来新的输入，或用 `append` 写一条 `DefaultLoop.retry_model/0`，就再请求。（提案）被停掉的不算失败。
 - **工具的每个结局都交给模型，由它决定要不要再试。** 崩溃、超时和 `unknown` 会附一句说明：可能已经做了一部分，先看看再决定。说明放在工具消息的 `note` 里。（已定）
 - **总是失败的调用。** 同一个工具、同样的参数，连续失败 3 次后，再要求就拒绝，并告诉模型原因。模型要求的调用有一次成功，或来了新的输入，就重新数。`unknown` 和被插件拒绝的结果也算失败。所以模型每次重试前都先成功地看一眼，就永远不会被拒绝；工具做成了、但结果总被拒绝，也会数到 3 次。原因是 `{:keeps_failing, times}`，次数可配。（已定）

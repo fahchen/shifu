@@ -13,7 +13,7 @@ defmodule Shifu.SessionCase do
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.Queue
   alias Shifu.Kernel.Runtime
-  alias Shifu.Model
+  alias Shifu.Plugins.Model
   alias Shifu.Plugin
   alias Shifu.Session
   alias Shifu.StaysOpen

@@ -1,12 +1,12 @@
-defmodule Shifu.Model do
+defmodule Shifu.Plugins.Model do
   @moduledoc """
   A plugin that brings the tool that asks a model, named `"model"`, which
-  `Shifu.DefaultLoop` calls:
+  `Shifu.Plugins.DefaultLoop` calls:
 
       plugins: [
         MyApp.Tools,
-        {Shifu.Model, provider: {Shifu.Model.OpenAI, base_url: url}, system: "..."},
-        {Shifu.DefaultLoop, model_params: %{model: "qwen3"}}
+        {Shifu.Plugins.Model, provider: {Shifu.Plugins.Model.OpenAI, base_url: url}, system: "..."},
+        {Shifu.Plugins.DefaultLoop, model_params: %{model: "qwen3"}}
       ]
 
   The arguments of the call are the name of the model and its settings. The
@@ -17,7 +17,7 @@ defmodule Shifu.Model do
 
   ## Options
 
-    * `:provider` - the service, as a module with the `Shifu.Model.Provider`
+    * `:provider` - the service, as a module with the `Shifu.Plugins.Model.Provider`
       behaviour or as `{module, opts}`. Required.
     * `:system` - instructions that come before the conversation. It can also be a
       function of the Session as of the request.
@@ -44,17 +44,17 @@ defmodule Shifu.Model do
   ## Secrets and variables
 
   The `:api_key` of a provider and a value in its `:headers` may be a reference, see
-  `Shifu.secret/1`, `Shifu.variable/1` and `Shifu.Secrets`:
+  `Shifu.Plugins.Secrets.secret/1`, `Shifu.Plugins.Secrets.variable/1` and `Shifu.Plugins.Secrets`:
 
-      {Shifu.Model,
+      {Shifu.Plugins.Model,
        provider:
-         {Shifu.Model.OpenAI,
+         {Shifu.Plugins.Model.OpenAI,
           base_url: "https://api.deepseek.com/v1",
-          api_key: Shifu.secret("deepseek"),
-          headers: [{"x-org", Shifu.variable("org")}]}}
+          api_key: Shifu.Plugins.Secrets.secret("deepseek"),
+          headers: [{"x-org", Shifu.Plugins.Secrets.variable("org")}]}}
 
   A header value is sent as it is. So the secret behind
-  `{"authorization", Shifu.secret("x")}` has to include `"Bearer "`. Then only the whole
+  `{"authorization", Shifu.Plugins.Secrets.secret("x")}` has to include `"Bearer "`. Then only the whole
   value is taken out of what is written, not the token alone, should a service repeat
   it in an error. So use `:api_key` where you can.
 
@@ -62,20 +62,20 @@ defmodule Shifu.Model do
   lists. The Tape keeps the reference.
 
   The values are read for each request, by calls that are on the Tape, and the
-  provider gets them as functions. Its `c:Shifu.Model.Provider.init/1` runs when the
+  provider gets them as functions. Its `c:Shifu.Plugins.Model.Provider.init/1` runs when the
   Session starts, without the references, and again for each request if its options
   have some.
 
   What a source doesn't have is no use to ask for again, so the answer of the call is
   `{:no_retry, reason}`, as it is for a name nobody gave, a read a plugin denied or
-  holds, and a Session without `Shifu.Secrets`. A source that can't be reached is
+  holds, and a Session without `Shifu.Plugins.Secrets`. A source that can't be reached is
   tried again like any failure. What is declared `optional` and not there is left out: the
   key, the header or the parameter.
 
   ## Streaming
 
   Subscribers get the answer in pieces, as `{:output, call_id, output}` notices
-  with a `t:Shifu.Model.Provider.output/0`. After the notice `{:retrying, call_id, reason}`
+  with a `t:Shifu.Plugins.Model.Provider.output/0`. After the notice `{:retrying, call_id, reason}`
   the request is sent again, and the pieces from before that don't count any more.
 
   ## Failures and stops
@@ -84,7 +84,7 @@ defmodule Shifu.Model do
   it is one call with one outcome on the Tape, and nobody but the subscribers hears of the
   failures before. So a plugin that counts calls, for what they cost, counts one. The provider
   says when it is no use to try again, such as with a wrong key, and how long to wait if the
-  service asks for that. Once the last try has failed, `Shifu.DefaultLoop` waits for
+  service asks for that. Once the last try has failed, `Shifu.Plugins.DefaultLoop` waits for
   the application.
 
   A request that is cut off, because its line has crashed or the Session is started again, is
@@ -97,12 +97,12 @@ defmodule Shifu.Model do
   ## Plugins that change an answer
 
   Some providers keep what the service sent next to the answer, to send it back, see
-  `Shifu.Model.Native`. If a plugin changes the text, the tools or the reasoning of
+  `Shifu.Plugins.Model.Native`. If a plugin changes the text, the tools or the reasoning of
   such an answer, this one takes all of that out. So what a plugin removes is neither
   written nor sent back, whatever the plugin knows about the service. It costs the
   model what it thought for that answer, also if just the name of a tool changes.
 
-  `:reasoning` stays, and may say the same as the text. With `Shifu.Model.OpenAI` it
+  `:reasoning` stays, and may say the same as the text. With `Shifu.Plugins.Model.OpenAI` it
   is in `:extra`, and sent back. A plugin that removes secrets has to look there, too.
 
   That is done when entries are revised. A plugin that stands before this one gets
@@ -113,10 +113,10 @@ defmodule Shifu.Model do
 
   use Shifu.Plugin, on_crash: :fail_run
 
-  alias Shifu.DefaultLoop
-  alias Shifu.Model.Conversation
-  alias Shifu.Model.Native
-  alias Shifu.Model.References
+  alias Shifu.Plugins.DefaultLoop
+  alias Shifu.Plugins.Model.Conversation
+  alias Shifu.Plugins.Model.Native
+  alias Shifu.Plugins.Model.References
   alias Shifu.Tool
 
   @defaults [

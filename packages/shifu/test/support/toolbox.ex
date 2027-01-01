@@ -6,7 +6,7 @@ defmodule Shifu.Toolbox do
 
   The options of a tool are the fields of `Shifu.Tool`. A model may ask for any of
   them, with any arguments, except for `"model"` itself. That is tried as often as the one
-  of `Shifu.Model`, but without a wait.
+  of `Shifu.Plugins.Model`, but without a wait.
   """
 
   use Shifu.Plugin

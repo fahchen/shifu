@@ -3,7 +3,7 @@ defmodule Shifu.Examples.ForkDemo do
 
   use Shifu.Plugin
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Tool
 
   @impl Shifu.Plugin
@@ -51,7 +51,7 @@ defmodule Shifu.Examples.ForkPrinter do
   end
 end
 
-alias Shifu.DefaultLoop
+alias Shifu.Plugins.DefaultLoop
 alias Shifu.Examples.ForkDemo
 alias Shifu.Examples.ForkPrinter
 alias Shifu.Tape

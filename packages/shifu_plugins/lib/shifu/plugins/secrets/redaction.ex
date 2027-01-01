@@ -1,7 +1,7 @@
-defmodule Shifu.Secrets.Redaction do
+defmodule Shifu.Plugins.Secrets.Redaction do
   @moduledoc false
   # Puts `[secret:name]` where a value of that name is, in whatever a term is made
-  # of. What isn't found is in the moduledoc of `Shifu.Secrets`.
+  # of. What isn't found is in the moduledoc of `Shifu.Plugins.Secrets`.
 
   @typep patterns :: [{String.t(), name :: String.t()}]
 

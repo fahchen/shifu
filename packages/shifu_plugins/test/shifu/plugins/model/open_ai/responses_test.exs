@@ -1,8 +1,8 @@
-defmodule Shifu.Model.OpenAI.ResponsesTest do
+defmodule Shifu.Plugins.Model.OpenAI.ResponsesTest do
   use ExUnit.Case, async: true
 
   alias Shifu.FakeService
-  alias Shifu.Model.OpenAI.Responses
+  alias Shifu.Plugins.Model.OpenAI.Responses
 
   @key "sk-responses-secret"
   @url "http://service.test/v1"

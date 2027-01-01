@@ -1,9 +1,9 @@
-defmodule Shifu.DefaultLoopTest do
+defmodule Shifu.Plugins.DefaultLoopTest do
   use ExUnit.Case, async: true
 
   import ExUnit.CaptureLog
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Fold
   alias Shifu.Session

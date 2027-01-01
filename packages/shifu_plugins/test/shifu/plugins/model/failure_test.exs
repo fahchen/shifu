@@ -1,11 +1,11 @@
-defmodule Shifu.Model.FailureTest do
+defmodule Shifu.Plugins.Model.FailureTest do
   @moduledoc "What an error of a service means for the same request, with every provider."
 
   use ExUnit.Case, async: true
 
   alias Shifu.FakeService
-  alias Shifu.Model.Anthropic
-  alias Shifu.Model.OpenAI
+  alias Shifu.Plugins.Model.Anthropic
+  alias Shifu.Plugins.Model.OpenAI
 
   @events {:response, 200, [{"content-type", "text/event-stream"}]}
   @providers [OpenAI, OpenAI.Responses, Anthropic]

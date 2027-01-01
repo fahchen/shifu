@@ -1,10 +1,10 @@
-defmodule Shifu.Model.ConversationTest do
+defmodule Shifu.Plugins.Model.ConversationTest do
   use ExUnit.Case, async: true
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Fold
-  alias Shifu.Model.Conversation
+  alias Shifu.Plugins.Model.Conversation
 
   @plugins [DefaultLoop]
 

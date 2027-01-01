@@ -128,7 +128,7 @@ defmodule Shifu.Tool do
   With `run: :continue` a call gives the fork `"line"` another `"task"`, and its result is
   what the fork concludes then. With `run: :close` it closes the fork `"line"`, which can't go
   on after that. Both are only for forks that the line of the call has opened. See
-  `Shifu.Forking`.
+  `Shifu.Plugins.Forking`.
 
   ## A tool that uses another one
 
@@ -199,7 +199,7 @@ defmodule Shifu.Tool do
       from inside of another,
       `:in_background` if this one is, `{:no_such_position, to}`, `:no_input`,
       `:stopped`, the reason of a plugin that denies the text, or what kept a
-      plugin from starting. See `Shifu.Forking`.
+      plugin from starting. See `Shifu.Plugins.Forking`.
   """
   @type run :: (args :: term(), Context.t() -> result())
 

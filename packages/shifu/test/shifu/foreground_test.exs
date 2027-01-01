@@ -1,7 +1,7 @@
 defmodule Shifu.ForegroundTest do
   use Shifu.SessionCase, async: true
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Forked
 
   defmodule Veto do

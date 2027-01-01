@@ -11,7 +11,7 @@ defmodule Shifu.PluginChangeTest do
   alias Shifu.Kernel.LinePlugins
   alias Shifu.Listed.Counter
   alias Shifu.PluginCrash
-  alias Shifu.Secrets
+  alias Shifu.Plugins.Secrets
   alias Shifu.Tool
   alias Shifu.Toolbox
 
@@ -392,13 +392,13 @@ defmodule Shifu.PluginChangeTest do
     end
   end
 
-  describe "Shifu.Secrets" do
+  describe "Shifu.Plugins.Secrets" do
     defp secrets(more \\ []) do
       {Secrets, [secrets: %{"a" => {__MODULE__, :a}}] ++ more}
     end
 
-    @behaviour Shifu.Secrets.Source
-    @impl Shifu.Secrets.Source
+    @behaviour Shifu.Plugins.Secrets.Source
+    @impl Shifu.Plugins.Secrets.Source
     def fetch(:a), do: {:ok, "value-of-a"}
     def fetch(:b), do: {:ok, "value-of-b"}
 
@@ -406,7 +406,7 @@ defmodule Shifu.PluginChangeTest do
       test = self()
 
       use_it = fn _args, tool ->
-        {:ok, value} = Secrets.fetch(tool, Shifu.secret("a"))
+        {:ok, value} = Secrets.fetch(tool, Secrets.secret("a"))
         send(test, {:read, self()})
         receive(do: (:go_on -> {:ok, value}))
       end

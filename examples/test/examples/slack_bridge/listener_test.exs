@@ -4,7 +4,7 @@ defmodule Shifu.Examples.SlackBridge.ListenerTest do
   import ExUnit.CaptureLog
 
   alias Shifu.Chat
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Examples.SlackBridge
   alias Shifu.FaultyTape
   alias Shifu.Tool.Context

@@ -193,7 +193,7 @@ plugins: [{MyApp.Approval, on_crash: :skip}]   # 以应用写的为准
 | 检查代码的 | `assigns` 停在旧的值，没检查的代码可能放行，也可能一直等 |
 | 把回答发到频道的 | 回答不发出去，Run 正常结束 |
 
-- **自带的已经写好。** `Shifu.Secrets`、`Shifu.DefaultLoop` 和 `Shifu.Model` 是 `:fail_run`，`Shifu.Forking` 是默认的。例子里 `Approval`、`Guard`、`Redactor`、`Files`、`Budget`、`Pause`、`Backup` 和 `AutoLint` 也是 `:fail_run`。（提案）
+- **自带的已经写好。** `Shifu.Plugins.Secrets`、`Shifu.Plugins.DefaultLoop` 和 `Shifu.Plugins.Model` 是 `:fail_run`，`Shifu.Plugins.Forking` 是默认的。例子里 `Approval`、`Guard`、`Redactor`、`Files`、`Budget`、`Pause`、`Backup` 和 `AutoLint` 也是 `:fail_run`。（提案）
 - **没写的会警告。** 插件有 `check_entry` 或 `revise_entry`，自己和应用都没写 `on_crash`，启动时在日志里说一句：它坏了会被跳过。写了 `:skip` 就不说。（提案）
 
 ### `:skip` 具体是这样

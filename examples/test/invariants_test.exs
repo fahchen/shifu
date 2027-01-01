@@ -3,7 +3,7 @@ defmodule Shifu.InvariantsTest do
 
   import Shifu.Entry
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Examples.Approval
   alias Shifu.Examples.AutoLint
   alias Shifu.Examples.BackgroundTests

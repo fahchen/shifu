@@ -1,10 +1,10 @@
-defmodule Shifu.Secrets.Keeper do
+defmodule Shifu.Plugins.Secrets.Keeper do
   @moduledoc false
-  # The process of `Shifu.Secrets`. It hands what a read got to whoever waits for
+  # The process of `Shifu.Plugins.Secrets`. It hands what a read got to whoever waits for
   # that very read, so that the value never is the result of a call.
   #
   # It also has the value of each secret that still has to be taken out of entries,
-  # for that and for nothing else. While it has one, a `Shifu.Secrets.Follower` tells it
+  # for that and for nothing else. While it has one, a `Shifu.Plugins.Secrets.Follower` tells it
   # what is written. So it knows when to drop it.
   #
   # Values are inside functions everywhere in here and on the way: none shows up
@@ -13,8 +13,8 @@ defmodule Shifu.Secrets.Keeper do
   use GenServer
 
   alias Shifu.Entry
-  alias Shifu.Secrets.Follower
-  alias Shifu.Secrets.Scope
+  alias Shifu.Plugins.Secrets.Follower
+  alias Shifu.Plugins.Secrets.Scope
 
   @typedoc "What a read got."
   @type answer :: {:ok, (-> term())} | {:error, :not_found | :absent | :unavailable | :unknown}

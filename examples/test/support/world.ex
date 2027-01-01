@@ -45,7 +45,7 @@ defmodule Shifu.World do
       worker: 2
     ]
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Examples.Compaction
   alias Shifu.Held

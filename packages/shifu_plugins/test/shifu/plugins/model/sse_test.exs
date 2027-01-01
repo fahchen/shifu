@@ -1,7 +1,7 @@
-defmodule Shifu.Model.SSETest do
+defmodule Shifu.Plugins.Model.SSETest do
   use ExUnit.Case, async: true
 
-  alias Shifu.Model.SSE
+  alias Shifu.Plugins.Model.SSE
 
   @stream ": ping\n\ndata: {\"a\":1}\n\nevent: x\r\nid: 7\r\ndata:two\r\ndata: lines, é\r\n\r\n\n\ndata: [DONE]\n\n"
   @events [~s({"a":1}), "two\nlines, é", "[DONE]"]

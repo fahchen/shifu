@@ -3,7 +3,7 @@ defmodule Shifu.Kernel.ConfigTest do
 
   import ExUnit.CaptureLog
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginConfig

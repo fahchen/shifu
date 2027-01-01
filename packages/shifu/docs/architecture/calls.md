@@ -83,7 +83,7 @@ fork 或 rewind 从调用还没结束的地方接着写时，新的路径上记 
 - **要不要再跑，只决定一次。** 写 `run_restarted` 时，看当时的工具决定，把要再跑的写在它的 `again` 里。以后换了插件、改了 `max_retries`，也不重新决定。（已定）
 - **怎么算，只看 Tape。** `run_restarted` 之前要的前台调用，到那里还没有结局，又不在它的 `kept` 和 `again` 里，就断在那里，算 `unknown`。它的 Run 已经结束，它还没有结局，也算 `unknown`。后来写下了结局，以写下的为准。
 - **打断前试过几次，** 只有 Run 崩溃时，`Plugin` 还记得，接着数。`Thread` 崩溃就没了，Tape 上也没有，所以不算在内。
-- **请求模型怎样认。** 内核不认识模型，看工具上的 `resend: true`，`Shifu.Model` 的工具写了它。
+- **请求模型怎样认。** 内核不认识模型，看工具上的 `resend: true`，`Shifu.Plugins.Model` 的工具写了它。
 - **应用不要自己从 Tape 上猜。** 用 `Shifu.call_state(session, call_id)` 问，回答是 `{:ok, :running}`、`{:ok, {:ok, value}}`、`{:ok, {:unknown, :lost}}` 这样的。
 - **写下意图之后、启动之前崩溃，** 分不清启动过没有，也这样算。
 

@@ -1,4 +1,4 @@
-defmodule Shifu.Model.SSE do
+defmodule Shifu.Plugins.Model.SSE do
   @moduledoc """
   Reads server-sent events, the format in which services stream an answer.
 

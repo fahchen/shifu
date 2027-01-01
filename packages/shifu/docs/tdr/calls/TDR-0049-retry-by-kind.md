@@ -3,7 +3,7 @@ id: TDR-0049
 title: 按种类决定重试几次，都由 Plugin 去做
 status: accepted
 date: 2026-12-31
-summary: 工具默认不重试，写了 max_retries 的才试；回调再试 5 次；请求模型的次数由 Shifu.Model 写。超时也算失败。重试由 Plugin 在同一个调用里做，Tape 上只有一个调用和一个结局。试完还失败，结局交给模型。
+summary: 工具默认不重试，写了 max_retries 的才试；回调再试 5 次；请求模型的次数由 Shifu.Plugins.Model 写。超时也算失败。重试由 Plugin 在同一个调用里做，Tape 上只有一个调用和一个结局。试完还失败，结局交给模型。
 ---
 
 取代 [TDR-0023](../loop/TDR-0023-the-model-decides-after-a-failure.md)。失败之后默认交给模型、同样的调用连续失败 3 次就拒绝，这两点没有变。
@@ -28,7 +28,7 @@ summary: 工具默认不重试，写了 max_retries 的才试；回调再试 5 �
 
 **请求模型的次数**
 
-1. **由 `Shifu.Model` 决定。** 它知道哪些错误再试还有用，服务要求等多久。
+1. **由 `Shifu.Plugins.Model` 决定。** 它知道哪些错误再试还有用，服务要求等多久。
 2. **由 Loop 决定。** 和其他决定在一处。但 Loop 不认识服务的错误。
 
 ## Decision

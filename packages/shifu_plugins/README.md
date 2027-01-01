@@ -67,8 +67,8 @@ File.mkdir_p!("tapes")
     tape: {Shifu.Tape.Jsonl, dir: "tapes"},
     plugins: [
       MyApp.Dice,
-      {Shifu.Model, provider: {Shifu.Model.OpenAI, base_url: "http://localhost:11434/v1"}},
-      {Shifu.DefaultLoop, model_params: %{model: "qwen2.5:1.5b"}}
+      {Shifu.Plugins.Model, provider: {Shifu.Plugins.Model.OpenAI, base_url: "http://localhost:11434/v1"}},
+      {Shifu.Plugins.DefaultLoop, model_params: %{model: "qwen2.5:1.5b"}}
     ]
   )
 ```
@@ -112,27 +112,27 @@ Because of that, options may not hold anonymous functions or pids.
 `Shifu.status(session).position` before an input is where to go to send it differently.
 What has happened outside, such as a changed file, stays.
 
-With the plugin `Shifu.Forking` the model can do that itself: it marks a point, and
+With the plugin `Shifu.Plugins.Forking` the model can do that itself: it marks a point, and
 goes back to it, or to the last input, with a summary of what it found out. It can also
 open [forks](#forks).
 
-For a service with a key, give it a name with `Shifu.Secrets`, and the provider the
+For a service with a key, give it a name with `Shifu.Plugins.Secrets`, and the provider the
 reference. The value is read for each request, is taken out of what is written to the
 Tape, and is never in the options. A key itself is refused, because options show up in
 the log when a process crashes. These go in front of the other plugins:
 
 ```elixir
 [
-  {Shifu.Secrets, secrets: %{"openai" => {:env, "OPENAI_API_KEY"}}},
-  {Shifu.Model,
+  {Shifu.Plugins.Secrets, secrets: %{"openai" => {:env, "OPENAI_API_KEY"}}},
+  {Shifu.Plugins.Model,
    provider:
-     {Shifu.Model.OpenAI,
-      base_url: "https://api.openai.com/v1", api_key: Shifu.secret("openai")}}
+     {Shifu.Plugins.Model.OpenAI,
+      base_url: "https://api.openai.com/v1", api_key: Shifu.Plugins.Secrets.secret("openai")}}
 ]
 ```
 
-`Shifu.Model.OpenAI` is for every service with the chat completions API. There are
-`Shifu.Model.OpenAI.Responses` and `Shifu.Model.Anthropic` as well.
+`Shifu.Plugins.Model.OpenAI` is for every service with the chat completions API. There are
+`Shifu.Plugins.Model.OpenAI.Responses` and `Shifu.Plugins.Model.Anthropic` as well.
 
 `Shifu.Plugin` and `Shifu.Tool` say how to write plugins and tools, and `Shifu` what an
 application can do with a Session.
@@ -159,7 +159,7 @@ concludes with comes back as its result. A fork can have plugins of its own, suc
 cheaper model: `plugins: [...]`, or `config:` with a name from the `:forks` of the
 Session. See [`examples/fork.exs`](examples/fork.exs).
 
-With `Shifu.Forking` the model has a tool `fork` for that. Several calls in one
+With `Shifu.Plugins.Forking` the model has a tool `fork` for that. Several calls in one
 answer work at once, and what each fork concludes is the result of its call, see
 [`examples/research.exs`](examples/research.exs). Without the plugin the model can't.
 

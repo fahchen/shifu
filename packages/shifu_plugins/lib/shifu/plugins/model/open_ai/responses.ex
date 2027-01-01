@@ -1,4 +1,4 @@
-defmodule Shifu.Model.OpenAI.Responses do
+defmodule Shifu.Plugins.Model.OpenAI.Responses do
   @moduledoc """
   A provider for OpenAI's Responses API, using stateless input replay from the
   conversation stored by Shifu.
@@ -8,10 +8,10 @@ defmodule Shifu.Model.OpenAI.Responses do
   still accepts `include: ["reasoning.encrypted_content"]`, but some models that don't
   reason refuse it. A service that wants it gets it from `:model_params`.
 
-  An answer goes back item by item as it came, see `Shifu.Model.Native`. If a plugin
+  An answer goes back item by item as it came, see `Shifu.Plugins.Model.Native`. If a plugin
   changed it, only its text and tools do, without the reasoning.
 
-  The options are those of `Shifu.Model.OpenAI`.
+  The options are those of `Shifu.Plugins.Model.OpenAI`.
 
   The text of a refusal counts as text.
 
@@ -20,13 +20,13 @@ defmodule Shifu.Model.OpenAI.Responses do
   if it also asks for tools it is an error, `{:unfinished_answer, reason}`.
   """
 
-  @behaviour Shifu.Model.Provider
+  @behaviour Shifu.Plugins.Model.Provider
 
-  alias Shifu.Model.Conversation
-  alias Shifu.Model.HTTP
-  alias Shifu.Model.Native
-  alias Shifu.Model.Request
-  alias Shifu.Model.SSE
+  alias Shifu.Plugins.Model.Conversation
+  alias Shifu.Plugins.Model.HTTP
+  alias Shifu.Plugins.Model.Native
+  alias Shifu.Plugins.Model.Request
+  alias Shifu.Plugins.Model.SSE
 
   # The model was cut off. Text is still of use, but a tool call may be incomplete.
   @cut_off ["max_output_tokens", "content_filter"]
@@ -34,10 +34,10 @@ defmodule Shifu.Model.OpenAI.Responses do
   # OpenAI streams a summary. Others, such as DeepSeek, stream the reasoning itself.
   @reasoning ["response.reasoning_summary_text.delta", "response.reasoning_text.delta"]
 
-  @impl Shifu.Model.Provider
+  @impl Shifu.Plugins.Model.Provider
   def init(opts), do: Request.init(opts, __MODULE__)
 
-  @impl Shifu.Model.Provider
+  @impl Shifu.Plugins.Model.Provider
   def request(request, emit, opts) do
     with {:ok, headers, secrets} <- Request.headers(opts, &{"authorization", "Bearer #{&1}"}) do
       url = String.trim_trailing(opts.base_url, "/") <> "/responses"

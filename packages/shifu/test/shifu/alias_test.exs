@@ -1,7 +1,7 @@
 defmodule Shifu.AliasTest do
   use Shifu.SessionCase, async: true
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Tape
 

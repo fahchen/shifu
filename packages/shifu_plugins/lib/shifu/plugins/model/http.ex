@@ -1,9 +1,9 @@
-defmodule Shifu.Model.HTTP do
+defmodule Shifu.Plugins.Model.HTTP do
   @moduledoc """
   Sends a request to a service with `Req`, and reads the answer while it comes in.
 
   The options are those of `Req.new/1`. Some have other defaults here, because a model
-  may think for a while, and what to do about a failure is up to `Shifu.Model`:
+  may think for a while, and what to do about a failure is up to `Shifu.Plugins.Model`:
 
     * `receive_timeout: 600_000` - how long nothing may come in, in milliseconds
     * `retry: false` - a request that is sent again would repeat its pieces

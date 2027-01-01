@@ -5,7 +5,7 @@ defmodule Shifu.Examples.ApprovalDemo do
 
   use Shifu.Plugin
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Tool
 
   @impl Shifu.Plugin
@@ -34,7 +34,7 @@ defmodule Shifu.Examples.ApprovalDemo do
   end
 end
 
-alias Shifu.DefaultLoop
+alias Shifu.Plugins.DefaultLoop
 alias Shifu.Entry
 alias Shifu.Examples.Approval
 alias Shifu.Examples.ApprovalDemo

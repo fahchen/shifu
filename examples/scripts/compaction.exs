@@ -5,7 +5,7 @@ defmodule Shifu.Examples.CompactionDemo do
 
   use Shifu.Plugin
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Tool
 
   @impl Shifu.Plugin
@@ -30,7 +30,7 @@ defmodule Shifu.Examples.CompactionDemo do
   end
 end
 
-alias Shifu.DefaultLoop
+alias Shifu.Plugins.DefaultLoop
 alias Shifu.Examples.Compaction
 alias Shifu.Examples.CompactionDemo
 alias Shifu.Examples.PrintTape

@@ -5,7 +5,7 @@ defmodule Shifu.RewindTest do
 
   import Shifu.Listed
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Examples.AutoLint
   alias Shifu.Examples.Budget

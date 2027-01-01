@@ -1,7 +1,7 @@
-defmodule Shifu.DefaultLoop.RenamedToolTest do
+defmodule Shifu.Plugins.DefaultLoop.RenamedToolTest do
   use Shifu.SessionCase, async: true
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
 
   # As the documentation of `prepare_entry/2` has it.
   defmodule Names do

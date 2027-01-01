@@ -1,7 +1,7 @@
 defmodule Shifu.Examples.SlackBridgeTest do
   use Shifu.ExampleCase, async: true
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Examples.SlackBridge
   alias Shifu.Fold

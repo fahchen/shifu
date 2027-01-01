@@ -1,12 +1,12 @@
-defmodule Shifu.Secrets.Source do
+defmodule Shifu.Plugins.Secrets.Source do
   @moduledoc """
   Where the value of a secret or a variable comes from, such as a vault.
 
-  A module with this behaviour is named in the options of `Shifu.Secrets` as
+  A module with this behaviour is named in the options of `Shifu.Plugins.Secrets` as
   `{module, key}`:
 
       defmodule MyApp.Vault do
-        @behaviour Shifu.Secrets.Source
+        @behaviour Shifu.Plugins.Secrets.Source
 
         @impl true
         def fetch(path), do: MyApp.VaultCache.read(path)
@@ -18,7 +18,7 @@ defmodule Shifu.Secrets.Source do
   A named function of no arguments, such as `&MyApp.Tokens.slack/0`, is a source as
   well, and answers the same way.
 
-  A source has 5 seconds by default, configurable with `:source_timeout` in `Shifu.Secrets`. One that takes longer, raises or answers something else
+  A source has 5 seconds by default, configurable with `:source_timeout` in `Shifu.Plugins.Secrets`. One that takes longer, raises or answers something else
   counts as `:unavailable`, and only the name of the secret and the kind of error are
   logged, such as `RuntimeError`: a message of an exception may hold the value. When
   the plugin starts, a function that doesn't exist is an error, since waiting won't

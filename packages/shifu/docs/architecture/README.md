@@ -103,7 +103,7 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 
 - [做一条 Entry 的函数和它同名](tape.md#entry-有哪些)，[`line` 和 `number`，调用 ID 是位置，发起调用的 `source`](tape.md#结构)
 - [每条线各记各的 ID](tape.md#去重)，[适配器的 `:timeout`](tape.md#存储)，[`fork_reported` 和 `fork_closed` 里有什么](tape.md#结构)，[按线找 Snapshot](tape.md#snapshot)
-- [线的名字](forks.md#fork-和-rewind)，[放下没做完的 Run](forks.md#先放下没做完的)，[`assigns.conclusion`，结论里带上断掉的后台调用](forks.md#带回结论)，[空闲的 fork 怎样接着做、怎样结束，`fork_closed` 由谁写](forks.md#接着做)，[应用能 rewind 空闲的 fork](forks.md#rewind)，[模型 rewind 时写什么](forks.md#工具-mark-和-rewind)，[插件 `Shifu.Forking`](forks.md#让模型自己用)，[fork 里 `Plugin` 各开各的](forks.md#进程)
+- [线的名字](forks.md#fork-和-rewind)，[放下没做完的 Run](forks.md#先放下没做完的)，[`assigns.conclusion`，结论里带上断掉的后台调用](forks.md#带回结论)，[空闲的 fork 怎样接着做、怎样结束，`fork_closed` 由谁写](forks.md#接着做)，[应用能 rewind 空闲的 fork](forks.md#rewind)，[模型 rewind 时写什么](forks.md#工具-mark-和-rewind)，[插件 `Shifu.Plugins.Forking`](forks.md#让模型自己用)，[fork 里 `Plugin` 各开各的](forks.md#进程)
 
 **插件和 Loop**
 

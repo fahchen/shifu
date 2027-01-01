@@ -1,4 +1,4 @@
-defmodule Shifu.Model.Native do
+defmodule Shifu.Plugins.Model.Native do
   @moduledoc """
   What a service sent, item by item, next to the answer that was made of it.
 
@@ -9,7 +9,7 @@ defmodule Shifu.Model.Native do
   It says the same as the answer once more, and what is encrypted may say anything.
   So it is only good for the very answer it came with. If a plugin changes the `:text`,
   the `:tools` or the `:reasoning` of an answer, or anything in here, all of it goes:
-  `Shifu.Model` takes it out before the answer is written, and `items/2` no longer
+  `Shifu.Plugins.Model` takes it out before the answer is written, and `items/2` no longer
   returns it. The service then gets the text and the tools as the plugin left them,
   and the model goes on without what it thought for this answer.
 
@@ -20,7 +20,7 @@ defmodule Shifu.Model.Native do
   send only the text and the tools.
   """
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
 
   @doc """
   Adds the items of a service to a complete answer.

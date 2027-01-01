@@ -1,16 +1,16 @@
-defmodule Shifu.Model.Anthropic do
+defmodule Shifu.Plugins.Model.Anthropic do
   @moduledoc """
   A provider for the Anthropic Messages API.
 
-      provider: {Shifu.Model.Anthropic, base_url: "https://api.anthropic.com/v1",
+      provider: {Shifu.Plugins.Model.Anthropic, base_url: "https://api.anthropic.com/v1",
                  api_key: &MyApp.Secrets.anthropic_key/0}
 
   The `:api_key` and function-valued `:headers` options are thunks so secrets do
   not appear in session configuration. `:max_tokens` defaults to 4096. As with
-  `Shifu.Model.OpenAI`, a key header may not be written into `:headers`, and under
-  `Shifu.Model` the key and header values may be references.
+  `Shifu.Plugins.Model.OpenAI`, a key header may not be written into `:headers`, and under
+  `Shifu.Plugins.Model` the key and header values may be references.
 
-  An answer goes back block by block as it came, see `Shifu.Model.Native`. If a plugin
+  An answer goes back block by block as it came, see `Shifu.Plugins.Model.Native`. If a plugin
   changed it, only its text and tools do, without the thinking, because the service
   refuses a thinking block that was changed, and what it holds can't be read. A model
   goes on without what it thought. One with a budget for thinking doesn't think again
@@ -28,12 +28,12 @@ defmodule Shifu.Model.Anthropic do
   `"schema_enforcement_failed"` there is nothing to use, so it is always one.
   """
 
-  @behaviour Shifu.Model.Provider
+  @behaviour Shifu.Plugins.Model.Provider
 
-  alias Shifu.Model.HTTP
-  alias Shifu.Model.Native
-  alias Shifu.Model.Request
-  alias Shifu.Model.SSE
+  alias Shifu.Plugins.Model.HTTP
+  alias Shifu.Plugins.Model.Native
+  alias Shifu.Plugins.Model.Request
+  alias Shifu.Plugins.Model.SSE
 
   @defaults [headers: [], anthropic_version: "2023-06-01", max_tokens: 4096]
 
@@ -43,7 +43,7 @@ defmodule Shifu.Model.Anthropic do
   # The service says to throw the answer away.
   @given_up ["schema_enforcement_failed"]
 
-  @impl Shifu.Model.Provider
+  @impl Shifu.Plugins.Model.Provider
   def init(opts) do
     opts = Request.init(opts, __MODULE__, @defaults)
 
@@ -59,7 +59,7 @@ defmodule Shifu.Model.Anthropic do
     end
   end
 
-  @impl Shifu.Model.Provider
+  @impl Shifu.Plugins.Model.Provider
   def request(request, emit, opts) do
     with {:ok, headers, secrets} <- Request.headers(opts, &{"x-api-key", &1}) do
       url = String.trim_trailing(opts.base_url, "/") <> "/messages"

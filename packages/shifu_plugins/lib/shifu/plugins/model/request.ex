@@ -1,11 +1,11 @@
-defmodule Shifu.Model.Request do
+defmodule Shifu.Plugins.Model.Request do
   @moduledoc false
 
-  alias Shifu.DefaultLoop
-  alias Shifu.Model.Conversation
-  alias Shifu.Model.HTTP
-  alias Shifu.Model.Native
-  alias Shifu.Model.SSE
+  alias Shifu.Plugins.DefaultLoop
+  alias Shifu.Plugins.Model.Conversation
+  alias Shifu.Plugins.Model.HTTP
+  alias Shifu.Plugins.Model.Native
+  alias Shifu.Plugins.Model.SSE
   alias Shifu.Tool
 
   @defaults [base_url: nil, api_key: nil, headers: [], req_options: []]
@@ -56,7 +56,7 @@ defmodule Shifu.Model.Request do
       (header = written_auth(opts.headers)) != nil ->
         raise ArgumentError,
               "the header #{inspect(header)} may not be written in :headers: use " <>
-                "Shifu.secret/1 with Shifu.Model, or a function for all headers"
+                "Shifu.Plugins.Secrets.secret/1 with Shifu.Plugins.Model, or a function for all headers"
 
       true ->
         _request = HTTP.new(opts.req_options)
@@ -92,7 +92,7 @@ defmodule Shifu.Model.Request do
     end
   end
 
-  @doc "Notes in the answer which service it is from, see `Shifu.Model.Native`."
+  @doc "Notes in the answer which service it is from, see `Shifu.Plugins.Model.Native`."
   @spec from({:ok, DefaultLoop.answer()} | error, String.t()) ::
           {:ok, DefaultLoop.answer()} | error
         when error: {:error, term()}
@@ -117,7 +117,7 @@ defmodule Shifu.Model.Request do
     end)
   end
 
-  @doc "The error of `Shifu.Model.HTTP` without secrets, with what the service says in it."
+  @doc "The error of `Shifu.Plugins.Model.HTTP` without secrets, with what the service says in it."
   @spec reason(HTTP.reason(), [String.t()]) :: Tool.failure()
   def reason({:no_retry, reason}, secrets), do: no_retry(reason(reason, secrets))
 

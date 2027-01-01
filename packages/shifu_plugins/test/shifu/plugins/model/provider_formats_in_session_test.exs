@@ -1,10 +1,10 @@
-defmodule Shifu.Model.ProviderFormatsInSessionTest do
+defmodule Shifu.Plugins.Model.ProviderFormatsInSessionTest do
   use Shifu.SessionCase, async: true
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.FakeService
-  alias Shifu.Model.Anthropic
-  alias Shifu.Model.OpenAI.Responses
+  alias Shifu.Plugins.Model.Anthropic
+  alias Shifu.Plugins.Model.OpenAI.Responses
 
   @url "http://service.test/v1"
   @events {:response, 200, [{"content-type", "text/event-stream; charset=utf-8"}]}
@@ -70,7 +70,7 @@ defmodule Shifu.Model.ProviderFormatsInSessionTest do
           ]
         },
         plugins: [
-          {Shifu.Model, provider: {provider, base_url: @url, req_options: service}},
+          {Shifu.Plugins.Model, provider: {provider, base_url: @url, req_options: service}},
           {DefaultLoop, model_params: %{model: "integration-test"}}
         ]
       )

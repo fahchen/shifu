@@ -3,11 +3,11 @@ defmodule Shifu.ContinueForkTest do
 
   use Shifu.SessionCase, async: true
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.FaultyTape
   alias Shifu.Forked
-  alias Shifu.Forking
+  alias Shifu.Plugins.Forking
   alias Shifu.Held
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names

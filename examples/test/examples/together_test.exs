@@ -2,7 +2,7 @@ defmodule Shifu.Examples.TogetherTest do
   use Shifu.SessionCase, async: true
 
   alias Shifu.Chat
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Examples.AutoLint
   alias Shifu.Examples.BackgroundTests
   alias Shifu.Examples.Backup

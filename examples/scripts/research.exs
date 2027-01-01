@@ -6,7 +6,7 @@ defmodule Shifu.Examples.ResearchDemo do
 
   use Shifu.Plugin
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Tool
 
   @topics ["Elixir", "Erlang", "OTP"]
@@ -83,10 +83,10 @@ defmodule Shifu.Examples.ResearchPrinter do
   end
 end
 
-alias Shifu.DefaultLoop
+alias Shifu.Plugins.DefaultLoop
 alias Shifu.Examples.ResearchDemo
 alias Shifu.Examples.ResearchPrinter
-alias Shifu.Forking
+alias Shifu.Plugins.Forking
 alias Shifu.Tape
 
 {:ok, server} = Tape.Memory.start_link([])

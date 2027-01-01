@@ -1,7 +1,7 @@
-defmodule Shifu.Model.OpenAI.AnswerTest do
+defmodule Shifu.Plugins.Model.OpenAI.AnswerTest do
   use ExUnit.Case, async: true
 
-  alias Shifu.Model.OpenAI.Answer
+  alias Shifu.Plugins.Model.OpenAI.Answer
 
   # The chunks are in the form the services document or send, see each test.
 

@@ -1,7 +1,7 @@
-defmodule Shifu.DefaultLoop.AnswerSchemaTest do
+defmodule Shifu.Plugins.DefaultLoop.AnswerSchemaTest do
   use ExUnit.Case, async: true
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Kernel.Schema
 
   test "it takes what the loop can work with" do

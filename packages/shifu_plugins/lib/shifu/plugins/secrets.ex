@@ -1,23 +1,23 @@
-defmodule Shifu.Secrets do
+defmodule Shifu.Plugins.Secrets do
   @moduledoc """
   A plugin that gives secrets and variables names, and reads them when they are used.
 
       plugins: [
-        {Shifu.Secrets,
+        {Shifu.Plugins.Secrets,
          variables: %{"org" => "acme"},
          secrets: %{
            "github" => {MyApp.Vault, "kv/agents/github"},
            "slack" => {:env, "SLACK_TOKEN", optional: true}
          }},
-        {MyApp.GitHub, org: Shifu.variable("org"), token: Shifu.secret("github")},
+        {MyApp.GitHub, org: Shifu.Plugins.Secrets.variable("org"), token: Shifu.Plugins.Secrets.secret("github")},
         MyApp.Loop
       ]
 
   Other plugins are configured with the references, and their tools get the values:
 
       run: fn %{"title" => title}, context ->
-        with {:ok, org} <- Shifu.Secrets.fetch(context, opts[:org]),
-             {:ok, token} <- Shifu.Secrets.fetch(context, opts[:token]) do
+        with {:ok, org} <- Shifu.Plugins.Secrets.fetch(context, opts[:org]),
+             {:ok, token} <- Shifu.Plugins.Secrets.fetch(context, opts[:token]) do
           GitHub.open_issue(org, title, token)
         end
       end
@@ -37,7 +37,7 @@ defmodule Shifu.Secrets do
       check at startup. Defaults to `5_000`.
 
   A source is `{:env, "NAME"}`, `{module, key}` for a module with the
-  `Shifu.Secrets.Source` behaviour, or a named function such as
+  `Shifu.Plugins.Secrets.Source` behaviour, or a named function such as
   `&MyApp.Tokens.slack/0`. To have the Session start without it, add
   `optional: true` at the end: `{:env, "NAME", optional: true}` or
   `{&MyApp.Tokens.slack/0, optional: true}`. A variable that is a tuple of two with an
@@ -105,11 +105,11 @@ defmodule Shifu.Secrets do
   require Logger
 
   alias Shifu.Entry
-  alias Shifu.Secrets.Keeper
-  alias Shifu.Secrets.Redaction
-  alias Shifu.Secrets.Ref
-  alias Shifu.Secrets.Scope
-  alias Shifu.Secrets.Source
+  alias Shifu.Plugins.Secrets.Keeper
+  alias Shifu.Plugins.Secrets.Redaction
+  alias Shifu.Plugins.Secrets.Ref
+  alias Shifu.Plugins.Secrets.Scope
+  alias Shifu.Plugins.Secrets.Source
   alias Shifu.Tool
   alias Shifu.Tool.Context
 
@@ -125,7 +125,7 @@ defmodule Shifu.Secrets do
     * `{:secret_unavailable, name}`, `{:variable_unavailable, name}` - the source
       can't be reached, or the processes of this plugin are gone
     * `{:unknown_secret, name}`, `{:unknown_variable, name}` - nobody gave that name
-    * `:not_configured` - the Session has no `Shifu.Secrets`
+    * `:not_configured` - the Session has no `Shifu.Plugins.Secrets`
     * `{:rejected, reason}`, `{:held, reason}` - a plugin denied the read, or has it
       wait
     * `:cancelled` - the read ended without a value, such as by a stop
@@ -220,7 +220,7 @@ defmodule Shifu.Secrets do
   `term` without the secrets that are kept right now, for what doesn't go through the
   plugin, such as a piece for `emit`:
 
-      context.emit.(Shifu.Secrets.redact(context, line))
+      context.emit.(Shifu.Plugins.Secrets.redact(context, line))
 
   A value that is split over two pieces isn't found. It exits if the process of the
   plugin is gone, rather than returning what may hold a secret.
@@ -233,7 +233,7 @@ defmodule Shifu.Secrets do
   What to add to the environment of a command, so that it doesn't get the variables
   that secrets come from:
 
-      System.cmd("bash", ["-c", command], env: Shifu.Secrets.hidden_env(context))
+      System.cmd("bash", ["-c", command], env: Shifu.Plugins.Secrets.hidden_env(context))
 
   It exits if the processes of the plugin are gone, rather than letting the command
   have them.
@@ -259,7 +259,7 @@ defmodule Shifu.Secrets do
   end
 
   @doc false
-  # For `Shifu.Model`, which goes without what is declared `optional` and not there.
+  # For `Shifu.Plugins.Model`, which goes without what is declared `optional` and not there.
   @spec fetch_or_absent(Context.t() | Shifu.thread(), Ref.t()) ::
           {:ok, term()} | :absent | {:error, error()}
   def fetch_or_absent(%Context{thread: thread} = context, %Ref{} = ref),

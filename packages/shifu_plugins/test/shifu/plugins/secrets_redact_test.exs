@@ -1,12 +1,12 @@
-defmodule Shifu.SecretsRedactTest do
+defmodule Shifu.Plugins.SecretsRedactTest do
   use Shifu.SessionCase, async: false
 
   import ExUnit.CaptureLog
 
   alias Shifu.Entry
   alias Shifu.Kernel.Names
-  alias Shifu.Secrets
-  alias Shifu.Secrets.Redaction
+  alias Shifu.Plugins.Secrets
+  alias Shifu.Plugins.Secrets.Redaction
   alias Shifu.Tape
 
   @moduletag :tmp_dir
@@ -30,9 +30,9 @@ defmodule Shifu.SecretsRedactTest do
 
   # A source that does what the Agent behind the key says.
   defmodule Vault do
-    @behaviour Shifu.Secrets.Source
+    @behaviour Shifu.Plugins.Secrets.Source
 
-    @impl Shifu.Secrets.Source
+    @impl Shifu.Plugins.Secrets.Source
     def fetch(session), do: Elixir.Agent.get(session, & &1).()
   end
 
@@ -55,7 +55,7 @@ defmodule Shifu.SecretsRedactTest do
   # Reads, and returns what `result` makes of the value.
   defp reading(result, name \\ "github") do
     tool(fn _args, context ->
-      {:ok, value} = Secrets.fetch(context, Shifu.secret(name))
+      {:ok, value} = Secrets.fetch(context, Secrets.secret(name))
       result.(value)
     end)
   end
@@ -207,20 +207,20 @@ defmodule Shifu.SecretsRedactTest do
     end
 
     defmodule Echoes do
-      @behaviour Shifu.Model.Provider
+      @behaviour Shifu.Plugins.Model.Provider
 
-      @impl Shifu.Model.Provider
+      @impl Shifu.Plugins.Model.Provider
       def init(opts), do: System.fetch_env!(opts[:env])
 
-      @impl Shifu.Model.Provider
+      @impl Shifu.Plugins.Model.Provider
       def request(_request, _emit, text) do
         answer = %{text: "it is " <> text, tools: [], reasoning: text}
-        {:ok, Shifu.Model.Native.put(answer, :test, [%{"said" => text}])}
+        {:ok, Shifu.Plugins.Model.Native.put(answer, :test, [%{"said" => text}])}
       end
     end
 
     test "of the answer of the model, which isn't refused for it", context do
-      model = {Shifu.Model, provider: {Echoes, env: @env}}
+      model = {Shifu.Plugins.Model, provider: {Echoes, env: @env}}
       session = session(context, %{"hold" => holding(self())}, more: [model])
       call(session, "hold", "c1", background: true)
       assert_receive {:holding, held}
@@ -283,7 +283,7 @@ defmodule Shifu.SecretsRedactTest do
       end
 
       toolbox = %{"model" => [run: model], "use" => reading(fn _value -> {:ok, "read"} end)}
-      session = session(context, toolbox, more: [Shifu.DefaultLoop])
+      session = session(context, toolbox, more: [Shifu.Plugins.DefaultLoop])
       :ok = send_and_wait(session, "m1", "go")
       await_idle(context)
 
@@ -376,9 +376,9 @@ defmodule Shifu.SecretsRedactTest do
 
       twice =
         tool(fn _args, context ->
-          {:ok, old} = Secrets.fetch(context, Shifu.secret("github"))
+          {:ok, old} = Secrets.fetch(context, Secrets.secret("github"))
           Elixir.Agent.update(value, fn _old -> "made-up-new-value" end)
-          {:ok, new} = Secrets.fetch(context, Shifu.secret("github"))
+          {:ok, new} = Secrets.fetch(context, Secrets.secret("github"))
           {:ok, [old, new]}
         end)
 
@@ -446,8 +446,8 @@ defmodule Shifu.SecretsRedactTest do
 
       twice =
         tool(fn _args, context ->
-          {:ok, "hub"} = Secrets.fetch(context, Shifu.secret("hub"))
-          {:ok, "hub"} = Secrets.fetch(context, Shifu.secret("hub"))
+          {:ok, "hub"} = Secrets.fetch(context, Secrets.secret("hub"))
+          {:ok, "hub"} = Secrets.fetch(context, Secrets.secret("hub"))
           {:ok, "done"}
         end)
 
@@ -563,7 +563,7 @@ defmodule Shifu.SecretsRedactTest do
 
       try do
         reading =
-          Task.async(fn -> Secrets.fetch(Shifu.thread(session), Shifu.secret("github")) end)
+          Task.async(fn -> Secrets.fetch(Shifu.thread(session), Secrets.secret("github")) end)
 
         assert Task.await(reading) == {:ok, @token}
 
@@ -685,7 +685,7 @@ defmodule Shifu.SecretsRedactTest do
       piece =
         tool(fn _args, context ->
           context.emit.(Secrets.redact(context, "nothing read"))
-          {:ok, value} = Secrets.fetch(context, Shifu.secret("github"))
+          {:ok, value} = Secrets.fetch(context, Secrets.secret("github"))
           context.emit.(Secrets.redact(context, "line with " <> value))
           {:ok, "done"}
         end)

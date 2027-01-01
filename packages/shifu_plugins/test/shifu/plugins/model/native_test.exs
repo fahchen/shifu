@@ -1,7 +1,7 @@
-defmodule Shifu.Model.NativeTest do
+defmodule Shifu.Plugins.Model.NativeTest do
   use ExUnit.Case, async: true
 
-  alias Shifu.Model.Native
+  alias Shifu.Plugins.Model.Native
 
   @items [%{"type" => "text", "text" => "hi"}]
   @answer %{text: "hi", tools: [%{id: "1", name: "read", args: %{}}], reasoning: "greet"}

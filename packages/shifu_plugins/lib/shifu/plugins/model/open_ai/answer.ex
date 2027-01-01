@@ -1,4 +1,4 @@
-defmodule Shifu.Model.OpenAI.Answer do
+defmodule Shifu.Plugins.Model.OpenAI.Answer do
   @moduledoc """
   Puts together an answer from the chunks of the chat completions format.
 
@@ -21,8 +21,8 @@ defmodule Shifu.Model.OpenAI.Answer do
 
   use TypedStructor
 
-  alias Shifu.DefaultLoop
-  alias Shifu.Model.Provider
+  alias Shifu.Plugins.DefaultLoop
+  alias Shifu.Plugins.Model.Provider
 
   typed_structor type_kind: :opaque do
     field :text, iodata(), default: []
@@ -164,7 +164,7 @@ defmodule Shifu.Model.OpenAI.Answer do
   defp arguments(json), do: if(String.trim(json) == "", do: {:ok, %{}}, else: JSON.decode(json))
 
   # Results refer to the ID, so it has to be the only one. Without one,
-  # Shifu.Model.Conversation makes one up.
+  # Shifu.Plugins.Model.Conversation makes one up.
   defp put_id(tool, id, done) do
     if id == nil or Enum.any?(done, &(&1[:id] == id)), do: tool, else: Map.put(tool, :id, id)
   end

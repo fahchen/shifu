@@ -448,7 +448,7 @@ defmodule Shifu.LimitsTest do
     session = start(context, opts)
     guard = {Guard, on_crash: :fail_run, init: init(switch)}
     toolbox = {Shifu.Toolbox, tools: Forked.toolbox(self())}
-    own = Held.name([guard, Shifu.DefaultLoop, toolbox])
+    own = Held.name([guard, Shifu.Plugins.DefaultLoop, toolbox])
     :ok = fork_and_wait(session, "wait here", id: "f1", plugins: own)
     assert_receive {:waiting, "here", _model, _context}
 

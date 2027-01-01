@@ -1,13 +1,13 @@
-defmodule Shifu.Model.OpenAI do
+defmodule Shifu.Plugins.Model.OpenAI do
   @moduledoc """
   A provider for services with the chat completions API of OpenAI.
 
   Many others have it as well, such as Ollama, llama.cpp, vLLM and DeepSeek.
 
-      provider: {Shifu.Model.OpenAI, base_url: "http://localhost:11434/v1"}
+      provider: {Shifu.Plugins.Model.OpenAI, base_url: "http://localhost:11434/v1"}
 
       provider:
-        {Shifu.Model.OpenAI,
+        {Shifu.Plugins.Model.OpenAI,
          base_url: "https://api.openai.com/v1", api_key: &MyApp.Secrets.openai_key/0}
 
   ## Options
@@ -15,14 +15,14 @@ defmodule Shifu.Model.OpenAI do
     * `:base_url` - where the API is, up to and including the version. Required.
     * `:api_key` - a function that returns the key. A key itself is refused,
       because options show up in the log when a process crashes. Under
-      `Shifu.Model` it may be a reference such as `Shifu.secret("openai")`, see
+      `Shifu.Plugins.Model` it may be a reference such as `Shifu.Plugins.Secrets.secret("openai")`, see
       there.
     * `:headers` - more headers as `{name, value}`, or a function that returns them
       if they are secret. A value written into `authorization`, `x-api-key`,
       `api-key`, `x-goog-api-key`, `proxy-authorization` or `cookie` is refused.
-      Under `Shifu.Model` a value may be a reference.
+      Under `Shifu.Plugins.Model` a value may be a reference.
     * `:req_options` - options for `Req`, which sends the requests. See
-      `Shifu.Model.HTTP` for what is different by default. Some examples:
+      `Shifu.Plugins.Model.HTTP` for what is different by default. Some examples:
 
           # Answers have to go on within a minute, not ten
           [receive_timeout: 60_000]
@@ -49,9 +49,9 @@ defmodule Shifu.Model.OpenAI do
     * `:finish_reason` - as the service says it. `"length"` means that the text was
       cut short.
     * `:usage` - the number of tokens, if the service tells
-    * `:extra` - what the service may want back, see `Shifu.Model.OpenAI.Answer`. It
+    * `:extra` - what the service may want back, see `Shifu.Plugins.Model.OpenAI.Answer`. It
       is sent along with the conversation, but not after a change to another
-      service, see `Shifu.Model.Native`.
+      service, see `Shifu.Plugins.Model.Native`.
 
   ## Errors
 
@@ -68,7 +68,7 @@ defmodule Shifu.Model.OpenAI do
 
   An error that the same request would get again comes as `{:no_retry, error}`: a wrong
   request or key, no money left, and `:invalid_api_key`. If the service says how long to
-  wait, it is `{:retry_after, milliseconds, error}`. `Shifu.Model.HTTP` says which status
+  wait, it is `{:retry_after, milliseconds, error}`. `Shifu.Plugins.Model.HTTP` says which status
   means what. This goes for the other providers of Shifu, too.
 
   If a function for a secret breaks, the error names the exception, but not its
@@ -77,22 +77,22 @@ defmodule Shifu.Model.OpenAI do
   The key is removed from what the service says, should it repeat it.
   """
 
-  @behaviour Shifu.Model.Provider
+  @behaviour Shifu.Plugins.Model.Provider
 
-  alias Shifu.Model.Conversation
-  alias Shifu.Model.HTTP
-  alias Shifu.Model.Native
-  alias Shifu.Model.OpenAI.Answer
-  alias Shifu.Model.Request
-  alias Shifu.Model.SSE
+  alias Shifu.Plugins.Model.Conversation
+  alias Shifu.Plugins.Model.HTTP
+  alias Shifu.Plugins.Model.Native
+  alias Shifu.Plugins.Model.OpenAI.Answer
+  alias Shifu.Plugins.Model.Request
+  alias Shifu.Plugins.Model.SSE
 
   # Only names go into the messages.
-  @impl Shifu.Model.Provider
+  @impl Shifu.Plugins.Model.Provider
   def init(opts) do
     Request.init(opts, __MODULE__)
   end
 
-  @impl Shifu.Model.Provider
+  @impl Shifu.Plugins.Model.Provider
   def request(request, emit, opts) do
     with {:ok, headers, secrets} <- Request.headers(opts, &{"authorization", "Bearer #{&1}"}) do
       url = String.trim_trailing(opts.base_url, "/") <> "/chat/completions"

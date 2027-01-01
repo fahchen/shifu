@@ -1,8 +1,8 @@
-defmodule Shifu.Model.OpenAITest do
+defmodule Shifu.Plugins.Model.OpenAITest do
   use ExUnit.Case, async: true
 
   alias Shifu.FakeService
-  alias Shifu.Model.OpenAI
+  alias Shifu.Plugins.Model.OpenAI
 
   @key "sk-very-secret"
   @url "http://service.test/v1"
@@ -306,8 +306,8 @@ defmodule Shifu.Model.OpenAITest do
     url = [base_url: "http://localhost:1"]
 
     for {opts, message} <- [
-          {[], "Shifu.Model.OpenAI needs a :base_url with http:// or https://"},
-          {[key: @key] ++ url, "unknown options for Shifu.Model.OpenAI: [:key]"},
+          {[], "Shifu.Plugins.Model.OpenAI needs a :base_url with http:// or https://"},
+          {[key: @key] ++ url, "unknown options for Shifu.Plugins.Model.OpenAI: [:key]"},
           {[api_key: @key] ++ url, ":api_key has to be a function that returns the key"}
         ],
         do: assert_raise(ArgumentError, message, fn -> OpenAI.init(opts) end)

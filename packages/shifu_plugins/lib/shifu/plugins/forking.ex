@@ -1,9 +1,9 @@
-defmodule Shifu.Forking do
+defmodule Shifu.Plugins.Forking do
   @moduledoc """
   Lets the model work in forks and leave a part of its work behind, with the tools `fork`,
   `continue_fork`, `close_fork`, `mark` and `rewind`. Without this plugin it has none of them.
 
-      plugins: [Shifu.Forking, {Shifu.Model, model}, Shifu.DefaultLoop]
+      plugins: [Shifu.Plugins.Forking, {Shifu.Plugins.Model, model}, Shifu.Plugins.DefaultLoop]
 
   `fork` takes a `task` and has a fork work on it, see `Shifu.fork/3`. The fork
   goes on with the conversation, or with `blank: true` starts a new one. Several of
@@ -35,7 +35,7 @@ defmodule Shifu.Forking do
   that denies the call of `rewind` in `c:Shifu.Plugin.check_entry/2`.
 
   Nothing limits how often it goes back either, and each summary counts as a new
-  input, so `Shifu.DefaultLoop` starts over in counting calls that keep failing.
+  input, so `Shifu.Plugins.DefaultLoop` starts over in counting calls that keep failing.
   An application that wants a limit denies the call there as well.
   """
 

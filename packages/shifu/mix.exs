@@ -89,7 +89,7 @@ defmodule Shifu.MixProject do
       # Named in the documentation, but not a part of the package.
       skip_code_autolink_to: &String.starts_with?(&1, "Shifu.Examples."),
       groups_for_modules: [
-        "Default loop and models": [Shifu.DefaultLoop, ~r/^Shifu\.Model/],
+        "Default loop and models": [Shifu.Plugins.DefaultLoop, ~r/^Shifu\.Model/],
         Storage: ~r/^Shifu\.Tape/
       ]
     ]

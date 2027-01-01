@@ -1,12 +1,12 @@
-defmodule Shifu.ForkingForkTest do
-  @moduledoc "`Shifu.Forking`: the model works in forks, and goes back in one."
+defmodule Shifu.Plugins.ForkingForkTest do
+  @moduledoc "`Shifu.Plugins.Forking`: the model works in forks, and goes back in one."
 
   use Shifu.SessionCase, async: true
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Forked
-  alias Shifu.Forking
+  alias Shifu.Plugins.Forking
   alias Shifu.Held
   alias Shifu.Kernel.Names
   alias Shifu.PluginCrash
@@ -196,7 +196,7 @@ defmodule Shifu.ForkingForkTest do
 
   test "a list of plugins is not for the model to give", context do
     session = open_session(context)
-    forks(context, [fork("a", %{"config" => ["Shifu.Forking"]})])
+    forks(context, [fork("a", %{"config" => ["Shifu.Plugins.Forking"]})])
     :ok = send_and_wait(session, "m1", "go")
 
     assert [denied: {:invalid_args, _errors}] = results(over(context, session), "fork")

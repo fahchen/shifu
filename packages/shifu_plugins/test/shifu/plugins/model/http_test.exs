@@ -1,8 +1,8 @@
-defmodule Shifu.Model.HTTPTest do
+defmodule Shifu.Plugins.Model.HTTPTest do
   use ExUnit.Case, async: true
 
   alias Shifu.FakeService
-  alias Shifu.Model.HTTP
+  alias Shifu.Plugins.Model.HTTP
 
   @url "http://service.test/v1/x"
   @ok {:response, 200, []}

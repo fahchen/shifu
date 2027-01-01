@@ -1,7 +1,7 @@
 defmodule Shifu.Examples.AllTest do
   use Shifu.ExampleCase, async: true
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Examples.Approval
   alias Shifu.Examples.AutoLint
   alias Shifu.Examples.BackgroundTests

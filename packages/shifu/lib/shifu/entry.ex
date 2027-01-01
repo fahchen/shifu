@@ -56,7 +56,7 @@ defmodule Shifu.Entry do
   | `:completed` | `nil` | nothing was left to do in it |
   | `:cancelled` | `:stopped` | somebody stopped it |
   | `:cancelled` | `:forked`, `:rewound` | a line goes on from the middle of it |
-  | `:failed` | `{:model_failed, reason}` | what `Shifu.DefaultLoop` says of a request that failed. Another loop may give another reason. |
+  | `:failed` | `{:model_failed, reason}` | what `Shifu.Plugins.DefaultLoop` says of a request that failed. Another loop may give another reason. |
   | `:failed` | `{:plugin_crashed, plugin}` | a plugin broke with every try, see `:on_crash` in `Shifu.Plugin` |
   | `:crashed` | `:run_crashed`, `:thread_restarted` | it kept breaking, last by that. See `:max_run_restarts` in `Shifu.start_session/1` |
 

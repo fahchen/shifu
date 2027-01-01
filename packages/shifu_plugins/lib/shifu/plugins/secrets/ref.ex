@@ -1,10 +1,10 @@
-defmodule Shifu.Secrets.Ref do
+defmodule Shifu.Plugins.Secrets.Ref do
   @moduledoc """
-  Stands for a secret or a variable by its name, see `Shifu.secret/1` and
-  `Shifu.variable/1`.
+  Stands for a secret or a variable by its name, see `Shifu.Plugins.Secrets.secret/1` and
+  `Shifu.Plugins.Secrets.variable/1`.
 
   It holds no value, so it may be in the options of a plugin, in a log or on a
-  Tape. `Shifu.Secrets.fetch/2` gets the value.
+  Tape. `Shifu.Plugins.Secrets.fetch/2` gets the value.
   """
 
   use TypedStructor

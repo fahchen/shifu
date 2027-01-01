@@ -14,7 +14,7 @@ defmodule Shifu.ForkTest do
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.Queue
-  alias Shifu.Secrets
+  alias Shifu.Plugins.Secrets
   alias Shifu.Starting
   alias Shifu.Toolbox
 
@@ -630,7 +630,7 @@ defmodule Shifu.ForkTest do
 
   test "each line takes out the secrets that it has read", context do
     echo = fn _args, context ->
-      {:ok, value} = Secrets.fetch(context, Shifu.secret("token"))
+      {:ok, value} = Secrets.fetch(context, Secrets.secret("token"))
       send(context.session.assigns.test, {:read, context.line, Secrets.redact(context, value)})
       {:ok, "it is #{value}"}
     end
@@ -660,7 +660,7 @@ defmodule Shifu.ForkTest do
     test = context.owner
 
     late = fn _args, context ->
-      {:ok, value} = Secrets.fetch(context, Shifu.secret("token"))
+      {:ok, value} = Secrets.fetch(context, Secrets.secret("token"))
       send(test, {:holding, self(), context.call_id})
       receive(do: (:go_on -> {:ok, "it is #{value}"}))
     end

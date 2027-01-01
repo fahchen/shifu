@@ -95,7 +95,7 @@ main 23  run_finished   run: {"main", 19}, status: :completed
 - **连续崩溃有上限，默认 5 次。** 数的是上一次清零以后，这条线上有几条 `run_restarted`，不数 `:session_closed` 的。有一个 Run `:completed` 或 `:crashed` 就清零，中间某个工具成功了不清零。（已定）`:cancelled` 也清零，因为用户点停止不是失败；`:failed` 不清零。（提案）选项叫 `max_run_restarts`。（提案）
 - **马上重启，不等。** 和 OTP 一样。（已定）所以外面的服务断一秒，5 次也可能用完。
 - **超过上限，** 写 `run_finished`，`status` 是 `:crashed`，订阅的人收到它和空闲的通知。Session 不关，也不自动开新的 Run。有了新的输入就开，从 0 数起。（已定）
-- **请求模型已经记下失败的，** 不再请求，这个 Run 记 `:failed`。因为它的次数已经由 `Shifu.Model` 用完了。（提案）
+- **请求模型已经记下失败的，** 不再请求，这个 Run 记 `:failed`。因为它的次数已经由 `Shifu.Plugins.Model` 用完了。（提案）
 - **已经要求停止的不接着跑。** Tape 上有停这个 Run 的 `stop_requested`，就直接写 `run_finished`，`status` 是 `:cancelled`。（提案）
 - **崩溃时不写 `run_finished`。** 只有正常跑完、失败、要求停止或超过上限才写。（已定）
 
@@ -133,7 +133,7 @@ background  deploy 完成，写下结局
 
 - **后台调用还在跑，也算空闲。** background Run 一直开着，不看它。不然只要有一个一直开着的服务，就永远等不到空闲。（已定）
 - **重新打开时没事可做，不通知。** 不然刚订阅的人会以为自己的输入已经处理完了。进程崩溃后重启的照样通知，因为崩溃可能吞掉了那一条。（已定）
-- **插件也用得上。** 比如 `Shifu.Secrets` 靠它决定[密钥遮到什么时候](secrets.md#遮)。
+- **插件也用得上。** 比如 `Shifu.Plugins.Secrets` 靠它决定[密钥遮到什么时候](secrets.md#遮)。
 - **fork 空闲，后台调用也都有了结局，** 就告诉开它的那条线，见[带回结论](forks.md#带回结论)。（已定）
 
 ## `Shifu.push`

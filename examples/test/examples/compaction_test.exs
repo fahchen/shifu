@@ -3,7 +3,7 @@ defmodule Shifu.Examples.CompactionTest do
 
   import Shifu.ExampleCase, only: [break_everywhere: 2]
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Examples.Approval
   alias Shifu.Examples.AutoLint

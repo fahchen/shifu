@@ -2,7 +2,7 @@ defmodule Shifu.BackgroundCallTest do
   use Shifu.SessionCase, async: true
 
   alias Shifu.Caller
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.FaultyTape
   alias Shifu.Kernel.Names

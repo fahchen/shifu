@@ -48,7 +48,7 @@ defmodule Shifu do
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.SessionSupervisor
-  alias Shifu.Secrets.Ref
+  alias Shifu.Plugins.Secrets.Ref
 
   @main Lines.main()
 
@@ -133,7 +133,7 @@ defmodule Shifu do
   Options have to be storable: no anonymous functions, pids, references or ports,
   anywhere inside them. A named function such as `&MyApp.key/0` is fine. Otherwise it
   is `{:error, {:unstorable_option, plugin, option}}`. A secret that is written into an
-  option is on the Tape, so give its name, see `Shifu.Secrets`.
+  option is on the Tape, so give its name, see `Shifu.Plugins.Secrets`.
 
   This returns once `init` of each plugin has answered, or with what one of them did
   wrong. The processes that plugins bring start after that. Until they have, `status/1`
@@ -179,7 +179,7 @@ defmodule Shifu do
   The calling process closes it, and waits until its processes have ended: the calls
   first, then the processes of plugins, then the rest. There is no time limit, and it
   holds up no other Session. A call that is cut off this way is `:unknown` with
-  `:lost`, unless its tool has another try left, or `:resend`, as the one of `Shifu.Model`
+  `:lost`, unless its tool has another try left, or `:resend`, as the one of `Shifu.Plugins.Model`
   has: then it runs again once the Session is started again. One in the background is
   `:unknown` with `:restarted` in any case.
   """
@@ -205,7 +205,7 @@ defmodule Shifu do
   end
 
   @doc """
-  Stands for the secret of that name, in the options of a plugin. `Shifu.Secrets`
+  Stands for the secret of that name, in the options of a plugin. `Shifu.Plugins.Secrets`
   names it and reads it.
   """
   @spec secret(String.t()) :: Ref.t()
@@ -269,7 +269,7 @@ defmodule Shifu do
   Its `init` is asked again. Processes of it whose child specification is as before go
   on, the others are ended and started again, also if a tool of it runs.
 
-  If `:redact` of `Shifu.Secrets` is turned off, what was read before that is still taken
+  If `:redact` of `Shifu.Plugins.Secrets` is turned off, what was read before that is still taken
   out, until the line is idle.
   """
   @spec update_plugin(session(), Shifu.Plugin.id(), keyword(), line: Entry.line()) :: reply()
@@ -519,7 +519,7 @@ defmodule Shifu do
 
   It is a call, with `"fork"` as its tool. So plugins are asked, a stop ends it, and
   it ends in a `:call_finished` entry: the value is what the loop concluded with, for
-  `Shifu.DefaultLoop` the last answer of the model. Nothing else of the fork comes
+  `Shifu.Plugins.DefaultLoop` the last answer of the model. Nothing else of the fork comes
   back. `Shifu.rewind/4` to the last position of a fork that is idle takes over
   what it has.
 
@@ -531,8 +531,8 @@ defmodule Shifu do
   A fork that has answered is idle, and remembers all it did. `push/3` with its `:line` gives
   it more to do, and it is started for that if it has no process, as after a restart. The line
   it was opened from gets a `:fork_reported` with what it concludes then, also if that is that
-  it was stopped, and `Shifu.DefaultLoop` tells the model so with its next request. The model
-  has the tools `continue_fork` and `close_fork` with `Shifu.Forking`. `close_fork/2` is for one
+  it was stopped, and `Shifu.Plugins.DefaultLoop` tells the model so with its next request. The model
+  has the tools `continue_fork` and `close_fork` with `Shifu.Plugins.Forking`. `close_fork/2` is for one
   that nobody needs any more.
 
   ## Options

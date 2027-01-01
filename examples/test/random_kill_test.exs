@@ -9,7 +9,7 @@ defmodule Shifu.RandomKillTest do
   # Excluded to see what the other tests cover by themselves.
   @moduletag :random
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Kernel.Names
 

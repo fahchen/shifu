@@ -1,6 +1,6 @@
-defmodule Shifu.Model.Conversation do
+defmodule Shifu.Plugins.Model.Conversation do
   @moduledoc """
-  Puts the conversation of `Shifu.DefaultLoop` in the order that models expect.
+  Puts the conversation of `Shifu.Plugins.DefaultLoop` in the order that models expect.
 
   The loop keeps messages in the order they were written. Models are stricter:
 
@@ -22,7 +22,7 @@ defmodule Shifu.Model.Conversation do
   thought for them was about messages that are gone.
   """
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
 
   @typedoc """
     * `{:user, content}` - text, or a list of maps for content with other parts

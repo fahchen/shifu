@@ -5,13 +5,13 @@ defmodule Shifu.ForkPluginsTest do
 
   import Shifu.Forked
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.FakeService
   alias Shifu.FaultyTape
   alias Shifu.Forked
   alias Shifu.Held
   alias Shifu.Kernel.Names
-  alias Shifu.Secrets
+  alias Shifu.Plugins.Secrets
   alias Shifu.Toolbox
 
   # A plugin with a process that holds its `:tag`, and a tool that says it.
@@ -673,7 +673,7 @@ defmodule Shifu.ForkPluginsTest do
 
     model = fn url ->
       [
-        {Shifu.Model, provider: {Shifu.Model.OpenAI, base_url: url, req_options: service}},
+        {Shifu.Plugins.Model, provider: {Shifu.Plugins.Model.OpenAI, base_url: url, req_options: service}},
         {DefaultLoop, model_params: %{model: "m"}},
         {Toolbox, tools: %{"lookup" => [run: fn _args, _context -> {:ok, "a"} end]}}
       ]
@@ -705,7 +705,7 @@ defmodule Shifu.ForkPluginsTest do
     test = self()
 
     fetch = fn _args, context ->
-      got = Secrets.fetch(context, Shifu.secret("token"))
+      got = Secrets.fetch(context, Secrets.secret("token"))
       send(test, {:fetched, got})
       {:ok, "got #{inspect(got)}"}
     end
@@ -774,7 +774,7 @@ defmodule Shifu.ForkPluginsTest do
 
   test "each line takes out the secrets with a list of its own", context do
     echo = fn _args, context ->
-      {:ok, value} = Secrets.fetch(context, Shifu.secret("token"))
+      {:ok, value} = Secrets.fetch(context, Secrets.secret("token"))
       {:ok, "it is #{value}"}
     end
 

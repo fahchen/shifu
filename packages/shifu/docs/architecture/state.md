@@ -11,7 +11,7 @@ Session 是从 Tape 算出来的当前状态，每条线一份，由那条线的
   path: [{"main", 1, 7}],                   # 走过的路径，一段一段的，最新的在前
   run: %{id: {"main", 2}, kind: :model, stopping: false},   # 没有 Run 时是 nil
   calls: %{                                 # 没结束的，和当前 Run 里的，用调用 ID 作键
-    {"main", 4} => %{tool: "model", args: %{...}, source: Shifu.DefaultLoop, mode: :foreground,
+    {"main", 4} => %{tool: "model", args: %{...}, source: Shifu.Plugins.DefaultLoop, mode: :foreground,
                      stopping: false, meta: %{}, outcome: :ok},
     {"main", 6} => %{tool: "edit_file", args: %{"path" => "lib/a.ex", ...}, source: {{"main", 5}, 1},
                      mode: :foreground, stopping: false, meta: %{}, outcome: nil}
@@ -26,7 +26,7 @@ Session 是从 Tape 算出来的当前状态，每条线一份，由那条线的
   assigns: %{lint: :stale, messages: [...]},
 
   # 内核里存着所有插件的。调用一个插件时，它只看到自己的那一格
-  private: %{AutoLint => %{dirty: true}, Shifu.DefaultLoop => %{...}},
+  private: %{AutoLint => %{dirty: true}, Shifu.Plugins.DefaultLoop => %{...}},
 
   # 正在看的是哪个插件，和 Tape 上写的一样。不在插件的回调里就是 nil
   plugin: AutoLint

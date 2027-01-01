@@ -1,6 +1,6 @@
-defmodule Shifu.Secrets.Follower do
+defmodule Shifu.Plugins.Secrets.Follower do
   @moduledoc false
-  # Tells the keeper of `Shifu.Secrets` what is written and which line is idle, for as long
+  # Tells the keeper of `Shifu.Plugins.Secrets` what is written and which line is idle, for as long
   # as it keeps something, and ends with the Session. That has no way to stop following but the end of the process,
   # and afterwards nothing is sent for it any more.
 

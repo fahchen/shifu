@@ -1,11 +1,11 @@
-defmodule Shifu.DefaultLoop.FailedRequestTest do
+defmodule Shifu.Plugins.DefaultLoop.FailedRequestTest do
   @moduledoc "When a model request that failed is sent again, and when not."
 
   use Shifu.SessionCase, async: true
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.FakeService
-  alias Shifu.Model
+  alias Shifu.Plugins.Model
 
   test "a wrong key is tried once, whatever the service", context do
     for provider <- [Model.OpenAI, Model.OpenAI.Responses, Model.Anthropic] do

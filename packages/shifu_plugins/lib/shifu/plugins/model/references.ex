@@ -1,10 +1,10 @@
-defmodule Shifu.Model.References do
+defmodule Shifu.Plugins.Model.References do
   @moduledoc false
   # Puts values where references are, in the options of a provider and in the
   # parameters of a request. A provider only knows functions for what is secret.
 
-  alias Shifu.Secrets
-  alias Shifu.Secrets.Ref
+  alias Shifu.Plugins.Secrets
+  alias Shifu.Plugins.Secrets.Ref
   alias Shifu.Tool
   alias Shifu.Tool.Context
 

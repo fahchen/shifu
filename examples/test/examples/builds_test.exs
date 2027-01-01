@@ -2,7 +2,7 @@ defmodule Shifu.Examples.BuildsTest do
   use Shifu.SessionCase, async: true
 
   alias Shifu.BuildService
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Examples.Builds
   alias Shifu.Examples.Builds.Watcher

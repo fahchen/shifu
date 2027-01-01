@@ -1,7 +1,7 @@
 defmodule Shifu.Examples.BackgroundTestsTest do
   use Shifu.ExampleCase, async: true
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Examples.BackgroundTests
 
   @edit ["edit_file"]

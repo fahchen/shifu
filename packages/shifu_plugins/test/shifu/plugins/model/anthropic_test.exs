@@ -1,9 +1,9 @@
-defmodule Shifu.Model.AnthropicTest do
+defmodule Shifu.Plugins.Model.AnthropicTest do
   use ExUnit.Case, async: true
 
   alias Shifu.FakeService
-  alias Shifu.Model.Anthropic
-  alias Shifu.Model.Native
+  alias Shifu.Plugins.Model.Anthropic
+  alias Shifu.Plugins.Model.Native
 
   @key "anthropic-secret-key"
   @url "http://service.test/v1"

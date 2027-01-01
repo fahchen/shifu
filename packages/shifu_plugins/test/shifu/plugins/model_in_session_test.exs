@@ -1,13 +1,13 @@
-defmodule Shifu.ModelInSessionTest do
+defmodule Shifu.Plugins.ModelInSessionTest do
   # The model tool, the default loop and the kernel together, with a service
   # that is made up.
   use Shifu.SessionCase, async: true
 
   import ExUnit.CaptureLog
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.FakeService
-  alias Shifu.Model
+  alias Shifu.Plugins.Model
 
   @key "sk-very-secret-key"
   @url "http://service.test/v1"
@@ -59,12 +59,12 @@ defmodule Shifu.ModelInSessionTest do
 
   # Says something else than a loop can use, then something it can.
   defmodule Sloppy do
-    @behaviour Shifu.Model.Provider
+    @behaviour Shifu.Plugins.Model.Provider
 
-    @impl Shifu.Model.Provider
+    @impl Shifu.Plugins.Model.Provider
     def init(opts), do: opts[:answers]
 
-    @impl Shifu.Model.Provider
+    @impl Shifu.Plugins.Model.Provider
     def request(_request, _emit, answers),
       do: {:ok, Agent.get_and_update(answers, fn [answer | rest] -> {answer, rest} end)}
   end
@@ -291,7 +291,7 @@ defmodule Shifu.ModelInSessionTest do
   end
 
   test "wrong options keep the Session from starting, and don't show a key", context do
-    for model <- [[], [provider: {Shifu.Model.OpenAI, base_url: "x", api_key: @key}]] do
+    for model <- [[], [provider: {Shifu.Plugins.Model.OpenAI, base_url: "x", api_key: @key}]] do
       assert {:error, reason} =
                Shifu.start_session(
                  id: context.id,
@@ -458,7 +458,7 @@ defmodule Shifu.ModelInSessionTest do
       capture_log(fn ->
         broken = fn -> {:ok, _key} = Process.get(:vault, {:error, @key}) end
         service = FakeService.start([])
-        provider = {Shifu.Model.OpenAI, base_url: @url, api_key: broken, req_options: service}
+        provider = {Shifu.Plugins.Model.OpenAI, base_url: @url, api_key: broken, req_options: service}
 
         session = start(context, plugins: [{Model, provider: provider}, DefaultLoop])
         :ok = send_and_wait(session, "m1", "hi")
@@ -485,7 +485,7 @@ defmodule Shifu.ModelInSessionTest do
     {loop, opts} = Keyword.split(opts, [:model_params])
 
     provider =
-      {Shifu.Model.OpenAI, base_url: @url, api_key: &__MODULE__.key/0, req_options: service}
+      {Shifu.Plugins.Model.OpenAI, base_url: @url, api_key: &__MODULE__.key/0, req_options: service}
 
     plugins = [
       {Files, schema: @schema, test: self()},

@@ -1,4 +1,4 @@
-defmodule Shifu.Secrets.Scope do
+defmodule Shifu.Plugins.Secrets.Scope do
   @moduledoc false
   # For how long what a read got is taken out of entries.
   #

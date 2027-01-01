@@ -1,15 +1,15 @@
-defmodule Shifu.SecretsModelTest do
+defmodule Shifu.Plugins.SecretsModelTest do
   # References in the options of the model and in the parameters of its requests,
   # with a service that is made up.
   use Shifu.SessionCase, async: true
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.FakeService
-  alias Shifu.Model
-  alias Shifu.Model.Anthropic
-  alias Shifu.Model.OpenAI
-  alias Shifu.Secrets
+  alias Shifu.Plugins.Model
+  alias Shifu.Plugins.Model.Anthropic
+  alias Shifu.Plugins.Model.OpenAI
+  alias Shifu.Plugins.Secrets
   alias Shifu.Tape
 
   @moduletag :tmp_dir
@@ -27,9 +27,9 @@ defmodule Shifu.SecretsModelTest do
 
   # A source that says what the Agent behind the key holds.
   defmodule Vault do
-    @behaviour Shifu.Secrets.Source
+    @behaviour Shifu.Plugins.Secrets.Source
 
-    @impl Shifu.Secrets.Source
+    @impl Shifu.Plugins.Secrets.Source
     def fetch(session), do: Elixir.Agent.get(session, & &1)
   end
 
@@ -38,15 +38,15 @@ defmodule Shifu.SecretsModelTest do
   end
 
   defmodule Own do
-    @behaviour Shifu.Model.Provider
+    @behaviour Shifu.Plugins.Model.Provider
 
-    @impl Shifu.Model.Provider
+    @impl Shifu.Plugins.Model.Provider
     def init(opts) do
       send(Shifu.Held.pid(opts[:test]), {:init, opts})
       opts
     end
 
-    @impl Shifu.Model.Provider
+    @impl Shifu.Plugins.Model.Provider
     def request(_request, _emit, opts) do
       send(Shifu.Held.pid(opts[:test]), {:key, opts[:api_key] && opts[:api_key].()})
       {:ok, %{text: "hi", tools: []}}
@@ -55,12 +55,12 @@ defmodule Shifu.SecretsModelTest do
 
   # A provider that is named without options.
   defmodule Bare do
-    @behaviour Shifu.Model.Provider
+    @behaviour Shifu.Plugins.Model.Provider
 
-    @impl Shifu.Model.Provider
+    @impl Shifu.Plugins.Model.Provider
     def init([]), do: []
 
-    @impl Shifu.Model.Provider
+    @impl Shifu.Plugins.Model.Provider
     def request(_request, _emit, []), do: {:ok, %{text: "hi", tools: []}}
   end
 
@@ -122,7 +122,7 @@ defmodule Shifu.SecretsModelTest do
          context do
       service = FakeService.start([[{:response, 401, []}, {:send, "no"}]])
       secrets = {Secrets, secrets: %{"key" => {Vault, vault({:ok, @key})}}}
-      opts = [api_key: Shifu.secret("key")]
+      opts = [api_key: Secrets.secret("key")]
       session = session(context, [secrets, model(service, opts, unquote(provider))])
 
       assert %{outcome: :error} = ask(session)
@@ -145,8 +145,8 @@ defmodule Shifu.SecretsModelTest do
        secrets: %{"token" => {Vault, vault({:ok, token})}}, variables: %{"org" => "acme"}}
 
     headers = [
-      {"authorization", Shifu.secret("token")},
-      {"x-org", Shifu.variable("org")},
+      {"authorization", Secrets.secret("token")},
+      {"x-org", Secrets.variable("org")},
       {"x-plain", "yes"}
     ]
 
@@ -166,9 +166,9 @@ defmodule Shifu.SecretsModelTest do
     session = session(context, [secrets, model(service, [])])
 
     params = %{
-      model: Shifu.variable("model"),
-      stop: [Shifu.variable("stop"), "x"],
-      extra: %{deep: [%{model: Shifu.variable("model")}]},
+      model: Secrets.variable("model"),
+      stop: [Secrets.variable("stop"), "x"],
+      extra: %{deep: [%{model: Secrets.variable("model")}]},
       at: ~D[2026-01-01]
     }
 
@@ -200,10 +200,10 @@ defmodule Shifu.SecretsModelTest do
        secrets: %{"key" => {Vault, gone, optional: true}},
        variables: %{"seed" => {Vault, gone, optional: true}}}
 
-    opts = [api_key: Shifu.secret("key"), headers: [{"x-key", Shifu.secret("key")}]]
+    opts = [api_key: Secrets.secret("key"), headers: [{"x-key", Secrets.secret("key")}]]
     session = session(context, [secrets, model(service, opts)])
 
-    seed = Shifu.variable("seed")
+    seed = Secrets.variable("seed")
     assert %{outcome: :ok} = ask(session, %{model: "m", seed: seed, stop: [seed, "x"]})
     assert_receive {:request, 1, %{headers: headers, body: body}}
     refute Map.has_key?(headers, "authorization")
@@ -237,7 +237,7 @@ defmodule Shifu.SecretsModelTest do
     key = vault({:ok, @key})
     secrets = {Secrets, secrets: %{"key" => {Vault, key}}}
     service = FakeService.start([])
-    model = model(service, api_key: Shifu.secret("key"))
+    model = model(service, api_key: Secrets.secret("key"))
     session = session(context, [secrets, model, DefaultLoop])
     change(key, {:error, :not_found})
 
@@ -274,7 +274,7 @@ defmodule Shifu.SecretsModelTest do
     plugins = [
       {Secrets, secrets: %{"key" => {Vault, key}}},
       {Guard, check_entry: back},
-      model(service, api_key: Shifu.secret("key"))
+      model(service, api_key: Secrets.secret("key"))
     ]
 
     assert [%{outcome: :ok}] = run(context, plugins)
@@ -295,7 +295,7 @@ defmodule Shifu.SecretsModelTest do
       plugins = [
         {Secrets, secrets: %{"key" => {Vault, vault({:ok, @key})}}},
         {Guard, check_entry: check},
-        model(FakeService.start([]), api_key: Shifu.secret("key"))
+        model(FakeService.start([]), api_key: Secrets.secret("key"))
       ]
 
       session = session(context, plugins)
@@ -307,20 +307,20 @@ defmodule Shifu.SecretsModelTest do
     session =
       session(context, [
         {Secrets, []},
-        model(FakeService.start([]), api_key: Shifu.secret("kye"))
+        model(FakeService.start([]), api_key: Secrets.secret("kye"))
       ])
 
     assert %{value: {:no_retry, {:unknown_secret, "kye"}}} = ask(session)
   end
 
-  test "says that parameters need Shifu.Secrets", context do
+  test "says that parameters need Shifu.Plugins.Secrets", context do
     session = session(context, [model(FakeService.start([]), [])])
-    params = %{model: Shifu.variable("model")}
+    params = %{model: Secrets.variable("model")}
     assert %{outcome: :error, value: {:no_retry, :not_configured}} = ask(session, params)
   end
 
-  test "doesn't start without Shifu.Secrets if its options have references", context do
-    plugins = [model(FakeService.start([]), api_key: Shifu.secret("key"))]
+  test "doesn't start without Shifu.Plugins.Secrets if its options have references", context do
+    plugins = [model(FakeService.start([]), api_key: Secrets.secret("key"))]
 
     assert {:error, {:missing_tool, "read_secret", _who}} =
              Shifu.start_session(
@@ -334,7 +334,7 @@ defmodule Shifu.SecretsModelTest do
     for name <- ~w(authorization X-API-Key api-key x-goog-api-key Proxy-Authorization cookie),
         provider <- [OpenAI, OpenAI.Responses, Anthropic] do
       # Beside a reference as well
-      headers = [{name, @key}, {"x-org", Shifu.variable("org")}]
+      headers = [{name, @key}, {"x-org", Secrets.variable("org")}]
       plugins = [{Secrets, []}, model(FakeService.start([]), [headers: headers], provider)]
 
       assert {:error, reason} =
@@ -352,7 +352,7 @@ defmodule Shifu.SecretsModelTest do
 
   test "gives a provider of its own the key as a function", context do
     secrets = {Secrets, secrets: %{"key" => {Vault, vault({:ok, @key})}}}
-    own = {Model, provider: {Own, test: self(), api_key: Shifu.secret("key")}}
+    own = {Model, provider: {Own, test: self(), api_key: Secrets.secret("key")}}
     session = session(context, [secrets, own])
 
     # At the start there is no value yet.
@@ -369,7 +369,7 @@ defmodule Shifu.SecretsModelTest do
     assert %{tools: [_model]} = Model.init(thread, provider: Bare)
   end
 
-  test "has the key taken out of an answer, which Shifu.Model doesn't take for a change",
+  test "has the key taken out of an answer, which Shifu.Plugins.Model doesn't take for a change",
        context do
     events = [
       {"message_start", %{message: %{usage: %{input_tokens: 1}}}},
@@ -388,7 +388,7 @@ defmodule Shifu.SecretsModelTest do
     secrets = {Secrets, secrets: %{"key" => {Vault, vault({:ok, @key})}}}
 
     session =
-      session(context, [secrets, model(service, [api_key: Shifu.secret("key")], Anthropic)])
+      session(context, [secrets, model(service, [api_key: Secrets.secret("key")], Anthropic)])
 
     assert %{outcome: :ok, value: %{text: "it is [secret:key]"} = answer} = ask(session)
     refute Map.has_key?(answer, :native)

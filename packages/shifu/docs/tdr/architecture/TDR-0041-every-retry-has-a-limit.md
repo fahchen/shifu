@@ -37,7 +37,7 @@ summary: 进程不在自己里面一直重试，也不全靠 supervisor 立刻�
 - Run 例外：崩溃后马上重启，不等，连续 5 次后不再试，见 [TDR-0051](../calls/TDR-0051-an-unfinished-run-goes-on.md)。2026-12-31 确定。
 - 工具和请求模型的次数，见 [TDR-0049](../calls/TDR-0049-retry-by-kind.md)。
 - 插件用 `on_crash` 标，默认 `:skip`，把关的写 `:fail_run`。应用配置时写的为准。
-- `Shifu.Secrets` 和 `Shifu.DefaultLoop` 标 `:fail_run`。`Shifu.Model` 和把关的例子也标（提案）。
+- `Shifu.Plugins.Secrets` 和 `Shifu.Plugins.DefaultLoop` 标 `:fail_run`。`Shifu.Plugins.Model` 和把关的例子也标（提案）。
 - fork 启动不了，开它的调用马上记 `error`，不再试。
 
 各种情况见[重试的上限](../../architecture/processes.md#重试的上限)和[插件坏了](../../architecture/plugins.md#插件坏了)。

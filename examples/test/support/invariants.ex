@@ -7,7 +7,7 @@ defmodule Shifu.Invariants do
   each problem.
   """
 
-  alias Shifu.DefaultLoop
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Examples.Approval
   alias Shifu.Examples.AutoLint
