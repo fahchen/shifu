@@ -256,7 +256,6 @@ defmodule Shifu.CallsTest do
     test "that returns something else has failed, and what it was is kept", context do
       for {returned, index} <- Enum.with_index([:oops, {:done, 1}, {:ok, 1, 2}, {:ok, 1, a: 1}]) do
         context = %{context | id: "#{context.id} #{index}"}
-        on_exit(fn -> Shifu.close_session(context.id) end)
         run(context, [{"lint", []}], %{"lint" => [run: fn _args, _context -> returned end]})
 
         assert {{"main", 4}, :error, {:invalid_output, [message], ^returned}} =
@@ -285,7 +284,6 @@ defmodule Shifu.CallsTest do
 
       for {value, index} <- Enum.with_index([%{port: 1, by: :me}, %{port: "1"}, %{}, {:port, 1}]) do
         context = %{context | id: "#{context.id} #{index}"}
-        on_exit(fn -> Shifu.close_session(context.id) end)
         tool = [output_schema: schema, run: fn _args, _context -> {:ok, value} end]
         run(context, [{"serve", []}], %{"serve" => tool})
 
@@ -362,7 +360,6 @@ defmodule Shifu.CallsTest do
 
       for {{break, text}, index} <- Enum.with_index(Enum.zip(breaks, texts)) do
         context = %{context | id: "#{context.id} #{index}"}
-        on_exit(fn -> Shifu.close_session(context.id) end)
         run(context, [{"lint", []}], %{"lint" => [run: fn _args, _context -> break.() end]})
         assert {{"main", 4}, :error, {:exit, message}} = outcome({"main", 5})
         assert message =~ text

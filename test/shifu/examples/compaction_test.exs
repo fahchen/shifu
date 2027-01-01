@@ -192,7 +192,6 @@ defmodule Shifu.Examples.CompactionTest do
 
     # Not even the answer that asked for the last result.
     context = %{context | id: context.id <> " 0"}
-    on_exit(fn -> Shifu.close_session(context.id) end)
     {session, _options} = start_with(context, keep: 0)
     say(context, session, "one")
     assert List.last(asked(:model)) == ["all until found 2", "answer 3", "found 3"]
@@ -248,7 +247,6 @@ defmodule Shifu.Examples.CompactionTest do
     assert summaries(context) == []
 
     context = %{context | id: context.id <> " long"}
-    on_exit(fn -> Shifu.close_session(context.id) end)
     long = %{usage: %{"total_tokens" => 20_000}}
     {session, _options} = start_with(context, [max_tokens: 10_000], [], long)
     say(context, session, "one")

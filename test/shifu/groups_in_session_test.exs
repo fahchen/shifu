@@ -186,7 +186,6 @@ defmodule Shifu.GroupsInSessionTest do
     test "is skipped in the end, also after it took its process down", context do
       for {way, index} <- Enum.with_index([:raise, :kill, :loop]), callback <- @callbacks do
         context = %{context | id: "#{context.id} #{index} #{callback}"}
-        on_exit(fn -> Shifu.close_session(context.id) end)
         script = script(callback, fn -> true end, way)
 
         session =
@@ -252,7 +251,6 @@ defmodule Shifu.GroupsInSessionTest do
 
       for {callback, _fun} = script <- scripts do
         id = "#{context.id} #{callback}"
-        on_exit(fn -> Shifu.close_session(id) end)
         set(broken, true)
 
         session =
@@ -305,7 +303,6 @@ defmodule Shifu.GroupsInSessionTest do
     # How many processes it takes until the Session is done with an input.
     defp processes(context, plugins) do
       id = "#{context.id} #{inspect(plugins)}"
-      on_exit(fn -> Shifu.close_session(id) end)
       context = %{context | id: id}
       session = start(context, plugins: plugins)
       :ok = Shifu.subscribe(session)
@@ -675,7 +672,6 @@ defmodule Shifu.GroupsInSessionTest do
     # Calls a tool with this result, and waits until the plugin is asked about it.
     defp check_result(context, id, tool, broken) do
       hang = hangs(self(), &(&1.type in [:call_finished, :call_deferred]))
-      on_exit(fn -> Shifu.close_session(id) end)
 
       check = fn _session, entry ->
         hang.(entry)

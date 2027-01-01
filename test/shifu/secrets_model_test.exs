@@ -292,7 +292,6 @@ defmodule Shifu.SecretsModelTest do
       end
 
       context = %{context | id: "#{context.id} #{what}"}
-      on_exit(fn -> Shifu.close_session(context.id) end)
 
       plugins = [
         {Secrets, secrets: %{"key" => {Vault, vault({:ok, @key})}}},

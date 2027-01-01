@@ -452,7 +452,6 @@ defmodule Shifu.SecretsTest do
         context = %{context | id: "#{context.id} #{number}"}
         context = %{context | tape: Tape.new(context.id, context.storage)}
         vault = vault(answer)
-        on_exit(fn -> Shifu.close_session(context.id) end)
 
         log =
           capture_log([colors: [enabled: false]], fn ->
@@ -471,7 +470,6 @@ defmodule Shifu.SecretsTest do
       # What the source links to logs for itself, so only the Tape is looked at.
       context = %{context | id: "#{context.id} linked"}
       context = %{context | tape: Tape.new(context.id, context.storage)}
-      on_exit(fn -> Shifu.close_session(context.id) end)
       session = session(context, [secrets: %{"a" => {Vault, vault(linked)}}], [Shifu.secret("a")])
       open_issue(session)
       assert_receive {:fetched, [error: {:secret_unavailable, "a"}]}

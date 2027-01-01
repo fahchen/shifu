@@ -34,7 +34,7 @@ defmodule Shifu.SessionCase do
     id = "#{context.module}.#{context.test}"
     storage = {FaultyTape, server: server, faults: faults}
 
-    on_exit(fn -> Shifu.close_session(id) end)
+    on_exit({:session, id}, fn -> Shifu.close_session(id) end)
     %{id: id, faults: faults, storage: storage, tape: Tape.new(id, storage)}
   end
 
@@ -54,6 +54,7 @@ defmodule Shifu.SessionCase do
   """
   @spec start(map(), keyword()) :: Shifu.session()
   def start(context, opts \\ []) do
+    on_exit({:session, context.id}, fn -> Shifu.close_session(context.id) end)
     {:ok, session} = Shifu.start_session(options(context, opts))
     started(context, session)
   end

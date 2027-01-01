@@ -320,7 +320,6 @@ defmodule Shifu.AssignTest do
             prepare_entry: fn session, entry -> {entry, [assign(session, :a, 1)]} end
           ] do
         context = %{context | id: "#{context.id} #{callback}"}
-        on_exit(fn -> Shifu.close_session(context.id) end)
         session = start(context, plugins: [{First, [{callback, answer}]}])
         :ok = Shifu.subscribe(session)
         input = Task.async(fn -> send_and_wait(session, "m1", "hi") end)

@@ -192,7 +192,6 @@ defmodule Shifu.Examples.BuildsTest do
 
   test "a watcher that is there before the thread waits for it", context do
     id = context.id <> " later"
-    on_exit(fn -> Shifu.close_session(id) end)
     {:ok, 1} = BuildService.start(context.service, "main", "key")
     :ok = BuildService.finish(context.service, 1, "green")
 
