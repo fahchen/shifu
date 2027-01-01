@@ -31,7 +31,8 @@ defmodule Shifu.Plugins.Secrets do
     * `:variables` - the same for what isn't secret. It may be written here as it is,
       and is then stored as it is.
 
-    * `:redact` - `false` to only read, and take nothing out. `true` by default. If it is
+    * `:redact` - `false` to only read, and take nothing out. `true` by default. The process that
+      keeps the secrets is asked either way once one was read, so entries need it. If it is
       turned off while the Session runs, what was read before is still taken out.
     * `:source_timeout` - positive milliseconds for each source read, including the
       check at startup. Defaults to `5_000`.

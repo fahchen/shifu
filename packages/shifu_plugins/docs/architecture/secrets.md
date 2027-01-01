@@ -110,7 +110,7 @@ end
 
 - **读过以后，遮到空闲为止。** Run 1 读的，Run 2、Run 3 里也遮，不然 `curl -v` 把它打印出来就会写进 Tape，也发给模型。后台调用读过的，遮到它有结局为止，哪怕已经空闲。（已定，[TDR-0005](../tdr/plugins/TDR-0005-redact-until-idle.md)）从 `run_started` 的 [`fresh`](../../../shifu/docs/architecture/runs.md#开始和结束) 看得出是不是空闲过。（提案）
 - **没读过密钥时，不花时间。** 每条线各算各的。（已定）
-- **可以关。** `redact: false` 只读不遮，默认开着。（已定）中途关掉，之前读过的仍然遮到原定的时候，之后读的不遮。（已定）
+- **可以关。** `redact: false` 只读不遮，默认开着。（已定）中途关掉，之前读过的仍然遮到原定的时候，之后读的不遮。（已定）所以关着时，读过密钥之后写条目也要问保管值的进程，它不在就写不成。
 - **`revise_entry` 最后把关，`prepare_entry` 也遮一遍。** 只在 `revise_entry` 里改模型的回答，会被拒绝，原因是 `{:changed_after, Shifu.Plugins.Model}`，见[回答](model.md#回答)。两遍都遮，别的插件也看不到密钥。
 - **遮哪些。** 输入、参数、结果、`custom_recorded`、`assigns_changed` 的内容，和每种 Entry 的 `meta`。只有 `read_secret` 和 `read_variable` 自己的参数不动，不然名字里正好有很短的密钥时，就取不到值了。（已定）
 - **转义后的样子也认。** 打印、JSON 和网址里的都认。（已定）几个值重叠时整段一起换掉，用其中最长那个的名字。（已定）
