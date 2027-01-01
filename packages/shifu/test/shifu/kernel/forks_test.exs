@@ -398,8 +398,17 @@ defmodule Shifu.Kernel.ForksTest do
     # It isn't closed, and comes back to stop what it was at.
     await(fn -> reported?(context, first) end)
     assert %{outcome: :cancelled, calls: [_call]} = List.last(line(context, first)).data
-    refute_received {:waiting, "a", _pid, _context}
+    # It may have begun that again before it heard that nobody wants it.
+    for tool <- begun_again("a"), do: await(fn -> not Process.alive?(tool) end)
     assert input(session, first, "m1", "go on") == :ok
+  end
+
+  defp begun_again(text) do
+    receive do
+      {:waiting, ^text, tool, _context} -> [tool | begun_again(text)]
+    after
+      0 -> []
+    end
   end
 
   test "a fork that is killed while it reports does so again, once", context do
