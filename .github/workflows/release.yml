@@ -1,0 +1,67 @@
+name: Release
+
+on:
+  release:
+    types: [published]
+
+concurrency:
+  group: hex-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      FORCE_COLOR: 1
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Elixir and Erlang via mise
+        uses: jdx/mise-action@v5
+        with:
+          # mise.release.toml unsets SHIFU_LOCAL, so shifu comes from Hex.
+          mise_env: release
+
+      - name: Install Hex package manager
+        run: |
+          mix local.hex --force
+          mix local.rebar --force
+
+      - name: Match the tag to mix.exs and CHANGELOG.md
+        id: package
+        run: elixir .github/release.exs "${{ github.event.release.tag_name }}"
+
+      - name: Install dependencies
+        working-directory: ${{ steps.package.outputs.dir }}
+        run: mix deps.get
+
+      - name: Compile with warnings as errors
+        working-directory: ${{ steps.package.outputs.dir }}
+        run: mix compile --warnings-as-errors
+
+      - name: Run tests
+        working-directory: ${{ steps.package.outputs.dir }}
+        run: mix test --cover
+
+      - name: Build the documentation
+        working-directory: ${{ steps.package.outputs.dir }}
+        run: mix docs
+
+      - name: Build the Hex package
+        working-directory: ${{ steps.package.outputs.dir }}
+        run: mix hex.build
+
+      - name: Publish to Hex
+        working-directory: ${{ steps.package.outputs.dir }}
+        env:
+          HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
+        run: |
+          if [ -z "$HEX_API_KEY" ]; then
+            echo "HEX_API_KEY is not set. Add it as a repository secret."
+            exit 1
+          fi
+          mix hex.publish --yes
