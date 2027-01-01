@@ -23,6 +23,10 @@ jobs:
       - name: Install Elixir and Erlang via mise
         uses: jdx/mise-action@v4
 
+      # mise-action exports SHIFU_LOCAL=1 from mise.toml. Hex refuses a path dep.
+      - name: Take shifu from Hex
+        run: echo "SHIFU_LOCAL=" >> "$GITHUB_ENV"
+
       - name: Install Hex package manager
         run: |
           mix local.hex --force
@@ -32,42 +36,30 @@ jobs:
         id: package
         run: elixir .github/release.exs "${{ github.event.release.tag_name }}"
 
-      # Step env wins over mise.toml, which sets SHIFU_LOCAL=1. Hex refuses a path dep.
       - name: Install dependencies
         working-directory: ${{ steps.package.outputs.dir }}
-        env:
-          SHIFU_LOCAL: ""
         run: mix deps.get
 
       - name: Compile with warnings as errors
         working-directory: ${{ steps.package.outputs.dir }}
-        env:
-          SHIFU_LOCAL: ""
         run: mix compile --warnings-as-errors
 
       - name: Run tests
         working-directory: ${{ steps.package.outputs.dir }}
-        env:
-          SHIFU_LOCAL: ""
         run: mix test --cover
 
       - name: Build the documentation
         working-directory: ${{ steps.package.outputs.dir }}
-        env:
-          SHIFU_LOCAL: ""
         run: mix docs
 
       - name: Build the Hex package
         working-directory: ${{ steps.package.outputs.dir }}
-        env:
-          SHIFU_LOCAL: ""
         run: mix hex.build
 
       - name: Publish to Hex
         working-directory: ${{ steps.package.outputs.dir }}
         env:
           HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
-          SHIFU_LOCAL: ""
         run: |
           if [ -z "$HEX_API_KEY" ]; then
             echo "HEX_API_KEY is not set. Add it as a repository secret."
