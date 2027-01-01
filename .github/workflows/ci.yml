@@ -90,21 +90,34 @@ jobs:
 
       # The table of the run before names only the module.
       - name: Show the lines without coverage
+        id: uncovered
         if: failure()
-        run: |
-          for file in cover/*.html; do
-            grep -A3 'class="miss"' "$file" |
-              sed -nE 's/.*id="L([0-9]+)".*/\1/p; s/.*class="source"><code>(.*)<\/code>.*/\1/p' |
-              paste - - | sed "s|^|$(basename "$file" .html):|"
-          done
-          echo "PROJECT_NAME=$(basename "$PWD")" >> "$GITHUB_ENV"
+        uses: actions/github-script@v9
+        env:
+          PROJECT: ${{ matrix.project }}
+        with:
+          script: |
+            const fs = require("fs")
+            const path = require("path")
+            const cover = path.join(process.env.PROJECT, "cover")
+            const files = fs.existsSync(cover) ? fs.readdirSync(cover) : []
+
+            for (const file of files.filter((name) => name.endsWith(".html"))) {
+              const page = fs.readFileSync(path.join(cover, file), "utf8")
+              const missed = /<tr class="miss">.*?id="L(\d+)".*?<code>(.*?)<\/code>/gs
+              for (const [, line, code] of page.matchAll(missed))
+                core.info(`${path.parse(file).name}:${line}: ${code}`)
+            }
+
+            // The name of an artifact can't have a slash.
+            core.setOutput("project", path.basename(process.env.PROJECT))
 
       - name: Upload the coverage report
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          # A name can't have a slash, and each attempt needs its own.
-          name: coverage-${{ env.PROJECT_NAME }}-${{ github.run_attempt }}
+          # Each attempt needs a name of its own.
+          name: coverage-${{ steps.uncovered.outputs.project }}-${{ github.run_attempt }}
           path: ${{ matrix.project }}/cover
           # The examples have none, nor has a run that failed before the tests.
           if-no-files-found: ignore
