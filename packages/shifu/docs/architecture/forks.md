@@ -86,7 +86,7 @@
 
 ### 接着做
 
-fork 空闲以后留着，直到开它的那条线说不要了。（已定，[TDR-0053](../tdr/calls/TDR-0053-an-idle-fork-can-go-on.md)）`continue_fork` 和 `close_fork` 这两个名字也已定。下面没有标（已定）的都是（提案）：
+fork 空闲以后留着，直到开它的那条线说不要了。（已定，[TDR-0034](../tdr/calls/TDR-0034-an-idle-fork-can-go-on.md)）`continue_fork` 和 `close_fork` 这两个名字也已定。下面没有标（已定）的都是（提案）：
 
 ```text
 main  要一个 fork                    call 21
@@ -107,7 +107,7 @@ main  close_fork 21
 - **哪条结论回答哪个调用，看话写在哪里。** `fork_reported` 之前已经写在 fork 线上的，才由它回答，并列在它的 `calls` 里。两个 `continue_fork` 进了同一个 Run，得到同一个结论，各有各的结局。停掉其中一个，只有它记 `cancelled`，fork 为另一个接着做；都停了，fork 才停。
 - **停掉或超时，只停它在做的。** 话还没写进 fork 的线，就不再写。停掉以后 fork 也报告一次。没有人在等的事，比如要它的调用已经有了结局，也停掉。
 - **没有调用在等时，也要让开它的那条线知道。** 比如应用直接对空闲的 fork 说了一句话，它做完又空闲。这时在开它的那条线上也写一条 `fork_reported`，下次请求模型时一起带上，不为它开 Run，因为不是模型要的。
-- **模型用两个工具。** `continue_fork` 带着是哪个 fork 和要说的话，`close_fork` 说不要了。开 fork 的结论里写着它是哪条线。应用用 `push` 带 `line:`，和 `Shifu.close_fork(session, line)`。
+- **谁来说。** 模型用两个工具，`continue_fork` 带着是哪个 fork 和要说的话，`close_fork` 说不要了，见 [`Shifu.Plugins.Forking`](../../../shifu_plugins/docs/architecture/forking.md)。应用用 `push` 带 `line:`，和 `Shifu.close_fork(session, line)`。
 - **不要了，** 就停掉它在跑的，写 `fork_closed`，结束它的子树。它开的 fork 也一起结束，不另外写，因为看名字就知道。在等它的调用，`close_fork` 的记 `ok`，别的记 `cancelled` 或 `error`，`:fork_closed`。
 - **`fork_closed` 由谁写。** fork 有进程就自己写。没有进程，由开它的那条线的 `Thread` 写在 fork 的线上，这时没有别人能写。还没写过 `fork_started` 的，没有线可以结束，它的调用记 `cancelled` 就行。
 - **空闲的 fork 不算在跑，** 所以不挡开它的那条线 rewind。退到分出它的位置之前，对话里已经没有它了，就写 `fork_closed`；退到之后，它照样留着。看的是开它的那个调用还在不在路径上。
@@ -116,7 +116,7 @@ main  close_fork 21
 
 ## rewind
 
-rewind 退整个状态：对话、每个插件的状态、[插件列表](plugin-list.md)，都是那一刻的。只有这一种，应用和模型用的是同一个。（已定，[TDR-0035](../tdr/tape/TDR-0035-rewind-takes-back-the-whole-state.md)）
+rewind 退整个状态：对话、每个插件的状态、[插件列表](plugin-list.md)，都是那一刻的。只有这一种，应用和模型用的是同一个。（已定，[TDR-0023](../tdr/tape/TDR-0023-rewind-takes-back-the-whole-state.md)）
 
 ```elixir
 :ok = Shifu.rewind(session, "r_1", {"main", 12})
@@ -138,7 +138,7 @@ rewind 退整个状态：对话、每个插件的状态、[插件列表](plugin-
 
 ## 看整条 Tape 的插件
 
-有的插件记的是确实发生过的事：用掉的量、改过的文件、审计。rewind 以后它们也不该变少。插件在 `init` 里注明，自己就看整条 Tape：（已定）
+有的插件记的是确实发生过的事：用掉的量、改过的文件、审计。rewind 以后它们也不该变少。插件的 `init` 返回 `whole_tape: true`，自己就看整条 Tape：（已定）
 
 | | 看自己的线，默认 | 看整条 Tape |
 | --- | --- | --- |
@@ -146,49 +146,33 @@ rewind 退整个状态：对话、每个插件的状态、[插件列表](plugin-
 | rewind 以后 | 一起退 | 先退，再把丢开的那些补看一遍，等于没退 |
 | 适合 | 对话、摘要 | `Budget`、`AutoLint`、审计 |
 
-- **只有 `apply_entry` 会看到别的线的 Entry。** 传进来的 Session 仍是自己这条线的，所以别的线的调用要用位置自己记。（已定）
-- **结果不能依赖不同的线谁先谁后。** 每条线写成以后，才把 Entry 发给别的线，重放时的先后也可能不同。所以 `Budget` 可能多用几次才拦住。（已定）
+- **只有 `apply_entry` 会看到别的线的 Entry。** 传进来的 Session 仍是自己这条线的，所以别的线的调用要用 `Shifu.Entry.position/1` 自己记。它在这时改的 `assigns` 算在这条线上。（已定）
+- **结果不能依赖不同的线谁先谁后。** 同一条线上的按编号先后来。每条线写成以后，才把 Entry 发给别的线，重放时的先后也可能不同。所以 `Budget` 可能多用几次才拦住。（已定）
 - **它自己也会被退掉。** 退到加它之前，它就不在列表里了，之后不再记。
 
-## 让模型自己用
+## 工具怎样 fork 和 rewind
 
-插件 `Shifu.Plugins.Forking` 带这些工具，应用不加它，模型就没有：（已定，插件的名字是提案）
+工具能 fork 和 rewind，用不着新的接口。给模型用的那几个由 [`Shifu.Plugins.Forking`](../../../shifu_plugins/docs/architecture/forking.md) 带来，别的插件也能自己写。
 
-- **`fork`。** 开一个 fork。同一个回答里要几个，就一起跑。
-- **`mark`。** 做一个记号。
-- **`continue_fork` 和 `close_fork`。** 让一个 fork [接着做](#接着做)，或说不要了。（名字已定）
-- **`rewind`。** 写一段话，说明做了什么、得出什么，然后退回去。默认退到最近一次用户输入之后，也能退到记号。
-
-规则：
-
-- **不设限制。** 能退过用户说的话，也能退掉后来加的插件，包括审批。不想这样的应用，写插件在 `check_entry` 里拒绝这个调用。（已定）
-- **同一个回答里别的前台调用先跑完。** 还有后台调用或 fork 在跑，就告诉模型 `:busy`，由它自己停掉或等。（已定）
-- **提醒文件没有退。** 插件在那段话后面，附上丢开的这段里跑过哪些工具。（已定）
-- **挑一个或合起来。** 只有结论和文件的改动留下。整条采用只由应用来做。（已定）
-
-留下的对话一个字没变，所以服务端的缓存和之前的推理签名还能用。
-
-### 工具 `fork`
+### `run: :fork`
 
 开 fork 的工具写 `run: :fork`，不跑任何函数。（已定）
 
-- **Tape 上只有一个调用。** 写下时就带 `fork: true`，参数还是模型给的那几个，所以重启后照样能接着做。插件在 `check_entry` 里能拦。（已定）
-- **参数。** `task` 是交代的话。`blank: true` 从空白开始，否则接着开它的那条线现在的地方。`background: true` 不等结论。`config` 是应用起过的名字，传列表或没起过的名字都记 `denied`。模型给不了位置，也拿不走整个 fork。（已定）
-- **fork 里看到什么。** 分出来时还没有结局的调用记 `cancelled`（`:forked`）。模型自己要的前台调用，在 fork 的对话里有一条结果，说它不属于这里；还没创建的调用记作没开始。这样每个工具调用都有结果。（已定）
+- **Tape 上只有一个调用。** 写下时就带 `fork: true`，参数照原样，所以重启后照样能接着做。插件在 `check_entry` 里能拦。（已定）
+- **参数。** `task` 是交代的话。`blank: true` 从空白开始，否则接着开它的那条线现在的地方。`config` 是应用起过的名字，传列表或没起过的名字都记 `denied`。给不了位置，也拿不走整个 fork。（已定）
 
-### 工具 `continue_fork` 和 `close_fork`
+### `run: :continue` 和 `run: :close`
 
-`run` 写 `:continue` 或 `:close`，也不跑任何函数。（提案）
+也不跑任何函数。（提案）
 
 - **Tape 上的调用。** 写下时带 `fork: :continue` 或 `fork: :close`，不用看现在的插件列表，就知道它是什么。
-- **参数。** `line` 是哪个 fork，`continue_fork` 还有 `task`。只能是这条线自己开的，不然记 `denied`，原因是 `{:no_such_line, line}`。已经结束的，`continue_fork` 记 `denied`，`:fork_closed`；`close_fork` 照样是 `ok`。
+- **参数。** `line` 是哪个 fork，`:continue` 还有 `task`。只能是这条线自己开的，不然记 `denied`，原因是 `{:no_such_line, line}`。已经结束的，`:continue` 记 `denied`，`:fork_closed`；`:close` 照样是 `ok`。
 
-### 工具 `mark` 和 `rewind`
+### 返回 `{:rewind, 退到哪里, 留的话}`
 
-退回去的工具，`run` 仍是普通函数，返回 `{:rewind, 退到哪里, 留的话}`，由内核接着做。（已定）
+退回去的工具，`run` 仍是普通函数，返回这个，由内核接着做。（已定）
 
 - **退到哪里。** 一个位置，或 `:last_input`：最后一条 `input_received` 之后。模型的 rewind 留下的话不算，应用和插件送来的输入都算。位置要在这条线现在的路径上。（已定）
-- **记号。** 在做记号的那个回答的调用全部结束处，所以退到记号不会丢它们的结果。名字放在 `assigns.marks`。（已定）
 - **什么时候退。** 同一个 Run 的其他前台调用结束后。同一个回答里有两个 rewind，只做前一个，后一个记 `error`，`:busy`。（已定）从别的调用里面发起的，不能退，记 `error`，`:busy`。（已定）
 - **一组里写什么。** 这个调用的 `call_finished`（`ok`，值是 `%{rewound_to: 位置}`），这个 Run 的 `run_finished`，`thread_rewound`，那个位置上[没做完的](#先放下没做完的)，要换插件列表时的 `plugins_changed`，下一个 Run 的 `run_started`，和留的话。都在一组里，所以崩溃时要么没退，要么退了而且话还在。（提案）
 - **留的话。** 一条 `input_received`，`source` 是 `"rewind"`，`meta` 是 `%{rewound_to: 位置}`。（提案）

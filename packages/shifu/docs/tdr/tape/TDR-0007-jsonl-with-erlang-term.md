@@ -28,7 +28,7 @@ summary: Shifu.Tape.Jsonl 一行一条 Entry，有给人看的 JSON 字段和压
 
 ## Decision
 
-都选 1，2026-12-25 确定。3 曾经选过，同一天改成 1。一份 Tape 一个目录、每条线一个文件，2026-12-31 确定，见 [TDR-0046](TDR-0046-each-line-writes-its-own.md)。
+都选 1，2026-12-25 确定。3 曾经选过，同一天改成 1。一份 Tape 一个目录、每条线一个文件，2026-12-31 确定，见 [TDR-0028](TDR-0028-each-line-writes-its-own.md)。
 
 - 编码和解码是 `Shifu.Tape.Jsonl` 的私有函数。以后别的存储自己决定怎么转换。
 - 校验放在一组的最后一行，没有它整组不算。

@@ -8,7 +8,7 @@ fork 或 rewind 从调用还没结束的地方接着写时，新的路径上记 
 
 ## 前台和后台
 
-调用默认在前台，属于当前的 Run，由它等着。写入 `call_deferred` 后转到后台，交给常驻的 [background Run](runs.md#background-run)，原来的 Run 不再等，任务本身不重启。（已定，[TDR-0011](../tdr/calls/TDR-0011-foreground-and-background.md)，[TDR-0052](../tdr/calls/TDR-0052-every-task-belongs-to-a-run.md)）
+调用默认在前台，属于当前的 Run，由它等着。写入 `call_deferred` 后转到后台，交给常驻的 [background Run](runs.md#background-run)，原来的 Run 不再等，任务本身不重启。（已定，[TDR-0010](../tdr/calls/TDR-0010-foreground-and-background.md)，[TDR-0033](../tdr/calls/TDR-0033-every-task-belongs-to-a-run.md)）
 
 | 发生什么 | 前台调用 | 后台调用 |
 | --- | --- | --- |
@@ -22,7 +22,7 @@ fork 或 rewind 从调用还没结束的地方接着写时，新的路径上记 
 
 - **谁能转。** 插件在 `propose` 里提议，或应用调用 `Shifu.background`。应用也能用 `Shifu.foreground` 转回前台，见[转到前台](runs.md#转到前台)。（已定）
 - **一启动就在后台。** 工具写 `background: true`，内核把 `call_deferred` 和意图一起写。单个调用也能这样写，盖过工具的默认。（已定）
-- **单个调用怎样写。** 同一个工具可以这次在后台，下次在前台：（已定，[TDR-0030](../tdr/calls/TDR-0030-background-of-a-single-call.md)）
+- **单个调用怎样写。** 同一个工具可以这次在后台，下次在前台：（已定，[TDR-0010](../tdr/calls/TDR-0010-foreground-and-background.md)）
   - 插件写 `call("run_tests", %{}, background: true)`，应用写 `Shifu.push(session, {:call, "run_tests", %{}}, id: id, background: true)`。写 `false` 就在前台，工具的默认是后台也一样。
   - 模型只会填参数。想让它选，工具就多带一个参数，由带来工具的插件在 `prepare_entry` 里改 `data.background`，见[工具](tools.md)。
   - 插件看到的 `data.background` 总是 `true` 或 `false`，能改，也能拒绝。默认 Loop 拒绝在后台的模型请求。
@@ -89,7 +89,7 @@ fork 或 rewind 从调用还没结束的地方接着写时，新的路径上记 
 
 ## 停止
 
-停止 Run 时，结束它的前台调用，后台调用不受影响。停止不问插件，也不排队。（已定，[TDR-0012](../tdr/calls/TDR-0012-stop.md)）
+停止 Run 时，结束它的前台调用，后台调用不受影响。停止不问插件，也不排队。（已定，[TDR-0011](../tdr/calls/TDR-0011-stop.md)）
 
 1. `Thread` 写入 `stop_requested`，回复发送方。正在过插件的那一组马上丢掉，什么都不写。
 2. 结束 Run 的进程，让各个 `Plugin` 结束前台的 Task。还没启动的调用直接记 `cancelled`。

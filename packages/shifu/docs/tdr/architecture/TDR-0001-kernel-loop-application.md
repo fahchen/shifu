@@ -33,7 +33,7 @@ summary: Shifu 给开发者用，只提供基础能力。内核负责写 Tape、
 ## Consequences
 
 - 没有 Loop 的 Session 照样能收输入、停止和恢复，只是没人提议下一步。
-- 外面来的由内核排队，下一个 Run 开始时一起拿走。要打断的应用自己先停止，见 [TDR-0048](../calls/TDR-0048-one-way-in.md)。2026-12-31 确定。
+- 外面来的由内核排队，下一个 Run 开始时一起拿走。要打断的应用自己先停止，见 [TDR-0030](../calls/TDR-0030-one-way-in.md)。2026-12-31 确定。
 - 暂停、审批和预算都能写成几十行的插件，见[例子](../../architecture/plugins.md#例子)。它们也用来检验接口够不够。
-- 取代了“结果不明时由内核暂停 Run”和“一次只能有一个模型请求是内核规则”。两件事都归 Loop，见 [TDR-0022](../loop/TDR-0022-ask-when-something-is-unseen.md) 和 [TDR-0049](../calls/TDR-0049-retry-by-kind.md)。
+- 取代了“结果不明时由内核暂停 Run”和“一次只能有一个模型请求是内核规则”。两件事都归 Loop，见 [TDR-0001](../../../../shifu_plugins/docs/tdr/loop/TDR-0001-ask-when-something-is-unseen.md) 和 [TDR-0031](../calls/TDR-0031-retry-by-kind.md)。
 - 换掉默认 Loop 的人要自己做它做的检查，比如拒绝模型要求内部工具。

@@ -1,6 +1,6 @@
 # 密钥和变量
 
-应用给密钥和变量各起一个名字，别的插件只写名字，用到时才取值。取值和遮掉密钥，都由一个自带的插件 `Shifu.Plugins.Secrets` 做，内核不认识密钥。工具和模型里怎样用，见[工具](tools.md)和[模型](model.md#请求)。
+应用给密钥和变量各起一个名字，别的插件只写名字，用到时才取值。取值和遮掉密钥，都由一个自带的插件 `Shifu.Plugins.Secrets` 做，内核不认识密钥。工具和模型里怎样用，见[工具](../../../shifu/docs/architecture/tools.md)和[模型](model.md#请求)。
 
 - **密钥。** 保密的值，比如 token。Tape 上只有它的名字。
 - **变量。** 不保密的配置，比如用哪个模型。它的值照样写进 Tape。
@@ -8,7 +8,7 @@
 
 ## 起名字
 
-名字统一写在 `Shifu.Plugins.Secrets` 的选项里。（已定，[TDR-0050](../tdr/plugins/TDR-0050-redact-until-idle.md)）
+名字统一写在 `Shifu.Plugins.Secrets` 的选项里。（已定，[TDR-0005](../tdr/plugins/TDR-0005-redact-until-idle.md)）
 
 ```elixir
 plugins: [
@@ -32,7 +32,7 @@ plugins: [
 ```
 
 - **引用。** `Shifu.Plugins.Secrets.secret/1` 和 `Shifu.Plugins.Secrets.variable/1` 只给出一个带名字的 struct，写进日志和 Tape 都没关系。插件的选项里收到的就是它，所以插件要认得引用。只收普通字符串的插件，变量照旧直接写值。
-- **放在第一个。** 和别的去密钥的插件一样，见[问谁，按什么顺序](plugins.md#问谁按什么顺序)。
+- **放在第一个。** 和别的去密钥的插件一样，见[问谁，按什么顺序](../../../shifu/docs/architecture/plugins.md#问谁按什么顺序)。
 - **一条线上只配一个。** 配两个会带来重名的工具，启动失败。
 
 | 来源 | 写法 | 要知道的 |
@@ -40,7 +40,7 @@ plugins: [
 | 固定的值 | `"acme"` | 只有变量能这样写。会原样存进 Tape |
 | 环境变量 | `{:env, "NAME"}` | 整个节点共用。工具启动的命令会继承它 |
 | vault、配置中心 | `{模块, 键}` | 模块写 `Shifu.Plugins.Secrets.Source` 这个 behaviour |
-| 函数 | `&MyApp.Tokens.slack/0` | 要是具名函数，因为[选项要能存](plugin-list.md#选项要能存) |
+| 函数 | `&MyApp.Tokens.slack/0` | 要是具名函数，因为[选项要能存](../../../shifu/docs/architecture/plugin-list.md#选项要能存) |
 
 要声明 `optional` 时，在最后加上 `optional: true`，函数写成 `{&MyApp.Tokens.slack/0, optional: true}`。（已定）函数的回答和 behaviour 的一样。第一个元素是原子的二元组当作 `{模块, 键}`。（已定）
 
@@ -72,7 +72,7 @@ run: fn %{"title" => title}, context ->
 end
 ```
 
-`fetch` 是普通函数。（已定）它在里面[调用另一个工具](tools.md#在工具里再调用工具)：`Shifu.Plugins.Secrets` 带来的内部工具 `read_secret` 或 `read_variable`，等它读完再返回。这次调用不排队，和要它的调用属于同一个 Run，不然要它的工具和 Run 会互相等。（提案）模型看不到这两个工具。
+`fetch` 是普通函数。（已定）它在里面[调用另一个工具](../../../shifu/docs/architecture/tools.md#在工具里再调用工具)：`Shifu.Plugins.Secrets` 带来的内部工具 `read_secret` 或 `read_variable`，等它读完再返回。这次调用不排队，和要它的调用属于同一个 Run，不然要它的工具和 Run 会互相等。（提案）模型看不到这两个工具。
 
 - **`required_tools`。** 要用密钥的插件写上 `"read_secret"`，没配 `Shifu.Plugins.Secrets` 就启动失败。
 - **插件自带的进程没有 `context`，** 用 `Shifu.Plugins.Secrets.fetch(thread, ref)`。
@@ -81,7 +81,7 @@ end
 
 ### 每次读都记在 Tape 上
 
-读取是一次真的调用，经过所有插件，写进 Tape。密钥的结果只写 `[secret:名字]`，变量的结果写当时的值。（已定，[TDR-0037](../tdr/calls/TDR-0037-a-read-is-a-recorded-call.md)）
+读取是一次真的调用，经过所有插件，写进 Tape。密钥的结果只写 `[secret:名字]`，变量的结果写当时的值。（已定，[TDR-0004](../tdr/calls/TDR-0004-a-read-is-a-recorded-call.md)）
 
 | 主线的编号 | 写入 |
 | --- | --- |
@@ -101,14 +101,14 @@ end
 代价：
 
 - 每读一次多两条 Entry，在后台调用里读多三条。模型每次请求都要读 key，所以每次请求也多两条。
-- 每次读取要用一个新的 ID，它会一直留在 `ids` 里，见[去重](tape.md#去重)。
+- 每次读取要用一个新的 ID，它会一直留在 `ids` 里，见[去重](../../../shifu/docs/architecture/tape.md#去重)。
 - 没有 Run 时读，会开一个很短的 `:call` 的 Run，不请求模型。只有插件自带的进程会这样读，读完就又空闲了，它之后写进 Entry 的值不再遮。
 
 ## 遮
 
 工具可能把密钥写进自己的结果或报错。`Shifu.Plugins.Secrets` 在写入前把它换成 `[secret:名字]`。
 
-- **读过以后，遮到空闲为止。** Run 1 读的，Run 2、Run 3 里也遮，不然 `curl -v` 把它打印出来就会写进 Tape，也发给模型。后台调用读过的，遮到它有结局为止，哪怕已经空闲。（已定，[TDR-0050](../tdr/plugins/TDR-0050-redact-until-idle.md)）从 `run_started` 的 [`fresh`](runs.md#开始和结束) 看得出是不是空闲过。（提案）
+- **读过以后，遮到空闲为止。** Run 1 读的，Run 2、Run 3 里也遮，不然 `curl -v` 把它打印出来就会写进 Tape，也发给模型。后台调用读过的，遮到它有结局为止，哪怕已经空闲。（已定，[TDR-0005](../tdr/plugins/TDR-0005-redact-until-idle.md)）从 `run_started` 的 [`fresh`](../../../shifu/docs/architecture/runs.md#开始和结束) 看得出是不是空闲过。（提案）
 - **没读过密钥时，不花时间。** 每条线各算各的。（已定）
 - **可以关。** `redact: false` 只读不遮，默认开着。（已定）中途关掉，之前读过的仍然遮到原定的时候，之后读的不遮。（已定）
 - **`revise_entry` 最后把关，`prepare_entry` 也遮一遍。** 只在 `revise_entry` 里改模型的回答，会被拒绝，原因是 `{:changed_after, Shifu.Plugins.Model}`，见[回答](model.md#回答)。两遍都遮，别的插件也看不到密钥。
@@ -126,7 +126,7 @@ end
 - **先登记，再交给工具。** 所以工具拿到值时，它已经遮得住。
 - **改了 `Shifu.Plugins.Secrets` 的选项，** 留着的值要交给新的一份，接着遮。（已定）
 - **藏好自己的状态。** 用 `format_status/1` 和 `Process.flag(:sensitive, true)`，崩溃日志和 crash dump 里看不到值。
-- **进程不在，** 读过或要过密钥之后，到空闲为止都写不进 Entry，按[插件坏了](plugins.md#插件坏了)处理，不会放行没遮的：`Shifu.Plugins.Secrets` 标着 `:fail_run`，所以试 5 次后 Run 失败。没要过密钥就不问它，照常。这时要读密钥的工具也等着，直到进程回来，或 Run 失败。Session 已经关闭的，收到 `{:error, :cancelled}`。关闭时它先停了的话，内核不再写任何 Entry，见[关闭](processes.md#关闭)。（已定）
+- **进程不在，** 读过或要过密钥之后，到空闲为止都写不进 Entry，按[插件坏了](../../../shifu/docs/architecture/plugins.md#插件坏了)处理，不会放行没遮的：`Shifu.Plugins.Secrets` 标着 `:fail_run`，所以试 5 次后 Run 失败。没要过密钥就不问它，照常。这时要读密钥的工具也等着，直到进程回来，或 Run 失败。Session 已经关闭的，收到 `{:error, :cancelled}`。关闭时它先停了的话，内核不再写任何 Entry，见[关闭](../../../shifu/docs/architecture/processes.md#关闭)。（已定）
 - **重启以后不再取。** 进程崩溃，或 `Thread` 重启，留着的值就丢了，之前读过的不再遮，除非又有工具读它。（已定）这是 `Shifu.Plugins.Secrets` 自己的做法，内核不管。比如工具取了 `DB_PASSWORD`，写进 `.env`，这时节点重启。重启后工具读 `.env`，密码原样写进 Tape，也发给模型。怕这样的，不要让工具把密钥写进文件，或写插件拦住读这些文件。
 
 ### 遮不到的
@@ -178,10 +178,10 @@ end
 
 ## 存进 Tape 的插件列表
 
-[插件列表](plugin-list.md)连同选项一起存。引用和来源都是普通数据，所以 Tape 上看得到密钥的名字、环境变量名和 vault 的键，看不到值。重启后照着列表恢复，值重新去取。
+[插件列表](../../../shifu/docs/architecture/plugin-list.md)连同选项一起存。引用和来源都是普通数据，所以 Tape 上看得到密钥的名字、环境变量名和 vault 的键，看不到值。重启后照着列表恢复，值重新去取。
 
 - **运行时加名字。** `Shifu.update_plugin` 会问 `init`，所以新名字当场就查，缺了就报错，什么都不变。
-- **去掉 `Shifu.Plugins.Secrets`。** 还有插件在 `required_tools` 里要它的工具，就不能去掉。没有的话，和别的插件一样，[空闲时才能去掉](plugin-list.md#运行时改)，那时已经没有值要遮。
+- **去掉 `Shifu.Plugins.Secrets`。** 还有插件在 `required_tools` 里要它的工具，就不能去掉。没有的话，和别的插件一样，[空闲时才能去掉](../../../shifu/docs/architecture/plugin-list.md#运行时改)，那时已经没有值要遮。
 - **直接写进选项的密钥，Shifu 认不出来。** `Shifu.Plugins.Model` 拒绝直接写的 `api_key`，也拒绝直接写在 `authorization`、`x-api-key` 这类请求头里的值，见[请求](model.md#请求)。别的地方认不出来。
 - **rewind 退列表，不退值。** 名字和来源跟着退，加回来的先问 `init`。值仍然用时现取。
 
@@ -203,4 +203,4 @@ end
 - 现成的“哪个插件能取哪些”的设置。要限制就写插件在 `check_entry` 里拒绝。
 - fork 时只换几个变量。要换就给 fork 一份改过的插件列表。
 
-[`Redactor`](../../examples/plugins/redactor.ex) 留着，给自己有一份密钥清单、或要按规则去掉内容的应用。来源带缓存的例子见 [`Vault`](../../examples/plugins/vault.ex)。
+[`Redactor`](../../../../examples/plugins/redactor.ex) 留着，给自己有一份密钥清单、或要按规则去掉内容的应用。来源带缓存的例子见 [`Vault`](../../../../examples/plugins/vault.ex)。

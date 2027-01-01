@@ -1,10 +1,10 @@
 # 插件
 
-插件决定下一步做什么、什么能写进 Tape，并带来工具。没有生命周期 Hook，插件看 Session 上的状态来决定。（已定，[TDR-0014](../tdr/plugins/TDR-0014-no-lifecycle-hooks.md)）能运行的插件见[例子](#例子)。
+插件决定下一步做什么、什么能写进 Tape，并带来工具。没有生命周期 Hook，插件看 Session 上的状态来决定。（已定，[TDR-0012](../tdr/plugins/TDR-0012-no-lifecycle-hooks.md)）能运行的插件见[例子](#例子)。
 
 ## 回调
 
-6 个回调的名字、参数和返回值都已定，每个都可以不写：（[TDR-0015](../tdr/plugins/TDR-0015-six-optional-callbacks.md)）
+6 个回调的名字、参数和返回值都已定，每个都可以不写：（[TDR-0013](../tdr/plugins/TDR-0013-six-optional-callbacks.md)）
 
 ```elixir
 # 启动时问一次：带来哪些工具、自己的初始状态和自带的进程
@@ -62,8 +62,8 @@
 - **一个回调都没写的插件，启动失败。** 原因是 `{:no_callbacks, module}`。（已定）
 - **没有插件写 `propose`，在日志里警告一次。** 这样的 Session 只记录收到的内容，自己不做事，每个 Run 一开始就结束。（已定）
 - **`required_tools`。** 插件离不开的工具，由别的插件带来。缺了就启动失败，原因是 `{:missing_tool, name, module}`。内核只查有没有，不管名字的含义。（已定）
-- **`whole_tape`。** `true` 的插件看整条 Tape，rewind 不退它的状态，见[看整条 Tape 的插件](state.md#看整条-tape-的插件)。
-- **同一个插件能配多次。** 用 `as:` 各起一个别名，比如 `{Files, as: :docs, root: "docs"}`。其中一个可以不写。插件和别名都一样，启动失败，因为两份 `private` 会互相覆盖。（已定，[TDR-0028](../tdr/plugins/TDR-0028-plugin-and-alias.md)）
+- **`whole_tape`。** `true` 的插件看整条 Tape，rewind 不退它的状态，见[看整条 Tape 的插件](forks.md#看整条-tape-的插件)。
+- **同一个插件能配多次。** 用 `as:` 各起一个别名，比如 `{Files, as: :docs, root: "docs"}`。其中一个可以不写。插件和别名都一样，启动失败，因为两份 `private` 会互相覆盖。（已定，[TDR-0020](../tdr/plugins/TDR-0020-plugin-and-alias.md)）
 - **插件叫什么。** 没有别名就是模块名 `Files`，有别名就是 `{Files, :docs}`。Tape 上的 `source` 和 `by`、`:tools` 选项、通知和 `status` 里都这样写。（已定）
 - **插件怎么认出自己写的。** 看 `session.plugin`，有没有别名都对，比如 `def prepare_entry(%{plugin: me}, %{data: %{by: me}} = entry), do: entry`。只写 `__MODULE__`，配了别名就认不出来。（已定）
 - **别名管不到插件自己起的名字。** 工具名、`Shifu.Plugin.name/2` 的 `key` 和 `assigns` 里的键仍会撞上，插件要用自己的选项区分。工具重名时，照旧由 `:tools` 选项决定用谁的。（已定）
@@ -85,7 +85,7 @@
 
 ## 写入之前：先改，再查
 
-输入、应用的 Entry、调用、转前台和后台、结果，以及插件的提议，写入前都要经过这几步。用户或应用的停止，以及内核自己写的 Entry，只走 `apply_entry`。（已定，[TDR-0016](../tdr/plugins/TDR-0016-change-first-then-check.md)）
+输入、应用的 Entry、调用、转前台和后台、结果，以及插件的提议，写入前都要经过这几步。用户或应用的停止，以及内核自己写的 Entry，只走 `apply_entry`。（已定，[TDR-0014](../tdr/plugins/TDR-0014-change-first-then-check.md)）
 
 1. 所有插件的 `prepare_entry` 按顺序跑完。
 2. 写了 `revise_entry` 的插件，倒着再改一次。附加的 Entry 也走这两步。
@@ -94,7 +94,7 @@
 
 一组里的 Entries 按顺序问。问后一条时，前面放行的已经算进 Session，所以插件看得到同一组里有谁先开始，看不到排在后面的。（已定）
 
-Tape 上有意图就代表已经放行，没有意图就肯定没启动过。等审批的调用遇到重启，不会被当成启动过，Run 接着跑以后再问一次。（已定，[TDR-0010](../tdr/calls/TDR-0010-ask-before-writing-the-intent.md)）
+Tape 上有意图就代表已经放行，没有意图就肯定没启动过。等审批的调用遇到重启，不会被当成启动过，Run 接着跑以后再问一次。（已定，[TDR-0009](../tdr/calls/TDR-0009-ask-before-writing-the-intent.md)）
 
 ### 能改什么
 
@@ -136,7 +136,7 @@ Tape 上有意图就代表已经放行，没有意图就肯定没启动过。等
 
 ## 在 Task 里跑
 
-插件可能出错，不能当成纯函数。每问一次回调，就是一次[执行](processes.md#谁做什么)：由这个插件的 `Plugin` 开一个 `Task` 去跑，管时限和重试。每个回调默认最多 5 秒，可以按插件改，超时就算坏了。（已定，[TDR-0045](../tdr/plugins/TDR-0045-the-plugin-runs-every-execution.md)）
+插件可能出错，不能当成纯函数。每问一次回调，就是一次[执行](processes.md#谁做什么)：由这个插件的 `Plugin` 开一个 `Task` 去跑，管时限和重试。每个回调默认最多 5 秒，可以按插件改，超时就算坏了。（已定，[TDR-0027](../tdr/plugins/TDR-0027-the-plugin-runs-every-execution.md)）
 
 - **`apply_entry` 只能用传进来的 Session 和 Entry。** 重放时会再算一遍，所以不发消息，不取时间和随机数。其他回调可以查外面，但可能被多问一次，要长期留下的结论写成一条 `custom_recorded`。`propose` 只看 Session。（已定）
 - **`init` 也在 Task 里跑。** `init_timeout` 默认是 30_000 毫秒，可在插件配置里改。启动 Session 的进程等结果，慢了只拖住它。（已定）
@@ -155,7 +155,7 @@ Tape 上有意图就代表已经放行，没有意图就肯定没启动过。等
 
 ## 插件坏了
 
-抛异常、退出、超时、返回不认识的东西，都算坏了。它的 `Plugin` 隔 0.2、0.4、0.8、1.6、3.2 秒各再试一次，约 6 秒。这期间问它的那一组等着，已经在跑的调用继续，停止始终可用。（已定，[TDR-0041](../tdr/architecture/TDR-0041-every-retry-has-a-limit.md)）
+抛异常、退出、超时、返回不认识的东西，都算坏了。它的 `Plugin` 隔 0.2、0.4、0.8、1.6、3.2 秒各再试一次，约 6 秒。这期间问它的那一组等着，已经在跑的调用继续，停止始终可用。（已定，[TDR-0024](../tdr/architecture/TDR-0024-every-retry-has-a-limit.md)）
 
 提议里有一条不合规则，不算坏了：整个提议丢掉，通知应用，接着问后面的插件。（已定）
 
@@ -228,24 +228,24 @@ plugins: [{MyApp.Approval, on_crash: :skip}]   # 以应用写的为准
 
 ## 例子
 
-这些插件都在 [`examples/plugins/`](../../examples/plugins/) 里，有测试，用来检验回调够不够用。写法是例子，不是规则。
+这些插件都在 [`examples/plugins/`](../../../../examples/plugins/) 里，有测试，用来检验回调够不够用。写法是例子，不是规则。
 
 | 插件 | 做什么 | 用到什么 |
 | --- | --- | --- |
-| [`Files`](../../examples/plugins/files.ex) | 新建和修改文件，不许动 `.env` | 自带两个工具，用 `check_entry` 把关 |
-| [`Redactor`](../../examples/plugins/redactor.ex) | 把密钥换成 `***`，每种 Entry 的 `meta` 也清 | 两遍修改，附加一条 `custom_recorded` 记数 |
-| [`Memory`](../../examples/plugins/memory.ex) | 把知道的关于用户的事加到输入后面 | `prepare_entry` 改输入。带进来的密钥由排在前面的 `Redactor` 清掉 |
-| [`Guard`](../../examples/plugins/guard.ex) | 结果里有密钥就拒绝整个结果 | `result_denied` |
-| [`AutoLint`](../../examples/plugins/auto_lint.ex) | 改完代码自动跑 lint | 排在 Loop 前面，在同一个 Run 里提议，状态放 `assigns` |
-| [`Approval`](../../examples/plugins/approval.ex) | 批准之后才发布 | `{:hold, reason}`，只认应用写的 `custom_recorded` |
-| [`Backup`](../../examples/plugins/backup.ex) | 先备份，再改文件 | 从模型的回答里看到它要改什么 |
-| [`BackgroundTests`](../../examples/plugins/background_tests.ex) | 改完在后台跑测试，又改了就停掉旧的 | `background: true`，提议停一个调用 |
-| [`SlackBridge`](../../examples/plugins/slack_bridge.ex) | 把频道接到 Session，主线上的回答发回去 | `children` 监听，发送写成调用 |
-| [`Builds`](../../examples/plugins/builds.ex) | 启动跑几个小时的构建，跑完写成输入 | 见[外面的工作](tools.md#外面的工作) |
-| [`KeepUnclear`](../../examples/plugins/keep_unclear.ex) | 结果不明时先等用户说话 | 没有 Run 时，在 Loop 前面返回 `{:wait, reason}` |
-| [`Budget`](../../examples/plugins/budget.ex) | 限制请求模型的次数 | 对 `model` 调用返回“等” |
-| [`Compaction`](../../examples/plugins/compaction.ex) | 对话太长时，让模型把旧消息写成摘要 | 附加一条 `compacted`，由默认 Loop 替换消息 |
-| [`Pause`](../../examples/plugins/pause.ex) | 暂停和继续 | 应用写 `custom_recorded`，插件拦新的调用 |
+| [`Files`](../../../../examples/plugins/files.ex) | 新建和修改文件，不许动 `.env` | 自带两个工具，用 `check_entry` 把关 |
+| [`Redactor`](../../../../examples/plugins/redactor.ex) | 把密钥换成 `***`，每种 Entry 的 `meta` 也清 | 两遍修改，附加一条 `custom_recorded` 记数 |
+| [`Memory`](../../../../examples/plugins/memory.ex) | 把知道的关于用户的事加到输入后面 | `prepare_entry` 改输入。带进来的密钥由排在前面的 `Redactor` 清掉 |
+| [`Guard`](../../../../examples/plugins/guard.ex) | 结果里有密钥就拒绝整个结果 | `result_denied` |
+| [`AutoLint`](../../../../examples/plugins/auto_lint.ex) | 改完代码自动跑 lint | 排在 Loop 前面，在同一个 Run 里提议，状态放 `assigns` |
+| [`Approval`](../../../../examples/plugins/approval.ex) | 批准之后才发布 | `{:hold, reason}`，只认应用写的 `custom_recorded` |
+| [`Backup`](../../../../examples/plugins/backup.ex) | 先备份，再改文件 | 从模型的回答里看到它要改什么 |
+| [`BackgroundTests`](../../../../examples/plugins/background_tests.ex) | 改完在后台跑测试，又改了就停掉旧的 | `background: true`，提议停一个调用 |
+| [`SlackBridge`](../../../../examples/plugins/slack_bridge.ex) | 把频道接到 Session，主线上的回答发回去 | `children` 监听，发送写成调用 |
+| [`Builds`](../../../../examples/plugins/builds.ex) | 启动跑几个小时的构建，跑完写成输入 | 见[外面的工作](tools.md#外面的工作) |
+| [`KeepUnclear`](../../../../examples/plugins/keep_unclear.ex) | 结果不明时先等用户说话 | 没有 Run 时，在 Loop 前面返回 `{:wait, reason}` |
+| [`Budget`](../../../../examples/plugins/budget.ex) | 限制请求模型的次数 | 对 `model` 调用返回“等” |
+| [`Compaction`](../../../../examples/plugins/compaction.ex) | 对话太长时，让模型把旧消息写成摘要 | 附加一条 `compacted`，由默认 Loop 替换消息 |
+| [`Pause`](../../../../examples/plugins/pause.ex) | 暂停和继续 | 应用写 `custom_recorded`，插件拦新的调用 |
 
 插件之间有三种办法配合：
 

@@ -29,7 +29,7 @@ Shifu.monitor_session(id)                    # 整个 Session 停下时收到 :D
 - **回答。** 写入 Tape 之后才回复 `:ok`。`{:rejected, reason}` 表示重发也没用。`{:error, reason}` 表示不确定写没写，用同一个 ID 重发，不会写两次。（已定）
 - **`push` 和 `fork` 先回“已排队”，** 上面的回答之后才来，见[先回“已排队”](runs.md#先回已排队写进去再通知)。（提案）别的等到写进 Tape 才返回，最多等 5 秒，没等到是 `{:error, {:no_reply, reason}}`。插件坏着时，[要试约 6 秒](plugins.md#插件坏了)才有回答，所以可能先等不到，用同一个 ID 再发。`close_fork` 一直等到写好，只有已经知道存储坏了时，马上回 `{:error, :storage_down}`。（提案）
 - **ID 要明写。** 停止、写自定义 Entry、fork 和 rewind 时都要，不写的话，超时重发会写两遍。只有 `push` 可以不写，由 Shifu 生成；会重发的应用要自己带。（已定）转前台、转后台和改时限不用带，重复调用没有副作用。
-- **自己启动工具。** 推 `{:call, 工具, 参数}`。和别的调用走同一套：问插件、写进 Tape、能停止。它也排队，结局只通知应用，模型下次请求时看到，见 [`Shifu.push`](runs.md#shifupush)。（已定，[TDR-0048](../tdr/calls/TDR-0048-one-way-in.md)）
+- **自己启动工具。** 推 `{:call, 工具, 参数}`。和别的调用走同一套：问插件、写进 Tape、能停止。它也排队，结局只通知应用，模型下次请求时看到，见 [`Shifu.push`](runs.md#shifupush)。（已定，[TDR-0030](../tdr/calls/TDR-0030-one-way-in.md)）
 - **rewind。** 有 Run 或调用没结束时是 `{:error, :busy}`，先停止。外面已经发生的事不会撤销。见 [rewind](forks.md#rewind)。
 - **订阅。** rewind 写的那一组照样发给订阅的人，丢开的不会收回。插件坏了、没检查过的结果和流式输出是临时通知，会漏。坏了的插件可以用 `status` 再查。`Thread` 重启后要重新订阅。（已定）
 - **从上次的位置接着读。** `from` 给出每条线读到哪里，比如 `%{"main" => 12, "21" => 3}`，没写的线从头读。同一条线上的按顺序来，不会漏；不同的线之间没有先后。（提案）
@@ -42,9 +42,9 @@ Shifu.monitor_session(id)                    # 整个 Session 停下时收到 :D
 
 下面的功能都不在 Shifu 里，用来检验基础能力够不够：
 
-- **暂停。** 应用用 `append` 写一条 `custom_recorded`，插件对新的调用返回 `{:hold, :paused}`。已有意图的照常跑完。见 [`Pause`](../../examples/plugins/pause.ex)。
-- **审批。** 插件返回 `{:hold, :needs_approval}`，应用从 `status` 看到它在等，批准后用 `append` 写一条 `custom_recorded`，注明来源和当时的参数。检查时参数已经改完，所以用户批准的就是最后写入的。参数变了，就要重新批准。见 [`Approval`](../../examples/plugins/approval.ex)。
+- **暂停。** 应用用 `append` 写一条 `custom_recorded`，插件对新的调用返回 `{:hold, :paused}`。已有意图的照常跑完。见 [`Pause`](../../../../examples/plugins/pause.ex)。
+- **审批。** 插件返回 `{:hold, :needs_approval}`，应用从 `status` 看到它在等，批准后用 `append` 写一条 `custom_recorded`，注明来源和当时的参数。检查时参数已经改完，所以用户批准的就是最后写入的。参数变了，就要重新批准。见 [`Approval`](../../../../examples/plugins/approval.ex)。
 - **权限。** `check_entry` 直接返回 `{:deny, reason}`。
 - **插队。** 先停止当前的 Run，再推新的输入。（已定）
 - **让用户能反悔。** 先不推，自己留着，等当前的 Run 结束再推，因为[排着的不能撤回](runs.md#排队)。（已定）
-- **结果不明时先问人。** 在默认 Loop 前面放一个插件，见[失败之后](default-loop.md#失败之后)。
+- **结果不明时先问人。** 在默认 Loop 前面放一个插件，见[失败之后](../../../shifu_plugins/docs/architecture/default-loop.md#失败之后)。

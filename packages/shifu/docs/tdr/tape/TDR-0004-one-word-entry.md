@@ -20,10 +20,10 @@ summary: 不再分 Event、Draft 和 Entry。只有 Entry，number 和 written_a
 
 选 1，2026-12-23 确定。写入时间的字段叫 `written_at`，2026-12-25 确定，取代原来的 `at`。
 
-哪条线的第几条由 `line` 和 `number` 说明，见 [TDR-0046](TDR-0046-each-line-writes-its-own.md)。字段见 [tape.md](../../architecture/tape.md#结构)。
+哪条线的第几条由 `line` 和 `number` 说明，见 [TDR-0028](TDR-0028-each-line-writes-its-own.md)。字段见 [tape.md](../../architecture/tape.md#结构)。
 
 ## Consequences
 
 - 插件提议、改写、检查和应用的，都是同一种结构。
 - `number` 是 `nil` 时不能拿来比大小：Elixir 里 `nil` 比任何数字都大，不会报错。
-- 内核里曾有一个临时的 `mark` 字段，用来认出插件返回的哪条是原来的。它不写进 Tape，2026-12-25 去掉，改由返回值的位置说明，见 [TDR-0016](../plugins/TDR-0016-change-first-then-check.md)。
+- 内核里曾有一个临时的 `mark` 字段，用来认出插件返回的哪条是原来的。它不写进 Tape，2026-12-25 去掉，改由返回值的位置说明，见 [TDR-0014](../plugins/TDR-0014-change-first-then-check.md)。

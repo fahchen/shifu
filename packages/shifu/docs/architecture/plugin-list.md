@@ -4,7 +4,7 @@
 
 ## 存在 Tape 上
 
-一种 Entry，`plugins_changed`，每次写整份：插件列表、工具重名时用谁的（`:tools` 选项），和给 fork 用的、起过名字的列表（`:forks` 选项）。（已定，[TDR-0031](../tdr/plugins/TDR-0031-plugin-list-on-the-tape.md)）
+一种 Entry，`plugins_changed`，每次写整份：插件列表、工具重名时用谁的（`:tools` 选项），和给 fork 用的、起过名字的列表（`:forks` 选项）。（已定，[TDR-0021](../tdr/plugins/TDR-0021-plugin-list-on-the-tape.md)）
 
 ```elixir
 # 第一次启动，写进 Tape
@@ -31,7 +31,7 @@ Shifu.start_session(id: "s_1", tape: tape)
 
 - **能写的。** 普通数据，和 `&MyApp.key/0` 这样的具名函数。
 - **匿名函数、pid 和 `make_ref/0` 给的引用不能写。** 匿名函数重新编译后就失效。写了，启动失败，原因是 `{:unstorable_option, plugin, option}`，说出是哪个插件的哪个选项，不说值。端口也一样。所以 `api_key: fn -> ... end` 要改成具名函数。（已定）
-- **密钥只写名字或取它的函数，不写值。** 名字怎么起，见[密钥和变量](secrets.md)。直接写了值，Shifu 认不出来，会存进 Tape，订阅的人也看得到。
+- **密钥只写名字或取它的函数，不写值。** 名字怎么起，见[密钥和变量](../../../shifu_plugins/docs/architecture/secrets.md)。直接写了值，Shifu 认不出来，会存进 Tape，订阅的人也看得到。
 - **模块后来改名或删了。** 重开时报错，原因是 `{:not_a_plugin, module}`，应用写一份新的列表就能打开。
 
 ## 运行时改
@@ -55,7 +55,7 @@ Shifu.start_session(id: "s_1", tape: tape)
 - **去掉插件要等空闲。** 这条线不空闲，或有没结束的调用（后台的也算），`remove_plugin` 返回 `{:error, :busy}`，什么都不变，和 rewind 一样。应用等空闲再试，或先停止。对所有插件都一样。（已定）
 - **正在跑的调用不受影响。** 加插件和改选项马上生效，已经在跑的工具接着跑完。还没启动的调用，改了选项以后没有这个工具了，就记 `denied`，原因是 `:not_registered`。（已定）
 - **改选项时。** 子进程的定义没变的接着跑。变了的先停旧的，停完再启动新的，不等它的工具。新的 `child_spec` 写坏了，`update_plugin` 仍然回 `:ok`，旧的已经停了，这个插件记 `:stopped`。（已定）
-- **关掉 `Shifu.Plugins.Secrets` 的 `redact`。** 马上生效。之前读过的值仍然遮到空闲，见[遮](secrets.md#遮)。（已定）
+- **关掉 `Shifu.Plugins.Secrets` 的 `redact`。** 马上生效。之前读过的值仍然遮到空闲，见[遮](../../../shifu_plugins/docs/architecture/secrets.md#遮)。（已定）
 - **插件在 Tape 上的内容处坏掉时，** 改不了列表，返回它的 `Shifu.PluginCrash`。关掉 Session，带新的 `plugins` 打开。
 - **去掉的插件，状态也没了。** 它写成 `assigns_changed` 的值还在，那是 Tape 上的。
 - **只能由应用改。** 模型没有这样的工具。

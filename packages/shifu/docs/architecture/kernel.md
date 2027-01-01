@@ -24,7 +24,7 @@ Run 拿到一条，和这条线现在的 Session
 - **先在草稿上算。** 没写成就整个丢掉，外面看不到。（已定）
 - **算好之后这条线又写了别的，就重算。** 比如中间来了停止，或后台的结局。`Thread` 拒绝过期的那一组，重新算一遍。别的线写了什么不影响。（已定）
 - **没有前台 Run 时也能写。** 后台的结局由 background Run 走同样的几步。`append` 和 `assign` 不属于哪个 Run，`Thread` 开一个 Task 来走。`Thread` 自己不跑插件的代码。（提案）
-- **先写意图，再启动。** 调用先写进 Tape，再交给 `Plugin`。（已定，[TDR-0010](../tdr/calls/TDR-0010-ask-before-writing-the-intent.md)）
+- **先写意图，再启动。** 调用先写进 Tape，再交给 `Plugin`。（已定，[TDR-0009](../tdr/calls/TDR-0009-ask-before-writing-the-intent.md)）
 - **停止不走这条路。** 不问插件，见[停止](calls.md#停止)。（已定）
 - **内核自己写的，只走 `apply_entry`。** 停止、`run_started`、`run_restarted`、`run_finished`、`fork_started`、`thread_rewound`、`fork_reported`、`fork_closed` 和 `plugins_changed`。（已定）`session_closed` 连 `apply_entry` 也不走，因为写它时插件已经停了；下次重放时插件看得到它。（提案）
 
@@ -32,16 +32,16 @@ Run 拿到一条，和这条线现在的 Session
 
 ## 写入失败
 
-- **`Thread` 不退出，隔一会儿再试。** 不知道写没写成，所以先从 Tape 读出这条线实际写到哪里，再决定要不要重写。正在跑的 Run 和 Task 照跑，它们的结果先等着。（已定，[TDR-0046](../tdr/tape/TDR-0046-each-line-writes-its-own.md)）
+- **`Thread` 不退出，隔一会儿再试。** 不知道写没写成，所以先从 Tape 读出这条线实际写到哪里，再决定要不要重写。正在跑的 Run 和 Task 照跑，它们的结果先等着。（已定，[TDR-0028](../tdr/tape/TDR-0028-each-line-writes-its-own.md)）
 - **满 1 分钟就放弃。** 通知应用，结束整个 Session，见[放弃 Session](processes.md#放弃-session)。（已定）
 - **存储恢复之前，不收新的输入。** 发送的人收到错误，要重发。（已定）
-- **停止仍然有效。** 它盖住的进程马上结束。停止先记在内存里，存储恢复后最先写。应用这时收到的是错误，要用同一个 ID 再发，直到收到 `:ok`。（已定，[TDR-0012](../tdr/calls/TDR-0012-stop.md)）
+- **停止仍然有效。** 它盖住的进程马上结束。停止先记在内存里，存储恢复后最先写。应用这时收到的是错误，要用同一个 ID 再发，直到收到 `:ok`。（已定，[TDR-0011](../tdr/calls/TDR-0011-stop.md)）
 - **写的时候 `Thread` 停着等。** 所以[适配器](tape.md#存储)必须自己带时限，不能一直不返回。（已定）
 - **两个节点误开同一个 Session。** 每条线都会抢写，后写的收到冲突。Tape 不会乱，但两边都做不成事。同一个节点上不会发生，因为名字只能登记一次。（已定）
 
 ## 恢复
 
-恢复就是接着做，不把缺的补上，只有断掉的后台调用例外。有 `run_started`、没有 `run_finished`，说明这个 Run 还没结束，所以还是它，接着跑。（已定，[TDR-0051](../tdr/calls/TDR-0051-an-unfinished-run-goes-on.md)）
+恢复就是接着做，不把缺的补上，只有断掉的后台调用例外。有 `run_started`、没有 `run_finished`，说明这个 Run 还没结束，所以还是它，接着跑。（已定，[TDR-0032](../tdr/calls/TDR-0032-an-unfinished-run-goes-on.md)）
 
 `Thread` 每次启动都这样做，不管是第一次、崩溃以后，还是节点重启：
 

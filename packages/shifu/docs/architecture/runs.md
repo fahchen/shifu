@@ -6,7 +6,7 @@
 
 这里说的都是前台的 Run。没有特别说明时，Run 就是它。
 
-从开始，到相关的工具都有了结局为止。（已定，[TDR-0047](../tdr/calls/TDR-0047-one-model-request-per-run.md)）工具跑完再请求模型，是下一个 Run：
+从开始，到相关的工具都有了结局为止。（已定，[TDR-0029](../tdr/calls/TDR-0029-one-model-request-per-run.md)）工具跑完再请求模型，是下一个 Run：
 
 ```text
 你：修好登录测试
@@ -83,9 +83,9 @@ main 23  run_finished   run: {"main", 19}, status: :completed
 
 ### 崩溃以后接着跑
 
-不管是 Run 自己的进程崩溃，还是 `Thread` 或节点重启，没结束的 Run 都接着跑，不另外开一个。（已定，[TDR-0051](../tdr/calls/TDR-0051-an-unfinished-run-goes-on.md)）
+不管是 Run 自己的进程崩溃，还是 `Thread` 或节点重启，没结束的 Run 都接着跑，不另外开一个。（已定，[TDR-0032](../tdr/calls/TDR-0032-an-unfinished-run-goes-on.md)）
 
-1. 它的工具都已经停了：`Thread` 崩溃时跟着停，只有 Run 崩溃时，各个 `Plugin` 发现它没了，就结束属于它的 Task。（已定，[TDR-0052](../tdr/calls/TDR-0052-every-task-belongs-to-a-run.md)）后台的属于 background Run，照跑。都停了，`Thread` 才往下做，不然同一个工具会有两份在跑。（提案）
+1. 它的工具都已经停了：`Thread` 崩溃时跟着停，只有 Run 崩溃时，各个 `Plugin` 发现它没了，就结束属于它的 Task。（已定，[TDR-0033](../tdr/calls/TDR-0033-every-task-belongs-to-a-run.md)）后台的属于 background Run，照跑。都停了，`Thread` 才往下做，不然同一个工具会有两份在跑。（提案）
 2. `Thread` 写一条 `run_restarted`。
 3. 已经有结局的调用不重跑。没有结局的，见[没有结局的](calls.md#没有结局的)。
 4. 照[里面怎样走](#里面怎样走)从现在的状态继续：该请求模型就请求，模型要了还没创建的工具接着创建，等批准的接着等。
@@ -111,7 +111,7 @@ main 23  run_finished   run: {"main", 19}, status: :completed
 
 ### background Run
 
-每条线有一个，管这条线上所有的后台调用：它们的 Task 属于它，结果由它过一遍插件，交给 `Thread` 写进 Tape。（已定，[TDR-0052](../tdr/calls/TDR-0052-every-task-belongs-to-a-run.md)）
+每条线有一个，管这条线上所有的后台调用：它们的 Task 属于它，结果由它过一遍插件，交给 `Thread` 写进 Tape。（已定，[TDR-0033](../tdr/calls/TDR-0033-every-task-belongs-to-a-run.md)）
 
 ```text
 r2          请求模型 → 跑 deploy 和截图
@@ -133,12 +133,12 @@ background  deploy 完成，写下结局
 
 - **后台调用还在跑，也算空闲。** background Run 一直开着，不看它。不然只要有一个一直开着的服务，就永远等不到空闲。（已定）
 - **重新打开时没事可做，不通知。** 不然刚订阅的人会以为自己的输入已经处理完了。进程崩溃后重启的照样通知，因为崩溃可能吞掉了那一条。（已定）
-- **插件也用得上。** 比如 `Shifu.Plugins.Secrets` 靠它决定[密钥遮到什么时候](secrets.md#遮)。
+- **插件也用得上。** 比如 `Shifu.Plugins.Secrets` 靠它决定[密钥遮到什么时候](../../../shifu_plugins/docs/architecture/secrets.md#遮)。
 - **fork 空闲，后台调用也都有了结局，** 就告诉开它的那条线，见[带回结论](forks.md#带回结论)。（已定）
 
 ## `Shifu.push`
 
-外面来的只有这一个入口：用户的话、应用要跑的工具、传感器的数据。（已定，[TDR-0048](../tdr/calls/TDR-0048-one-way-in.md)）
+外面来的只有这一个入口：用户的话、应用要跑的工具、传感器的数据。（已定，[TDR-0030](../tdr/calls/TDR-0030-one-way-in.md)）
 
 ```elixir
 {:ok, ref} = Shifu.push("s_1", {:user, "修好登录测试"})             # ID 自动生成

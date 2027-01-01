@@ -1,6 +1,6 @@
 # Session 上的状态
 
-Session 是从 Tape 算出来的当前状态，每条线一份，由那条线的 `Thread` 保存。插件的状态也在上面，像 Plug 那样分 `assigns` 和 `private`。（已定，[TDR-0014](../tdr/plugins/TDR-0014-no-lifecycle-hooks.md)）
+Session 是从 Tape 算出来的当前状态，每条线一份，由那条线的 `Thread` 保存。插件的状态也在上面，像 Plug 那样分 `assigns` 和 `private`。（已定，[TDR-0012](../tdr/plugins/TDR-0012-no-lifecycle-hooks.md)）
 
 ```elixir
 %Shifu.Session{
@@ -36,16 +36,14 @@ Session 是从 Tape 算出来的当前状态，每条线一份，由那条线的
 ## 谁能改什么
 
 - **`assigns` 共享，`private` 只有自己的插件能读写。**（已定）审批这类不能被别人改的状态放 `private`。
-- **工具、插件和应用都能改 `assigns`，都要经过 Tape。** 见[改 `assigns`](#改-assigns)。（已定，[TDR-0018](../tdr/plugins/TDR-0018-assign-through-the-tape.md)）
+- **工具、插件和应用都能改 `assigns`，都要经过 Tape。** 见[改 `assigns`](#改-assigns)。（已定，[TDR-0015](../tdr/plugins/TDR-0015-assign-through-the-tape.md)）
 - **`init` 只给自己的 `private`，不给 `assigns`。** `assigns` 从 Tape 算出来，写之前是 `nil`，读的时候要想到这一点。（已定）
 - **其余字段归内核。** 插件改了不会生效，内核会警告。（已定）应用收到通知 `{:ignored_change, plugin, fields}`，每个插件只说一次。
 - **只放数据。** 进程、引用和函数在重启后没有意义。时间和随机数从 Entry 里取。`private` 会存进 Snapshot，不要放密钥。
 
 应用一条 Entry 时，内核先放好 `assigns` 的新值，更新 `run` 和 `calls`，再按配置的顺序调用各插件的 `apply_entry`，最后才清掉不再需要的调用。所以 `apply_entry` 总能用调用 ID 查到是哪个工具。
 
-## 看整条 Tape 的插件
-
-Session 从这条线的路径算出来，rewind 以后 `assigns`、`private`、`calls` 一起退。`init` 返回 `whole_tape: true` 的插件例外：它的 `apply_entry` 看到每条线的每一条，包括丢开的，`private` 不退。同一条线上的按编号先后来，不同的线之间没有先后。传给它的 Session 仍是自己这条线的，所以别处的调用要用 `Shifu.Entry.position/1` 自己记；它在这时改的 `assigns` 算在这条线上。见 [fork 和 rewind](forks.md#看整条-tape-的插件)。
+rewind 以后 `assigns`、`private` 和 `calls` 一起退，只有[看整条 Tape 的插件](forks.md#看整条-tape-的插件)的 `private` 不退。
 
 ## 内核的字段
 

@@ -26,13 +26,13 @@ summary: Tape 是只追加的事实日志，不是队列。一条消息产生的
 
 - 输入先排队，再检查、写入，写进去才算收到。没收到结果就用同一个 ID 重发，见 [TDR-0006](TDR-0006-application-ids-for-deduplication.md)。
 - 一组 Entries 一起写入，要么全有，要么全无。
-- 一条输入处理过没有，由 Loop 从状态判断，见 [TDR-0022](../loop/TDR-0022-ask-when-something-is-unseen.md)。
+- 一条输入处理过没有，由 Loop 从状态判断，见 [TDR-0001](../../../../shifu_plugins/docs/tdr/loop/TDR-0001-ask-when-something-is-unseen.md)。
 
 规则见 [tape.md](../../architecture/tape.md) 和[写一组 Entry](../../architecture/kernel.md#写一组-entry)。
 
 ## Consequences
 
-- 插件不能靠 Entry 一步步接力，要看状态决定下一步，见 [TDR-0014](../plugins/TDR-0014-no-lifecycle-hooks.md)。
+- 插件不能靠 Entry 一步步接力，要看状态决定下一步，见 [TDR-0012](../plugins/TDR-0012-no-lifecycle-hooks.md)。
 - 一组里有一条不合格，同组的都不写。
 - 写入后不能悄悄撤回，只能再写一条。
 - “某条 Entry 每次处理都崩，无限重启”基本消失了：没写入的消息不会在重启后重来，写进 Tape 的都成功应用过一次，停止除外。

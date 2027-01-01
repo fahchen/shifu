@@ -11,16 +11,15 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 | [kernel.md](kernel.md) | 一组 Entry 怎样经过插件写进 Tape，写入失败，恢复 |
 | [calls.md](calls.md) | 调用的结局、前台和后台、改时限、停止 |
 | [tape.md](tape.md) | Entry 有哪些、几条线、怎样去重、怎样存 |
-| [forks.md](forks.md) | fork 和 rewind，给模型用的工具 |
+| [forks.md](forks.md) | fork 和 rewind，工具怎样用它们 |
 | [plugins.md](plugins.md) | 六个回调、写入前的顺序、插件坏了时 |
 | [plugin-list.md](plugin-list.md) | 插件列表存进 Tape，运行时能改 |
 | [state.md](state.md) | Session 上有什么、谁能改、怎样改 |
 | [tools.md](tools.md) | 工具的写法、参数和结果的检查、流式输出、外面的工作 |
-| [default-loop.md](default-loop.md) | 什么时候请求模型、失败之后做什么、压缩对话 |
-| [model.md](model.md) | 请求模型的工具、message、重试，和自带的三种接口 |
-| [secrets.md](secrets.md) | 给密钥和变量起名字，用时才取，写入前遮掉 |
 | [application.md](application.md) | 应用的接口，以及怎样做暂停、审批和插队 |
 | [timelines.md](timelines.md) | 几种情况下 Tape 上依次写了什么，在哪里崩溃会怎样 |
+
+自带的插件有自己的包 `shifu_plugins`，它们的设计在[那边的总览](../../../shifu_plugins/docs/architecture/README.md)。
 
 ## 标记
 
@@ -81,7 +80,7 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 
 - [插件崩溃时，自带的进程一起停，等着的 Run 收到失败；background Run 崩溃几次才放弃；三个 supervisor 自己坏了；`Thread` 5 秒内最多崩溃几次；内核发错消息就崩溃](processes.md#谁坏了会怎样)
 - [从里面发起的调用不排队，和要它的调用属于同一个 Run](processes.md#控制一次执行)，和[它的函数](tools.md#在工具里再调用工具)
-- [重试前通知](processes.md#失败和重试)，[`retry_delay`，`max_retry_delay`，用原因说明重试有没有用](tools.md)，[请求模型每次最多等多久](model.md#失败和重试)
+- [重试前通知](processes.md#失败和重试)，[`retry_delay`，`max_retry_delay`，用原因说明重试有没有用](tools.md)
 - [存储怎样算连续坏，fork 里坏满也放弃整个 Session，放弃时的 `reason`](processes.md#重试的上限)
 - [正常关闭时什么情况写 `session_closed`](processes.md#关闭)
 - [`append` 和 `assign` 由 `Thread` 开一个 Task 来过插件](kernel.md#写一组-entry)，[重放由一个 Task 做](kernel.md#恢复)
@@ -103,17 +102,9 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 
 - [做一条 Entry 的函数和它同名](tape.md#entry-有哪些)，[`line` 和 `number`，调用 ID 是位置，发起调用的 `source`](tape.md#结构)
 - [每条线各记各的 ID](tape.md#去重)，[适配器的 `:timeout`](tape.md#存储)，[`fork_reported` 和 `fork_closed` 里有什么](tape.md#结构)，[按线找 Snapshot](tape.md#snapshot)
-- [线的名字](forks.md#fork-和-rewind)，[放下没做完的 Run](forks.md#先放下没做完的)，[`assigns.conclusion`，结论里带上断掉的后台调用](forks.md#带回结论)，[空闲的 fork 怎样接着做、怎样结束，`fork_closed` 由谁写](forks.md#接着做)，[应用能 rewind 空闲的 fork](forks.md#rewind)，[模型 rewind 时写什么](forks.md#工具-mark-和-rewind)，[插件 `Shifu.Plugins.Forking`](forks.md#让模型自己用)，[fork 里 `Plugin` 各开各的](forks.md#进程)
+- [线的名字](forks.md#fork-和-rewind)，[放下没做完的 Run](forks.md#先放下没做完的)，[`assigns.conclusion`，结论里带上断掉的后台调用](forks.md#带回结论)，[空闲的 fork 怎样接着做、怎样结束，`fork_closed` 由谁写](forks.md#接着做)，[应用能 rewind 空闲的 fork](forks.md#rewind)，[工具 rewind 时写什么](forks.md#返回-rewind-退到哪里-留的话)，[fork 里 `Plugin` 各开各的](forks.md#进程)
 
-**插件和 Loop**
+**插件**
 
 - [插件拒绝转到前台时怎样](plugins.md#check_entry-的回答)
 - [坏在哪里就怎样写，哪些插件标了 `:fail_run`，没标的警告](plugins.md#插件坏了)
-- [Loop 在 Run 里和没有 Run 时各做什么](default-loop.md#下一步做什么)，[请求失败后怎样再来，`KeepUnclear` 怎样等人](default-loop.md#失败之后)
-
-## 讨论来源
-
-- [设计事件溯源框架](chatgpt-conversation://6b015dfd-3804-83ec-83e3-832d37c18d2c)
-- [内核、异步工具与 Hook 讨论](codex://threads/01a2453d-63be-73c2-b059-f1f01884ae90)，存档在 [docs/sessions](../sessions/01a2453d-63be-73c2-b059-f1f01884ae90.md)
-- [DeepSeek Harness Cordis 教程](https://deepseek-harness.github.io/deepseek-harness/develop/cordis-tutorial/)，最初的插件分层参考了它
-- [Pi 状态、Hook 与生命周期研究](../research/pi-state-hooks-lifecycle.md)

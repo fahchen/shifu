@@ -157,11 +157,11 @@ conversation so far while yours stays free:
 It is a call like any other: plugins are asked, a stop ends it, and what the fork
 concludes with comes back as its result. A fork can have plugins of its own, such as a
 cheaper model: `plugins: [...]`, or `config:` with a name from the `:forks` of the
-Session. See [`examples/fork.exs`](examples/fork.exs).
+Session. See [`examples/fork.exs`](../../examples/scripts/fork.exs).
 
 With `Shifu.Plugins.Forking` the model has a tool `fork` for that. Several calls in one
 answer work at once, and what each fork concludes is the result of its call, see
-[`examples/research.exs`](examples/research.exs). Without the plugin the model can't.
+[`examples/research.exs`](../../examples/scripts/research.exs). Without the plugin the model can't.
 
 A fork that has answered is still there, and knows all it did. The model has it go on with
 `continue_fork` and ends it with `close_fork`. Your application does the same with the line of

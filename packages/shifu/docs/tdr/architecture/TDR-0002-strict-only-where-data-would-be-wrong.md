@@ -46,10 +46,10 @@ summary: 内核严格守四件事：改状态经过 Tape，一组全写或全不
 
 ## Consequences
 
-- 把关的插件崩溃，当时仍然停住新的调用。2026-12-28 起由插件上的标记决定，见 [TDR-0041](TDR-0041-every-retry-has-a-limit.md)。
-- 启动时的早报错去掉一处：`children` 写坏了只停那个插件，见 [TDR-0045](../plugins/TDR-0045-the-plugin-runs-every-execution.md)。
-- 取代了“两个 schema 都必填”，见 [TDR-0020](../tools/TDR-0020-json-schema-checked-by-the-kernel.md)。
-- F2 实现了第一批放松：空提议等于不提议，过期的等待至少等 1 毫秒；不合规则的提议丢掉后继续问下一个插件；回调留下的链接进程结束并警告；`run` 可只返回 `:ok`；不合 schema 的结果保留原值；只有模型看得到的工具必须写 `input_schema`；有 schema 时参数键转成字符串；连续提议上限可配置；`init` 默认时限为 30 秒。试设计时曾用补丁跑 76 个场景，2 个结果变了：缺 `text` 的回答现在能用了；插件改工具名以后，模型认不出结果，一直再要，所以工具名不放开。
-- 收严的三处和“回答可以缺 `text` 或 `tools`”也实现了：缺 `model` 工具时启动失败（2026-12-26 起，默认 Loop 用 `required_tools` 说明离不开它，`model` 工具由 `Shifu.Plugins.Model` 插件带来）；应用写错的 `custom_recorded` 回错误，插件写错的只警告；插件改内核的字段，丢掉并通知一次。
+- 把关的插件崩溃，当时仍然停住新的调用。2026-12-28 起由插件上的标记决定，见 [TDR-0024](TDR-0024-every-retry-has-a-limit.md)。
+- 启动时的早报错去掉一处：`children` 写坏了只停那个插件，见 [TDR-0027](../plugins/TDR-0027-the-plugin-runs-every-execution.md)。
+- 取代了“两个 schema 都必填”，见 [TDR-0017](../tools/TDR-0017-json-schema-checked-by-the-kernel.md)。
+- 试设计时曾用补丁跑 76 个场景，2 个结果变了：缺 `text` 的回答现在能用了；插件改工具名以后，模型认不出结果，一直再要，所以工具名不放开。
+- 默认 Loop 用 `required_tools` 说明离不开 `model` 工具，缺了它启动失败。应用写错的 `custom_recorded` 回错误，插件写错的只警告。
 - 试过放开来源：插件改了 `source`，默认 Loop 认不出已经做过，半秒里付了 638 次款。
-- A17（单次调用指定后台运行）见 [TDR-0030](../calls/TDR-0030-background-of-a-single-call.md)，A13（应用启动工具）见 [TDR-0048](../calls/TDR-0048-one-way-in.md)，A8（同一个插件多实例）见 [TDR-0028](../plugins/TDR-0028-plugin-and-alias.md)，A14（Entry metadata）已由当前实现覆盖。
+- 细节见：单个调用指定后台 [TDR-0010](../calls/TDR-0010-foreground-and-background.md)，应用启动工具 [TDR-0030](../calls/TDR-0030-one-way-in.md)，同一个插件配多次 [TDR-0020](../plugins/TDR-0020-plugin-and-alias.md)。

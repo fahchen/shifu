@@ -21,7 +21,7 @@ Shifu.Supervisor                rest_for_one
             └─ SessionSupervisor   每个开起来的 fork 一个，里面和主线一样
 ```
 
-`Plugins`、`Workers` 和 `Forks` 里的都是 `temporary`，坏了由监视它的进程处理，见[谁坏了会怎样](#谁坏了会怎样)。（已定，[TDR-0044](../tdr/architecture/TDR-0044-one-thread-per-line.md)）
+`Plugins`、`Workers` 和 `Forks` 里的都是 `temporary`，坏了由监视它的进程处理，见[谁坏了会怎样](#谁坏了会怎样)。（已定，[TDR-0026](../tdr/architecture/TDR-0026-one-thread-per-line.md)）
 
 - **按 Session 组织。** 外面只放所有 Session 共用的：`Registry`，和装 Session 的 `Shifu.Sessions`。关掉一个 Session，它的 Run、Task、插件和 fork 都跟着停。（已定）
 - **一条线一个 `SessionSupervisor`。** 主线的直接放在 `Shifu.Sessions` 下，fork 的放在开它的那条线的 `Forks` 下，所以停一条线只停一棵子树。（已定）
@@ -38,7 +38,7 @@ Shifu.Supervisor                rest_for_one
 | `Plugin` | 开 Task，记下每次执行的状态，管超时、重试和放弃，换它属于哪个 Run，那个 Run 没了就结束它 | 不在自己的进程里跑慢的代码 |
 | `Task` | 真正干活：一次工具调用，或一次回调 | 不记状态，干完就没 |
 
-（已定，[TDR-0045](../tdr/plugins/TDR-0045-the-plugin-runs-every-execution.md)）
+（已定，[TDR-0027](../tdr/plugins/TDR-0027-the-plugin-runs-every-execution.md)）
 
 - **`Plugin` 进程由 Shifu 自带。** 计时、重试和放弃统一在里面做，写插件的人只写回调和配置。（已定）
 - **一次执行。** 一次工具调用，或一次回调，比如 `check_entry` 看一条 Entry。它归带来这个工具或这个回调的插件管。（已定）
@@ -89,9 +89,9 @@ Run 怎样开始和结束、消息怎样排队，见 [Run 和输入](runs.md)。
 | --- | --- | --- |
 | 工具 | 不重试，因为可能有副作用。工具可以写 `max_retries` | 错误就是结局，交给模型 |
 | 回调 | 再试 5 次，隔 0.2、0.4、0.8、1.6、3.2 秒 | 跳过这个插件，标了 `:fail_run` 的让 Run 失败，见[插件坏了](plugins.md#插件坏了) |
-| 请求模型 | 它也是工具，由 `Shifu.Plugins.Model` 写次数，见[模型](model.md#失败和重试) | 这次请求失败，Run 记 `:failed` |
+| 请求模型 | 它也是工具，由 `Shifu.Plugins.Model` 写次数，见[模型](../../../shifu_plugins/docs/architecture/model.md#失败和重试) | 这次请求失败，Run 记 `:failed` |
 
-（已定，[TDR-0049](../tdr/calls/TDR-0049-retry-by-kind.md)）
+（已定，[TDR-0031](../tdr/calls/TDR-0031-retry-by-kind.md)）
 
 - **一次执行重试几次，Tape 上都只有一个调用和一个结局。** 每次重试前，订阅的人收到 `{:retrying, call_id, reason}`。（提案）
 - **时限按每一次尝试算。** 超时也算一次失败。（已定）
@@ -105,7 +105,7 @@ Run 怎样开始和结束、消息怎样排队，见 [Run 和输入](runs.md)。
 4. 都试过一次，`Thread` 开 background Run（提案），从 `:starting` 变成 `:ready`，开始处理排队的消息。（已定）
 
 - **就绪之前。** 发来的输入先排队，`status` 和停止一直能用。（已定）
-- **`start_session` 等到问完所有的 `init`。** 有一个失败，就返回那个错误，Session 不启动。不等插件自带的进程。（已定）等的是调用它的进程，不是监督树，所以慢的插件挡不住别的 Session。同一个 ID 的上一个被强行杀掉时，留下的进程也由它来等，每个最多等 `leftover_timeout`，默认 5 秒，见 [TDR-0054](../tdr/architecture/TDR-0054-isolate-by-session-id.md)。（已定）
+- **`start_session` 等到问完所有的 `init`。** 有一个失败，就返回那个错误，Session 不启动。不等插件自带的进程。（已定）等的是调用它的进程，不是监督树，所以慢的插件挡不住别的 Session。同一个 ID 的上一个被强行杀掉时，留下的进程也由它来等，每个最多等 `leftover_timeout`，默认 5 秒，见 [TDR-0035](../tdr/architecture/TDR-0035-isolate-by-session-id.md)。（已定）
 - **插件自带的进程起不来，** 只停这个插件的进程，记 `:stopped`，通知应用，不挡住别的。它们一共最多用 `init_timeout`，默认 30 秒。（已定）
 - **自带的进程在启动时不能等 Session 的回答，** 两边会互相等。放到它的 `handle_continue` 里。（已定）
 - **运行时加、改、去掉插件，也由 `Thread` 来做，** 见[运行时改](plugin-list.md#运行时改)。（已定）
@@ -157,7 +157,7 @@ Run 怎样开始和结束、消息怎样排队，见 [Run 和输入](runs.md)。
 
 ### 重试的上限
 
-每一种重试都有上限，到了就往上交：监视它的进程决定重启、放弃，还是不要它了接着跑。（已定，[TDR-0041](../tdr/architecture/TDR-0041-every-retry-has-a-limit.md)）
+每一种重试都有上限，到了就往上交：监视它的进程决定重启、放弃，还是不要它了接着跑。（已定，[TDR-0024](../tdr/architecture/TDR-0024-every-retry-has-a-limit.md)）
 
 | 什么坏了 | 谁来再试 | 上限 | 然后 |
 | --- | --- | --- | --- |
@@ -180,7 +180,7 @@ Run 怎样开始和结束、消息怎样排队，见 [Run 和输入](runs.md)。
 
 放弃就是整个 Session 停下，别的 Session 不受影响。Tape 还在。
 
-- **由应用再启动。** 用同一个 ID 再 `start_session`，就从 Tape 接着跑。存储还没好时马上返回错误，应用过一会儿再试。（已定，[TDR-0042](../tdr/architecture/TDR-0042-give-up-the-session-and-tell.md)）
+- **由应用再启动。** 用同一个 ID 再 `start_session`，就从 Tape 接着跑。存储还没好时马上返回错误，应用过一会儿再试。（已定，[TDR-0025](../tdr/architecture/TDR-0025-give-up-the-session-and-tell.md)）
 - **放弃之前先通知。** 订阅的人收到 `{:session_failed, reason}`，比如 `{:session_failed, {:storage, :down}}`。（已定）因为插件放弃时，是 `{:session_failed, {:plugin_crashed, plugin}}`。（提案）
 - **fork 里存储坏满 1 分钟，也放弃整个 Session，** 因为它们用同一份 Tape。（提案）
 - **也能从外面监视。** `Shifu.monitor_session/1` 监视整个 Session，不管它怎么停的都收到 `:DOWN`。没有这个 Session 时回 `{:error, :not_found}`。（已定）
