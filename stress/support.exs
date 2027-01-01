@@ -381,9 +381,13 @@ defmodule Stress.Check do
   @doc "Whether a fork was closed, or one that it is below."
   @spec closed?(tree(), Entry.line()) :: boolean()
   def closed?(tree, line) do
-    Enum.any?(tree.tips, fn {above, tip} ->
-      within?(line, above) and tree.entries[tip].type == :fork_closed
-    end)
+    never =
+      for {_at, %{type: :call_finished, data: %{call_id: call, meta: %{opened: false}}}} <-
+            tree.entries,
+          do: Stress.Workload.child(call)
+
+    closed = for {fork, tip} <- tree.tips, tree.entries[tip].type == :fork_closed, do: fork
+    Enum.any?(closed ++ never, &within?(line, &1))
   end
 
   @doc "Whether a line is that fork, or below it."

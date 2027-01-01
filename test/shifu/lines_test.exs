@@ -503,6 +503,21 @@ defmodule Shifu.LinesTest do
       assert entries |> all() |> Lines.how("1") == :closed
     end
 
+    test "is closed if its call says that it never opened, whatever else there is of it" do
+      never = Entry.call_finished({"main", 1}, :cancelled, nil, %{opened: false})
+      opened = said("1", [Entry.fork_started(@start), Entry.run_started(:model, true)])
+      call = {{"main", 1}, fork_call()}
+
+      for entries <- [
+            [call, {{"main", 2}, never} | opened],
+            [call | opened] ++ [{{"main", 2}, never}]
+          ] do
+        lines = entries |> written() |> all()
+        assert Lines.how(lines, "1") == :closed
+        assert Lines.open_forks(lines) == []
+      end
+    end
+
     # A call that ends as its line is closed doesn't say which fork it was for.
     test "has nothing to be taken once the call that it reports for has ended" do
       opened = [{{"main", 1}, fork_call()}, {{"1", 1}, Entry.fork_started({"main", 1})}]

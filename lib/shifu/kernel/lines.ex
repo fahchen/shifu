@@ -65,13 +65,16 @@ defmodule Shifu.Kernel.Lines do
     * `asked` - the calls that wait for its next report
     * `ended` - the calls about it that have ended, and that it hasn't named in a report
     * `copied` - the number of the last report that was copied to the line it is from
+    * `never?` - its call says that it was never opened, so it stays closed if what opens it
+      is written after all
   """
   @type fork :: %{
           how: how(),
           limit: pos_integer() | nil,
           asked: [Entry.call_id()],
           ended: [Entry.call_id()],
-          copied: non_neg_integer()
+          copied: non_neg_integer(),
+          never?: boolean()
         }
 
   @typedoc "What is at that number of the line of a fork, and which calls wait for it."
@@ -82,7 +85,7 @@ defmodule Shifu.Kernel.Lines do
           outcome: {Entry.outcome(), value :: term(), meta :: map()}
         }
 
-  @new %{how: :requested, limit: nil, asked: [], ended: [], copied: 0}
+  @new %{how: :requested, limit: nil, asked: [], ended: [], copied: 0, never?: false}
 
   @typedoc "A stretch of a path: the numbers of a line from the first to the last."
   @type stretch :: {Entry.line(), Entry.line_number(), Entry.line_number()}
@@ -196,15 +199,16 @@ defmodule Shifu.Kernel.Lines do
   defp note(lines, %Entry{
          type: :call_finished,
          line: line,
-         data: %{call_id: {line, _number} = call}
+         data: %{call_id: {line, _number} = call, meta: meta}
        }) do
     name = child(call)
     lines = ended(lines, call)
 
-    # Nothing of it will ever be there.
-    if match?(%{^name => %{how: :requested}}, lines.forks),
-      do: change(lines, name, &%{&1 | how: :closed}),
-      else: lines
+    case lines.forks do
+      %{^name => _fork} when meta.opened == false -> change(lines, name, &%{&1 | never?: true})
+      %{^name => %{how: :requested}} -> change(lines, name, &%{&1 | how: :closed})
+      _opened_or_no_fork -> lines
+    end
   end
 
   defp note(lines, %Entry{type: :run_started, line: line}) when line != @main,
@@ -249,8 +253,11 @@ defmodule Shifu.Kernel.Lines do
   defp jump(lines, %Entry{line: line, number: number, data: %{from: from}}),
     do: %{lines | jumps: Map.update(lines.jumps, line, [{number, from}], &[{number, from} | &1])}
 
-  defp change(lines, fork, fun),
-    do: %{lines | forks: Map.put(lines.forks, fork, fun.(Map.get(lines.forks, fork, @new)))}
+  defp change(lines, fork, fun) do
+    changed = fun.(Map.get(lines.forks, fork, @new))
+    changed = if changed.never?, do: %{changed | how: :closed}, else: changed
+    %{lines | forks: Map.put(lines.forks, fork, changed)}
+  end
 
   # The fork may have reported for it, or does so later and names it all the same.
   defp ended(lines, call) do

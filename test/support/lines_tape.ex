@@ -91,6 +91,13 @@ defmodule Shifu.LinesTape do
   @doc "The forks that are closed, and those below them."
   def closed(tape) do
     closed = for %{type: :fork_closed, line: line} <- tape.entries, do: line
+
+    never =
+      for %{type: :call_finished, data: %{call_id: {line, number}, meta: %{opened: false}}} <-
+            tape.entries,
+          do: if(line == "main", do: "#{number}", else: "#{line}/#{number}")
+
+    closed = closed ++ never
     for line <- Map.keys(tape.last), Enum.any?(closed, &within?(line, &1)), do: line
   end
 
@@ -179,6 +186,7 @@ defmodule Shifu.LinesTape do
       [Entry.input_received("m#{step}", "hi"), Entry.custom_recorded("note", step)] ++
         [Entry.assigns_changed(%{step: step})] ++
         for(call <- calls, do: Entry.call_finished(call, :ok, step)) ++
+        never_opened(tape, line, calls) ++
         if(run == nil, do: [Entry.run_started(:model, true)], else: []) ++
         if(run != nil, do: [Entry.call_requested("work", %{})], else: []) ++
         if(run != nil and calls == [], do: [Entry.run_finished(run, :completed)], else: []) ++
@@ -186,6 +194,13 @@ defmodule Shifu.LinesTape do
         copies(tape, line)
 
     add(tape, line, Enum.random(choices))
+  end
+
+  # What opens the fork may have been written too late.
+  defp never_opened(tape, line, calls) do
+    for %{type: :call_requested, line: ^line, data: %{fork: true}} = entry <- tape.entries,
+        Entry.position(entry) in calls,
+        do: Entry.call_finished(Entry.position(entry), :cancelled, nil, %{opened: false})
   end
 
   defp of_a_fork(tape, line, step, at_rest?) do

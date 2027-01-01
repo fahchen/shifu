@@ -90,7 +90,9 @@ defmodule Shifu.Entry do
   `:fork_closed` is the last entry of a fork, which can't go on after that, and nor can the
   forks below it. `reason` is `:closed` if nobody wants it any more, `:rewound` if the line it
   was opened from has gone back to before that, and `{:failed, reason}` if it kept breaking.
-  `calls` are those that still waited for it.
+  `calls` are those that still waited for it. A fork that was never opened has none. The
+  `:call_finished` of its call has `opened: false` in its `meta`, and the fork counts as closed,
+  also if its `:fork_started` is written later than that.
 
   Only the kernel writes these five and the two ends of a Run, and no plugin is asked about them.
   Only the kernel can write a `:call_awaited` entry, in response to an application's

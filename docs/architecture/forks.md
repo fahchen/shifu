@@ -76,6 +76,7 @@
 | 最后一个 Run 是 `:failed` | `error` 和它的 `reason`，fork 还能接着做（已定） |
 | 最后一个 Run 是 `:crashed` | `error`，`:crashed`，fork 还能接着做（已定） |
 | fork 启动不了 | `error` 和原因（已定） |
+| 还没写下 `fork_started` 就停掉或关掉 | `cancelled`，带 `opened: false`，不能再接着做。`fork_started` 后来才写进去也一样：存储可能已经报了超时，又把它写完（提案） |
 | 它的 `Thread` 反复崩溃，被放弃 | `error` 和原因，不能再接着做（已定）。写 `fork_closed`（提案） |
 | 超过时限 | `error`，`:timeout`。它在跑的都停掉。时限从写下 `fork_started`，或接着做的那个 Run 开始算起，应用让它做的也算，重启后接着算。fork 留着，还能接着做（提案） |
 | 单独停掉它 | `cancelled`。它在跑的全停，后台的和它开的 fork 也一样（已定）。fork 留着，还能接着做（提案） |

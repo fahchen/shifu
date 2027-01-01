@@ -814,6 +814,56 @@ defmodule Shifu.ContinueForkTest do
       assert await(fn -> Forked.outcome(context, "a") end) == {:cancelled, nil}
     end
 
+    test "what opens a fork is written after its call was stopped", context do
+      test = self()
+      session = open(context)
+
+      late = fn write ->
+        send(test, {:late, self(), write})
+        receive(do: (:give_up -> {:error, :timeout}))
+      end
+
+      :ok = send_and_wait(session, "m0", "hi")
+      %{number: last} = over(context, session)
+      instead(context, "#{last + 2}", 0, late)
+      :ok = fork_and_wait(session, "a", id: "a")
+      assert_receive {:late, writer, write}
+      line = Forked.name(context, "a")
+      assert Shifu.stop(session, "s1", Lines.opening(line)) == :ok
+      fork = thread_of(context, line)
+      await_mail(fork, 1)
+      send(writer, :give_up)
+      assert await(fn -> Forked.outcome(context, "a") end) == {:cancelled, nil}
+      assert :ok = write.()
+
+      assert Shifu.close_fork(session, line) == :ok
+      :ok = Shifu.close_session(context.id)
+      session = again(context)
+      assert push(session, line, "m1", "b") == {:rejected, :fork_closed}
+      refute is_map_key(Shifu.status(session), :forks)
+      rest(context)
+      assert [%{type: :fork_started} | _plugins] = Forked.line(context, line)
+      assert types(context, line, :fork_reported) == []
+    end
+
+    # The first write on a line after that number. Others write at the same time.
+    defp instead(context, line, after_number, fun) do
+      count = :counters.new(1, [])
+
+      append = fn id, of, last, entries, opts ->
+        write = fn -> Shifu.Tape.Memory.append(id, of, last, entries, opts) end
+
+        if of == line and last >= after_number and :counters.get(count, 1) == 0 do
+          :counters.add(count, 1, 1)
+          fun.(write)
+        else
+          write.()
+        end
+      end
+
+      for _write <- 1..30, do: FaultyTape.break(context.faults, :append, {:instead, append})
+    end
+
     test "a fork is stopped while its plugins start, and never opens its line", context do
       session = open(context)
       slow = {Starting, fun: Starting.waits(self())}
@@ -827,6 +877,31 @@ defmodule Shifu.ContinueForkTest do
       send(child, :go_on)
       assert await(fn -> Forked.outcome(context, "a") end) == {:cancelled, nil}
       assert Forked.line(context, line) == []
+    end
+
+    test "a fork that is ended before it has its text says so once it is there again", context do
+      session = open(context)
+      :ok = send_and_wait(session, "m0", "hi")
+      %{number: last} = over(context, session)
+      line = "#{last + 2}"
+      test = self()
+      # It has its line by then.
+      instead(context, line, 1, fn _write -> held(test) end)
+      :ok = fork_and_wait(session, "a", id: "a")
+      assert line == Forked.name(context, "a")
+      writer = holding()
+      assert Shifu.stop(session, "s1", Lines.opening(line)) == :ok
+      send(thread(context), {:fork_timeout, line, Lines.opening(line)})
+
+      assert await(fn -> Forked.outcome(context, "a") end) == {:cancelled, nil}
+      Process.exit(writer, :kill)
+
+      assert [%{data: %{outcome: :cancelled}}] =
+               await(fn -> with [] <- types(context, line, :fork_reported), do: nil end)
+
+      assert types(context, line, :input_received) == []
+      plan(context, fn _told, _results -> "did b" end)
+      assert push(session, line, "m1", "b") == :ok
     end
 
     test "a fork is stopped before it has its text, and goes back no further than that",
@@ -881,41 +956,6 @@ defmodule Shifu.ContinueForkTest do
       await(fn -> match?([_first, _second], own_reports(context, line)) end)
       assert [%{data: %{input_id: "m1"}}] = types(context, line, :input_received)
       assert [%{data: %{calls: [_opening]}}, %{data: %{calls: []}}] = own_reports(context, line)
-    end
-
-    test "a fork opened its line after all, though its call has ended", context do
-      session = open(context)
-      slow = {Starting, fun: Starting.waits(self())}
-      plugins = Held.name([slow, {Shifu.Toolbox, tools: context.toolbox}, DefaultLoop])
-      :ok = fork_and_wait(session, "a", id: "a", plugins: plugins)
-      assert_receive {:starting, child}
-      line = Forked.name(context, "a")
-      fork = thread_of(context, line)
-      assert Shifu.stop(session, "s1", Lines.opening(line)) == :ok
-      await(fn -> :sys.get_state(fork).word end)
-      send(child, :go_on)
-      assert await(fn -> Forked.outcome(context, "a") end) == {:cancelled, nil}
-      :ok = Shifu.close_session(context.id)
-
-      # A write that the adapter had given up on.
-      late = %{
-        Entry.fork_started({"main", 1})
-        | line: line,
-          number: 1,
-          written_at: DateTime.utc_now()
-      }
-
-      {module, opts} = context.storage
-      :ok = module.append(context.id, line, 0, [late], opts)
-
-      start(context, [])
-
-      assert [%{data: %{outcome: :cancelled}}] =
-               await(fn -> with [] <- types(context, line, :fork_reported), do: nil end)
-
-      rest(context)
-      assert types(context, line, :input_received) == []
-      assert Forked.outcome(context, "a") == {:cancelled, nil}
     end
 
     test "a fork is to be closed while the storage is down", context do
