@@ -115,6 +115,7 @@ defmodule Shifu.Kernel.Thread do
       * `asked` - the questions about what is gone that aren't answered yet
       * `fork` - the line that a fork is from and the arguments of the call that opens it
       * `word` - what a fork reports next instead of its conclusion, once it has stopped
+      * `told?` - this fork was told what it is opened for, and hasn't reported on that yet
       * `unwanted` - the calls it is at work for that were stopped, while others still wait
       * `close` - why a fork is to end for good
       * `deadline` - the timer of its time limit, and since when that counts
@@ -132,6 +133,7 @@ defmodule Shifu.Kernel.Thread do
     field :asked, Closing.t(), enforce: true
     field :fork, %{parent: Names.line(), args: (-> map() | nil), first: LineForks.first()}
     field :word, outcome()
+    field :told?, boolean(), default: false
     field :unwanted, [Entry.call_id()], default: []
     field :close, :closed | :rewound
     field :deadline, {reference(), DateTime.t()}
@@ -670,7 +672,7 @@ defmodule Shifu.Kernel.Thread do
   # What a fork does of its own accord: open its line, have what it is told wait for its
   # first Run, and report once it is done. All else goes as on the main line.
   defp carry_on(%{fork: %{}, given_up?: false, runtime: %{starting?: false}} = thread) do
-    %{runtime: runtime, word: word, close: close} = thread
+    %{runtime: runtime, word: word, close: close} = thread = forget_told(thread)
 
     cond do
       closed?(thread) -> refuse_all(thread)
@@ -716,7 +718,8 @@ defmodule Shifu.Kernel.Thread do
     case thread.fork.args.() do
       %{text: text} ->
         told = Entry.input_received(told_id(thread), text, source: "parent")
-        %{update(thread, &%{&1 | queue: Queue.first(&1.queue, told)}) | look?: true}
+        thread = update(thread, &%{&1 | queue: Queue.first(&1.queue, told)})
+        %{thread | look?: true, told?: true}
 
       # The call that opened it has ended, so nobody wants that any more.
       nil ->
@@ -726,6 +729,18 @@ defmodule Shifu.Kernel.Thread do
 
   defp tell(thread),
     do: wind_down(%{put_in(thread.runtime.refused, nil) | word: thread.runtime.refused})
+
+  # If it was stopped before its first Run began, it has reported and nobody wants that any more.
+  defp forget_told(%{told?: true} = thread) do
+    if Lines.opening(thread.runtime.line) in asked(thread) do
+      thread
+    else
+      told = Entry.input_received(told_id(thread), nil)
+      update(%{thread | told?: false}, &%{&1 | queue: Queue.drop(&1.queue, told)})
+    end
+  end
+
+  defp forget_told(thread), do: thread
 
   defp told_id(thread), do: {:shifu_fork, Lines.opening(thread.runtime.line)}
 

@@ -767,6 +767,32 @@ defmodule Shifu.ContinueForkTest do
       assert [%{data: %{input_id: "m2"}}] = types(context, line, :input_received)
     end
 
+    test "a fork is stopped and a plugin breaks while that checks what the fork is told",
+         context do
+      test = self()
+
+      check = fn
+        _session, %{type: :input_received, data: %{content: "a"}} -> held(test)
+        _session, _entry -> :ok
+      end
+
+      session = open(context, [{Gatekeeper, on_crash: :fail_run, check_entry: check}])
+      :ok = fork_and_wait(session, "a", id: "a", meta: %{wake: false})
+      holding()
+      line = Forked.name(context, "a")
+      fork = thread_of(context, line)
+      assert Shifu.stop(session, "s1", Lines.opening(line)) == :ok
+      await(fn -> :sys.get_state(fork).word end)
+      Process.exit(Names.whereis({:plugin, Names.line(context.id, line), Gatekeeper}), :kill)
+
+      assert await(fn -> Forked.outcome(context, "a") end) == {:cancelled, nil}
+      assert push(session, line, "m1", "b") == :ok
+      said(context, line, "ok")
+      await(fn -> match?([_first, _second], own_reports(context, line)) end)
+      assert [%{data: %{input_id: "m1"}}] = types(context, line, :input_received)
+      assert [%{data: %{calls: [_opening]}}, %{data: %{calls: []}}] = own_reports(context, line)
+    end
+
     test "a fork opened its line after all, though its call has ended", context do
       session = open(context)
       slow = {Starting, fun: Starting.waits(self())}
