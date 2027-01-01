@@ -5,6 +5,7 @@ defmodule Shifu.RestartTest do
   @moduletag :capture_log
 
   alias Shifu.Caller
+  alias Shifu.FaultyTape
   alias Shifu.Kernel.Names
 
   defmodule Scripted do
@@ -138,6 +139,23 @@ defmodule Shifu.RestartTest do
       assert outcomes(context) == [{id, :cancelled, nil}]
       refute_received {:runs, _id, _pid}
     end
+  end
+
+  test "but not with a call that was to stop, if the thread breaks once that is written",
+       context do
+    tools = %{"a" => blocks(self(), max_retries: 1)}
+    session = open(context, tools, [{"a", %{}, []}])
+    :ok = send_and_wait(session, "m1", "hi")
+    assert_receive {:runs, id, _pid}
+    _state = rest(context)
+    line = thread(context)
+    FaultyTape.after_group(context.faults, 1, fn -> Process.exit(line, :kill) end)
+
+    _died = Shifu.stop(session, "s1", id)
+    await(fn -> :run_finished in types(context) end)
+    assert [%{reason: :thread_restarted, again: []}] = entry(context, :run_restarted)
+    assert outcomes(context) == [{id, :cancelled, nil}]
+    refute_received {:runs, _id, _pid}
   end
 
   test "after the thread broke, and nobody has written how the call ended", context do
