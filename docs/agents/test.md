@@ -12,14 +12,14 @@ fails on a busy machine.
 
 **Good:**
 ```elixir
-:ok = send_input(session)
-await(fn -> status(session).run == nil end)
+{:ok, _ref} = Shifu.push(session, {:user, "hello"})
+await(fn -> :run_finished in types(context) end)
 ```
 
 **Bad:**
 ```elixir
-:ok = send_input(session)
-assert status(session).run == nil
+{:ok, _ref} = Shifu.push(session, {:user, "hello"})
+assert :run_finished in types(context)
 ```
 
 ## Bring about the order that you test
