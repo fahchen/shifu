@@ -972,6 +972,25 @@ defmodule Shifu.ContinueForkTest do
     end
   end
 
+  test "a tool of the application that doesn't say which fork, or what to do, is denied",
+       context do
+    tools = %{"go_on" => [run: :continue], "end" => [run: :close]}
+    session = open(update_in(context.toolbox, &Map.merge(&1, tools)))
+    line = idle(context, session, "a")
+
+    for {tool, args} <- [
+          {"go_on", %{"task" => "b"}},
+          {"go_on", %{"line" => line}},
+          {"end", %{}},
+          {"end", nil}
+        ] do
+      {:ok, ref} = Shifu.push(session, {:call, tool, args})
+      assert Shifu.await_reply(ref) == {:rejected, {:invalid_args, :incomplete}}
+    end
+
+    assert types(context, line, :fork_closed) == []
+  end
+
   test "has the tools only with the plugin that brings them", context do
     session = start(context, plugins: [DefaultLoop], toolbox: context.toolbox)
     refute is_map_key(rest(context).runtime.kernel.session.tools, "continue_fork")

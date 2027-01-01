@@ -203,6 +203,13 @@ defmodule Shifu.Kernel.Gate do
       else: {:unknown, {:no_such_config, name}}
   end
 
+  # The schema of a tool of the application may not ask for what the kernel needs.
+  defp known(_state, %{fork: kind, args: args})
+       when kind in [:continue, :close] and
+              (not is_map(args) or not is_map_key(args, "line") or
+                 (kind == :continue and not is_map_key(args, "task"))),
+       do: {:error, :incomplete}
+
   # A line only talks to the forks it has opened itself.
   defp known(%{session: %{line: line}, lines: lines}, %{fork: kind, args: %{"line" => fork}})
        when kind in [:continue, :close] do
