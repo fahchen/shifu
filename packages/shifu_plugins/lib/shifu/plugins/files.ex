@@ -10,7 +10,7 @@ defmodule Shifu.Plugins.Files do
 
   ## Options
 
-    * `:root` - the directory. Required.
+    * `:root` - the directory. Required, and not an empty string.
     * `:max_bytes` - how large a file may be to be read or edited, 100,000 by default. What is
       read goes on the Tape and to the model.
 
@@ -37,7 +37,9 @@ defmodule Shifu.Plugins.Files do
     root = Options.fetch!(opts, :root)
     max = opts[:max_bytes]
 
-    if not is_binary(root), do: raise(ArgumentError, ":root has to be a string")
+    # An empty one would be the directory that the node runs in.
+    if not is_binary(root) or root == "",
+      do: raise(ArgumentError, ":root has to be a string that isn't empty")
 
     if not (is_integer(max) and max > 0),
       do: raise(ArgumentError, ":max_bytes has to be a positive integer")

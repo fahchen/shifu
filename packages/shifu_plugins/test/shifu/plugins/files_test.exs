@@ -116,6 +116,7 @@ defmodule Shifu.Plugins.FilesTest do
   test "takes only options that make sense, and doesn't show them", %{tmp_dir: dir} do
     for {option, wrong} <- [
           root: ~c"whisper",
+          root: "",
           max_bytes: "whisper",
           max_bytes: nil,
           max_bytes: 0

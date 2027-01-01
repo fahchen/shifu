@@ -4,7 +4,7 @@
 
 ## `Shifu.Plugins.Files`
 
-`{Shifu.Plugins.Files, root: "/srv/app"}` 带来三个工具，路径都从 `root` 算起：（已定）
+`{Shifu.Plugins.Files, root: "/srv/app"}` 带来三个工具，路径都从 `root` 算起，它不能是空字符串，不然就成了节点运行的目录：（已定）
 
 | 工具 | 做什么 |
 | --- | --- |
