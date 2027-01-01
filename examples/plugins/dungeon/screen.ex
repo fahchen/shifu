@@ -2,9 +2,11 @@ defmodule Shifu.Examples.Dungeon.Screen do
   @moduledoc """
   The page that the player of `Shifu.Examples.Dungeon` sees, as text.
 
-  A scene is made of pixels: each of its characters is drawn twice, which is about a square in
-  a terminal, and has the color of what it stands for. What the model has written is shown
+  A scene is made of pixels. Each of its characters stands for a material, and is drawn as two
+  block characters, which is about a square in a terminal. What the model has written is shown
   without control characters, or it could do things to the terminal.
+
+  The player always looks the same, wherever and however the model has drawn its `@`.
   """
 
   alias Shifu.Examples.Dungeon
@@ -24,19 +26,31 @@ defmodule Shifu.Examples.Dungeon.Screen do
           optional(:note) => String.t() | nil
         }
 
-  @colors %{
-    "#" => :light_black,
-    "=" => :yellow,
-    "." => :light_black,
-    "@" => :light_cyan,
-    "$" => :light_yellow,
-    "*" => :light_red,
-    "~" => :blue,
-    "|" => :magenta,
-    "+" => :green,
-    "&" => :red,
-    "^" => :red
+  # The color, the one behind it, both of the 256 that terminals have, and what it is drawn with.
+  # Several are mixed, so that an area doesn't look flat.
+  @dark {236, 233, ["  "]}
+  @materials %{
+    " " => @dark,
+    "#" => {240, 236, ["▓▓", "▓▒", "▓▓", "▒▓"]},
+    "=" => {137, 94, ["▒▒", "▒░", "░▒"]},
+    "." => {239, 233, ["░░", "░ ", " ░"]},
+    "~" => {45, 25, ["≈≈", "~≈", "≈~"]},
+    "*" => {226, 202, ["▓▒", "▒▓"]},
+    "|" => {130, 52, ["║║"]},
+    "+" => {120, 22, ["▚▞", "▞▚"]},
+    "&" => {160, 52, ["▓▓", "▒▓", "▓█", "▓▒"]},
+    "^" => {196, 233, ["▲▲"]},
+    "%" => {251, 241, ["▓▓", "▓█", "▒▓"]},
+    "$" => {228, 178, ["◆◇", "◇◆"]},
+    ">" => {250, 233, ["▶▶"]}
   }
+
+  # The player, from top to bottom: the color of each row and its three pixels.
+  @player [
+    {223, [" ▗", "██", "▖ "]},
+    {51, ["▗▟", "██", "▙▖"]},
+    {33, [" ▐", "▌▐", "▌ "]}
+  ]
 
   # In the order of the pages of the tutorial in `Words`.
   @tutorial [
@@ -50,13 +64,13 @@ defmodule Shifu.Examples.Dungeon.Screen do
       "===================="
     ],
     [
-      "      ########      ",
-      "     #        #     ",
-      "    #  # ####  #    ",
-      "    #  #    #  #    ",
-      "    #  #   #   #    ",
-      "     # #  #   #     ",
-      "      ########      "
+      "      %%%%%%%%      ",
+      "     %        %     ",
+      "    %  % %%%%  %    ",
+      "    %  %    %  %    ",
+      "    %  %   %   %    ",
+      "     % %  %   %     ",
+      "      %%%%%%%%      "
     ],
     [
       "    +               ",
@@ -99,12 +113,12 @@ defmodule Shifu.Examples.Dungeon.Screen do
   ]
 
   @dead [
-    "      ########      ",
-    "     ##########     ",
-    "     ####..####     ",
-    "     ##......##     ",
-    "     ####..####     ",
-    "     ####..####     ",
+    "      %%%%%%%%      ",
+    "     %%%%%%%%%%     ",
+    "     %%%%..%%%%     ",
+    "     %%      %%     ",
+    "     %%%%..%%%%     ",
+    "     %%%%..%%%%     ",
     "  ================  "
   ]
 
@@ -133,76 +147,140 @@ defmodule Shifu.Examples.Dungeon.Screen do
   """
   @spec render(page(), Words.t(), pos_integer(), boolean()) :: String.t()
   def render(page, words, width, colors?) do
-    edge = String.duplicate("#", 2 * width + 4)
-    text = &text(&1, 2 * width)
+    text = &text(&1, 2 * width, colors?)
+    line = String.duplicate("═", 2 * width)
+    between = "╠#{line}╣"
 
     [
-      [edge],
-      text.(page.title),
-      [edge],
-      Enum.map(page.scene, &pixels(&1, width, colors?)),
-      [edge],
+      ["╔#{line}╗"],
+      text.({228, title(page, words)}),
+      [between],
+      picture(page.scene, width, colors?),
+      [between],
       page |> status(words) |> Enum.flat_map(text),
-      text.(page.story),
-      [edge],
-      text.(page.keys),
-      [edge]
+      text.({nil, page.story}),
+      [between],
+      text.({245, page.keys}),
+      ["╚#{line}╝"]
     ]
     |> Enum.concat()
     |> Enum.join("\n")
   end
 
+  defp title(%{hero: hero, title: title}, words) do
+    room = min(hero.room, Dungeon.last_room())
+    {name, _guard} = Enum.at(words.rooms, room - 1)
+    "◆ #{title} ◆ #{room}/#{Dungeon.last_room()} #{name}"
+  end
+
+  defp title(%{title: title}, _words), do: "◆ #{title}"
+
   @doc "Takes out what could do something to the terminal."
   @spec clean(String.t()) :: String.t()
   def clean(text), do: String.replace(text, ~r/[^\P{C}\n]/u, "")
 
-  # Smaller scenes, such as those in here, are in the middle.
-  defp pixels(row, width, colors?) do
-    left = max(div(width - String.length(row), 2), 0)
-    row = row |> String.pad_leading(String.length(row) + left) |> String.pad_trailing(width)
+  defp picture(scene, width, colors?) do
+    scene = Enum.map(scene, &(&1 |> middle(width) |> String.graphemes()))
+    player = player(scene)
 
-    colored =
-      for pixel <- String.graphemes(row),
-          do: [@colors[pixel] || :default_color, pixel, pixel, :reset]
-
-    "##" <> (colored |> IO.ANSI.format(colors?) |> IO.iodata_to_binary()) <> "##"
+    for {row, y} <- Enum.with_index(scene) do
+      pixels = row |> without_player() |> Enum.with_index(&pixel(&1, {&2, y}, player, colors?))
+      "║#{pixels}#{if colors?, do: IO.ANSI.reset()}║"
+    end
   end
+
+  defp pixel(key, {x, y} = at, player, colors?) do
+    # Anything that isn't a material is shown as it is.
+    {color, behind, blocks} = @materials[key] || {252, 233, [key <> key]}
+    block = Enum.at(blocks, rem(7 * x + 3 * y + div(x * y, 3), length(blocks)))
+    {color, block} = player[at] || {color, block}
+    if colors?, do: [IO.ANSI.color_background(behind), paint(color, block)], else: block
+  end
+
+  # Smaller scenes, such as those in here, are in the middle.
+  defp middle(row, width) do
+    left = max(div(width - String.length(row), 2), 0)
+    row |> String.pad_leading(String.length(row) + left) |> String.pad_trailing(width)
+  end
+
+  # Its pixels by their place. It stands on the lowest row that has an `@`.
+  defp player(scene) do
+    feet =
+      for {row, y} <- Enum.with_index(scene), {"@", x} <- Enum.with_index(row), do: {y, x}
+
+    case Enum.max(feet, fn -> nil end) do
+      nil ->
+        %{}
+
+      {bottom, _x} ->
+        columns = for {^bottom, x} <- feet, do: x
+        middle = div(Enum.sum(columns), length(columns))
+
+        for {{color, blocks}, up} <- @player |> Enum.reverse() |> Enum.with_index(),
+            {block, x} <- Enum.with_index(blocks, middle - 1),
+            into: %{},
+            do: {{x, bottom - up}, {color, block}}
+    end
+  end
+
+  # What is to the left of it goes on behind it.
+  defp without_player(row) do
+    {row, _last} =
+      Enum.map_reduce(row, " ", fn
+        "@", last -> {last, last}
+        key, _last -> {key, key}
+      end)
+
+    row
+  end
+
+  defp paint(color, text), do: [IO.ANSI.color(color), text]
 
   defp status(page, words) do
     lines = Enum.concat([hero(page[:hero], words), die(page[:roll], words), note(page[:note])])
-    if lines == [], do: [], else: Enum.concat(lines, [""])
+    if lines == [], do: [], else: Enum.concat(lines, [{nil, ""}])
   end
 
   defp hero(nil, _words), do: []
 
-  defp hero(hero, %{labels: labels}) do
+  defp hero(hero, %{labels: labels} = words) do
     max = Dungeon.max_hp()
-    bar = String.duplicate("##", hero.hp) <> String.duplicate("..", max - hero.hp)
     here = min(hero.room, Dungeon.last_room())
-    way = Enum.map_join(1..Dungeon.last_room(), "==", &"[#{mark(&1, here)}]")
+    {_name, guard} = Enum.at(words.rooms, here - 1)
 
     [
-      "#{labels.way} #{way}",
-      "#{labels.hp} #{bar} #{hero.hp}/#{max}",
-      "#{labels.bag} #{Enum.map_join(hero.bag, " ", &"[#{&1}]")}"
+      {250, "#{labels.way} #{Enum.map_join(1..Dungeon.last_room(), "━━", &mark(&1, hero.room))}"},
+      {209, "#{labels.guard} #{bar("▲", hero.guard, "△", Dungeon.guard(here))} #{guard}"},
+      {203, "#{labels.hp} #{bar("██", hero.hp, "░░", max)} #{hero.hp}/#{max}"},
+      {180, "#{labels.bag} #{Enum.map_join(hero.bag, " ", &"[#{&1}]")}"}
     ]
   end
 
-  defp mark(room, room), do: "@"
-  defp mark(room, here) when room < here, do: "x"
-  defp mark(room, _here), do: if(room == Dungeon.last_room(), do: "$", else: " ")
+  defp bar(full, count, empty, max),
+    do: String.duplicate(full, count) <> String.duplicate(empty, max - count)
+
+  defp mark(room, room), do: "◉"
+  defp mark(room, here) when room < here, do: "●"
+  defp mark(room, _here), do: if(room == Dungeon.last_room(), do: "◆", else: "○")
 
   defp die(nil, _words), do: []
-  defp die(roll, words), do: ["#{words.labels.die} #{words.roll.(roll)}"]
+
+  defp die(roll, words) do
+    color = if roll.success?, do: 120, else: 203
+    [{color, "#{words.labels.die} #{words.roll.(roll)}"}]
+  end
 
   defp note(nil), do: []
-  defp note(text), do: ["!!! #{text}"]
+  defp note(text), do: [{45, "▶ #{text}"}]
 
   # Rows within the frame, with a column free on both sides.
-  defp text(text, width) do
+  defp text({color, text}, width, colors?) do
     for paragraph <- text |> clean() |> String.trim_trailing() |> String.split("\n"),
-        row <- wrap(paragraph, width - 2),
-        do: "## #{row}#{String.duplicate(" ", width - 2 - columns(row))} ##"
+        row <- wrap(paragraph, width - 2) do
+      row = row <> String.duplicate(" ", width - 2 - columns(row))
+      painted = if colors? and color != nil, do: [paint(color, row), IO.ANSI.reset()], else: row
+      "║ #{painted} ║"
+    end
   end
 
   # Chinese and the like may be broken anywhere, other words only if they don't fit in a row.

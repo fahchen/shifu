@@ -195,8 +195,8 @@ end
 # A pixel takes two columns. The picture has at most half of the height, and leaves room for the
 # text below it.
 rows = size.(:io.rows(), 24)
-width = (div(size.(:io.columns(), 80), 2) - 2) |> max(20) |> min(40)
-height = rows |> div(2) |> min(rows - 17) |> max(6) |> min(20)
+width = (div(size.(:io.columns(), 80), 2) - 1) |> max(20) |> min(40)
+height = rows |> div(2) |> min(rows - 18) |> max(6) |> min(20)
 
 # It would end up in the middle of the page.
 Logger.configure(level: :warning)
@@ -205,10 +205,22 @@ language = DungeonGame.choose_language(width)
 if language == :quit, do: System.halt(0)
 words = Words.get(language)
 
+rooms =
+  words.rooms
+  |> Enum.with_index(1)
+  |> Enum.map_join("\n", fn {{name, guard}, room} -> "#{room}. #{name}, guarded by #{guard}" end)
+
 system = """
-You are the game master of a short text adventure. The player is in a dungeon of 5 rooms and
-looks for the treasure in the last one. They begin with what is
-in the bag: #{Enum.join(words.bag, ", ")}.
+You are the game master of a text adventure that is hard to win. The player looks for the
+treasure of a dungeon, and begins with what is in the bag: #{Enum.join(words.bag, ", ")}.
+These are the rooms, one behind the other:
+
+#{rooms}
+
+The player is in the room that the last result of `attempt` names, and in the first one at the
+beginning. What guards a room stands in the way until it is beaten, and fights back. Nobody gets
+past it, or sees the treasure, before that. Give each room things that could be used against its
+guard, and hint at a weakness without saying what to do.
 
 For each action of the player call `attempt` once. Then call `draw` once with what the player
 sees now, seen from the side. Then tell what happens in two or three sentences that fit the
