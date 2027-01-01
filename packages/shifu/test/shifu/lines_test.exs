@@ -530,6 +530,19 @@ defmodule Shifu.LinesTest do
       refute untaken?.([reported, ended])
     end
 
+    test "keeps a closed fork closed when its call ends after it" do
+      opened = [{{"main", 1}, fork_call()}, {{"1", 1}, Entry.fork_started({"main", 1})}]
+      closed = {{"1", 2}, Entry.fork_closed(:closed)}
+      ended = {{"main", 2}, Entry.call_finished({"main", 1}, :cancelled, nil)}
+
+      for order <- [[closed, ended], [ended, closed]] do
+        lines = [opened, order] |> Enum.concat() |> written() |> all()
+        assert Lines.how(lines, "1") == :closed
+        assert lines.forks["1"].ended == []
+        refute Lines.untaken?(lines, "main")
+      end
+    end
+
     test "has nothing to be taken from one below it if the one in between is closed" do
       opened =
         for {line, above} <- [{"1", "main"}, {"1/2", "1"}, {"1/2/2", "1/2"}],

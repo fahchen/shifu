@@ -245,7 +245,7 @@ defmodule Shifu.Kernel.Lines do
         %{calls: calls} -> reported(lines, entry, calls, {:cancelled, nil, %{}})
       end
 
-    change(lines, line, &%{&1 | how: :closed, asked: [], ended: &1.ended -- data.calls})
+    change(lines, line, &%{&1 | how: :closed, asked: [], ended: []})
   end
 
   defp note(lines, %Entry{}), do: lines
@@ -260,6 +260,7 @@ defmodule Shifu.Kernel.Lines do
   end
 
   # The fork may have reported for it, or does so later and names it all the same.
+  # A closed fork takes no more, whatever order the two lines are read in.
   defp ended(lines, call) do
     {fork, about} = Map.pop(lines.about, call)
     lines = %{lines | about: about}
@@ -269,7 +270,7 @@ defmodule Shifu.Kernel.Lines do
         left = for report <- lines.reports, report.calls != [call], do: without(report, call)
         %{lines | reports: left}
 
-      is_map_key(lines.forks, fork) ->
+      match?(%{how: how} when how != :closed, lines.forks[fork]) ->
         change(lines, fork, &%{&1 | ended: [call | &1.ended]})
 
       true ->
