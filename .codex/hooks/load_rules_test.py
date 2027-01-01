@@ -30,8 +30,8 @@ class LoadRulesTest(unittest.TestCase):
         self.assertEqual(self.load("SessionStart"), ["plan"])
 
     def test_a_file_loads_the_rules_for_its_folder(self):
-        self.assertEqual(self.load("PostToolUse", f"cat {ROOT}/lib/shifu.ex"), ["implement"])
-        self.assertEqual(self.load("PostToolUse", "mix test test/shifu/examples/a_test.exs:1"), ["test"])
+        self.assertEqual(self.load("PostToolUse", f"cat {ROOT}/packages/shifu/lib/shifu.ex"), ["implement"])
+        self.assertEqual(self.load("PostToolUse", "mix test test/examples/a_test.exs:1"), ["test"])
 
     def test_other_commands_load_nothing(self):
         self.assertEqual(self.load("PostToolUse", "cat README.md deps/a/lib/a.ex"), [])

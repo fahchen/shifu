@@ -11,9 +11,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  links:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the links between files
+        run: python3 .github/check_links.py
+
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - project: packages/shifu
+            test: mix test --cover
+          - project: packages/shifu_plugins
+            test: mix test --cover
+          # Without a threshold.
+          - project: examples
+            test: mix test
+    defaults:
+      run:
+        working-directory: ${{ matrix.project }}
     env:
       FORCE_COLOR: 1
     steps:
@@ -28,11 +50,11 @@ jobs:
         uses: actions/cache@v6
         with:
           path: |
-            deps
-            _build
-          key: ${{ runner.os }}-${{ hashFiles('mise.toml') }}-${{ hashFiles('**/mix.lock') }}
+            ${{ matrix.project }}/deps
+            ${{ matrix.project }}/_build
+          key: ${{ runner.os }}-${{ matrix.project }}-${{ hashFiles('mise.toml') }}-${{ hashFiles(format('{0}/mix.lock', matrix.project)) }}
           restore-keys: |
-            ${{ runner.os }}-${{ hashFiles('mise.toml') }}-
+            ${{ runner.os }}-${{ matrix.project }}-${{ hashFiles('mise.toml') }}-
       - name: Install dependencies
         run: mix deps.get
       - name: Compile deps
@@ -53,13 +75,13 @@ jobs:
       - name: Cache Dialyzer PLT
         uses: actions/cache@v6
         with:
-          path: priv/plts
-          key: plt-${{ runner.os }}-${{ hashFiles('mise.toml') }}-${{ hashFiles('**/mix.lock') }}
+          path: ${{ matrix.project }}/priv/plts
+          key: plt-${{ runner.os }}-${{ matrix.project }}-${{ hashFiles('mise.toml') }}-${{ hashFiles(format('{0}/mix.lock', matrix.project)) }}
           restore-keys: |
-            plt-${{ runner.os }}-${{ hashFiles('mise.toml') }}-
+            plt-${{ runner.os }}-${{ matrix.project }}-${{ hashFiles('mise.toml') }}-
 
       - name: Run Dialyzer
         run: mix dialyzer --format github
 
       - name: Run tests
-        run: mix test --cover
+        run: ${{ matrix.test }}

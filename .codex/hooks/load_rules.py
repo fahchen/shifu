@@ -29,6 +29,11 @@ def files(command):
     return [name.removeprefix(f"{ROOT}/").removeprefix("./") for name in names]
 
 
+def inside(folder):
+    """The folder as a command names it that runs in the project."""
+    return folder.rstrip("/").split("/")[-1] + "/"
+
+
 def select(event):
     if event["hook_event_name"] == "SessionStart":
         return [(name, text) for name, folders, text in rules() if not folders]
@@ -36,7 +41,7 @@ def select(event):
     return [
         (name, text)
         for name, folders, text in rules()
-        if any(file.startswith(folder) for file in named for folder in folders)
+        if any(file.startswith((folder, inside(folder))) for file in named for folder in folders)
     ]
 
 

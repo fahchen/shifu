@@ -1,6 +1,8 @@
 ---
 paths:
-  - "test/**/*.{ex,exs}"
+  - "packages/shifu/test/**/*.{ex,exs}"
+  - "packages/shifu_plugins/test/**/*.{ex,exs}"
+  - "examples/test/**/*.{ex,exs}"
 ---
 
 # Test
@@ -32,7 +34,7 @@ assert :run_finished in types(context)
 **Rule:** If code is for two things that happen in a certain order, have the test hold one of
 them back until the other is done.
 
-**Why:** The coverage has to be 100 %. A line that is only reached by chance fails the build
+**Why:** The coverage of a package has to be 100 %. A line that is only reached by chance fails the build
 for a change that has nothing to do with it.
 
 **Good:**
@@ -130,9 +132,9 @@ assert Lines.child(call) == Lines.child(call)
 
 ## Run the stress scripts in full only before a merge
 
-**Rule:** For a change in `lib/shifu/kernel`, run `stress/faults.exs` and
-`stress/storage_faults.exs` for a minute while you work, and all scripts in full once before it
-is merged. Other changes need none. See `stress/README.md`.
+**Rule:** For a change in `packages/shifu/lib/shifu/kernel`, run `stress/faults.exs` and
+`stress/storage_faults.exs` there for a minute while you work, and all scripts in full once
+before it is merged. Other changes need none. See `packages/shifu/stress/README.md`.
 
 **Why:** In full they take over an hour, and each fix in `lib/` makes the last run worthless. But
 what needs a rare order of things shows up only after many minutes.
