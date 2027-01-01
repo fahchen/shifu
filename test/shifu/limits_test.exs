@@ -365,6 +365,8 @@ defmodule Shifu.LimitsTest do
 
       # It has one try for each thing that happens, and nobody waits for more.
       assert {:error, %PluginCrash{}} = send_and_wait(session, "m3", "hi")
+      # One that goes on would answer the next message, too.
+      _state = rest(context)
       set(switch, false)
       assert send_and_wait(session, "m4", "hi") == :ok
       assert %{behind: 0, broken: []} = Shifu.status(session)

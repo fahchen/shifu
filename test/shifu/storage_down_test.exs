@@ -405,8 +405,8 @@ defmodule Shifu.StorageDownTest do
       end)
 
       assert Shifu.append(session, "a1", note(1)) == {:error, :conflict}
-      ready(context)
-      assert %{position: {"main", 5}} = Shifu.status(session)
+      # It hears of the conflict before the Tape is read again.
+      await(fn -> match?(%{position: {"main", 5}}, Shifu.status(session)) end)
       send(tool, {:return, {:ok, "done"}})
       await(fn -> List.last(types(context)) == :run_finished end)
       assert [_run, _input, _call, ^other, %{data: %{value: "done"}}, _end] = entries(context)
