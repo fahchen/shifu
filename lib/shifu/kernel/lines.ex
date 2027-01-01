@@ -339,10 +339,14 @@ defmodule Shifu.Kernel.Lines do
   def below?(_fork, @main), do: true
   def below?(fork, line), do: String.starts_with?(fork, line <> "/")
 
-  @doc "What the forks of a line have reported that it hasn't taken yet, oldest first."
+  @doc """
+  What the forks of a line have reported that it hasn't taken yet, oldest first. One that is
+  closed takes nothing more.
+  """
   @spec reports(t(), Entry.line()) :: [report()]
-  def reports(%__MODULE__{reports: reports}, line),
-    do: Enum.filter(reports, &(parent(&1.fork) == line))
+  def reports(%__MODULE__{reports: reports} = lines, line),
+    do:
+      for(report <- reports, parent(report.fork) == line, how(lines, line) != :closed, do: report)
 
   @doc "Whether a line, or a fork below it, has yet to take what a fork of its own has reported."
   @spec untaken?(t(), Entry.line()) :: boolean()

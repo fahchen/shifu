@@ -542,10 +542,12 @@ defmodule Shifu.LinesTest do
 
       closed = {{"1/2", 3}, Entry.fork_closed(:closed)}
       reported = {{"1/2/2", 2}, Entry.fork_reported("1/2/2", :ok, "a")}
-      untaken? = &([opened, &1] |> Enum.concat() |> written() |> all() |> Lines.untaken?("1"))
+      lines = &([opened, &1] |> Enum.concat() |> written() |> all())
 
-      assert untaken?.([reported])
-      refute untaken?.([closed, reported])
+      assert Lines.untaken?(lines.([reported]), "1")
+      refute Lines.untaken?(lines.([closed, reported]), "1")
+      assert [%{fork: "1/2/2"}] = Lines.reports(lines.([reported]), "1/2")
+      assert Lines.reports(lines.([closed, reported]), "1/2") == []
     end
 
     test "has what it reports taken once by the line above" do
