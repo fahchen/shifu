@@ -44,6 +44,28 @@ defmodule Shifu.Kernel.RulesTest do
     assert Rules.check(stopped, Entry.call_deferred({"main", 3})) == {:error, :stopping}
   end
 
+  test "only an open background call joins a Run that isn't stopping" do
+    entry = Entry.call_awaited({"main", 4})
+    assert Rules.check(session(), entry) == :ok
+    assert Rules.check(session(), Entry.call_awaited({"main", 3})) == {:error, :in_foreground}
+    assert Rules.check(session(), Entry.call_awaited({"main", 5})) == {:error, :not_open}
+
+    stopped = session([Entry.stop_requested({"main", 4})])
+    assert Rules.check(stopped, entry) == {:error, :stopping}
+
+    stopping = session([Entry.stop_requested(:run)])
+    assert Rules.check(stopping, entry) == {:error, :run_stopping}
+    assert Rules.check(stopping, Entry.call_awaited({"main", 3})) == {:error, :stopping}
+
+    idle =
+      session([
+        Entry.call_finished({"main", 3}, :ok, nil),
+        Entry.run_finished({"main", 1}, :completed)
+      ])
+
+    assert Rules.check(idle, entry) == {:error, :no_run}
+  end
+
   test "one call can be stopped once, the Run any time" do
     assert Rules.check(session(), Entry.stop_requested({"main", 3})) == :ok
     assert Rules.check(session(), Entry.stop_requested({"main", 4})) == :ok
@@ -147,8 +169,8 @@ defmodule Shifu.Kernel.RulesTest do
 
     assert Rules.well_formed?(%{custom | version: 2})
     refute Rules.well_formed?(%{custom | version: nil})
-    refute Rules.well_formed?(%{Entry.run_finished({"main", 1}, :completed) | version: 2})
-    refute Rules.well_formed?(%{Entry.assigns_changed(mode: :plan) | version: 2})
+    refute Rules.well_formed?(%{Entry.run_finished({"main", 1}, :completed) | version: 1})
+    refute Rules.well_formed?(%{Entry.assigns_changed(mode: :plan) | version: 1})
 
     refute Rules.well_formed?(:entry)
   end
@@ -165,7 +187,7 @@ defmodule Shifu.Kernel.RulesTest do
 
     refute Rules.same_identity?(call, put_in(call.data.tool, "lint"))
     refute Rules.same_identity?(call, put_in(call.data.source, {{"main", 4}, 2}))
-    refute Rules.same_identity?(call, %{call | version: 2})
+    refute Rules.same_identity?(call, %{call | version: 3})
     refute Rules.same_identity?(call, Entry.run_finished({"main", 1}, :completed))
 
     assigned = Entry.assigns_changed(mode: :plan)

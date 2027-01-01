@@ -112,8 +112,8 @@ defmodule Shifu.LinesTest do
       |> LinesTape.go_on("22", {"main", 22})
       |> LinesTape.add("21", Entry.run_started(:model, true))
       |> LinesTape.add("22", Entry.run_started(:model, true))
-      |> LinesTape.add("21", Entry.input_received({:shifu_fork, "21"}, "the first"))
-      |> LinesTape.add("22", Entry.input_received({:shifu_fork, "22"}, "the second"))
+      |> LinesTape.add("21", Entry.input_received({:shifu_fork, {"main", 21}}, "the first"))
+      |> LinesTape.add("22", Entry.input_received({:shifu_fork, {"main", 22}}, "the second"))
 
     tape =
       Enum.reduce(1..15, tape, fn step, tape ->
@@ -122,6 +122,7 @@ defmodule Shifu.LinesTest do
 
     tape
     |> LinesTape.add("21", Entry.run_finished({"21", 5}, :completed))
+    |> LinesTape.add("21", Entry.fork_reported("21", :ok, "found it", calls: [{"main", 21}]))
     |> add.(Entry.call_finished({"main", 21}, :ok, "found it"))
   end
 
@@ -427,79 +428,160 @@ defmodule Shifu.LinesTest do
     end
   end
 
-  describe "what is open" do
-    defp open(lines), do: Enum.sort(lines.open)
+  describe "a fork" do
+    defp said(line, entries),
+      do: entries |> Enum.with_index(1) |> Enum.map(fn {entry, n} -> {{line, n}, entry} end)
 
-    test "is each call until it has an outcome" do
-      entries =
-        written([
-          {{"main", 1}, Entry.call_requested("a", %{})},
-          {{"main", 2}, Entry.call_requested("b", %{})},
-          {{"main", 3}, Entry.call_finished({"main", 1}, :ok, nil)}
-        ])
+    defp asks(call), do: Entry.input_received({:shifu_fork, call}, "go on", source: "parent")
 
-      assert entries |> Enum.take(2) |> all() |> open() == [{"main", 1}, {"main", 2}]
-      assert entries |> all() |> open() == [{"main", 2}]
-      assert all(entries).forks == %{}
+    test "runs until it has reported, and again once it has something to do" do
+      own = [
+        Entry.fork_started(@start),
+        Entry.fork_reported("1", :ok, "a", calls: [{"main", 1}]),
+        Entry.run_started(:model, true),
+        asks({"main", 2}),
+        asks({"main", 3}),
+        Entry.fork_reported("1", :ok, "b", calls: [{"main", 2}, {"main", 3}]),
+        Entry.run_started(:model, true),
+        Entry.fork_closed(:closed)
+      ]
+
+      requested = Entry.fork_requested(%{text: "a", from: nil, timeout: 7}, [])
+      entries = written([{{"main", 1}, requested} | said("1", own)])
+
+      assert [
+               {:requested, []},
+               {:running, [{"main", 1}]},
+               {:idle, []},
+               {:running, []},
+               {:running, [{"main", 2}]},
+               {:running, [{"main", 2}, {"main", 3}]},
+               {:idle, []},
+               {:running, []},
+               {:closed, []}
+             ] ==
+               for(
+                 count <- 1..length(entries),
+                 lines = entries |> Enum.take(count) |> all(),
+                 do: {Lines.how(lines, "1"), Lines.asked(lines, "1")}
+               )
+
+      assert Lines.limit(all(entries), "1") == 7
+      assert Lines.how(all(entries), "9") == nil
     end
 
-    test "is a fork until its call has an outcome, and then nothing below it is" do
+    test "is closed with the one it is below" do
       entries =
         written([
           {{"main", 1}, fork_call()},
-          {{"main", 2}, Entry.call_requested("a", %{})},
           {{"1", 1}, Entry.fork_started(@start)},
           {{"1", 2}, fork_call()},
-          {{"1", 3}, Entry.call_requested("a", %{})},
           {{"1/2", 1}, Entry.fork_started({"1", 1})},
-          {{"1/2", 2}, Entry.call_requested("a", %{})},
-          {{"main", 3}, fork_call()},
-          {{"main", 4}, Entry.call_finished({"main", 1}, :cancelled, nil)}
+          {{"main", 2}, fork_call()},
+          {{"1", 3}, Entry.fork_closed(:rewound, [{"main", 1}])}
         ])
 
       before = entries |> Enum.drop(-1) |> all()
-      assert before.forks == %{"1" => :open, "1/2" => :open, "3" => :open}
-
-      assert open(before) ==
-               [{"1", 2}, {"1", 3}, {"1/2", 2}, {"main", 1}, {"main", 2}, {"main", 3}]
+      assert Enum.sort(Lines.open_forks(before)) == ["1", "1/2", "2"]
+      assert Enum.sort(Lines.open_forks(before, "main")) == ["1", "2"]
+      assert Lines.running?(before, "1")
 
       lines = all(entries)
-      assert lines.forks == %{"1" => :finished, "1/2" => :finished, "3" => :open}
-      assert open(lines) == [{"main", 2}, {"main", 3}]
-      assert Lines.finished?(lines, {"1/2", 2})
-      refute Lines.finished?(lines, {"3", 1})
-      refute Lines.finished?(lines, {"main", 1})
-
-      # Nor is it if the clock had the fork write all that later.
-      {:ok, late} =
-        Lines.merge(%Lines{}, entries |> shift("1", 60) |> shift("1/2", 60) |> by_line())
-
-      refute late == entries
-      late = all(late)
-      assert {late.forks, late.open} == {lines.forks, lines.open}
+      assert Lines.open_forks(lines) == ["2"]
+      assert Lines.how(lines, "1/2") == :closed
+      refute Lines.running?(lines, "main")
+      refute Lines.running?(lines, "1")
     end
 
-    test "is no less for a fork that lays down what is open where it goes on from" do
-      entries = LinesTape.entries(table())
+    test "that never wrote anything is closed once its call has an outcome" do
+      entries =
+        written([
+          {{"main", 1}, fork_call()},
+          {{"main", 2}, Entry.call_finished({"main", 1}, :cancelled, nil)}
+        ])
 
-      [{"21", laid_down}, {"22", _the_same}] =
-        entries |> Enum.reject(&(&1.line == "main")) |> by_line() |> Enum.sort()
+      assert entries |> all() |> Lines.how("1") == :closed
+    end
+
+    test "is closed if its call says that it never opened, whatever else there is of it" do
+      never = Entry.call_finished({"main", 1}, :cancelled, nil, %{opened: false})
+      opened = said("1", [Entry.fork_started(@start), Entry.run_started(:model, true)])
+      call = {{"main", 1}, fork_call()}
+
+      for entries <- [
+            [call, {{"main", 2}, never} | opened],
+            [call | opened] ++ [{{"main", 2}, never}]
+          ] do
+        lines = entries |> written() |> all()
+        assert Lines.how(lines, "1") == :closed
+        assert Lines.open_forks(lines) == []
+      end
+    end
+
+    # A call that ends as its line is closed doesn't say which fork it was for.
+    test "has nothing to be taken once the call that it reports for has ended" do
+      opened = [{{"main", 1}, fork_call()}, {{"1", 1}, Entry.fork_started({"main", 1})}]
+      ended = {{"main", 2}, Entry.call_finished({"main", 1}, :cancelled, nil)}
+      reported = {{"1", 2}, Entry.fork_reported("1", :cancelled, nil, calls: [{"main", 1}])}
+      untaken? = &([opened, &1] |> Enum.concat() |> written() |> all() |> Lines.untaken?("main"))
+
+      assert untaken?.([reported])
+      refute untaken?.([ended, reported])
+      refute untaken?.([reported, ended])
+    end
+
+    test "has nothing to be taken from one below it if the one in between is closed" do
+      opened =
+        for {line, above} <- [{"1", "main"}, {"1/2", "1"}, {"1/2/2", "1/2"}],
+            number = if(above == "main", do: 1, else: 2),
+            entry <- [
+              {{above, number}, fork_call()},
+              {{line, 1}, Entry.fork_started({above, number})}
+            ],
+            do: entry
+
+      closed = {{"1/2", 3}, Entry.fork_closed(:closed)}
+      reported = {{"1/2/2", 2}, Entry.fork_reported("1/2/2", :ok, "a")}
+      lines = &([opened, &1] |> Enum.concat() |> written() |> all())
+
+      assert Lines.untaken?(lines.([reported]), "1")
+      refute Lines.untaken?(lines.([closed, reported]), "1")
+      assert [%{fork: "1/2/2"}] = Lines.reports(lines.([reported]), "1/2")
+      assert Lines.reports(lines.([closed, reported]), "1/2") == []
+    end
+
+    test "has what it reports taken once by the line above" do
+      reports = fn entries -> entries |> all() |> Lines.reports("main") end
+
+      entries =
+        written(
+          [{{"main", 1}, fork_call()}] ++
+            said("1", [
+              Entry.fork_started(@start),
+              asks({"main", 2}),
+              Entry.fork_reported("1", :ok, "a", calls: [{"main", 1}, {"main", 2}]),
+              Entry.fork_reported("1", :ok, "b"),
+              asks({"main", 5}),
+              Entry.fork_closed({:failed, "broken"}, [{"main", 5}])
+            ]) ++
+            [
+              {{"main", 2}, Entry.call_finished({"main", 1}, :ok, "a")},
+              {{"main", 3}, Entry.call_finished({"main", 2}, :ok, "a")},
+              {{"main", 4}, Entry.fork_reported("1", :ok, "b", at: {"1", 4})},
+              {{"main", 5}, Entry.call_finished({"main", 5}, :error, "broken")}
+            ]
+        )
 
       assert [
-               %{type: :fork_started, data: %{from: {"main", 22}}},
-               %{type: :call_finished, number: 2, data: %{call_id: {"main", 21}}},
-               %{type: :call_finished, number: 3, data: %{call_id: {"main", 22}}},
-               %{type: :run_finished, data: %{run: {"main", 17}, reason: :forked}} | _own
-             ] = laid_down
+               %{number: 3, calls: [{"main", 1}, {"main", 2}], outcome: {:ok, "a", %{}}},
+               %{number: 4, calls: [], outcome: {:ok, "b", %{}}},
+               %{number: 6, calls: [{"main", 5}], outcome: {:error, "broken", %{}}}
+             ] = entries |> Enum.take(7) |> reports.()
 
-      before = entries |> Enum.drop(-1) |> all()
-      assert before.forks == %{"21" => :open, "22" => :open}
-      assert open(before) == [{"main", 21}, {"main", 22}]
-
-      # The outcome on the line of the call is what counts.
-      lines = all(entries)
-      assert lines.forks == %{"21" => :finished, "22" => :open}
-      assert open(lines) == [{"main", 22}]
+      assert [%{calls: [{"main", 2}]} | _others] = entries |> Enum.take(8) |> reports.()
+      assert [%{number: 4}, %{number: 6}] = entries |> Enum.take(9) |> reports.()
+      assert [%{number: 6}] = entries |> Enum.take(10) |> reports.()
+      assert reports.(entries) == []
     end
   end
 
@@ -568,9 +650,9 @@ defmodule Shifu.LinesTest do
     assert %{{:input_received, "m1"} => {"main", 18}} = main.session.ids
 
     {0, first} = load(tape, initial(context.id, "21"))
-    assert %{run: nil, line: "21", number: 15, calls: calls} = first.session
+    assert %{run: nil, line: "21", number: 16, calls: calls} = first.session
     assert calls == %{}
-    assert seen(first) == main(1..22) ++ for(number <- 1..15, do: {"21", number})
+    assert seen(first) == main(1..22) ++ for(number <- 1..16, do: {"21", number})
 
     {0, second} = load(tape, initial(context.id, "22"))
     assert %{run: %{id: {"22", 5}}, number: 13, calls: calls} = second.session
@@ -578,7 +660,7 @@ defmodule Shifu.LinesTest do
     assert seen(second) == main(1..22) ++ for(number <- 1..13, do: {"22", number})
 
     # What the main line has received isn't received by a fork.
-    assert second.session.ids == %{{:input_received, {:shifu_fork, "22"}} => {"22", 6}}
+    assert second.session.ids == %{{:input_received, {:shifu_fork, {"main", 22}}} => {"22", 6}}
   end
 
   test "a Session goes on after the lines on its Tape", context do
@@ -746,31 +828,63 @@ defmodule Shifu.LinesTest do
           do: check.(LinesTape.random(5 + :rand.uniform(30)), "seed #{seed}, Tape #{number}")
     end
 
-    # The forks and what is open, in the plainest way there is: without an order between
-    # the lines.
+    # What the forks are at, in the plainest way there is: without an order between the lines.
     defp naive(model) do
-      calls = for %{type: :call_requested} = entry <- model.entries, do: entry
+      closed = LinesTape.closed(model)
 
-      ended =
-        for %{type: :call_finished, data: %{call_id: {line, _number} = id}} = entry <-
-              model.entries,
-            entry.line == line,
-            do: id
+      for fork <- Map.keys(model.last) -- ["main"], into: %{} do
+        own = for %{line: ^fork} = entry <- LinesTape.entries(model), do: entry
 
-      forks = for %{data: %{fork: true}} = call <- calls, do: name(call.line, call.number)
-      closed = for {line, number} <- ended, name(line, number) in forks, do: name(line, number)
+        last =
+          own
+          |> Enum.filter(fn
+            %{type: :fork_reported, data: data} -> data.fork == fork
+            %{type: type} -> type in [:fork_started, :run_started]
+          end)
+          |> List.last()
 
-      over? = fn line ->
-        Enum.any?(closed, &(line == &1 or String.starts_with?(line, &1 <> "/")))
+        how = if last.type == :fork_reported, do: :idle, else: :running
+        how = if fork in closed, do: :closed, else: how
+        {fork, %{how: how, asked: LinesTape.asked(model, fork), left: left(model, fork, own)}}
       end
-
-      open = for call <- calls, not over?.(call.line), do: Entry.position(call)
-      forks = Map.new(forks, &{&1, if(over?.(&1), do: :finished, else: :open)})
-      %{forks: forks, open: MapSet.new(open -- ended)}
     end
 
-    defp name("main", number), do: "#{number}"
-    defp name(line, number), do: "#{line}/#{number}"
+    # What is in no outcome, and in no copy.
+    defp left(model, fork, own) do
+      {above, _number} = LinesTape.opening(fork)
+      closed_above? = above in LinesTape.closed(model)
+      on_it = for %{line: ^above} = entry <- model.entries, do: entry
+      ended = for %{type: :call_finished, data: data} <- on_it, do: data.call_id
+      copied = for %{type: :fork_reported, data: %{at: at}} <- on_it, do: at
+
+      for %{type: type, data: %{calls: calls} = data} = entry <- own,
+          not closed_above?,
+          type == :fork_closed or data.fork == fork,
+          calls -- ended != [] or
+            (calls == [] and told?(data) and Entry.position(entry) not in copied),
+          do: {entry.number, calls -- ended}
+    end
+
+    defp told?(%{reason: :closed}), do: false
+    defp told?(_reported_or_failed), do: true
+
+    # A late report may be for calls that have ended, and a line that is closed takes none.
+    defp seen(model, lines) do
+      for fork <- Map.keys(model.last) -- ["main"], into: %{} do
+        {above, _number} = LinesTape.opening(fork)
+
+        ended =
+          for %{type: :call_finished, line: ^above, data: data} <- model.entries, do: data.call_id
+
+        left =
+          for %{fork: ^fork, number: number, calls: calls} <- Lines.reports(lines, above),
+              Lines.how(lines, above) != :closed,
+              calls == [] or calls -- ended != [],
+              do: {number, calls -- ended}
+
+        {fork, %{how: Lines.how(lines, fork), asked: Lines.asked(lines, fork), left: left}}
+      end
+    end
 
     test "the lines are to each other what one gets by going through them" do
       random_tapes(1_000, fn model, message ->
@@ -779,7 +893,7 @@ defmodule Shifu.LinesTest do
         lines = all(entries)
 
         assert lines.last == model.last, message
-        assert %{forks: lines.forks, open: lines.open} == naive(model), message
+        assert seen(model, lines) == naive(model), message
 
         for line <- Map.keys(model.last), do: check_positions(model, lines, line, message)
         for _pair <- 1..10, do: check_common(model, lines, message)
@@ -828,7 +942,9 @@ defmodule Shifu.LinesTest do
         {:ok, merged} = Lines.merge(%Lines{}, by_line(wrong))
         assert by_line(merged) == by_line(wrong), message
         in_order(positions(merged), model, message)
-        assert all(merged) == all(LinesTape.entries(model)), message
+        {one, other} = {all(merged), all(LinesTape.entries(model))}
+        assert %{one | reports: []} == %{other | reports: []}, message
+        assert seen(model, one) == seen(model, other), message
 
         # Also in two parts.
         {earlier, later} = Enum.split(merged, :rand.uniform(length(merged)))

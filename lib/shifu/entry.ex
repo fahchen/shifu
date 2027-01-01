@@ -15,7 +15,7 @@ defmodule Shifu.Entry do
     * `type` - one of the types below
     * `version` - format of `data`. For `:custom_recorded` it belongs to whoever writes
       the entry, and the kernel takes any. For the other types it belongs to the
-      kernel, and is 1, see `known_version?/1`.
+      kernel, and is 2, see `known_version?/1`.
     * `data` - the content, a map. Its keys are fixed for each type, see below. A
       `:custom_recorded` entry has a `data` of its own in there, which may be anything.
 
@@ -27,8 +27,9 @@ defmodule Shifu.Entry do
   | `:run_restarted` | `run`, `reason`, `kept`, `again` |
   | `:run_finished` | `run`, `status`, `reason` |
   | `:input_received` | `input_id`, `source`, `content` |
-  | `:call_requested` | `tool`, `args`, `background`, `source`, and `fork` if it opens a fork |
+  | `:call_requested` | `tool`, `args`, `background`, `source`, and `fork` if it is about a fork |
   | `:call_deferred` | `call_id` |
+  | `:call_awaited` | `call_id` |
   | `:call_finished` | `call_id`, `outcome`, `value` |
   | `:stop_requested` | `stop_id`, `target` |
   | `:assigns_changed` | `entry_id`, `by`, `assigns`, `beside` |
@@ -36,7 +37,8 @@ defmodule Shifu.Entry do
   | `:plugins_changed` | `plugins`, `tools`, `forks`, `given` |
   | `:fork_started` | `from` |
   | `:thread_rewound` | `from`, `rewind_id` |
-  | `:fork_reported` | `fork`, `outcome`, `value` |
+  | `:fork_reported` | `fork`, `outcome`, `value`, `calls`, `at` |
+  | `:fork_closed` | `calls`, `reason` |
   | `:session_closed` | |
 
   The name of a type is a noun and what happened to it, and the function that builds
@@ -78,10 +80,23 @@ defmodule Shifu.Entry do
   those on its path, which is found by going back from its last entry. `rewind_id` is
   what the application sends a rewind under, `nil` otherwise.
 
-  `:fork_reported` is what the fork of that name has concluded with. The outcome of the
-  call that opened it is written after that, on the line of the call.
+  `:fork_reported` is what the fork of that name has concluded with, each time it is idle
+  after it had something to do. `calls` are those that wait for that, on the line it was
+  opened from. Their outcomes are written after that, on that line. If there are none, that
+  line gets a copy, and `at` is the position of the original. All of them carry the IDs of the
+  background calls lost since the fork's last Run began in `meta.lost`. The kernel marks each of these
+  lost calls with `meta.restarted` in its `:call_finished` entry.
 
-  Only the kernel writes these four and the two of a Run, and no plugin is asked about them.
+  `:fork_closed` is the last entry of a fork, which can't go on after that, and nor can the
+  forks below it. `reason` is `:closed` if nobody wants it any more, `:rewound` if the line it
+  was opened from has gone back to before that, and `{:failed, reason}` if it kept breaking.
+  `calls` are those that still waited for it. A fork that was never opened has none. The
+  `:call_finished` of its call has `opened: false` in its `meta`, and the fork counts as closed,
+  also if its `:fork_started` is written later than that.
+
+  Only the kernel writes these five and the two ends of a Run, and no plugin is asked about them.
+  Only the kernel can write a `:call_awaited` entry, in response to an application's
+  request, which plugins can deny.
 
   Each entry has `meta` as well, a map for what isn't part of the content, such as
   the channel an input comes from. The kernel stores it and never interprets it, and
@@ -158,6 +173,7 @@ defmodule Shifu.Entry do
     :input_received,
     :call_requested,
     :call_deferred,
+    :call_awaited,
     :call_finished,
     :stop_requested,
     :assigns_changed,
@@ -166,6 +182,7 @@ defmodule Shifu.Entry do
     :fork_started,
     :thread_rewound,
     :fork_reported,
+    :fork_closed,
     :session_closed
   ]
 
@@ -174,7 +191,7 @@ defmodule Shifu.Entry do
 
   # The format of `data` for every type but `:custom_recorded`. The format of
   # `Shifu.Kernel.Snapshot` goes up with it: entries before one aren't read again.
-  @version 1
+  @version 2
 
   typed_structor do
     field :line, line()
@@ -207,6 +224,7 @@ defmodule Shifu.Entry do
           | :input_received
           | :call_requested
           | :call_deferred
+          | :call_awaited
           | :call_finished
           | :stop_requested
           | :assigns_changed
@@ -215,6 +233,7 @@ defmodule Shifu.Entry do
           | :fork_started
           | :thread_rewound
           | :fork_reported
+          | :fork_closed
           | :session_closed
 
   @typedoc """
@@ -322,6 +341,11 @@ defmodule Shifu.Entry do
   def call_deferred(call_id, meta \\ %{}) when is_map(meta),
     do: new(:call_deferred, %{call_id: call_id, meta: meta})
 
+  @doc "The kernel takes a background call back into the foreground Run."
+  @spec call_awaited(call_id(), map()) :: t()
+  def call_awaited(call_id, meta \\ %{}) when is_map(meta),
+    do: new(:call_awaited, %{call_id: call_id, meta: meta})
+
   @doc "The one outcome of a call."
   @spec call_finished(call_id(), outcome(), term(), map()) :: t()
   def call_finished(call_id, outcome, value, meta \\ %{})
@@ -415,7 +439,8 @@ defmodule Shifu.Entry do
 
   @doc false
   # A call that opens a fork, which only the kernel writes. `:fork` in its data tells
-  # it from a call of a tool that happens to be called "fork".
+  # it from a call of a tool that happens to be called "fork". It is `:continue` for one that
+  # gives a fork more to do, and `:close` for one that closes it.
   @spec fork_requested(map(), keyword()) :: t()
   def fork_requested(args, opts) do
     call = call_requested("fork", args, opts)
@@ -423,7 +448,7 @@ defmodule Shifu.Entry do
   end
 
   @doc false
-  # Where a fork goes on from. Like the next two, only the kernel writes it.
+  # Where a fork goes on from. Like the next three, only the kernel writes it.
   @spec fork_started(from()) :: t()
   def fork_started(from), do: new(:fork_started, %{from: from, meta: %{}})
 
@@ -433,9 +458,18 @@ defmodule Shifu.Entry do
     do: new(:thread_rewound, %{from: from, rewind_id: rewind_id, meta: meta})
 
   @doc false
-  @spec fork_reported(line(), outcome(), term()) :: t()
-  def fork_reported(fork, outcome, value),
-    do: new(:fork_reported, %{fork: fork, outcome: outcome, value: value, meta: %{}})
+  # `calls` wait for it. Without any, `at` is where the original is, `nil` if this is that.
+  @spec fork_reported(line(), outcome(), term(), calls: [call_id()], at: position(), meta: map()) ::
+          t()
+  def fork_reported(fork, outcome, value, opts \\ []) do
+    opts = Keyword.validate!(opts, calls: [], at: nil, meta: %{})
+    new(:fork_reported, Map.merge(%{fork: fork, outcome: outcome, value: value}, Map.new(opts)))
+  end
+
+  @doc false
+  @spec fork_closed(:closed | :rewound | {:failed, term()}, [call_id()]) :: t()
+  def fork_closed(reason, calls \\ []),
+    do: new(:fork_closed, %{reason: reason, calls: calls, meta: %{}})
 
   @doc """
   Whether `data` has a format that this version of Shifu knows.
@@ -446,7 +480,7 @@ defmodule Shifu.Entry do
       iex> entry = Shifu.Entry.input_received("m1", "hi")
       iex> Shifu.Entry.known_version?(entry)
       true
-      iex> Shifu.Entry.known_version?(%{entry | version: 2})
+      iex> Shifu.Entry.known_version?(%{entry | version: 1})
       false
   """
   @spec known_version?(t()) :: boolean()

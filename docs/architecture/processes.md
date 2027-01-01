@@ -1,6 +1,6 @@
 # 进程
 
-每个 Session 有自己的一棵监督树。`Thread` 协调一条线，`Run` 编排一次模型请求和它要的工具，后台的由常驻的 background Run 管，`Plugin` 管每一次执行，`Task` 真正干活。主线和 fork 用同一套结构。代码还没有跟上，见[实现的顺序](README.md#实现的顺序)。
+每个 Session 有自己的一棵监督树。`Thread` 协调一条线，`Run` 编排一次模型请求和它要的工具，后台的由常驻的 background Run 管，`Plugin` 管每一次执行，`Task` 真正干活。主线和 fork 用同一套结构。
 
 ## 监督树
 
@@ -18,7 +18,7 @@ Shifu.Supervisor                rest_for_one
         │   ├─ Run              background Run，常驻，只有一个
         │   └─ Task             一次执行一个
         └─ Forks                DynamicSupervisor
-            └─ SessionSupervisor   每个 fork 一个，里面和主线一样
+            └─ SessionSupervisor   每个开起来的 fork 一个，里面和主线一样
 ```
 
 `Plugins`、`Workers` 和 `Forks` 里的都是 `temporary`，坏了由监视它的进程处理，见[谁坏了会怎样](#谁坏了会怎样)。（已定，[TDR-0044](../tdr/architecture/TDR-0044-one-thread-per-line.md)）
@@ -32,9 +32,9 @@ Shifu.Supervisor                rest_for_one
 
 | 进程 | 负责 | 不做 |
 | --- | --- | --- |
-| `Thread` | 对外的接口，保存这条线的 Session，写这条线的 Tape，启动和重启插件，排队，开 Run | 不跑插件的代码 |
+| `Thread` | 对外的接口，保存这条线的 Session，写这条线的 Tape，启动和重启插件，排队，开 Run，把写下的调用交给 `Plugin` | 不跑插件的代码 |
 | `Run` | 编排一次模型请求和它要的工具，决定下一步交给谁，等结果 | 不管超时和重试 |
-| background Run | 管这条线上所有的后台调用：交给 `Plugin`，等结果，写下结局 | 不问下一步，不请求模型 |
+| background Run | 拥有这条线上所有后台调用的 Task，把它们的结果过一遍插件，变成结局 | 不问下一步，不请求模型 |
 | `Plugin` | 开 Task，记下每次执行的状态，管超时、重试和放弃，换它属于哪个 Run，那个 Run 没了就结束它 | 不在自己的进程里跑慢的代码 |
 | `Task` | 真正干活：一次工具调用，或一次回调 | 不记状态，干完就没 |
 
@@ -68,13 +68,13 @@ Run 怎样开始和结束、消息怎样排队，见 [Run 和输入](runs.md)。
 ## 控制一次执行
 
 ```text
-调用     Run → Plugin → Task，有时限就开 timer
 登记     Run 让 Thread 写 call_requested，Thread 记下调用 ID → 插件
+调用     写好以后 Thread → Plugin → Task，有时限就开 timer
 归谁     Plugin 记着每个 Task 属于哪个 Run，监视那个 Run，它没了就结束它的 Task
 改时限   应用 → Thread → Plugin，换 timer
 转后台   应用 → Thread → Plugin，改成属于 background Run → 告诉前台的 Run：不用等了
 转前台   应用 → Thread → Plugin，改成属于前台的 Run → 告诉它：等它。没有就开一个
-结果     给它属于的那个 Run
+结果     Plugin → Thread → 它属于的那个 Run，过一遍插件 → Thread 写下结局
 ```
 
 （已定）`Thread` 直接找 `Plugin`，不经过 Run，因为转到后台以后，原来的 Run 可能已经结束了。
@@ -146,12 +146,12 @@ Run 怎样开始和结束、消息怎样排队，见 [Run 和输入](runs.md)。
 | `Thread` | 后面的全部停掉，再从 Tape [恢复](kernel.md#恢复)。没结束的 Run 接着跑，开起来的 fork 接着做（已定）。正在跑的调用见[没有结局的](calls.md#没有结局的) |
 | `Plugins` | `Workers` 和 `Forks` 一起重来。`Thread` 还在，像每个 `Plugin` 都崩溃了一样：正在跑的调用记 `error`，重新启动插件，Run 接着跑，fork 开回来（提案） |
 | `Workers` | `Forks` 一起重来。`Plugin` 还在，像两个 Run 都崩溃了一样（提案） |
-| `Forks` | fork 开回来接着做，别的不受影响（提案） |
+| `Forks` | 有事在做的 fork 开回来接着做，空闲的用到时再开，别的不受影响（提案） |
 | 写不进 Tape | `Thread` 隔一会儿再试，满 1 分钟放弃整个 Session，见[写入失败](kernel.md#写入失败)（已定） |
 | `Registry` | 这个节点上的 Session 全停，由应用重新启动（已定） |
 
 - **插件不交给 `Plugins` 自动重启。** `DynamicSupervisor` 的重启次数是合着算的，一个插件一直崩，会把别的插件也带走。（已定）
-- **`Thread` 反复崩溃，** 这条线就放弃。主线就是[放弃 Session](#放弃-session)，fork 是在等它的调用记 `error`，这个 fork 不能再接着做。（已定）次数要比 [Run 的上限](runs.md#崩溃以后接着跑)多，不然 Run 还没到上限，整个 Session 先被放弃了。默认 5 秒内超过 10 次；应用把 Run 的上限调大，它跟着变成两倍。（提案）
+- **`Thread` 反复崩溃，** 这条线就放弃。主线就是[放弃 Session](#放弃-session)，fork 是在等它的调用记 `error`，不能再接着做。（已定）由开它的那条线写一条 `fork_closed`。（提案）次数要比 [Run 的上限](runs.md#崩溃以后接着跑)多，不然 Run 还没到上限，整个 Session 先被放弃了。默认 5 秒内超过 10 次；应用把 Run 的上限调大，它跟着变成两倍。（提案）
 - **反复恢复。** `Thread` 每次恢复都要重放 Tape，正在跑的长任务会被打断。它只协调和写 Tape，不跑别人的代码，很少会崩溃。（已定）
 - **内核发错了消息，收到的进程就崩溃，** 日志里看得到，不悄悄丢掉。晚到的回答和工具、插件留下的消息不算，照样丢掉。（提案）
 

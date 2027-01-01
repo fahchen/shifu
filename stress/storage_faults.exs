@@ -2,11 +2,11 @@
 # loses the answer, or writes late, after the Session has been told that it took too long.
 #
 #     mix run stress/storage_faults.exs [--duration 1800] [--sessions 50] [--ops 40]
-#       [--rate 0.03] [--storage-timeout 200] [--pause 40] [--seed N] [--stall 60]
+#       [--rate 0.03] [--adapter-timeout 200] [--pause 40] [--seed N] [--stall 60]
 #       [--limit S] [--stuck] [--log]
 #
 # `--duration` is in seconds, `--rate` the share of the calls of the storage that go
-# wrong, `--storage-timeout` the milliseconds after which the storage gives up what takes
+# wrong, `--adapter-timeout` the milliseconds after which the storage gives up what takes
 # too long. With `--stuck` no append ever ends and nothing times it out, to see the
 # watchdog at work. A Session passes what one of `faults.exs` does, and each stop ends the
 # functions of the tools it covers within 1 second, also while the storage is broken.
@@ -119,7 +119,7 @@ defmodule Stress.StorageFaults do
         sessions: 50,
         ops: 40,
         rate: 0.03,
-        storage_timeout: 200,
+        adapter_timeout: 200,
         pause: 40,
         hang: 3_000,
         stuck: false
@@ -138,7 +138,7 @@ defmodule Stress.StorageFaults do
       server: memory,
       seed: options.seed,
       rate: options.rate,
-      timeout: options.storage_timeout,
+      timeout: options.adapter_timeout,
       counters: counters,
       stuck: options.stuck
     ]
@@ -154,7 +154,7 @@ defmodule Stress.StorageFaults do
 
     # The storage is well again, and the last late write is over.
     :atomics.put(spec.counters, 1, 0)
-    Process.sleep(3 * spec.options.storage_timeout)
+    Process.sleep(3 * spec.options.adapter_timeout)
     Workload.finish(spec, acked)
   end
 
@@ -173,8 +173,7 @@ defmodule Stress.StorageFaults do
   end
 
   # The functions that run now and that the stop is about. For the Run those are the
-  # calls in the foreground, going by the Tape, with all of a fork that one of them
-  # has opened.
+  # calls in the foreground, going by the Tape, with all of a fork that works for one of them.
   defp covered(spec, line, target) do
     running =
       for {call, _tool, pid, false} <- Runs.of(spec.id), Process.alive?(pid), do: {call, pid}
@@ -187,33 +186,67 @@ defmodule Stress.StorageFaults do
         call_id -> [call_id]
       end
 
-    forks =
-      for %{type: :call_requested, data: %{fork: true}} = entry <- entries,
-          call = Entry.position(entry),
-          call in calls,
-          do: Workload.child(call)
+    forks = for call <- calls, fork = works_for(entries, call, calls), do: fork
 
     Enum.filter(running, fn {{at, _number} = call, _pid} ->
-      call in calls or Enum.any?(forks, &below?(at, &1))
+      call in calls or Enum.any?(forks, &Check.within?(at, &1))
     end)
   end
 
+  # The fork that is at work for a call: it has on its line what it was given, and hasn't
+  # reported since. If a call that isn't stopped is about the same fork, it may go on for that.
+  defp works_for(entries, {line, _number} = call, stopped) do
+    fork = fork(entries, call)
+    own = for %{line: ^fork} = entry <- entries, do: entry
+
+    given? = fn
+      %{type: :fork_started} -> fork == Check.child(call)
+      entry -> match?(%{type: :input_received, data: %{input_id: {:shifu_fork, ^call}}}, entry)
+    end
+
+    open? = not Enum.any?(entries, &finished?(&1, line, call))
+
+    others =
+      for %{type: :call_requested, line: ^line} = entry <- entries,
+          other = Entry.position(entry),
+          other not in stopped,
+          fork != nil and fork(entries, other) == fork,
+          not Enum.any?(entries, &finished?(&1, line, other)),
+          do: other
+
+    since = Enum.take_while(Enum.reverse(own), &(&1.type not in [:fork_reported, :fork_closed]))
+    if open? and others == [] and Enum.any?(since, given?), do: fork
+  end
+
+  defp finished?(entry, line, call),
+    do: match?(%{type: :call_finished, line: ^line, data: %{call_id: ^call}}, entry)
+
+  defp fork(entries, call) do
+    case Enum.find(entries, &(Entry.position(&1) == call)) do
+      %{type: :call_requested, data: %{fork: true}} -> Check.child(call)
+      %{type: :call_requested, data: %{fork: :continue, args: %{"line" => fork}}} -> fork
+      _others -> nil
+    end
+  end
+
   defp foreground(spec, line, entries, running) do
-    background =
-      for %{type: :call_deferred, line: ^line, data: %{call_id: id}} <- entries,
-          into: MapSet.new(),
-          do: id
+    modes =
+      for %{type: type, line: ^line, data: %{call_id: id}} <- entries,
+          type in [:call_deferred, :call_awaited],
+          into: %{},
+          do: {id, type}
+
+    background = for {id, :call_deferred} <- modes, do: id
 
     forks =
-      for %{type: :call_requested, line: ^line, data: %{fork: true}} = entry <- entries,
+      for %{type: :call_requested, line: ^line, data: %{fork: kind}} = entry <- entries,
+          kind in [true, :continue],
           do: Entry.position(entry)
 
     running = for {{^line, _number} = call, _pid} <- running, do: call
 
     Enum.reject(running ++ forks, &(&1 in background or Runs.moved?(spec.id, &1)))
   end
-
-  defp below?(line, fork), do: line == fork or String.starts_with?(line, fork <> "/")
 
   defp ended(spec, target, covered, sent) do
     going = Enum.filter(covered, &going?(spec, &1))

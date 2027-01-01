@@ -24,7 +24,7 @@ defmodule Shifu.Kernel.Snapshot do
   alias Shifu.Session
 
   # Goes up with every change to the Session or to the rules for its fields.
-  @format 9
+  @format 10
 
   # What the kernel knows of the line besides.
   @of_line [:last_run, :restarts, :closed?]

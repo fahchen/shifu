@@ -116,6 +116,60 @@ defmodule Shifu.Kernel.GroupTest do
       assert [{{"main", 1}, :custom_recorded, _data}] = written(draft)
     end
 
+    test "opens to wait for a background call, and a veto leaves it idle" do
+      entries = [
+        call("lint"),
+        Entry.call_deferred({"main", 2}),
+        Entry.run_finished({"main", 1}, :completed)
+      ]
+
+      entry = Entry.call_awaited({"main", 2})
+      assert {:ok, draft} = take(state([], entries), entry)
+
+      assert [
+               {{"main", 5}, :run_started, %{kind: :call}},
+               {{"main", 6}, :call_awaited, %{call_id: {"main", 2}}}
+             ] = written(draft)
+
+      assert draft.state.session.calls[{"main", 2}].mode == :foreground
+
+      denied = {First, answer({:deny, :pending})}
+      assert {{:rejected, :pending}, draft} = take(state([denied], entries), entry)
+      assert draft.entries == []
+      assert draft.state.session.run == nil
+      assert draft.state.session.calls[{"main", 2}].mode == :background
+
+      assert {{:error, :not_open}, %{entries: []}} =
+               take(state([], entries), Entry.call_awaited({"main", 99}))
+    end
+
+    test "a veto of an inner call prevents the whole move to the foreground" do
+      holder = {"main", 2}
+      inner = {"main", 4}
+
+      entries = [
+        call("lint"),
+        Entry.call_deferred(holder),
+        Entry.call_requested("lint", %{}, source: {:call, holder}),
+        Entry.call_deferred(inner),
+        Entry.run_finished({"main", 1}, :completed)
+      ]
+
+      deny =
+        check(fn
+          _session, %{type: :call_awaited, data: %{call_id: ^inner}} -> {:deny, :pending}
+          _session, _entry -> :ok
+        end)
+
+      assert {{:rejected, :pending}, draft} =
+               take(state([{First, deny}], entries), Entry.call_awaited(holder))
+
+      assert draft.entries == []
+      assert draft.state.session.run == nil
+      assert draft.state.session.calls[holder].mode == :background
+      assert draft.state.session.calls[inner].mode == :background
+    end
+
     test "isn't opened for what isn't written" do
       held = Entry.call_requested("lint", %{}, source: {:app, "c1"})
 
@@ -320,7 +374,7 @@ defmodule Shifu.Kernel.GroupTest do
         fn entry -> {:ok, entry} end,
         fn _entry -> custom("a", nil) end,
         fn entry -> %{entry | type: :custom_recorded} end,
-        fn entry -> %{entry | version: 2} end,
+        fn entry -> %{entry | version: 3} end,
         fn entry -> put_in(entry.data.input_id, "m2") end,
         fn entry -> %{entry | data: %{input_id: "m1"}} end,
         fn entry -> [entry] end,
@@ -1038,6 +1092,7 @@ defmodule Shifu.Kernel.GroupTest do
       mistakes = [
         :only_the_kernel,
         :only_the_kernel,
+        :only_the_kernel,
         :malformed,
         :stops_the_run,
         :not_a_plugins_result
@@ -1046,6 +1101,7 @@ defmodule Shifu.Kernel.GroupTest do
       proposals = [
         Entry.run_started(:call, true),
         Entry.run_finished({"main", 1}, :completed),
+        Entry.call_awaited({"main", 3}),
         :lint,
         Entry.stop_requested(:run),
         Entry.call_finished({"main", 3}, :ok, 1)

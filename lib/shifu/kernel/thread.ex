@@ -45,11 +45,11 @@ defmodule Shifu.Kernel.Thread do
   `Shifu.Kernel.LinePlugins`.
 
   Once it is idle and has no open call, it writes what it has concluded with as
-  `:fork_reported`, and takes nothing more. Then it reports that to the line that opened
-  it, the way a plugin says how a call has ended, and that line writes it, too. If
-  something breaks in between, the first one is on the Tape: a process that finds it there
-  only reports. The fork is ended once the other line has it. Asked to end before, it
-  stops what it has open and reports then.
+  `:fork_reported`, and keeps its processes. The line that opened it reads that on the Tape,
+  like everything else of other lines. A fork that gets more to do goes on and reports again.
+  Asked to stop, it stops what it has open and reports then. Asked to end for good, it writes
+  `:fork_closed` after that, and takes nothing more. What the line above does about its forks is
+  decided in `Shifu.Kernel.ForkFlow`.
 
   ## The other lines, and the application
 
@@ -88,9 +88,12 @@ defmodule Shifu.Kernel.Thread do
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.Crash
   alias Shifu.Kernel.Draft
+  alias Shifu.Kernel.ForkFlow
   alias Shifu.Kernel.Groups
   alias Shifu.Kernel.Job
+  alias Shifu.Kernel.LineForks
   alias Shifu.Kernel.LinePlugins
+  alias Shifu.Kernel.Lines
   alias Shifu.Kernel.ModelRewind
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.News
@@ -110,10 +113,13 @@ defmodule Shifu.Kernel.Thread do
       * `answered?` - plugins have said what they bring, and don't have to start over
       * `plugins` - what this process knows of them
       * `asked` - the questions about what is gone that aren't answered yet
-      * `fork` - the line that a fork is opened for and the arguments of the call
-      * `closing` - what a fork that is to end reports once it has
-      * `reported` - what it has reported
-      * `deadline` - the timer of its time limit, once that is known
+      * `fork` - the line that a fork is from and the arguments of the call that opens it
+      * `word` - what a fork reports next instead of its conclusion, once it has stopped
+      * `told?` - this fork was told what it is opened for, and hasn't reported on that yet
+      * `unwanted` - the calls it is at work for that were stopped, while others still wait
+      * `close` - why a fork is to end for good
+      * `deadline` - the timer of its time limit, and since when that counts
+      * `routed` - requests about lines below this one that came before the Tape was read
       * `look?` - something may be due, so plugins are asked what to do next once nothing else
         is
       * `waiter` - who waits until the plugins of the main line have said what they bring
@@ -125,10 +131,13 @@ defmodule Shifu.Kernel.Thread do
     field :answered?, boolean(), default: false
     field :plugins, LinePlugins.t(), enforce: true
     field :asked, Closing.t(), enforce: true
-    field :fork, %{parent: Names.line(), args: (-> map())}
-    field :closing, outcome()
-    field :reported, outcome()
-    field :deadline, reference()
+    field :fork, %{parent: Names.line(), args: (-> map() | nil), first: LineForks.first()}
+    field :word, outcome()
+    field :told?, boolean(), default: false
+    field :unwanted, [Entry.call_id()], default: []
+    field :close, :closed | :rewound
+    field :deadline, {reference(), DateTime.t()}
+    field :routed, [{Entry.line(), term(), GenServer.from()}], default: []
     field :look?, boolean(), default: false
     field :waiter, pid()
     field :worked, :atomics.atomics_ref()
@@ -199,7 +208,8 @@ defmodule Shifu.Kernel.Thread do
       initial: put_in(state.session.line, name),
       tape: Keyword.fetch!(opts, :tape),
       news: News.new(Keyword.fetch!(opts, :tape)),
-      calls: %Calls{session_id: session_id, line: name, fork_opts: fork_opts, config: config},
+      calls: %Calls{session_id: session_id, line: name, config: config},
+      forks: %LineForks{session_id: session_id, line: name, opts: fork_opts},
       snapshot_every: Keyword.fetch!(opts, :snapshot_every),
       max_proposals: Keyword.fetch!(opts, :max_proposals),
       max_run_restarts: Keyword.fetch!(opts, :max_run_restarts),
@@ -215,7 +225,28 @@ defmodule Shifu.Kernel.Thread do
       worked: opts[:worked]
     }
 
-    {:ok, thread}
+    {:ok, thread, {:continue, :first}}
+  end
+
+  # What this fork was started for comes before what anybody sends to it from then on. Another
+  # process after this one doesn't do that again.
+  @impl GenServer
+  def handle_continue(:first, %{fork: %{first: {once, requests}}} = thread) do
+    requests = if :atomics.exchange(once, 1, 1) == 0, do: requests, else: []
+    {:noreply, Enum.reduce(requests, thread, &take/2)}
+  end
+
+  def handle_continue(:first, thread), do: {:noreply, thread}
+
+  defp take({request, from}, thread) do
+    case handle_call(request, from, thread) do
+      {:noreply, thread} ->
+        thread
+
+      {:reply, reply, thread} ->
+        :ok = Runtime.reply(from, reply)
+        thread
+    end
   end
 
   # Of a fork nobody has to know here: it is on the Tape if it has worked.
@@ -225,14 +256,13 @@ defmodule Shifu.Kernel.Thread do
   # From outside.
 
   @impl GenServer
-  def handle_call(:status, _from, %{reported: reported} = thread) when reported != nil,
-    do: {:reply, {:rejected, :fork_finished}, thread}
-
   def handle_call(:status, _from, thread) do
     status =
-      if untold?(thread),
-        do: Status.starting(LinePlugins.states(thread.plugins)),
-        else: Status.of(thread.runtime, LinePlugins.states(thread.plugins))
+      cond do
+        closed?(thread) -> {:rejected, :fork_closed}
+        untold?(thread) -> Status.starting(LinePlugins.states(thread.plugins))
+        true -> Status.of(thread.runtime, LinePlugins.states(thread.plugins))
+      end
 
     {:reply, status, thread}
   end
@@ -247,13 +277,28 @@ defmodule Shifu.Kernel.Thread do
     {:reply, :ok, thread}
   end
 
-  # What only the main line is asked.
+  # What only the main line is asked, but for what is passed on to a line below.
 
   def handle_call(:forks, _from, thread),
     do: {:reply, Runtime.open_forks(thread.runtime), thread}
 
-  def handle_call({:on, line, request}, _from, thread),
-    do: {:reply, Runtime.without_process(thread.runtime, line, request), thread}
+  # That a line has no process, nobody knows before the Tape was read.
+  def handle_call({:on, line, request}, from, %{fork: %{}, runtime: %{kernel: nil}} = thread),
+    do: {:noreply, update_in(thread.routed, &[{line, request, from} | &1])}
+
+  def handle_call({:on, line, request}, from, thread),
+    do: {:noreply, update(thread, &ForkFlow.pass_on(&1, line, request, from))}
+
+  def handle_call({:close_fork, _fork}, _from, %{runtime: %{down: down}} = thread)
+      when down != nil,
+      do: {:reply, {:error, :storage_down}, thread}
+
+  def handle_call({:close_fork, _fork} = request, from, %{runtime: %{kernel: nil}} = thread)
+      when thread.fork != nil,
+      do: {:noreply, update_in(thread.routed, &[{thread.runtime.line, request, from} | &1])}
+
+  def handle_call({:close_fork, fork}, from, thread),
+    do: {:noreply, thread |> message(&ForkFlow.close_fork(&1, fork, from)) |> settle()}
 
   # Of any line. That takes the whole Tape, so somebody else goes through it.
   def handle_call({:call_state, id}, from, %{runtime: %{tape: tape, initial: initial}} = thread) do
@@ -266,16 +311,9 @@ defmodule Shifu.Kernel.Thread do
   def handle_call({:subscribe, pid, seen, others}, from, thread),
     do: {:noreply, hear(thread, &Runtime.subscribe(&1, pid, seen, others, from))}
 
-  # A fork that ends takes nothing more.
-  def handle_call(request, _from, %{closing: closing, reported: reported} = thread)
-      when closing != nil or reported != nil,
-      do: {:reply, Runtime.fork_finished(thread.runtime, request), thread}
-
   # A stop before there is anything to stop waits, or it would be what opens the line.
   def handle_call({:stop, entry} = request, from, %{fork: %{}} = thread) do
-    session = Runtime.session(thread.runtime)
-
-    if session == nil or not told?(thread, session),
+    if thread.runtime.kernel == nil or untold?(thread),
       do: {:noreply, asked_for(thread, {:request, request}, from)},
       else: {:noreply, stop_now(thread, entry, from)}
   end
@@ -322,18 +360,42 @@ defmodule Shifu.Kernel.Thread do
     {:noreply, if(how == :over, do: give_up(thread, {:storage, reason}), else: thread)}
   end
 
-  # The line that opened this fork, or its time limit, wants it to end.
-  def handle_cast({:close, outcome}, thread), do: {:noreply, close(thread, outcome)}
+  # From the line that opened this fork. What it is told before it has read the Tape it is told
+  # again after that.
+  def handle_cast({about, _what}, %{runtime: %{kernel: nil}} = thread)
+      when about in [:stop_work, :close],
+      do: {:noreply, thread}
+
+  def handle_cast({:work, _id, _text}, %{runtime: %{kernel: nil}} = thread),
+    do: {:noreply, thread}
+
+  def handle_cast({:work, id, text}, thread) do
+    if closed?(thread),
+      do: {:noreply, thread},
+      else: {:noreply, thread |> message(&Runtime.work(&1, id, text)) |> settle()}
+  end
+
+  def handle_cast({:stop_work, id}, thread), do: {:noreply, stop_work(thread, id)}
+
+  def handle_cast({:close, reason}, thread),
+    do: {:noreply, %{thread | close: reason} |> cover() |> settle()}
+
+  # From a fork of this line.
+  def handle_cast({:fork_ready, fork}, thread),
+    do: {:noreply, thread |> update(&ForkFlow.ready(&1, fork)) |> settle()}
+
+  def handle_cast({:fork_refused, id, outcome}, thread),
+    do: {:noreply, thread |> message(&ForkFlow.refused(&1, id, outcome)) |> settle()}
+
+  def handle_cast({:fork_failed, fork, reason}, thread),
+    do: {:noreply, thread |> message(&ForkFlow.failed(&1, fork, reason)) |> settle()}
 
   # How calls have ended. That is noted at once, whatever goes on.
 
   def handle_cast({:plugin, _pid, _plugin, {:result, id, outcome}}, thread) do
     thread = message(thread, &CallFlow.result(&1, id, outcome))
-    {:noreply, thread |> end_in_background(id, outcome) |> settle()}
+    {:noreply, thread |> end_beside(id, outcome) |> settle()}
   end
-
-  def handle_cast({:fork, pid, outcome}, thread),
-    do: {:noreply, thread |> message(&CallFlow.reported(&1, pid, outcome)) |> settle()}
 
   # Nobody could check the reason, so it isn't logged.
   def handle_cast(
@@ -360,7 +422,6 @@ defmodule Shifu.Kernel.Thread do
   def handle_cast({:plugin, pid, plugin, news}, thread),
     do: {:noreply, heard(thread, LinePlugins.hear(thread.plugins, pid, plugin, news))}
 
-  # From a fork of this line.
   def handle_cast({:share, fork}, thread),
     do: {:noreply, coordinate(thread, &LinePlugins.share(&1, fork))}
 
@@ -397,11 +458,14 @@ defmodule Shifu.Kernel.Thread do
 
   def handle_info(:read_news, thread), do: {:noreply, hear(thread, &Runtime.read_news/1)}
 
-  def handle_info({:close_timeout, pid}, thread),
-    do: {:noreply, thread |> update(&CallFlow.close_timeout(&1, pid)) |> settle()}
+  def handle_info({:fork_timeout, fork, what}, thread),
+    do: {:noreply, thread |> update(&ForkFlow.timeout(&1, fork, what)) |> settle()}
 
-  def handle_info(:fork_timeout, thread),
-    do: {:noreply, close(thread, {:error, :timeout})}
+  # The time limit of this fork.
+  def handle_info({:time_limit, since}, %{deadline: {_timer, since}} = thread),
+    do: {:noreply, stop_all_work(thread, {:error, :timeout})}
+
+  def handle_info({:time_limit, _before}, thread), do: {:noreply, thread}
 
   def handle_info(:advance, thread), do: {:noreply, step(thread)}
   def handle_info(:try_again, thread), do: {:noreply, update(thread, &Runtime.advance/1)}
@@ -413,6 +477,18 @@ defmodule Shifu.Kernel.Thread do
   # Of a task that reads something. Whatever it broke on, this process has no answer to it.
   def handle_info({:EXIT, _pid, :normal}, thread), do: {:noreply, thread}
   def handle_info({:EXIT, _pid, reason}, thread), do: {:stop, reason, thread}
+
+  # Whoever still waits for an answer of a line below gets none. That line may have shared
+  # plugins as well, which has a monitor of its own.
+  def handle_info(
+        {:DOWN, monitor, :process, _pid, reason},
+        %{runtime: %{passed_on: passed_on}} = thread
+      )
+      when is_map_key(passed_on, monitor) do
+    {from, passed_on} = Map.pop!(passed_on, monitor)
+    :ok = Runtime.reply(from, {:error, {:no_reply, Crash.without_args(reason)}})
+    {:noreply, put_in(thread.runtime.passed_on, passed_on)}
+  end
 
   def handle_info(message, thread) do
     case LinePlugins.handle(thread.plugins, message) do
@@ -452,19 +528,46 @@ defmodule Shifu.Kernel.Thread do
   # Looks at which list of plugins the Tape has, once the state is what is there. Each step
   # may begin something, and the others then have to wait.
   defp follow_tape(thread) do
-    steps = [&fail/1, &end_left/1, &ask_to_rewind/1, &conclude/1, &drain/1, &carry_on/1]
+    steps = [
+      &route/1,
+      &fail/1,
+      &end_left/1,
+      &ask_to_rewind/1,
+      &conclude/1,
+      &drain/1,
+      &see_to_forks/1,
+      &carry_on/1
+    ]
+
     Enum.reduce(steps, thread, &if(still?(&2), do: &1.(&2), else: &2))
   end
 
-  defp still?(%{runtime: %{group: nil, run: run} = runtime}) when run != :broken,
-    do: Runtime.current?(runtime)
+  defp still?(%{runtime: %{group: nil, run: run} = runtime})
+       when run == nil or elem(run, 0) != :broken,
+       do: Runtime.current?(runtime)
 
   defp still?(_thread), do: false
+
+  defp route(%{routed: []} = thread), do: thread
+
+  defp route(%{routed: routed} = thread) do
+    for {line, request, from} <- Enum.reverse(routed), reduce: %{thread | routed: []} do
+      thread -> update(thread, &routed(&1, line, request, from))
+    end
+  end
+
+  defp routed(%{line: line} = runtime, line, {:close_fork, fork}, from),
+    do: ForkFlow.close_fork(runtime, fork, from)
+
+  defp routed(runtime, line, request, from), do: ForkFlow.pass_on(runtime, line, request, from)
+
+  defp see_to_forks(%{runtime: %{starting?: true}} = thread), do: thread
+  defp see_to_forks(thread), do: update(thread, &ForkFlow.see_to/1)
 
   defp end_left(thread), do: stop_all(thread, ModelRewind.left(thread.runtime))
 
   # Nothing else goes on until the Run does.
-  defp restart_run(%{runtime: %{group: nil, run: :broken}} = thread),
+  defp restart_run(%{runtime: %{group: nil, run: {:broken, _pid}}} = thread),
     do: update(thread, &Runtime.if_current(&1, fn runtime -> CallFlow.restart(runtime) end))
 
   defp restart_run(thread), do: thread
@@ -475,15 +578,20 @@ defmodule Shifu.Kernel.Thread do
     thread = put_in(thread.runtime.failing, nil)
 
     cond do
-      run == nil and thread.fork != nil -> close(thread, {:error, {:plugin_crashed, plugin}})
-      run == nil or run != Runtime.run_of(thread.runtime) -> thread
-      true -> update(thread, &Runtime.fail_run(&1, {:plugin_crashed, plugin}))
+      run == nil and at_work?(thread) ->
+        stop_all_work(thread, {:error, {:plugin_crashed, plugin}})
+
+      run == nil or run != Runtime.run_of(thread.runtime) ->
+        thread
+
+      true ->
+        update(thread, &Runtime.fail_run(&1, {:plugin_crashed, plugin}))
     end
   end
 
   defp fail(thread), do: thread
 
-  # A fork changes no plugins, so there is nobody to ask.
+  # The model of a fork changes no plugins, so there is nobody to ask.
   defp ask_to_rewind(
          %{fork: %{}, runtime: %{asking: {{{:call, _id}, _rewind} = from, _list}}} = thread
        ) do
@@ -512,14 +620,16 @@ defmodule Shifu.Kernel.Thread do
   end
 
   # A fork that isn't opened yet has no list on the Tape.
-  defp conclude(%{answered?: true, runtime: %{list: {data, base}, kernel: kernel}} = thread)
-       when thread.fork == nil or kernel.forked_at != nil do
-    case kernel.session.configured do
-      on_tape when on_tape in [data, base] ->
+  defp conclude(%{answered?: true, runtime: %{list: {data, base}, kernel: kernel}} = thread) do
+    cond do
+      thread.fork != nil and unopened?(thread) ->
+        thread
+
+      kernel.session.configured in [data, base] ->
         thread
 
       # One that was written after the list was read.
-      _another ->
+      true ->
         thread = update(%{thread | answered?: false}, &%{&1 | starting?: true})
         coordinate(thread, &LinePlugins.outdated/1)
     end
@@ -561,57 +671,97 @@ defmodule Shifu.Kernel.Thread do
 
   # What a fork does of its own accord: open its line, have what it is told wait for its
   # first Run, and report once it is done. All else goes as on the main line.
-  defp carry_on(%{fork: %{}, reported: nil, runtime: %{starting?: false}} = thread) do
-    %{runtime: %{kernel: %{forked_at: forked_at}} = runtime} = thread
+  defp carry_on(%{fork: %{}, given_up?: false, runtime: %{starting?: false}} = thread) do
+    %{runtime: runtime, word: word, close: close} = thread = forget_told(thread)
 
     cond do
-      runtime.kernel.reported != nil -> report(thread, runtime.kernel.reported)
+      closed?(thread) -> refuse_all(thread)
       # Something is on its way.
       runtime.advancing? -> thread
-      forked_at == nil -> open(thread)
+      unopened?(thread) -> open(thread)
+      word != nil or close != nil -> wind_down(thread)
       untold?(thread) -> tell(arm(thread))
-      true -> end_if_done(arm(thread))
+      at_work?(thread) -> report_if_done(arm(thread))
+      true -> rest(disarm(thread))
     end
   end
 
   defp carry_on(thread), do: thread
 
-  defp open(%{closing: nil} = thread) do
+  defp how(%{runtime: %{kernel: %{lines: lines}, line: line}}), do: Lines.how(lines, line)
+
+  # Whether the call that opens it is on the Tape is up to when that was read.
+  defp unopened?(thread), do: how(thread) in [nil, :requested]
+
+  defp closed?(%{runtime: %{kernel: nil}}), do: false
+  defp closed?(thread), do: how(thread) == :closed
+
+  defp asked(%{runtime: %{kernel: %{lines: lines}, line: line}}), do: Lines.asked(lines, line)
+
+  # Whether this is a fork that has yet to report.
+  defp at_work?(%{fork: nil}), do: false
+  defp at_work?(thread), do: how(thread) == :running
+
+  defp open(%{word: nil, close: nil} = thread) do
     %{from: from} = thread.fork.args.()
     begin(thread, %Job{about: {:open, from}})
   end
 
-  defp open(thread), do: report(thread, thread.closing)
-
-  defp tell(%{closing: nil, runtime: %{refused: nil}} = thread) do
-    %{text: text} = thread.fork.args.()
-
-    told = Entry.input_received(told_id(thread), text, source: "parent")
-    %{update(thread, &%{&1 | queue: Queue.first(&1.queue, told)}) | look?: true}
+  # Nothing of it is on the Tape, and never will be.
+  defp open(thread) do
+    opening = Lines.opening(thread.runtime.line)
+    refused = {:fork_refused, opening, thread.word || {:cancelled, nil}}
+    update(%{thread | given_up?: true}, &Runtime.tell_parent(&1, refused))
   end
 
-  defp tell(%{closing: nil} = thread),
-    do: end_if_done(%{thread | closing: thread.runtime.refused})
+  defp tell(%{runtime: %{refused: nil}} = thread) do
+    case thread.fork.args.() do
+      %{text: text} ->
+        told = Entry.input_received(told_id(thread), text, source: "parent")
+        thread = update(thread, &%{&1 | queue: Queue.first(&1.queue, told)})
+        %{thread | look?: true, told?: true}
 
-  defp tell(thread), do: end_if_done(thread)
+      # The call that opened it has ended, so nobody wants that any more.
+      nil ->
+        wind_down(%{thread | word: {:cancelled, nil}})
+    end
+  end
 
-  defp told_id(thread), do: {:shifu_fork, thread.runtime.line}
+  defp tell(thread),
+    do: wind_down(%{put_in(thread.runtime.refused, nil) | word: thread.runtime.refused})
 
-  # Whether it is a fork that doesn't have what it is told yet.
-  defp untold?(%{fork: %{}, runtime: %{kernel: %{session: session}}} = thread),
-    do: not told?(thread, session)
+  # If it was stopped before its first Run began, it has reported and nobody wants that any more.
+  defp forget_told(%{told?: true} = thread) do
+    if Lines.opening(thread.runtime.line) in asked(thread) do
+      thread
+    else
+      told = Entry.input_received(told_id(thread), nil)
+      update(%{thread | told?: false}, &%{&1 | queue: Queue.drop(&1.queue, told)})
+    end
+  end
+
+  defp forget_told(thread), do: thread
+
+  defp told_id(thread), do: {:shifu_fork, Lines.opening(thread.runtime.line)}
+
+  # Whether it is a fork that doesn't have what it is told first yet.
+  defp untold?(%{fork: %{}, runtime: %{kernel: %{session: session}, line: line}} = thread) do
+    (unopened?(thread) or Lines.opening(line) in asked(thread)) and
+      not is_map_key(session.ids, {:input_received, told_id(thread)})
+  end
 
   defp untold?(_thread), do: false
 
-  defp told?(thread, session), do: is_map_key(session.ids, {:input_received, told_id(thread)})
-
-  # The time limit counts from when the line was opened, also after a restart.
+  # The time limit counts from when the line was opened, or from what it was given to do since,
+  # also after a restart.
   defp arm(%{deadline: nil} = thread) do
-    case thread.fork.args.() do
-      %{timeout: timeout} when is_integer(timeout) ->
-        passed = DateTime.diff(Runtime.now(), thread.runtime.kernel.forked_at, :millisecond)
-        timer = Process.send_after(self(), :fork_timeout, max(timeout - passed, 0))
-        %{thread | deadline: timer}
+    %{runtime: %{kernel: %{lines: lines, work_since: since}, line: line}} = thread
+
+    case Lines.limit(lines, line) do
+      limit when limit != nil and since != nil ->
+        passed = DateTime.diff(Runtime.now(), since, :millisecond)
+        timer = Process.send_after(self(), {:time_limit, since}, max(limit - passed, 0))
+        %{thread | deadline: {timer, since}}
 
       _no_limit ->
         thread
@@ -620,75 +770,150 @@ defmodule Shifu.Kernel.Thread do
 
   defp arm(thread), do: thread
 
-  defp end_if_done(thread) do
-    %{runtime: %{kernel: %{session: session} = kernel}, closing: closing} = thread
-    left = if closing, do: uncovered(session), else: []
+  defp disarm(%{deadline: nil} = thread), do: thread
+
+  defp disarm(%{deadline: {timer, _since}} = thread) do
+    Process.cancel_timer(timer)
+    %{thread | deadline: nil}
+  end
+
+  defp report_if_done(thread) do
+    %{runtime: %{kernel: %{session: session} = kernel}} = thread
+
+    # What it was told opened a Run, so there is one that ended last.
+    if not open?(thread) and not waiting?(thread) and done?(thread),
+      do: write_last(thread, [report(thread, conclusion(kernel, session.assigns))]),
+      else: thread
+  end
+
+  # What the line that opened it has stopped, or its time limit, or what nobody wants any more.
+  defp wind_down(%{word: word, close: close} = thread) do
+    left = uncovered(thread.runtime.kernel.session)
+
+    reports =
+      if how(thread) == :running, do: [report(thread, word || {:cancelled, nil})], else: []
+
+    closed = if close, do: [Entry.fork_closed(close)], else: []
 
     cond do
-      left != [] ->
-        stop_all(thread, left)
-
-      session.run != nil or open?(session) or waiting?(thread) ->
-        thread
-
-      closing != nil ->
-        write_report(thread, closing)
-
-      # What it was told opened a Run, so there is one that ended last.
-      done?(thread) ->
-        write_report(thread, conclusion(kernel.last_run, session.assigns))
-
-      true ->
-        thread
+      left != [] -> stop_all(thread, left)
+      open?(thread) -> stop_forks(thread)
+      reports ++ closed == [] -> settle(%{thread | word: nil})
+      true -> write_last(thread, reports ++ closed)
     end
   end
+
+  # Those that no call waits for. The others were stopped with their calls.
+  defp stop_forks(%{runtime: %{kernel: %{lines: lines}}} = thread) do
+    update(thread, fn runtime ->
+      for fork <- LineForks.lines(runtime.forks),
+          Lines.how(lines, fork) == :running or Lines.running?(lines, fork),
+          reduce: runtime,
+          do: (runtime -> %{runtime | forks: LineForks.stop_work(runtime.forks, fork, :all)})
+    end)
+  end
+
+  # Whether something goes on. A fork of its own that is idle doesn't count.
+  defp open?(%{runtime: %{kernel: %{session: session, lines: lines}, line: line}}),
+    do: Session.open?(session) or Lines.running?(lines, line)
 
   # Whether something is still to be done that doesn't wait for the fork to have its word.
   defp waiting?(thread), do: next_asked(thread) != nil or Queue.count(thread.runtime.queue) > 0
 
-  # The last word is up to the Loop.
-  defp conclusion({:completed, _reason}, assigns), do: {:ok, assigns[:conclusion]}
-  defp conclusion({:cancelled, _reason}, _assigns), do: {:cancelled, nil}
-  defp conclusion({:failed, reason}, _assigns), do: {:error, reason}
-  defp conclusion({:crashed, _reason}, _assigns), do: {:error, :crashed}
-
-  # Whatever has come meanwhile is refused, so it reports before that has its turn. If it isn't
-  # written, `carry_on/1` tries again once the Tape works.
-  defp write_report(thread, {outcome, value}) do
-    entry = Entry.fork_reported(thread.runtime.line, outcome, value)
-    thread = message(thread, &elem(Runtime.force(&1, [entry]), 1))
-    if still?(thread), do: report(thread, {outcome, value}), else: thread
+  # The last word is up to the Loop. If only calls were run since, that is of an earlier report.
+  defp conclusion(%{last_run: last_run, model?: model?}, assigns) do
+    case last_run do
+      {:completed, _reason} -> {:ok, if(model?, do: assigns[:conclusion])}
+      {:cancelled, _reason} -> {:cancelled, nil}
+      {:failed, reason} -> {:error, reason}
+      {:crashed, _reason} -> {:error, :crashed}
+    end
   end
 
-  defp report(thread, {kind, value} = outcome) do
-    line = Runtime.line(thread.runtime)
+  defp report(%{runtime: %{line: line, kernel: kernel}} = thread, {outcome, value}) do
+    meta = %{lost: Enum.reverse(kernel.lost)}
+    Entry.fork_reported(line, outcome, value, calls: asked(thread), meta: meta)
+  end
 
-    with supervisor when supervisor != nil <- Names.whereis({:session, line}) do
-      report = {:fork, supervisor, {kind, value, []}}
-      :ok = GenServer.cast(Names.via({:thread, thread.fork.parent}), report)
+  # What came meanwhile has its turn after that. If it isn't written, `carry_on/1` tries again
+  # once the Tape works.
+  defp write_last(thread, entries) do
+    case Runtime.force(thread.runtime, entries) do
+      {:ok, runtime} -> settle(disarm(%{thread | runtime: runtime, word: nil}))
+      {_error, runtime} -> %{thread | runtime: runtime}
+    end
+  end
+
+  # An idle fork holds nothing of the line it is from. Before it goes on it has to know what is
+  # there by then.
+  defp rest(thread) do
+    busy? =
+      Queue.count(thread.runtime.queue) > 0 or
+        Enum.any?(:queue.to_list(thread.runtime.asked), &(elem(&1.about, 0) != :change))
+
+    cond do
+      busy? -> coordinate(thread, &LinePlugins.claim/1)
+      done?(thread) -> coordinate(thread, &LinePlugins.release/1)
+      true -> thread
+    end
+  end
+
+  # Whatever came too late.
+  defp refuse_all(%{runtime: %{asked: asked}} = thread) do
+    thread = update(thread, &Runtime.refuse_pushed(%{&1 | asked: :queue.new()}))
+
+    for %{about: about, from: from} <- :queue.to_list(asked) do
+      request = if elem(about, 0) == :request, do: elem(about, 1), else: about
+      :ok = Runtime.reply(from, ForkFlow.closed(thread.runtime, thread.runtime.line, request))
     end
 
-    # It won't start a call, so it holds no processes of the line it is from.
-    coordinate(
-      %{update(thread, &Runtime.refuse_pushed/1) | reported: outcome},
-      &LinePlugins.done/1
-    )
+    thread
   end
 
-  defp close(%{reported: nil, closing: nil} = thread, outcome),
-    do: %{thread | closing: outcome} |> cover() |> settle()
+  # The line above has stopped a call that has this fork do something.
+  defp stop_work(thread, :all), do: stop_all_work(thread, {:cancelled, nil})
 
-  defp close(thread, _outcome), do: thread
+  defp stop_work(%{runtime: %{line: line}} = thread, id) do
+    asked = asked(thread)
+    unwanted = Enum.filter([id | thread.unwanted], &(&1 in asked))
+
+    cond do
+      id == Lines.opening(line) and unopened?(thread) ->
+        stop_all_work(thread, {:cancelled, nil})
+
+      id not in asked ->
+        not_at_work(thread, id)
+
+      asked -- unwanted == [] ->
+        stop_all_work(thread, {:cancelled, nil})
+
+      # Another call waits for the same.
+      true ->
+        refuse_work(%{thread | unwanted: unwanted}, id)
+    end
+  end
+
+  # It is at something else, or was told to stop before it heard of it.
+  defp not_at_work(%{runtime: %{queue: queue}} = thread, id) do
+    told = Entry.input_received({:shifu_fork, id}, nil)
+
+    thread
+    |> update(&Groups.drop(%{&1 | queue: Queue.drop(queue, told)}))
+    |> refuse_work(id)
+    |> settle()
+  end
+
+  defp refuse_work(thread, id),
+    do: update(thread, &Runtime.tell_parent(&1, {:fork_refused, id, {:cancelled, nil}}))
+
+  defp stop_all_work(%{word: nil} = thread, word),
+    do: %{thread | word: word} |> cover() |> settle()
+
+  defp stop_all_work(thread, _word), do: thread
 
   # What goes on is stopped at once, also while nothing can be written.
-  defp cover(thread) do
-    case Runtime.session(thread.runtime) do
-      nil -> thread
-      session -> stop_all(thread, uncovered(session))
-    end
-  end
-
-  defp open?(session), do: Enum.any?(session.calls, fn {_id, call} -> call.outcome == nil end)
+  defp cover(thread),
+    do: stop_all(thread, uncovered(Runtime.session(thread.runtime)))
 
   # What goes on that no stop covers yet. The foreground calls end with the Run.
   defp uncovered(%{run: run, calls: calls}) do
@@ -716,15 +941,16 @@ defmodule Shifu.Kernel.Thread do
     stop_all(thread, Session.inside(session, id))
   end
 
-  # The Run broke. What was in its foreground has ended with it, and the rest would go on
-  # beside what the call asks for once it runs again.
-  defp end_in_background(thread, id, {:interrupted, _failures, []}) do
+  # The Run of a call broke. What the call has asked for would go on beside what it asks for once
+  # it runs again. In the foreground that has ended with the Run as well.
+  defp end_beside(thread, id, {:interrupted, _failures, []}) do
     session = Runtime.session(thread.runtime)
-    inside = Session.inside(session, id)
-    stop_all(thread, Enum.filter(inside, &(session.calls[&1].mode == :background)))
+    waits? = match?(%{^id => %{status: :interrupted}}, thread.runtime.calls.open)
+    beside? = &(not waits? or session.calls[&1].mode == :background)
+    stop_all(thread, Enum.filter(Session.inside(session, id), beside?))
   end
 
-  defp end_in_background(thread, _id, _outcome), do: thread
+  defp end_beside(thread, _id, _outcome), do: thread
 
   # A stop doesn't wait for a job.
   defp stop_now(thread, entry, ref),
@@ -756,12 +982,11 @@ defmodule Shifu.Kernel.Thread do
     %{thread | given_up?: true}
   end
 
-  defp happened(thread, {:not_set_up, reason}), do: report(thread, {:error, reason})
+  defp happened(thread, {:not_set_up, reason}), do: cant_go_on(thread, reason)
 
   defp happened(%{fork: nil} = thread, {:give_up, reason}), do: give_up(thread, reason)
 
-  defp happened(thread, {:give_up, reason}),
-    do: report(thread, thread.reported || {:error, reason})
+  defp happened(thread, {:give_up, reason}), do: cant_go_on(thread, reason)
 
   defp happened(thread, {:storage_failed, reason}),
     do: update(thread, &Runtime.storage_failed(&1, reason))
@@ -803,6 +1028,12 @@ defmodule Shifu.Kernel.Thread do
     %{thread | answered?: false, runtime: runtime}
   end
 
+  # The line that opened this fork ends it then.
+  defp cant_go_on(%{runtime: %{line: line}} = thread, reason) do
+    failed = {:fork_failed, line, reason}
+    update(%{thread | given_up?: true}, &Runtime.tell_parent(&1, failed))
+  end
+
   # Whoever waits for `init` doesn't wait for the Tape.
   defp set_up(%{fork: nil} = thread) do
     :ok = Waiter.tell(thread.waiter, :ok)
@@ -838,11 +1069,17 @@ defmodule Shifu.Kernel.Thread do
        ),
        do: ask(thread, {:run, pid})
 
+  defp info(
+         %{runtime: %{background: {pid, monitor}}} = thread,
+         {:DOWN, monitor, :process, pid, _reason}
+       ),
+       do: ask(thread, {:background, pid})
+
   # It may have been a follower.
   defp info(thread, {:DOWN, monitor, :process, pid, reason}) do
     thread = update(thread, &%{&1 | news: News.unsubscribe(&1.news, pid)})
 
-    if Calls.find(thread.runtime.calls, pid),
+    if LineForks.find(thread.runtime.forks, pid),
       do: ask(thread, {:fork, pid, reason}),
       else: news(thread, {:DOWN, monitor, :process, pid, reason})
   end
@@ -857,15 +1094,23 @@ defmodule Shifu.Kernel.Thread do
   defp broke(thread, {:lost, loss}), do: coordinate(thread, &LinePlugins.broke(&1, loss))
 
   defp broke(thread, {:fork, pid, reason}),
-    do: thread |> message(&CallFlow.fork_gone(&1, pid, reason)) |> settle()
+    do: thread |> message(&ForkFlow.gone(&1, pid, reason)) |> settle()
 
   defp broke(thread, {:run, pid}),
     do: thread |> message(&Runtime.run_broke(&1, pid)) |> settle()
 
+  defp broke(thread, {:background, pid}) do
+    thread = message(thread, &Runtime.background_broke(&1, pid))
+
+    if length(thread.runtime.background_crashes) > 5,
+      do: happened(thread, {:give_up, :background_run_crashed}),
+      else: settle(thread)
+  end
+
   # This process is the last one of the line to end. If the Session closes, that is written, so
   # that nobody takes it for a crash. One that is given up isn't closed.
   @impl GenServer
-  def terminate(:shutdown, %{given_up?: false, reported: nil} = thread) do
+  def terminate(:shutdown, %{given_up?: false} = thread) do
     _closed = Runtime.close(thread.runtime)
     :ok
   end
@@ -949,7 +1194,10 @@ defmodule Shifu.Kernel.Thread do
 
   defp next_asked(thread) do
     jobs = :queue.to_list(thread.runtime.asked)
-    if untold?(thread), do: Enum.find(jobs, &(not waits_for_word?(&1))), else: List.first(jobs)
+
+    if thread.runtime.kernel == nil or untold?(thread),
+      do: Enum.find(jobs, &(not waits_for_word?(&1))),
+      else: List.first(jobs)
   end
 
   # In a fork that has yet to take what it is told, what the application sends.
@@ -962,14 +1210,6 @@ defmodule Shifu.Kernel.Thread do
   defp begin(thread, %{about: {:request, {:stop, entry}}, from: from}),
     do: stop_now(thread, entry, from)
 
-  # What came while the last entry of a fork was being written.
-  defp begin(%{runtime: %{kernel: %{reported: reported}}} = thread, %{about: {kind, what}} = job)
-       when reported != nil and kind in [:request, :look_back] do
-    request = if kind == :request, do: what, else: {:rewind, what}
-    Runtime.reply(job.from, Runtime.fork_finished(thread.runtime, request))
-    settle(thread)
-  end
-
   defp begin(thread, job) do
     case Crash.private(fn -> Groups.start(thread.runtime, job) end) do
       {:ok, runtime} -> %{thread | runtime: runtime}
@@ -981,13 +1221,12 @@ defmodule Shifu.Kernel.Thread do
   # plugin waits for.
   defp work(thread) do
     thread = update(thread, &(&1 |> snapshot() |> start_calls()))
-    %{runtime: %{kernel: kernel} = runtime} = thread
+    %{runtime: runtime} = thread
 
     cond do
       # Something was written.
       runtime.advancing? or not Runtime.current?(runtime) -> thread
-      # Nothing comes after what a fork has concluded with.
-      kernel.reported != nil -> at_rest(thread)
+      closed?(thread) -> at_rest(thread)
       not ready?(runtime) -> finish_stopped(thread)
       true -> next_result(thread)
     end
@@ -1011,6 +1250,8 @@ defmodule Shifu.Kernel.Thread do
   defp finish_stopped(%{runtime: %{kernel: %{session: session}} = runtime} = thread) do
     cond do
       Plugin.stopping?(session) -> at_rest(update(thread, &Runtime.finish_run/1))
+      # Nothing new begins before a fork that is stopped has said so.
+      thread.word != nil or thread.close != nil -> at_rest(thread)
       ready?(runtime) -> next_pushed(thread)
       true -> at_rest(thread)
     end
@@ -1104,7 +1345,7 @@ defmodule Shifu.Kernel.Thread do
         do: Runtime.write(runtime, draft),
         else: {Job.refusal(nil, answer), runtime}
 
-    runtime |> Runtime.pushed(entry, reply) |> refused(entry, answer)
+    runtime |> Runtime.pushed(entry, reply) |> refused(entry, {answer, reply})
   end
 
   # Whoever asked waits for the outcome.
@@ -1179,24 +1420,40 @@ defmodule Shifu.Kernel.Thread do
     end
   end
 
-  # A fork that can't be told what to do has nothing to do.
-  defp refused(
-         runtime,
-         %{data: %{input_id: {:shifu_fork, _line}}},
-         {:rejected, _reason} = answer
-       ),
-       do: %{runtime | refused: {:error, answer}}
+  # A fork that can't be told what to do has nothing to do. What it was to do besides, the line
+  # that wants it hears. If nobody knows whether that is written, it waits once more.
+  defp refused(%{line: line} = runtime, %{data: %{input_id: {:shifu_fork, id}}} = entry, outcome) do
+    refuse = &Runtime.tell_parent(runtime, {:fork_refused, id, {:error, &1}})
 
-  defp refused(runtime, _entry, _answer), do: runtime
+    case {id == Lines.opening(line), outcome} do
+      {_either, {:ok, :ok}} -> runtime
+      {true, {{:rejected, _reason} = answer, _reply}} -> %{runtime | refused: {:error, answer}}
+      {true, _tried_again} -> runtime
+      {false, {:ok, _unsure}} -> %{runtime | queue: Queue.add(runtime.queue, entry, nil)}
+      {false, {{:crash, crash}, _reply}} -> refuse.({:plugin_crashed, crash.plugin})
+      {false, {{:rejected, _reason} = answer, _reply}} -> refuse.(answer)
+    end
+  end
+
+  defp refused(runtime, _entry, _outcome), do: runtime
 
   # Gets ready if nothing is missing.
   defp ready(%{runtime: %{starting?: true} = runtime, answered?: true} = thread) do
     if Runtime.current?(runtime) and not LinePlugins.starting?(thread.plugins),
-      do: update(thread, &Runtime.advance(%{&1 | starting?: false})),
+      do: update(thread, &open_background/1),
       else: thread
   end
 
+  defp ready(%{runtime: %{starting?: false, background: nil}, given_up?: false} = thread),
+    do: update(thread, &Runtime.open_background/1)
+
   defp ready(thread), do: thread
+
+  # Its supervisor may not be there, and then it is tried again.
+  defp open_background(runtime) do
+    runtime = Runtime.open_background(runtime)
+    if runtime.background, do: Runtime.advance(%{runtime | starting?: false}), else: runtime
+  end
 
   defp unhold(%{runtime: %{holding?: true}} = thread) do
     thread = hold(thread)

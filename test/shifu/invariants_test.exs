@@ -127,6 +127,37 @@ defmodule Shifu.InvariantsTest do
     assert "a position is missing (0)" in result
   end
 
+  test "a call can move between Runs more than once" do
+    call = call_requested("deploy", %{}, source: {:app, "c1"}, background: true)
+    deferred = call_deferred({"main", 2})
+    awaited = call_awaited({"main", 2})
+    tape = [run(:call), call, deferred, done(1), run(:call), awaited]
+
+    assert check(Enum.concat(tape, [deferred, done(5), ok(2)])) == []
+    assert check(Enum.concat(tape, [ok(2), done(5)])) == []
+    assert "a Run ends before its calls (7)" in check(Enum.concat(tape, [done(5)]))
+    assert "a call is moved twice (2)" in check(Enum.concat(tape, [awaited, ok(2), done(5)]))
+  end
+
+  test "of forks" do
+    own = fn entries ->
+      for {entry, number} <- Enum.with_index(entries, 1),
+          do: put_position(entry, {"2", number}, DateTime.utc_now())
+    end
+
+    call = {"main", 2}
+    reported = fork_reported("2", :ok, nil, calls: [call])
+    closed = fork_closed(:closed)
+
+    assert Invariants.forks(own.([fork_started({"main", 1}), reported, closed])) == []
+
+    assert ["the fork 2 answers a call twice"] =
+             Invariants.forks(own.([reported, reported]))
+
+    assert ["something comes after the fork 2 was closed"] =
+             Invariants.forks(own.([closed, closed]))
+  end
+
   test "of the tools" do
     entries = [
       tool("deploy", 9),

@@ -7,13 +7,14 @@ defmodule Shifu.Kernel.State do
     * `lines` - how the lines of the Tape are to each other, as of that entry
     * `skipped` - the last crash of each plugin with `on_crash: :skip` that broke with
       every try. They are not called any more until the line is started again.
-    * `forked_at` - when the line was opened, if it is a fork
     * `last_input` - the position of the last input on the path, without those that a
       rewind has left
     * `last_run` - how the last Run of the line ended
+    * `lost` - background calls of a fork lost since its last Run began, newest first
     * `restarts` - how often in a row Runs of the line were cut off by a crash
     * `closed?` - the Session was closed, and no Run has started or gone on since
-    * `reported` - what a fork has concluded with, once that is on its line
+    * `work_since` - when a fork began with what it is to report next
+    * `model?` - whether a Run of kind `:model` is part of that
   """
 
   use TypedStructor
@@ -34,12 +35,13 @@ defmodule Shifu.Kernel.State do
     field :session, Session.t(), enforce: true
     field :lines, Lines.t(), default: %Lines{}
     field :skipped, %{optional(Plugin.id()) => PluginCrash.t()}, default: %{}
-    field :forked_at, DateTime.t()
     field :last_input, Entry.position()
     field :last_run, {Entry.status(), reason :: term()}
+    field :lost, [Entry.call_id()], default: []
     field :restarts, non_neg_integer(), default: 0
     field :closed?, boolean(), default: false
-    field :reported, {Entry.outcome(), term()}
+    field :work_since, DateTime.t()
+    field :model?, boolean(), default: false
   end
 
   @typedoc "An entry to go on with, `{:off, entry}` if it is not on the path of the line."
@@ -83,7 +85,21 @@ defmodule Shifu.Kernel.State do
         %__MODULE__{session: %{line: line}} = state,
         %Entry{type: :fork_started, line: line} = entry
       ),
-      do: %{state | forked_at: entry.written_at}
+      do: %{state | work_since: entry.written_at}
+
+  def note(
+        %__MODULE__{session: %{line: line}} = state,
+        %Entry{type: :run_started, line: line, data: data} = entry
+      )
+      when line != "main" do
+    %{
+      state
+      | closed?: false,
+        lost: [],
+        work_since: state.work_since || entry.written_at,
+        model?: state.model? or data.kind == :model
+    }
+  end
 
   def note(%__MODULE__{session: %{line: line}} = state, %Entry{type: :run_started, line: line}),
     do: %{state | closed?: false}
@@ -100,6 +116,22 @@ defmodule Shifu.Kernel.State do
 
   def note(
         %__MODULE__{session: %{line: line}} = state,
+        %Entry{
+          type: :call_finished,
+          line: line,
+          data: %{
+            call_id: {line, _number} = id,
+            outcome: :unknown,
+            value: :restarted,
+            meta: %{restarted: true}
+          }
+        }
+      )
+      when line != "main",
+      do: %{state | lost: [id | state.lost]}
+
+  def note(
+        %__MODULE__{session: %{line: line}} = state,
         %Entry{type: :run_restarted, line: line, data: data}
       ) do
     count = if data.reason == :session_closed, do: 0, else: 1
@@ -111,9 +143,9 @@ defmodule Shifu.Kernel.State do
 
   def note(
         %__MODULE__{session: %{line: line}} = state,
-        %Entry{type: :fork_reported, line: line, data: %{fork: line} = data}
+        %Entry{type: :fork_reported, line: line, data: %{fork: line}}
       ),
-      do: %{state | reported: {data.outcome, data.value}}
+      do: %{state | work_since: nil, model?: false}
 
   def note(%__MODULE__{} = state, %Entry{}), do: state
 

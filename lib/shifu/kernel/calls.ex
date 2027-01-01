@@ -9,18 +9,14 @@ defmodule Shifu.Kernel.Calls do
   All of this stays as it is while the Session is computed again: those who run a call go on,
   and what they say is kept here.
 
-  A call that opens a fork is run by the fork, under a supervisor of its own, see
-  `Shifu.Kernel.Forks`. That isn't killed: the fork is asked to end, and writes
-  what it has open first. Without an answer in time it is ended all the same.
+  What becomes of a call that is about a fork is for `Shifu.Kernel.ForkFlow`.
   """
 
   use TypedStructor
 
   alias Shifu.Entry
   alias Shifu.Kernel.Config
-  alias Shifu.Kernel.Forks
   alias Shifu.Kernel.LineName
-  alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.OpenCall
   alias Shifu.Kernel.Plugin
@@ -28,20 +24,15 @@ defmodule Shifu.Kernel.Calls do
   alias Shifu.Session
   alias Shifu.Session.Call
 
-  # In milliseconds, for a fork to write what it has open.
-  @close_timeout 5_000
-
   typed_structor do
     @typedoc """
       * `open` - every call without an outcome
       * `line` - the one the calls are of
       * `config` - has the tools
-      * `fork_opts` - for the processes of a fork that a call opens
     """
 
     field :session_id, String.t(), enforce: true
     field :line, Entry.line(), enforce: true
-    field :fork_opts, keyword(), default: []
     field :config, Config.t(), enforce: true
     field :open, %{optional(Entry.call_id()) => OpenCall.t()}, default: %{}
   end
@@ -50,19 +41,6 @@ defmodule Shifu.Kernel.Calls do
   @spec put(t(), OpenCall.t()) :: t()
   def put(%__MODULE__{} = calls, %OpenCall{} = open),
     do: %{calls | open: Map.put(calls.open, open.id, open)}
-
-  @doc "The open call of a fork, by the supervisor of its processes."
-  @spec find(t(), pid()) :: OpenCall.t() | nil
-  def find(%__MODULE__{open: open}, pid),
-    do:
-      Enum.find_value(open, fn {_id, call} ->
-        if match?({^pid, _monitor}, call.worker), do: call
-      end)
-
-  @doc "The forks that calls have open."
-  @spec forks(t()) :: [Entry.line()]
-  def forks(%__MODULE__{open: open}),
-    do: for({_id, %{line: line}} when line != nil <- open, do: line)
 
   @doc "Takes note that a call is tried once more. What the tries before show is too late."
   @spec retrying(t(), Entry.call_id(), pos_integer()) :: t()
@@ -91,8 +69,6 @@ defmodule Shifu.Kernel.Calls do
         put(calls, %OpenCall{id: id, status: :requested, request: session})
       end)
 
-    deferred = for %Entry{type: :call_deferred, data: %{call_id: id}} <- entries, do: id
-    calls = Enum.reduce(deferred, calls, &deferred(&2, &1))
     done = for %Entry{type: :call_finished, data: %{call_id: id}} <- entries, do: id
     close(calls, done)
   end
@@ -118,29 +94,17 @@ defmodule Shifu.Kernel.Calls do
   @spec keep(t(), [Entry.call_id()]) :: t()
   def keep(%__MODULE__{} = calls, ids), do: close(calls, Map.keys(calls.open) -- ids)
 
-  defp close(calls, ids) do
-    {closed, open} = Map.split(calls.open, ids)
-    for {_id, open} <- closed, do: release(open)
-    %{calls | open: open}
-  end
-
-  defp release(%OpenCall{worker: {pid, monitor}} = open) do
-    Process.demonitor(monitor, [:flush])
-    stop_timer(open)
-    Forks.stop(pid)
-  end
-
-  defp release(open), do: stop_timer(open)
+  defp close(calls, ids), do: %{calls | open: Map.drop(calls.open, ids)}
 
   # Of tools
 
   @doc """
-  Has a call run by the plugin that brings its tool. It ends if `run` does, the process of the
-  Run that waits for it, if one does. It is `:unavailable` if the process of the plugin is
+  Has a call run by the plugin that brings its tool. It ends if `owner` does, the process of
+  the Run that waits for it. It is `:unavailable` if the process of the plugin is
   gone, and nothing has happened then.
   """
-  @spec run(t(), OpenCall.t(), Call.t(), pid() | nil) :: {:ok, t()} | :unavailable
-  def run(%__MODULE__{config: config} = calls, %OpenCall{status: :requested} = open, call, run) do
+  @spec run(t(), OpenCall.t(), Call.t(), Plugin.run_owner()) :: {:ok, t()} | :unavailable
+  def run(%__MODULE__{config: config} = calls, %OpenCall{status: :requested} = open, call, owner) do
     plugin = Map.fetch!(config.brought_by, call.tool)
 
     case Names.whereis({:plugin, line(calls), plugin}) do
@@ -151,8 +115,8 @@ defmodule Shifu.Kernel.Calls do
         tool = Map.fetch!(config.tools, call.tool)
         failures = failures(config, call, open)
         job = ToolCall.job(tool, call.args, about(calls, open), failures)
-        :ok = Plugin.run(pid, job, run)
-        request = if run != nil and Config.again?(config, call), do: open.request
+        :ok = Plugin.run(pid, job, owner)
+        request = if Config.again?(config, call), do: open.request
         open = %{open | status: :running, request: request, plugin: {pid, plugin}}
         {:ok, put(calls, %{open | try: failures + 1})}
     end
@@ -166,23 +130,17 @@ defmodule Shifu.Kernel.Calls do
   def failures(%Config{} = config, %Call{} = call, %OpenCall{failures: failures}),
     do: if(Config.resend?(config, call.tool), do: failures, else: max(failures, call.interrupted))
 
-  @doc "Takes note that a call moves to the background, so that it doesn't end with the Run."
-  @spec deferred(t(), Entry.call_id()) :: t()
-  def deferred(%__MODULE__{open: open} = calls, id) do
-    case open do
-      %{^id => %{status: :running, plugin: {pid, _plugin}} = call} ->
-        :ok = Plugin.disown(pid, id)
-        put(calls, %{call | request: nil})
-
-      _not_with_a_plugin ->
-        calls
-    end
+  @doc "Hands a running tool over to another Run."
+  @spec transfer(t(), Entry.call_id(), Plugin.run_owner()) :: :ok
+  def transfer(%__MODULE__{open: open}, id, owner) do
+    {pid, _plugin} = open[id].plugin
+    Plugin.transfer(pid, id, owner)
   end
 
   @doc "Takes note that a call has ended because the process of the Run is gone."
-  @spec interrupted(t(), OpenCall.t(), non_neg_integer()) :: t()
-  def interrupted(%__MODULE__{} = calls, %OpenCall{} = open, failures),
-    do: put(calls, %{open | status: :interrupted, failures: failures})
+  @spec interrupted(t(), OpenCall.t()) :: t()
+  def interrupted(%__MODULE__{} = calls, %OpenCall{} = open),
+    do: put(calls, %{open | status: :interrupted})
 
   @doc "Has calls start again that were cut off, also those of a process before this one."
   @spec again(t(), [Entry.call_id()]) :: t()
@@ -220,9 +178,6 @@ defmodule Shifu.Kernel.Calls do
         :ok = Plugin.cancel(pid, id)
         put(calls, %{open | stop?: true})
 
-      %{^id => %{status: :running} = open} ->
-        close_fork(calls, open)
-
       _nothing_runs ->
         calls
     end
@@ -230,71 +185,8 @@ defmodule Shifu.Kernel.Calls do
 
   @doc "Keeps the result of a call until it is written."
   @spec finished(t(), OpenCall.t(), OpenCall.result()) :: t()
-  def finished(%__MODULE__{} = calls, %OpenCall{} = open, {%Entry{}, _added} = result) do
-    stop_timer(open)
-    put(calls, %{open | status: :finished, result: result, timer: nil})
-  end
-
-  defp stop_timer(%OpenCall{timer: nil}), do: :ok
-  defp stop_timer(%OpenCall{timer: timer}), do: Process.cancel_timer(timer)
-
-  # Of forks
-
-  @doc """
-  Starts the fork that a call opens, or takes the one that is there.
-  """
-  @spec fork(t(), OpenCall.t(), Call.t()) ::
-          {:ok, t()} | {:error, term()} | {:killed, term()} | :unavailable
-  def fork(%__MODULE__{} = calls, %OpenCall{} = open, %Call{args: args}) do
-    name = Lines.child(open.id)
-    args = told(args)
-    fork = %{parent: line(calls), args: fn -> args end}
-    opts = [id: calls.session_id, line: name, fork: fork] ++ calls.fork_opts
-
-    with {:ok, pid} <- Forks.start(line(calls), opts) do
-      worker = {pid, Process.monitor(pid)}
-      forks = Names.whereis({:forks, line(calls)})
-      open = %{open | status: :running, request: nil, line: name}
-      {:ok, put(calls, %{open | worker: worker, forks: forks})}
-    end
-  end
-
-  # What the fork is opened with: the arguments of `Shifu.fork/3` as they are, and
-  # those of a tool whose `run` is `:fork` turned into the same.
-  defp told(%{"task" => task} = args) do
-    from = if args["blank"] == true, do: {Lines.main(), 0}
-    told = %{text: task, from: from}
-    if args["config"], do: Map.put(told, :config, args["config"]), else: told
-  end
-
-  defp told(args), do: args
-
-  @doc """
-  Takes note that the fork of a call is gone. It is to be opened again if all forks of the
-  line have gone at once: it isn't what broke then.
-  """
-  @spec fork_gone(t(), OpenCall.t()) :: {:again, t()} | :broke
-  def fork_gone(%__MODULE__{} = calls, %OpenCall{forks: forks} = open) do
-    if forks != nil and Process.alive?(forks),
-      do: :broke,
-      else: {:again, put(calls, %{open | status: :requested, worker: nil, forks: nil})}
-  end
-
-  # Asks it to end, and gives it a while.
-  defp close_fork(calls, %{worker: {pid, _monitor}} = open) do
-    fork = Names.via({:thread, Names.line(calls.session_id, open.line)})
-    :ok = GenServer.cast(fork, {:close, {:cancelled, nil}})
-    timer = open.timer || Process.send_after(self(), {:close_timeout, pid}, @close_timeout)
-    put(calls, %{open | timer: timer, stop?: true})
-  end
-
-  @doc "Ends the fork of a call that didn't answer."
-  @spec end_fork(t(), OpenCall.t()) :: t()
-  def end_fork(%__MODULE__{} = calls, %OpenCall{worker: {pid, monitor}} = open) do
-    Process.demonitor(monitor, [:flush])
-    :ok = Forks.stop(pid)
-    put(calls, %{open | worker: nil, timer: nil})
-  end
+  def finished(%__MODULE__{} = calls, %OpenCall{} = open, {%Entry{}, _added} = result),
+    do: put(calls, %{open | status: :finished, result: result})
 
   defp line(calls), do: Names.line(calls.session_id, calls.line)
 end

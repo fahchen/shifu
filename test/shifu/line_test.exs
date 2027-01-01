@@ -374,7 +374,8 @@ defmodule Shifu.LineTest do
 
     for entry <- [one, two], do: assert_receive({:shifu, _id, {:entry, ^entry}})
     assert_receive {:shifu, _id, {:entry, %{line: "main", number: 4}}}
-    assert rest(context).runtime.kernel.lines.last == %{"main" => 4, "7" => 2}
+    # Nobody has opened it, so the line closes it as well.
+    assert rest(context).runtime.kernel.lines.last == %{"main" => 4, "7" => 3}
   end
 
   test "what a thread has written right before it is gone can be read after that", context do

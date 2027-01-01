@@ -83,7 +83,7 @@ defmodule Shifu.ForkingForkTest do
   defp over(context, session) do
     await(fn ->
       status = Shifu.status(session)
-      status.run == nil and not is_map_key(status, :forks)
+      status.run == nil and status.calls == %{}
     end)
 
     # The answer to the conclusions may be a Run that has yet to start.
@@ -357,7 +357,7 @@ defmodule Shifu.ForkingForkTest do
 
       assert [told] =
                for(
-                 %{data: %{input_id: {:shifu_fork, ^name}}} = entry <- own(context, name),
+                 %{data: %{input_id: {:shifu_fork, _call}}} = entry <- own(context, name),
                  do: entry
                )
 

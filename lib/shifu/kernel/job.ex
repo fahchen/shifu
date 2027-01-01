@@ -57,7 +57,9 @@ defmodule Shifu.Kernel.Job do
   end
 
   @type request ::
-          {:take | :stop | :call_now, Entry.t()} | {:background, Entry.call_id(), meta :: map()}
+          {:take | :stop | :call_now, Entry.t()}
+          | {:background, Entry.call_id(), meta :: map()}
+          | {:foreground, Entry.call_id()}
 
   @type about ::
           {:push, Entry.t(), Entry.kind()}
@@ -114,8 +116,8 @@ defmodule Shifu.Kernel.Job do
     do: {look_back(draft.state, entry, context), draft}
 
   # Something may have started while the plugins said what they bring.
-  defp compute_about({:change, {_setup, true}}, %{state: %{session: session}} = draft, _context),
-    do: {if(Session.open?(session), do: {:error, :busy}, else: :ok), draft}
+  defp compute_about({:change, {_setup, true}}, draft, _context),
+    do: {if(busy?(draft.state), do: {:error, :busy}, else: :ok), draft}
 
   defp compute_about({:change, {setup, false}}, draft, _context),
     do: {Setup.may_replace(setup, draft.state, draft.fresh?), draft}
@@ -141,6 +143,8 @@ defmodule Shifu.Kernel.Job do
 
   defp request({:background, id, meta}, draft),
     do: Group.take(draft, Entry.call_deferred(id, meta))
+
+  defp request({:foreground, id}, draft), do: Group.take(draft, Entry.call_awaited(id))
 
   # What was sent before is taken as it is: the name of a list may be gone by now.
   defp push(entry, kind, %{state: state} = draft, %{list: list}) do
@@ -175,18 +179,25 @@ defmodule Shifu.Kernel.Job do
 
     cond do
       Session.find_duplicate(session, entry) -> :written
-      # A fork that isn't done has a Run or a call open, or is about to.
-      session.line != Lines.main() or Session.open?(session) -> {:error, :busy}
+      busy?(state) -> {:error, :busy}
       goes_back_to?(state, position) -> Storage.target(context.tape, context.initial, position)
       true -> {:error, {:no_such_position, position}}
     end
   end
 
-  # Where the line has been, and where a finished fork ended: to go there takes over
-  # what that one has.
-  defp goes_back_to?(%{lines: lines, session: session}, {of, _number} = position) do
-    Lines.been_at?(lines, session.line, position) or
-      (lines.forks[of] == :finished and Lines.tip(lines, of) == position)
+  # A fork that hasn't reported has something open, or is about to.
+  defp busy?(%{lines: lines, session: %{line: line} = session}) do
+    Session.open?(session) or Lines.running?(lines, line) or
+      (line != Lines.main() and Lines.how(lines, line) != :idle)
+  end
+
+  # Where the line has been, and where an idle fork is: to go there takes over what that one
+  # has. A fork keeps what it was told.
+  defp goes_back_to?(%{lines: lines, session: session} = state, {of, _number} = position) do
+    (Lines.been_at?(lines, session.line, position) and
+       not ModelRewind.before_told?(state, position)) or
+      (Lines.below?(of, session.line) and Lines.how(lines, of) == :idle and
+         Lines.tip(lines, of) == position)
   end
 
   @doc "What the application hears of what it sent and wasn't written, `nil` for a push."
@@ -197,6 +208,10 @@ defmodule Shifu.Kernel.Job do
   def refusal(_request, {:crash, %PluginCrash{} = crash}), do: {:error, crash}
   def refusal({:background, _id, _meta}, {:error, :in_background}), do: :ok
   def refusal({:background, _id, _meta}, {:error, violation}), do: {:rejected, violation}
+  def refusal({:foreground, _id}, {:error, :in_foreground}), do: :ok
+  # The next Run can wait for it.
+  def refusal({:foreground, _id}, {:error, :run_stopping} = error), do: error
+  def refusal({:foreground, _id}, {:error, violation}), do: {:rejected, violation}
   # The next Run can have it.
   def refusal(_request, {:error, violation}), do: {:error, violation}
 end

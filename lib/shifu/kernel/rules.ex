@@ -15,8 +15,10 @@ defmodule Shifu.Kernel.Rules do
 
     * `{:duplicate, position}` - it is on the Tape already
     * `:stopping` - the Run or the call is being stopped
+    * `:run_stopping` - the Run that is to wait for the call is being stopped
     * `:not_open` - there is no such call, or it is finished
     * `:in_background` - the call is in the background already
+    * `:in_foreground` - the call is in the foreground already
     * `:no_run` - a call is requested without a Run, or the Run that is to end isn't open
     * `:run_open` - there is a Run already
     * `:busy` - the Run still waits for a call
@@ -24,8 +26,10 @@ defmodule Shifu.Kernel.Rules do
   @type violation ::
           {:duplicate, Entry.position()}
           | :stopping
+          | :run_stopping
           | :not_open
           | :in_background
+          | :in_foreground
           | :no_run
           | :run_open
           | :busy
@@ -37,6 +41,7 @@ defmodule Shifu.Kernel.Rules do
     input_received: [:content, :input_id, :meta, :source],
     call_requested: [:args, :background, :meta, :source, :tool],
     call_deferred: [:call_id, :meta],
+    call_awaited: [:call_id, :meta],
     call_finished: [:call_id, :meta, :outcome, :value],
     stop_requested: [:meta, :stop_id, :target],
     assigns_changed: [:assigns, :beside, :by, :entry_id, :meta],
@@ -44,7 +49,8 @@ defmodule Shifu.Kernel.Rules do
     plugins_changed: [:forks, :given, :meta, :plugins, :tools],
     fork_started: [:from, :meta],
     thread_rewound: [:from, :meta, :rewind_id],
-    fork_reported: [:fork, :meta, :outcome, :value],
+    fork_reported: [:at, :calls, :fork, :meta, :outcome, :value],
+    fork_closed: [:calls, :meta, :reason],
     session_closed: [:meta]
   }
 
@@ -69,7 +75,7 @@ defmodule Shifu.Kernel.Rules do
   def well_formed?(%Entry{type: type, data: data, version: version} = entry)
       when is_map(data) and is_integer(version) do
     keys = Map.keys(data)
-    # Only a call that opens a fork has `:fork`.
+    # Only a call that is about a fork has `:fork`.
     keys = if type == :call_requested, do: keys -- [:fork], else: keys
 
     Enum.sort(keys) == @keys[type] and is_map(data.meta) and
@@ -111,6 +117,15 @@ defmodule Shifu.Kernel.Rules do
     end
   end
 
+  defp check(session, :call_awaited, data) do
+    case open_call(session, data.call_id) do
+      nil -> {:error, :not_open}
+      %Call{stopping: true} -> {:error, :stopping}
+      %Call{mode: :foreground} -> {:error, :in_foreground}
+      %Call{} -> may_await(session)
+    end
+  end
+
   defp check(session, :call_finished, data),
     do: if(open_call(session, data.call_id), do: :ok, else: {:error, :not_open})
 
@@ -134,6 +149,10 @@ defmodule Shifu.Kernel.Rules do
     do: {:error, :no_run}
 
   defp check(_session, _type, _data), do: :ok
+
+  defp may_await(%{run: nil}), do: {:error, :no_run}
+  defp may_await(%{run: %{stopping: true}}), do: {:error, :run_stopping}
+  defp may_await(_session), do: :ok
 
   defp open_call(session, call_id) do
     case session.calls do

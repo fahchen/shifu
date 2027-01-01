@@ -147,17 +147,19 @@ defmodule Shifu.Kernel.Config do
     end
   end
 
+  defp fork?(%Tool{run: run}), do: run in [:fork, :continue, :close]
+
   defp tool({plugin, %Tool{} = tool}) do
     checks = [
       name: is_binary(tool.name),
-      run: tool.run == :fork or is_function(tool.run, 2),
+      run: fork?(tool) or is_function(tool.run, 2),
       description: tool.description == nil or is_binary(tool.description),
       timeout: timeout?(tool.timeout),
       # A fork isn't run by its plugin, so nobody would try that again.
-      max_retries: count?(tool.max_retries) and (tool.run != :fork or tool.max_retries == 0),
+      max_retries: count?(tool.max_retries) and (not fork?(tool) or tool.max_retries == 0),
       retry_delay: count?(tool.retry_delay),
       max_retry_delay: count?(tool.max_retry_delay),
-      resend: is_boolean(tool.resend) and not (tool.run == :fork and tool.resend),
+      resend: is_boolean(tool.resend) and not (fork?(tool) and tool.resend),
       background: is_boolean(tool.background),
       internal: is_boolean(tool.internal)
     ]

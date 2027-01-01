@@ -18,7 +18,7 @@ Tape 只记录发生过的事实，没有消费进度，也没有 Ack。（已�
 | `run_finished` | 哪个 Run，`status`，`reason` | 只有内核 |
 | `call_requested` | 工具的名字、参数、来源，是不是一启动就在后台 | 插件提议，或应用推来 |
 | `call_deferred` | 调用 ID。从这里起属于 background Run，原来的 Run 不再等它 | 插件提议，应用发来，或工具或调用写了 `background: true` 时由内核写 |
-| `call_awaited` | 调用 ID。从这里起属于前台的 Run，由它等着 | 应用发来 |
+| `call_awaited` | 调用 ID。从这里起属于前台的 Run，由它等着 | 应用发来，插件能拒绝 |
 | `call_finished` | 调用 ID、结局、内容，见[每个调用只有一个结局](calls.md#每个调用只有一个结局) | 内核 |
 | `stop_requested` | 停当前 Run 还是只停一个调用。应用发来的带停止 ID | 应用发来，或插件提议。插件只能提议停一个调用 |
 | `assigns_changed` | 谁写的、`assigns` 里的新值，见[改 `assigns`](state.md#改-assigns) | 工具随结果带来，插件提议或附加，或应用发来 |
@@ -26,8 +26,8 @@ Tape 只记录发生过的事实，没有消费进度，也没有 Ack。（已�
 | `plugins_changed` | 整份[插件列表](plugin-list.md) | 只有内核 |
 | `fork_started` | 新的线从哪个位置分出来，总是这条线的第 1 条 | 只有内核 |
 | `thread_rewound` | 这条线改从哪个位置接着写 | 只有内核 |
-| `fork_reported` | fork 空闲了：结局、最后的话，断掉的后台调用。写在 fork 的线上；没有调用在等它时，开它的那条线上也写一条 | 只有内核 |
-| `fork_closed` | 这个 fork 不要了，以后不能再接着做，和原因 | 只有内核 |
+| `fork_reported` | 哪个 fork 空闲了，结局，最后的话，哪些调用在等它，断掉的后台调用。写在 fork 的线上；没有调用在等它时，开它的那条线上也写一条，注明原来那条的位置 | 只有内核 |
+| `fork_closed` | 这个 fork 结束了，以后不能再接着做，原因，哪些调用还在等它。总是这条线的最后一条 | 只有内核 |
 | `session_closed` | 正常关闭，那时还有没做完的，见[关闭](processes.md#关闭) | 只有内核 |
 
 这些类型和名字都已定。
@@ -42,7 +42,7 @@ Tape 只记录发生过的事实，没有消费进度，也没有 Ack。（已�
   number: 6,
   written_at: ~U[2026-12-31 03:30:00Z],
   type: :call_requested,
-  version: 1,
+  version: 2,
   data: %{
     tool: "edit_file",
     args: %{"path" => "lib/a.ex", "old" => "1", "new" => "2"},
@@ -57,7 +57,7 @@ Tape 只记录发生过的事实，没有消费进度，也没有 Ack。（已�
   number: 3,
   written_at: ~U[2026-12-31 03:29:58Z],
   type: :input_received,
-  version: 1,
+  version: 2,
   data: %{input_id: "m_1", source: "user", content: "修好登录测试", meta: %{}}
 }
 ```
@@ -68,8 +68,10 @@ Tape 只记录发生过的事实，没有消费进度，也没有 Ack。（已�
 - **输入的 `source`。** 从哪里来的，比如 `"user"`、`"sensor"`。插件提议的输入没写时，是插件的名字。（提案）
 - **`background`。** `call_requested` 才有，这个调用是不是一启动就在后台。没写的由内核按工具的默认补上，所以 Tape 上总是 `true` 或 `false`。是 `true` 时后面紧跟一条 `call_deferred`，重放只看那一条。（已定，[TDR-0030](../tdr/calls/TDR-0030-background-of-a-single-call.md)）
 - **`by` 和 `beside`。** `custom_recorded` 和 `assigns_changed` 才有。`by` 是谁写的，`beside` 是它附加在哪条后面，单独写的是 `nil`。都由内核填，所以插件不能冒充应用。（已定）
+- **`fork_reported`。** `%{fork, outcome, value, calls, at}`。`calls` 是开它的那条线上在等这一条的调用，它们的结局照着它写。一个都没有，开它的那条线就写一份，`at` 是原来那条的位置，别的都一样；原来那条的 `at` 是 `nil`。fork 反复崩溃被放弃时，`at` 是它的 `fork_closed`。断掉的后台调用在 `meta.lost`。（提案）
+- **`fork_closed`。** `%{calls, reason}`。`reason` 是 `:closed`，不要了；`:rewound`，开它的那条线退到了分出它之前，或采用了它；或 `{:failed, 原因}`，它反复崩溃。`calls` 是那时还在等它的调用。没开成的 fork 没有这一条：开它的调用的 `call_finished` 在 `meta` 里带 `opened: false`，它就算关了。（提案）
 - **`meta`。** 附加信息，每种 Entry 都有，比如输入来自哪个频道、谁按的停止。内核只保存，不解释。转到后台时带的附加信息会合并进来。（已定）
-- **`version`。** `data` 的格式版本。`custom_recorded` 的归写它的人管，内核不看。其余的归内核管，都是 1。读到不认识的版本、类型或形状就报错，`{:error, {:unknown_version, position, version}}`，整份 Tape 都不用，也不往后写。写之前也查，所以写进去的都读得出来。不做转换。（已定，[TDR-0027](../tdr/tape/TDR-0027-refuse-unknown-versions.md)）
+- **`version`。** `data` 的格式版本。`custom_recorded` 的归写它的人管，内核不看。其余的归内核管，现在都是 2。读到不认识的版本、类型或形状就报错，`{:error, {:unknown_version, position, version}}`，整份 Tape 都不用，也不往后写。写之前也查，所以写进去的都读得出来。不做转换。（已定，[TDR-0027](../tdr/tape/TDR-0027-refuse-unknown-versions.md)）
 - **只放普通数据。** 内容可以是任何 Elixir 值，存进去和读出来一样，但不能有 pid、引用和函数。（已定）
 
 还没写入的不会被当成事实：（已定）
@@ -125,7 +127,7 @@ main   15    收到结论
 
 - **整组写入。** 一组要么全写，要么都不写，写到一半断电也一样。（已定）
 - **期望的编号。** 那条线的末尾不在期望的编号，说明有别人在写，什么都不写，回 `{:error, :conflict}`。检查和写入是一步。（已定）
-- **几条线会同时写。** 适配器要能在同一个 Session 里同时收到几条线的追加。数据库用 Session、线和编号三个作主键。（已定）
+- **几条线会同时写。** 适配器要能在同一个 Session 里同时收到几条线的追加。数据库用 Session、线和编号三个作主键。（已定）追加的时候也要能读，读到的总是整组的。（提案）
 - **自己带时限。** 每个回调都不能一直不返回，因为写的时候 `Thread` 停着等。（已定）自带的适配器有选项 `:timeout`，默认 5 秒。读一份很长的 Tape 时，每一段各算。（提案）
 - **超时或出错。** 不知道写没写成，以 Tape 上实际有的为准，见[写入失败](kernel.md#写入失败)。回调崩溃时，日志里带调用栈，只写参数的个数。（已定）
 

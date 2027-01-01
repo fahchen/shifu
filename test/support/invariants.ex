@@ -68,6 +68,30 @@ defmodule Shifu.Invariants do
     for rule <- rules, {false, position, problem} <- rule.(tape), do: "#{problem} (#{position})"
   end
 
+  @doc """
+  What has to hold for forks, on a Tape with any number of lines: a fork is closed at most once,
+  nothing comes after that on its line, and each report is for calls that no other one is for.
+  """
+  @spec forks([Entry.t()]) :: [String.t()]
+  def forks(entries) do
+    for {line, own} <- Enum.group_by(entries, & &1.line), line != "main", reduce: [] do
+      problems ->
+        {_before, closed} = Enum.split_while(own, &(&1.type != :fork_closed))
+        # A copy of what a fork below it has reported is for no call.
+        calls = for %{type: type, data: %{calls: calls}} <- own, closing?(type), do: calls
+        calls = Enum.concat(calls)
+
+        problems ++
+          if(length(closed) > 1,
+            do: ["something comes after the fork #{line} was closed"],
+            else: []
+          ) ++
+          if(calls != Enum.uniq(calls), do: ["the fork #{line} answers a call twice"], else: [])
+    end
+  end
+
+  defp closing?(type), do: type in [:fork_reported, :fork_closed]
+
   # How calls have ended that nobody wrote the end of.
   defp lost(entries) do
     session = %{Session.new("") | number: List.first(entries).number - 1}
@@ -108,7 +132,12 @@ defmodule Shifu.Invariants do
     calls =
       for %{type: :call_requested, position: id, data: data} <- entries do
         ends = for %{type: :call_finished, data: %{call_id: ^id}} = entry <- all, do: entry
-        moves = for %{type: :call_deferred, data: %{call_id: ^id}} = entry <- entries, do: entry
+
+        moves =
+          for %{type: type, data: %{call_id: ^id}} = entry <- entries,
+              type in [:call_deferred, :call_awaited],
+              do: entry
+
         stops = for %{type: :stop_requested, data: %{target: ^id}} = entry <- entries, do: entry
         ended = List.first(ends)
 
@@ -118,14 +147,14 @@ defmodule Shifu.Invariants do
           source: without_alias(data.source),
           args: data.args,
           background: data.background,
-          wake: wakes?(data.source, [data | Enum.map(moves, & &1.data)]),
+          meta: data.meta,
           # Not in the conversation.
           hidden: data.meta[:message] == false,
           ends: length(ends),
-          moves: length(moves),
+          moves: moves,
           # `nil` sorts after every number, so what never happened is last.
           end: ended && ended.position,
-          moved: position(moves),
+          moved: position(Enum.filter(moves, &(&1.type == :call_deferred))),
           stopped: position(stops),
           outcome: ended && ended.data.outcome,
           value: ended && ended.data.value,
@@ -139,8 +168,28 @@ defmodule Shifu.Invariants do
   end
 
   # What the application has started is told to the application.
-  defp wakes?({:app, _id}, datas), do: Enum.any?(datas, &(&1.meta[:wake] == true))
-  defp wakes?(_source, datas), do: Enum.all?(datas, &(&1.meta[:wake] != false))
+  defp wakes?(call, position) do
+    meta =
+      call.moves
+      |> Enum.take_while(&(&1.position <= position))
+      |> Enum.reduce(call.meta, &Map.merge(&2, &1.data.meta))
+
+    if match?({:app, _id}, call.source), do: meta[:wake] == true, else: meta[:wake] != false
+  end
+
+  defp background?(call, position) do
+    move = call.moves |> Enum.take_while(&(&1.position <= position)) |> List.last()
+    match?(%{type: :call_deferred}, move)
+  end
+
+  defp alternating?(moves) do
+    moves
+    |> Enum.with_index()
+    |> Enum.all?(fn {move, index} ->
+      expected = if rem(index, 2) == 0, do: :call_deferred, else: :call_awaited
+      move.type == expected
+    end)
+  end
 
   defp was(nil), do: nil
   defp was(%{data: %{outcome: :result_denied, value: %{was: was}}}), do: was
@@ -180,7 +229,7 @@ defmodule Shifu.Invariants do
 
     [{positions == Enum.to_list(1..length(positions)), 0, "a position is missing"}] ++
       for(call <- tape.calls, do: {call.ends <= 1, call.id, "a call has two outcomes"}) ++
-      for(call <- tape.calls, do: {call.moves <= 1, call.id, "a call is moved twice"}) ++
+      for(call <- tape.calls, do: {alternating?(call.moves), call.id, "a call is moved twice"}) ++
       for %{background: true, denied: false} = call <- tape.calls do
         {call.moved == call.id + 1, call.id, "a call for the background is in the foreground"}
       end ++
@@ -267,7 +316,7 @@ defmodule Shifu.Invariants do
     do: Enum.filter(tape.calls, &(&1.id < position and &1.end >= position))
 
   defp foreground(tape, position),
-    do: tape |> open_at(position) |> Enum.filter(&(&1.moved > position))
+    do: tape |> open_at(position) |> Enum.reject(&background?(&1, position))
 
   defp open_at(tape, position, name),
     do: tape |> open_at(position) |> Enum.filter(&(&1.name == name))
@@ -279,7 +328,7 @@ defmodule Shifu.Invariants do
   defp stopped?(tape, call), do: call.stopped < call.end or stopped_with_run?(tape, call)
 
   defp stopped_with_run?(tape, call),
-    do: call.moved > call.end and stopping_at?(tape, call.end)
+    do: not background?(call, call.end) and stopping_at?(tape, call.end)
 
   defp runs_of_calls(tape, runs) do
     started = for {{_session, id}, count} <- runs, is_integer(id), into: %{}, do: {id, count}
@@ -348,7 +397,7 @@ defmodule Shifu.Invariants do
       end ++
       for(
         request <- requests,
-        do: {request.moved == nil, request.id, "a request in the background"}
+        do: {request.moves == [], request.id, "a request in the background"}
       ) ++ tools(tape)
   end
 
@@ -378,10 +427,12 @@ defmodule Shifu.Invariants do
   defp news?(_tape, _entry, %{hidden: true}), do: false
   # It is lost with the thread, and that alone opens no Run.
   defp news?(_tape, %{type: :call_finished}, %{value: :restarted, outcome: :unknown}), do: false
-  defp news?(_tape, %{type: :call_deferred}, call), do: call.wake or asked_by_model?(call)
 
-  defp news?(_tape, %{type: :call_finished}, call),
-    do: call.source != DefaultLoop and call.wake and not quiet?(call)
+  defp news?(_tape, %{type: :call_deferred, position: position}, call),
+    do: wakes?(call, position) or asked_by_model?(call)
+
+  defp news?(_tape, %{type: :call_finished, position: position}, call),
+    do: call.source != DefaultLoop and wakes?(call, position) and not quiet?(call)
 
   defp news?(_tape, _entry, _call), do: false
 
@@ -419,7 +470,7 @@ defmodule Shifu.Invariants do
   defp asked_by_model?(_call), do: false
 
   # A foreground call that was stopped by itself is news, the Run goes on.
-  defp quiet?(call), do: call.moved < call.end and call.stopped < call.end
+  defp quiet?(call), do: background?(call, call.end) and call.stopped < call.end
 
   # Stops of the Run or of a request.
   defp loop_stops(tape, position) do

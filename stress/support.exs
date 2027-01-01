@@ -319,7 +319,7 @@ defmodule Stress.Check do
     entries = tape |> Map.values() |> Enum.concat()
 
     Enum.find_value(tape, &numbers/1) || twice(entries) || Enum.find_value(tape, &fork/1) ||
-      lines(tree(tape))
+      copies(entries) || lines(tree(tape))
   end
 
   defp numbers({line, entries}) do
@@ -328,10 +328,10 @@ defmodule Stress.Check do
        do: "the numbers of the line #{line} have a gap or a repeat"
   end
 
-  # The first entry of a fork says where it goes on from, and the last one of a fork that
-  # has concluded says with what.
+  # The first entry of a fork says where it goes on from, and nothing comes after the one
+  # that closes it.
   defp fork({"main", entries}) do
-    if Enum.any?(entries, &(&1.type in [:fork_started, :fork_reported])),
+    if Enum.any?(entries, &(&1.type in [:fork_started, :fork_closed])),
       do: "the main line has what is of a fork"
   end
 
@@ -340,13 +340,64 @@ defmodule Stress.Check do
       first.type != :fork_started or Enum.any?(later, &(&1.type == :fork_started)) ->
         "the fork #{line} isn't started once"
 
-      entries |> Enum.drop(-1) |> Enum.any?(&(&1.type == :fork_reported)) ->
-        "the fork #{line} goes on after it has concluded"
+      entries |> Enum.drop(-1) |> Enum.any?(&(&1.type == :fork_closed)) ->
+        "the fork #{line} goes on after it was closed"
 
       true ->
         nil
     end
   end
+
+  # What no call waited for is on the line above once at most, and says the same there. Of a
+  # fork that kept breaking it says with what.
+  defp copies(entries) do
+    all = Map.new(entries, &{Entry.position(&1), &1})
+
+    copies =
+      for %{type: :fork_reported, data: %{at: at}} = entry when at != nil <- entries, do: entry
+
+    at = Enum.map(copies, & &1.data.at)
+
+    cond do
+      at != Enum.uniq(at) ->
+        "copied twice: #{inspect(at -- Enum.uniq(at))}"
+
+      wrong = Enum.find(copies, &(not copy?(&1.data, all[&1.data.at]))) ->
+        "#{inspect(Entry.position(wrong))} isn't a copy of #{inspect(wrong.data.at)}"
+
+      true ->
+        nil
+    end
+  end
+
+  defp copy?(%{fork: fork} = copy, %{type: :fork_reported, line: fork, data: data}),
+    do: data == %{copy | at: nil}
+
+  defp copy?(%{fork: fork} = copy, %{type: :fork_closed, line: fork, data: data}),
+    do: {:failed, copy.value} == data.reason and copy.outcome == :error and data.calls == []
+
+  defp copy?(_copy, _other), do: false
+
+  @doc "The name of the fork that a call opens."
+  @spec child(Entry.call_id()) :: Entry.line()
+  def child({"main", number}), do: "#{number}"
+  def child({line, number}), do: "#{line}/#{number}"
+
+  @doc "Whether a fork was closed, or one that it is below."
+  @spec closed?(tree(), Entry.line()) :: boolean()
+  def closed?(tree, line) do
+    never =
+      for {_at, %{type: :call_finished, data: %{call_id: call, meta: %{opened: false}}}} <-
+            tree.entries,
+          do: child(call)
+
+    closed = for {fork, tip} <- tree.tips, tree.entries[tip].type == :fork_closed, do: fork
+    Enum.any?(closed ++ never, &within?(line, &1))
+  end
+
+  @doc "Whether a line is that fork, or below it."
+  @spec within?(Entry.line(), Entry.line()) :: boolean()
+  def within?(line, above), do: line == above or String.starts_with?(line, above <> "/")
 
   defp twice(entries) do
     ids = for entry <- entries, id = id(entry), do: id
@@ -415,16 +466,24 @@ defmodule Stress.Check do
 
   # The calls that a crash cut off, which no entry says. The tool `again` runs again.
   defp lost(path) do
-    session =
-      Enum.reduce(path, Session.new(""), fn %{line: line, number: number} = entry, session ->
-        session = %{session | line: line, number: number - 1}
-        Session.record(session, entry)
+    {_session, lost} =
+      Enum.reduce(path, {Session.new(""), []}, fn entry, {session, lost} ->
+        session = %{session | line: entry.line, number: entry.number - 1}
+        session = Session.record(session, entry)
+        {Session.prune(session, entry), newly_lost(session, entry) ++ lost}
       end)
 
+    lost
+  end
+
+  # Only these two entries say that.
+  defp newly_lost(session, %{type: type}) when type in [:run_restarted, :run_finished] do
     for {id, %{lost_at: at, outcome: outcome}} when at != nil and outcome != nil <-
           session.calls,
         do: id
   end
+
+  defp newly_lost(_session, _entry), do: []
 
   @doc "How the status of a line differs from a replay up to where it is, `nil` if it doesn't."
   @spec differs(tree(), map()) :: String.t() | nil

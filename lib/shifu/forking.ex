@@ -1,7 +1,7 @@
 defmodule Shifu.Forking do
   @moduledoc """
-  Lets the model work in forks and leave a part of its work behind, with the
-  tools `fork`, `mark` and `rewind`. Without this plugin it has none of them.
+  Lets the model work in forks and leave a part of its work behind, with the tools `fork`,
+  `continue_fork`, `close_fork`, `mark` and `rewind`. Without this plugin it has none of them.
 
       plugins: [Shifu.Forking, {Shifu.Model, model}, Shifu.DefaultLoop]
 
@@ -12,6 +12,12 @@ defmodule Shifu.Forking do
   the application has given under `:forks`; the model can't pass plugins, pick a
   position, or take over what a fork has. An application that doesn't want a
   fork denies the call in `c:Shifu.Plugin.check_entry/2`.
+
+  What a fork concludes comes with the name of its line. `continue_fork` takes that as `line`
+  and another `task`: the fork goes on with all it knows, and what it concludes then is the
+  result of that call. If the fork is still at something, the task waits until that is done.
+  `close_fork` is for one that isn't needed any more. A fork that nobody closes can go on for
+  as long as the Session is there, see `Shifu.close_fork/2`.
 
   `rewind` takes a `summary` of what was done and found out, and takes the whole
   Session back, see `Shifu.rewind/3`: to right after the last input, or, with `to`,
@@ -42,7 +48,10 @@ defmodule Shifu.Forking do
 
   @impl Shifu.Plugin
   def init(_thread, _opts) do
-    %{tools: [fork(), mark(), rewind()], private: %{naming: [], ran: []}}
+    %{
+      tools: [fork(), continue_fork(), close_fork(), mark(), rewind()],
+      private: %{naming: [], ran: []}
+    }
   end
 
   # The names of marks are in `assigns`, where the tool can see them.
@@ -137,6 +146,42 @@ defmodule Shifu.Forking do
         required: ["task"]
       },
       run: :fork
+    }
+  end
+
+  defp continue_fork do
+    %Tool{
+      name: "continue_fork",
+      description:
+        "Has one of your forks go on with another task. It remembers all it did before. " <>
+          "Gives you what it concludes.",
+      input_schema: %{
+        type: "object",
+        properties: %{
+          line: %{type: "string", description: "The line of the fork, as its result says."},
+          task: %{type: "string", description: "What the fork is told to do now."},
+          background: %{type: "boolean", description: "Go on without waiting for it."}
+        },
+        required: ["line", "task"]
+      },
+      run: :continue
+    }
+  end
+
+  defp close_fork do
+    %Tool{
+      name: "close_fork",
+      description:
+        "Closes one of your forks that you don't need any more. It can't go on after that, " <>
+          "and what it is at is stopped.",
+      input_schema: %{
+        type: "object",
+        properties: %{
+          line: %{type: "string", description: "The line of the fork, as its result says."}
+        },
+        required: ["line"]
+      },
+      run: :close
     }
   end
 

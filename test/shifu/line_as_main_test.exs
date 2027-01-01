@@ -230,11 +230,12 @@ defmodule Shifu.LineAsMainTest do
   defp step(:fork, tape, line, _session, number) do
     requested = Entry.fork_requested(%{text: "go", from: nil}, source: {:app, "f#{number}"})
     tape = write_in_run(tape, line, :call, requested)
-    fork = tape |> LinesTape.tip(line) |> Shifu.Kernel.Lines.child()
+    call = LinesTape.tip(tape, line)
+    fork = Shifu.Kernel.Lines.child(call)
 
     tape
     |> LinesTape.go_on(fork, Enum.random([@start | path(tape, line)]))
-    |> write_in_run(fork, :model, Entry.input_received({:shifu_fork, fork}, "task #{number}"))
+    |> write_in_run(fork, :model, Entry.input_received({:shifu_fork, call}, "task #{number}"))
   end
 
   defp random_line(tape), do: Enum.random(["main" | Map.keys(tape.last) -- ["main"]])

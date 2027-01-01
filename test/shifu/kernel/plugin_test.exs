@@ -581,7 +581,7 @@ defmodule Shifu.Kernel.PluginTest do
       end
 
       limits = %{timeout: :infinity, max_retries: 1, retry_delay: 0, max_retry_delay: 0}
-      :ok = Plugin.run(plugin, Map.merge(limits, %{id: 1, run: run}), nil)
+      :ok = Plugin.run(plugin, Map.merge(limits, %{id: 1, run: run}), {test, :foreground})
       assert_receive {:runs, task}
       Process.exit(task, :kill)
 
@@ -749,13 +749,51 @@ defmodule Shifu.Kernel.PluginTest do
 
       asker = ask(plugin, tries(self()), %{retry_delay: 60_000})
       send(trying(), fn -> raise "oops" end)
-      :ok = Plugin.run(plugin, call, nil)
+      :ok = Plugin.run(plugin, call, {self(), :foreground})
       waiting(plugin)
 
       :ok = Plugin.retry_now(plugin)
       send(trying(), fn -> :fine end)
       assert Task.await(asker) == {:ok, {:checked, :fine}}
       assert %{{"asked", 1} => %{state: :waiting}} = :sys.get_state(plugin).executions
+    end
+
+    test "a transfer leaves the execution running when a former owner is found gone",
+         %{asked: plugin} = context do
+      owner = start_supervised!({Agent, fn -> nil end}, id: :owner, restart: :temporary)
+      test = self()
+      id = {"asked", 1}
+
+      run = fn _try ->
+        send(test, {:running, self()})
+        receive(do: (:go_on -> {:ok, 1, []}))
+      end
+
+      call = %{
+        id: id,
+        run: run,
+        timeout: :infinity,
+        max_retries: 0,
+        retry_delay: 0,
+        max_retry_delay: 0
+      }
+
+      :ok = Plugin.run(plugin, call, {owner, :foreground})
+      assert_receive {:running, task}
+      supervisor = Names.whereis({:session, {context.id, "asked"}})
+      :ok = :sys.suspend(supervisor)
+      Process.exit(owner, :shutdown)
+      await(fn -> :gen_server.reqids_size(:sys.get_state(plugin).asked) == 1 end)
+
+      :ok = Plugin.transfer(plugin, id, {test, :background})
+      assert %{owners: %{^id => {_monitor, :background}}} = :sys.get_state(plugin)
+      :ok = :sys.resume(supervisor)
+      await(fn -> :gen_server.reqids_size(:sys.get_state(plugin).asked) == 0 end)
+      assert Process.alive?(task)
+      send(task, :go_on)
+      assert_receive {:"$gen_cast", {:plugin, ^plugin, Asked, {:result, ^id, {:ok, 1, []}}}}
+      :ok = Plugin.transfer(plugin, id, {test, :foreground})
+      assert %{executions: %{}, owners: %{}} = :sys.get_state(plugin)
     end
 
     test "ends with whoever asked for it", %{asked: plugin} do

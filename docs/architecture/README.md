@@ -73,21 +73,6 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 | fork | 从一条线的某个位置分出来的新线。空闲时带回结论，还能接着做 | 已定 |
 | message | 发给模型的对话里的一条，每次请求前从 Entry 整理出来 | 已定 |
 
-## 实现的顺序
-
-这里写的是定下来的设计，代码还没有跟上。每一步一个 PR，第 6 步两个，合并后 `main` 照常能用，前一步合并了才开始下一步。（提案）可以有不兼容的改动，因为还没有发布，旧的 Tape 读到就报错。（已定）
-
-1. **名字。** `message`、线和 fork 的名字，行为不变。
-2. **Tape。** 每条线各自编号，一份 Tape 一个目录，适配器自己带时限。
-3. **每个插件一个 `Plugin` 进程。** `init`、自带的进程和重启。
-4. **工具由 `Plugin` 跑。** Task、时限、改时限、重试，请求模型的重试也搬过来。
-5. **回调由 `Plugin` 跑。**
-6. **Run 和 `Shifu.push`。** Run 进程，开始、结束和接着跑的记录，空闲，默认 Loop 跟着改，密钥遮到空闲。然后另一个 PR 做 `push` 和排队。
-7. **`Thread` 和新的监督树。** 一条线一个 `SessionSupervisor`，`Thread` 自己写 Tape。
-8. **background Run 和转到前台。**
-9. **fork 接着做。** 空闲时报告，留着，不要了才结束。
-10. **收尾。** README、例子、压力测试，再查一遍旧的名字。
-
 ## 还没确认的写法
 
 标着（提案）的都在这里，确认后改标（已定）。
@@ -96,7 +81,7 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 
 - [插件崩溃时，自带的进程一起停，等着的 Run 收到失败；background Run 崩溃几次才放弃；三个 supervisor 自己坏了；`Thread` 5 秒内最多崩溃几次；内核发错消息就崩溃](processes.md#谁坏了会怎样)
 - [从里面发起的调用不排队，和要它的调用属于同一个 Run](processes.md#控制一次执行)，和[它的函数](tools.md#在工具里再调用工具)
-- [重试前通知](processes.md#失败和重试)，[`retry_delay`，用原因说明重试有没有用](tools.md)，[请求模型每次最多等多久](model.md#失败和重试)
+- [重试前通知](processes.md#失败和重试)，[`retry_delay`，`max_retry_delay`，用原因说明重试有没有用](tools.md)，[请求模型每次最多等多久](model.md#失败和重试)
 - [存储怎样算连续坏，fork 里坏满也放弃整个 Session，放弃时的 `reason`](processes.md#重试的上限)
 - [正常关闭时什么情况写 `session_closed`](processes.md#关闭)
 - [`append` 和 `assign` 由 `Thread` 开一个 Task 来过插件](kernel.md#写一组-entry)，[重放由一个 Task 做](kernel.md#恢复)
@@ -117,8 +102,8 @@ Shifu 是一个基础框架，开发者在上面做自己的 Agent 应用。它�
 **Tape 和 fork**
 
 - [做一条 Entry 的函数和它同名](tape.md#entry-有哪些)，[`line` 和 `number`，调用 ID 是位置，发起调用的 `source`](tape.md#结构)
-- [每条线各记各的 ID](tape.md#去重)，[适配器的 `:timeout`](tape.md#存储)，[按线找 Snapshot](tape.md#snapshot)
-- [线的名字](forks.md#fork-和-rewind)，[放下没做完的 Run](forks.md#先放下没做完的)，[`assigns.conclusion`，结论里带上断掉的后台调用](forks.md#带回结论)，[空闲的 fork 怎样接着做、怎样结束](forks.md#接着做)，[模型 rewind 时写什么](forks.md#工具-mark-和-rewind)，[插件 `Shifu.Forking`](forks.md#让模型自己用)，[fork 里 `Plugin` 各开各的](forks.md#进程)
+- [每条线各记各的 ID](tape.md#去重)，[适配器的 `:timeout`](tape.md#存储)，[`fork_reported` 和 `fork_closed` 里有什么](tape.md#结构)，[按线找 Snapshot](tape.md#snapshot)
+- [线的名字](forks.md#fork-和-rewind)，[放下没做完的 Run](forks.md#先放下没做完的)，[`assigns.conclusion`，结论里带上断掉的后台调用](forks.md#带回结论)，[空闲的 fork 怎样接着做、怎样结束，`fork_closed` 由谁写](forks.md#接着做)，[应用能 rewind 空闲的 fork](forks.md#rewind)，[模型 rewind 时写什么](forks.md#工具-mark-和-rewind)，[插件 `Shifu.Forking`](forks.md#让模型自己用)，[fork 里 `Plugin` 各开各的](forks.md#进程)
 
 **插件和 Loop**
 

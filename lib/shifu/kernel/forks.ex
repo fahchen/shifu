@@ -3,9 +3,8 @@ defmodule Shifu.Kernel.Forks do
   The forks that a line has opened, each under a `Shifu.Kernel.SessionSupervisor`
   of its own.
 
-  To the line that opened it, a fork is what runs a call: the fork reports what
-  came of it, and it is ended once that is written. So nothing here waits for a
-  fork.
+  A fork keeps its processes while it is idle, until it is closed or the Session ends. When
+  they are started, `Shifu.Kernel.ForkFlow` says. Nothing here waits for a fork.
   """
 
   alias Shifu.Kernel.Names

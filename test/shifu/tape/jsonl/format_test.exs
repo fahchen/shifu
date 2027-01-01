@@ -103,7 +103,7 @@ defmodule Shifu.Tape.Jsonl.FormatTest do
         ~U[2026-12-25 13:30:00.12Z]
       )
 
-    assert ~s({"line":"21","number":7,"type":"call_finished","written_at":"2026-12-25T13:30:00.12Z","version":1,) <>
+    assert ~s({"line":"21","number":7,"type":"call_finished","written_at":"2026-12-25T13:30:00.12Z","version":2,) <>
              ~S("data":{"call_id":"{\"21\", 1}","meta":{},"outcome":"ok","value":{"count":2}},"term":") <>
              _rest =
              Format.encode([entry], 36)

@@ -8,6 +8,7 @@ Session 是从 Tape 算出来的当前状态，每条线一份，由那条线的
   id: "s_1",
   line: "main",
   number: 7,                                # 这条线最后一条的编号
+  path: [{"main", 1, 7}],                   # 走过的路径，一段一段的，最新的在前
   run: %{id: {"main", 2}, kind: :model, stopping: false},   # 没有 Run 时是 nil
   calls: %{                                 # 没结束的，和当前 Run 里的，用调用 ID 作键
     {"main", 4} => %{tool: "model", args: %{...}, source: Shifu.DefaultLoop, mode: :foreground,
@@ -50,6 +51,7 @@ Session 从这条线的路径算出来，rewind 以后 `assigns`、`private`、`
 
 - **`run`。** 当前的前台 Run：ID、`kind`、是不是正在停。写下 `run_started` 就有，写下 `run_finished` 就是 `nil`，`run_restarted` 不改它。插件用 `stopping?(session)` 问是不是正在停。（已定）background Run 不在这里，它管的是 `calls` 里 `mode: :background` 的那些。（提案）
 - **`calls`。** 没结束的调用，以及当前 Run 里已经结束的。还在跑的，`outcome` 是 `nil`。（已定）进程没了、Tape 上没有结局的，内核填上[算出来的](calls.md#没有结局的)。（提案）参数也在里面，因为启动要用。（已定）
+- **`path`。** 这条线的[路径](tape.md#几条线)，一段是 `{线, 第一条, 最后一条}`，最新的在前。fork 或 rewind 过，就不止一段。用 `Session.later?(session, 一个位置, 另一个)` 问路径上谁在后，插件里是 `later?/3`。不在路径上的，算在所有的前面。（提案）
 - **`ids`。** 见[去重](tape.md#去重)。
 - **`configured`。** Tape 上最新的[插件列表](plugin-list.md)，连同选项。和别的状态一样从 Tape 算出来。
 - **`tools`。** 没有标 `internal` 的工具的名字、说明和两个 schema。来自插件的配置，不在 Tape 上，也不存进 Snapshot。（已定）

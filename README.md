@@ -162,6 +162,21 @@ With `Shifu.Forking` the model has a tool `fork` for that. Several calls in one
 answer work at once, and what each fork concludes is the result of its call, see
 [`examples/research.exs`](examples/research.exs). Without the plugin the model can't.
 
+A fork that has answered is still there, and knows all it did. The model has it go on with
+`continue_fork` and ends it with `close_fork`. Your application does the same with the line of
+the fork:
+
+```elixir
+[line] = Map.keys(Shifu.status(session).forks)
+{:ok, _ref} = Shifu.push(session, {:user, "And which one is the slowest?"}, line: line)
+```
+
+Until it is closed it can go on, also after a restart:
+
+```elixir
+:ok = Shifu.close_fork(session, line)
+```
+
 ## Examples
 
 Runnable examples live in [`examples/`](https://github.com/fahchen/shifu/tree/main/examples),

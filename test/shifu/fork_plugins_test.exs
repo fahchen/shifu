@@ -432,6 +432,8 @@ defmodule Shifu.ForkPluginsTest do
     {_tool, _held, first} = running(context, session, "a")
     line = Names.line(context.id, first)
     test = self()
+    # Or what the main line still writes is what breaks.
+    rest(context)
 
     # Quiet has said what it brings by then, and is told once the list is written.
     FaultyTape.break(context.faults, :append, fn _id, ^first, _expected, _entries, _opts ->

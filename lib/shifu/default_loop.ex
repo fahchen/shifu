@@ -116,6 +116,7 @@ defmodule Shifu.DefaultLoop do
     * foreground calls of a Run that is stopped or fails. What came in during that Run and
       the model hasn't been asked about is a reason for the next one.
     * background calls that were stopped, or cut off by a restart
+    * what a fork has concluded with after somebody else told it something
   """
 
   use Shifu.Plugin, on_crash: :fail_run
@@ -321,6 +322,17 @@ defmodule Shifu.DefaultLoop do
     session |> put_private(:taken, taken) |> put_private(:failed, nil)
   end
 
+  # Somebody else has had a fork do something. The line of the fork has its own.
+  def apply_entry(session, %{type: :fork_reported, data: %{at: {fork, _number}} = data} = entry) do
+    content = {data.outcome, data.value}
+
+    note =
+      "A fork of yours was told something by somebody else. #{note(content, data.meta, fork)}"
+
+    message = %{role: :tool, source: {:fork, fork}, name: "fork", content: content, note: note}
+    say(session, entry, message)
+  end
+
   def apply_entry(session, %{type: :run_restarted} = entry), do: lost(session, entry)
 
   # Models expect a result for every tool they asked for, also for one that is not wanted
@@ -350,7 +362,7 @@ defmodule Shifu.DefaultLoop do
   def apply_entry(session, %{type: :call_deferred, data: data} = entry) do
     call = session.calls[data.call_id]
 
-    if hidden?(call) or forked_by_others?(call) do
+    if hidden?(call) or forked_by_others?(call) or knows?(session, call, data.meta) do
       session
     else
       session = reply(session, entry, call, {:running, data.meta[:note]})
@@ -608,7 +620,7 @@ defmodule Shifu.DefaultLoop do
   end
 
   # The model hasn't asked for it, so it only hears how it ended.
-  defp forked_by_others?(call), do: call.fork and not asked_by_model?(call)
+  defp forked_by_others?(call), do: call.fork != false and not asked_by_model?(call)
 
   # A fork cancels what is open where it goes on from, the call that opened it too.
   defp opened_this_line?(data), do: data.outcome == :cancelled and data.value in @left
@@ -626,6 +638,12 @@ defmodule Shifu.DefaultLoop do
   defp hidden?(%Call{source: {:call, _holder}}), do: true
   defp hidden?(call), do: call.meta[:message] == false and not asked_by_model?(call)
 
+  # It was in the background before, and there is nothing new to say about it.
+  defp knows?(session, %{source: source}, meta) do
+    told? = &match?(%{role: :tool, source: ^source, content: {:running, _note}}, &1)
+    meta[:note] == nil and Enum.any?(messages(session), told?)
+  end
+
   # The model goes on as soon as it hears that its own call is in the background.
   defp quiet_note?(call), do: not wakes?(call) and not asked_by_model?(call)
 
@@ -642,12 +660,29 @@ defmodule Shifu.DefaultLoop do
   defp wakes?(%Call{source: {:app, _id}, meta: meta}), do: meta[:wake] == true
   defp wakes?(%Call{meta: meta}), do: meta[:wake] != false
 
-  defp reply(session, entry, call, content),
-    do: reply(session, entry, call, content, note(content))
+  defp reply(session, entry, call, content) do
+    meta = entry.data.meta
+    reply(session, entry, call, content, note(content, meta, meta[:fork]))
+  end
 
   defp reply(session, entry, %{tool: name, source: source}, content, note) do
     message = %{role: :tool, source: source, name: name, content: content, note: note}
     say(session, entry, message)
+  end
+
+  # It needs the line to have the fork go on.
+  defp note(content, meta, fork) do
+    lost = meta[:lost]
+    line = if fork, do: "This is from the fork on line #{inspect(fork)}."
+
+    warning =
+      if is_list(lost) and lost != [],
+        do: "Background calls lost on restart: #{inspect(lost)}. #{@look_first}"
+
+    case Enum.reject([note(content), line, warning], &is_nil/1) do
+      [] -> nil
+      notes -> Enum.join(notes, " ")
+    end
   end
 
   defp note({:running, _note}), do: "It goes on in the background. Its result comes later."

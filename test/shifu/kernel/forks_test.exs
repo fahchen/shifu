@@ -8,13 +8,9 @@ defmodule Shifu.Kernel.ForksTest do
   alias Shifu.Entry
   alias Shifu.FaultyTape
   alias Shifu.Forked
-  alias Shifu.Kernel.CallFlow
-  alias Shifu.Kernel.Calls
-  alias Shifu.Kernel.Config
   alias Shifu.Kernel.Forks
+  alias Shifu.Kernel.LineForks
   alias Shifu.Kernel.Names
-  alias Shifu.Kernel.OpenCall
-  alias Shifu.Kernel.Runtime
   alias Shifu.Starting
   alias Shifu.Tape
 
@@ -338,28 +334,28 @@ defmodule Shifu.Kernel.ForksTest do
     session = open(context)
     :ok = fork(session, "f1", "wait a")
     {tool, _context} = waiting("a")
-    fork = process(context, :thread, name(context, "f1"))
     main = process(context, :thread, "main")
     :ok = :sys.suspend(main)
     :ok = outdate(context)
     send(tool, {:say, "found"})
-    await(fn -> :sys.get_state(fork).reported != nil end)
+    await(fn -> reported?(context, name(context, "f1")) end)
     :ok = :sys.resume(main)
     assert run_of(context, "f1") == {:ok, "found"}
   end
 
-  test "a stopped fork ends what it has open on the Tape, then its processes", context do
+  defp reported?(context, line),
+    do: match?(%{type: :fork_reported}, List.last(line(context, line)))
+
+  test "a stopped fork ends what it has open on the Tape, and can go on", context do
     session = open(context)
     :ok = fork(session, "f1", "wait a")
     {tool, _context} = waiting("a")
     first = name(context, "f1")
     supervisor = process(context, :session, first)
-    over = Process.monitor(supervisor)
     gone = Process.monitor(tool)
 
     :ok = stop(session, "s1", call(context, "f1"))
 
-    assert_receive {:DOWN, ^over, :process, ^supervisor, _reason}
     assert_receive {:DOWN, ^gone, :process, ^tool, _reason}
     assert run_of(context, "f1") == {:cancelled, nil}
 
@@ -367,11 +363,13 @@ defmodule Shifu.Kernel.ForksTest do
     assert :stop_requested in types
     assert Enum.take(types, -2) == [:run_finished, :fork_reported]
 
-    # The line of the fork is over before its call is.
+    assert process(context, :session, first) == supervisor
+
+    # The fork has reported before its call is over.
     tape = tape(context)
     reported = Enum.find_index(tape, &match?(%{type: :fork_reported, line: ^first}, &1))
     assert reported < Enum.find_index(tape, &match?(%{type: :call_finished, line: "main"}, &1))
-    assert forks_of(context, "main") == []
+    assert input(session, first, "m1", "go on") == :ok
   end
 
   test "a fork that doesn't answer is ended, while status and forks go on", context do
@@ -391,20 +389,24 @@ defmodule Shifu.Kernel.ForksTest do
     waiting("b")
     # As if the 5 seconds it has were over.
     main = thread(context)
-    %{timer: timer} = :sys.get_state(main).runtime.calls.open[call(context, "f1")]
-    assert Process.read_timer(timer) in 1..5_000
-    send(main, {:close_timeout, supervisor})
-    assert_receive {:DOWN, ^over, :process, ^supervisor, _reason}
+    send(main, {:fork_timeout, first, call(context, "f1")})
     assert run_of(context, "f1") == {:cancelled, nil}
+    # Its supervisor waits for it, as for any process that is closing.
+    Process.exit(thread, :kill)
+    assert_receive {:DOWN, ^over, :process, ^supervisor, _reason}
+
+    # It isn't closed, and comes back to stop what it was at.
+    await(fn -> reported?(context, first) end)
+    assert %{outcome: :cancelled, calls: [_call]} = List.last(line(context, first)).data
+    refute_received {:waiting, "a", _pid, _context}
+    assert input(session, first, "m1", "go on") == :ok
   end
 
-  test "a fork that is done is ended once its conclusion is written", context do
+  test "a fork that is killed while it reports does so again, once", context do
     session = open(context)
     :ok = fork(session, "f1", "wait a")
     {tool, _context} = waiting("a")
     first = name(context, "f1")
-    supervisor = process(context, :session, first)
-    over = Process.monitor(supervisor)
     test = context.owner
 
     # The conclusion is on its way to the Tape when the thread is killed.
@@ -412,10 +414,9 @@ defmodule Shifu.Kernel.ForksTest do
 
     send(tool, {:say, "found"})
     assert_receive :writing
-    assert Process.alive?(supervisor)
 
     assert {:ok, _value} = run_of(context, "f1")
-    assert_receive {:DOWN, ^over, :process, ^supervisor, _reason}
+    assert [_one] = for(%{type: :fork_reported} = e <- line(context, first), do: e)
 
     assert [_one] =
              for(
@@ -466,11 +467,12 @@ defmodule Shifu.Kernel.ForksTest do
     session = open(context)
     :ok = fork(session, "f1", "wait a")
     {tool, _held} = waiting("a")
-    supervisor = process(context, :session, name(context, "f1"))
+    name = name(context, "f1")
+    supervisor = process(context, :session, name)
     main = suspend(context)
     queued = fn -> main |> Process.info(:messages) |> elem(1) end
     send(tool, {:say, "a"})
-    await(fn -> Enum.any?(queued.(), &match?({_cast, {:fork, _pid, _outcome}}, &1)) end)
+    await(fn -> reported?(context, name) end)
     Process.exit(supervisor, :kill)
     await(fn -> Enum.any?(queued.(), &match?({:DOWN, _, :process, ^supervisor, _}, &1)) end)
     :ok = :sys.resume(main)
@@ -487,13 +489,14 @@ defmodule Shifu.Kernel.ForksTest do
 
   defp status(session, line), do: on(session, line, :status)
 
-  # A fork that has answered and is gone.
+  # A fork that has answered and is closed.
   defp done(context, session, id) do
     :ok = fork(session, id, "wait #{id}")
     {tool, _context} = waiting(id)
     send(tool, {:say, id})
     assert {:ok, _value} = run_of(context, id)
     name = name(context, id)
+    :ok = Shifu.close_fork(session, name)
     await(fn -> process(context, :thread, name) == nil end)
     name
   end
@@ -523,13 +526,13 @@ defmodule Shifu.Kernel.ForksTest do
     end)
   end
 
-  test "a fork that is done takes no more requests, an unknown one none at all", context do
+  test "a fork that is closed takes no more requests, an unknown one none at all", context do
     session = open(context)
     first = done(context, session, "f1")
 
-    assert status(session, first) == {:rejected, :fork_finished}
-    assert input(session, first, "m1", "hi") == {:rejected, :fork_finished}
-    assert input(session, first, {:shifu_fork, first}, "wait f1") == :ok
+    assert status(session, first) == {:rejected, :fork_closed}
+    assert input(session, first, "m1", "hi") == {:rejected, :fork_closed}
+    assert input(session, first, {:shifu_fork, call(context, "f1")}, "wait f1") == :ok
     assert status(session, "999") == {:error, {:no_such_line, "999"}}
   end
 
@@ -550,28 +553,29 @@ defmodule Shifu.Kernel.ForksTest do
     await(fn -> assign(session, first, %{a: 1}) == :ok end)
   end
 
-  test "what was sent to a fork before it finished is there, whoever answers", context do
+  test "what was sent to a fork before it was closed is there, whoever answers", context do
     session = open(context)
     :ok = fork(session, "f1", "wait a")
     waiting("a")
     first = name(context, "f1")
-    {told, text} = {{:shifu_fork, first}, "wait a"}
+    {told, text} = {{:shifu_fork, call(context, "f1")}, "wait a"}
     thread = process(context, :thread, first)
-    # So the fork stays after its report.
+    # So the fork stays after its last entry.
     main = suspend(context)
-    send(thread, :fork_timeout)
-    await(fn -> :sys.get_state(thread).reported != nil end)
+    :ok = GenServer.cast(thread, {:close, :closed})
+    await(fn -> match?(%{type: :fork_closed}, List.last(line(context, first))) end)
     assert input(session, first, told, text) == :ok
-    assert input(session, first, "m2", "hi") == {:rejected, :fork_finished}
+    assert input(session, first, "m2", "hi") == {:rejected, :fork_closed}
+    assert status(session, first) == {:rejected, :fork_closed}
 
     :ok = :sys.resume(main)
-    assert run_of(context, "f1") == {:error, :timeout}
+    assert run_of(context, "f1") == {:cancelled, nil}
     await(fn -> process(context, :thread, first) == nil end)
     assert input(session, first, told, text) == :ok
-    assert input(session, first, "m2", "hi") == {:rejected, :fork_finished}
+    assert input(session, first, "m2", "hi") == {:rejected, :fork_closed}
   end
 
-  test "a fork that is to end before it has read the Tape takes nothing more", context do
+  test "a fork that is stopped before it has read the Tape stops once it has", context do
     session = open(context)
     :ok = fork(session, "f1", "wait a")
     waiting("a")
@@ -587,11 +591,10 @@ defmodule Shifu.Kernel.ForksTest do
 
     Process.exit(old, :kill)
     assert_receive {:reading, reader}
-    thread = process(context, :thread, first)
-    :ok = GenServer.cast(thread, {:close, {:cancelled, nil}})
-    assert input(session, first, "m1", "hi") == {:rejected, :fork_finished}
+    :ok = stop(session, "s1", call(context, "f1"))
     send(reader, :go_on)
     assert run_of(context, "f1") == {:cancelled, nil}
+    refute_received {:waiting, "a", _pid, _context}
   end
 
   test "what a fork in a fork wrote as all of them broke is told by the next ones", context do
@@ -647,19 +650,18 @@ defmodule Shifu.Kernel.ForksTest do
     assert run_of(context, "f1") == {:error, :timeout}
   end
 
-  test "a fork that is to end twice reports why it was first", context do
+  test "a fork that is to stop twice reports why it was first", context do
     session = open(context)
     :ok = fork(session, "f1", "wait a")
     waiting("a")
     thread = process(context, :thread, name(context, "f1"))
-    # So the fork is still there for the second one, however fast it reports.
-    main = suspend(context)
-    send(thread, :fork_timeout)
-    :ok = GenServer.cast(thread, {:close, {:cancelled, nil}})
-    await(fn -> :sys.get_state(thread).reported end)
+    # So the second one is there before it can report.
+    :ok = :sys.suspend(thread)
+    :ok = stop(session, "s1", call(context, "f1"))
+    send(thread, {:time_limit, DateTime.utc_now()})
+    :ok = :sys.resume(thread)
 
-    :ok = :sys.resume(main)
-    assert run_of(context, "f1") == {:error, :timeout}
+    assert run_of(context, "f1") == {:cancelled, nil}
   end
 
   test "the Loop says what a fork concludes with", context do
@@ -735,6 +737,16 @@ defmodule Shifu.Kernel.ForksTest do
     assert run_of(context, "f1") == {:cancelled, nil}
   end
 
+  test "a fork that is stopped while its Run opens stops that", context do
+    session = open(context, plugins: [slow(context.owner)])
+    :ok = fork(session, "f1", "wait a")
+    assert_receive {:asking, pipeline}
+    :ok = stop(session, "s1", call(context, "f1"))
+    send(pipeline, {:answer, :ok})
+
+    assert run_of(context, "f1") == {:cancelled, nil}
+  end
+
   test "a fork that is stopped before it opened its line never does", context do
     session = open(context)
     :ok = fork(session, "f1", "wait a")
@@ -743,7 +755,7 @@ defmodule Shifu.Kernel.ForksTest do
     assert run_of(context, "f1") == {:cancelled, nil}
   end
 
-  test "a fork that has reported takes nothing more, and reports again", context do
+  test "what a fork has reported is taken once, also if the line breaks before that", context do
     session = open(context)
     :ok = fork(session, "f1", "wait a")
     {tool, _context} = waiting("a")
@@ -751,14 +763,15 @@ defmodule Shifu.Kernel.ForksTest do
     main = process(context, :thread, "main")
     :ok = :sys.suspend(main)
     send(tool, {:say, "found"})
-    await(fn -> :sys.get_state(process(context, :thread, first)).reported end)
+    await(fn -> reported?(context, first) end)
 
-    assert input(session, first, "m1", "hi") == {:rejected, :fork_finished}
     Process.exit(main, :kill)
     assert {:ok, _value} = run_of(context, "f1")
+    # It is read from the Tape, so the fork isn't started for that.
+    assert Shifu.status(session).forks == %{first => %{state: :idle}}
   end
 
-  test "a fork doesn't rewind", context do
+  test "a fork doesn't rewind while it runs", context do
     session = open(context)
     :ok = fork(session, "f1", "wait a")
     waiting("a")
@@ -889,7 +902,8 @@ defmodule Shifu.Kernel.ForksTest do
 
   test "a time limit for a call that is over says nothing", context do
     session = open(context)
-    send(process(context, :thread, "main"), {:close_timeout, self()})
+    send(process(context, :thread, "main"), {:fork_timeout, "99", {"main", 99}})
+    send(process(context, :thread, "main"), {:fork_timeout, "99", :all})
 
     assert %{state: :ready} = Shifu.status(session)
   end
@@ -973,14 +987,14 @@ defmodule Shifu.Kernel.ForksTest do
     assert %{state: :ready} = Shifu.status(session)
   end
 
-  test "a fork that is gone with nothing left to have started it is started again", context do
-    id = {"main", 1}
-    call = %OpenCall{id: id, status: :running, worker: {context.owner, make_ref()}, line: "1"}
-    {:ok, config} = Config.new([])
-    calls = %Calls{session_id: context.id, line: "main", config: config, open: %{id => call}}
-    runtime = struct(Runtime, calls: calls)
+  test "a fork that is gone with nothing left to have started it isn't what broke", context do
+    forks = %LineForks{session_id: context.id, line: "main"}
+    process = %{pid: self(), monitor: make_ref(), forks: nil, told: [], ended?: false}
 
-    assert %{status: :requested, worker: nil} =
-             CallFlow.fork_gone(runtime, context.owner, :noproc).calls.open[id]
+    assert {:ended, %{up: up}} = LineForks.gone(%{forks | up: %{"1" => process}}, "1")
+    assert up == %{}
+
+    assert {:broke, _forks} =
+             LineForks.gone(%{forks | up: %{"1" => %{process | forks: self()}}}, "1")
   end
 end

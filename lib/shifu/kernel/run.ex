@@ -1,13 +1,12 @@
 defmodule Shifu.Kernel.Run do
   @moduledoc """
-  The process of the open Run of a line: one request to the model with the calls it asks for,
-  or calls that somebody else has started.
+  The process of the open foreground Run or the permanent background Run of a line.
 
   It has the plugins say what comes next, and look at how the calls of the Run have ended.
   That may take long, or go on forever, and a stop has to end it all the same. So it isn't
   done by the `Shifu.Kernel.Thread`, which says what is due and writes what comes of it. There
-  is one of these processes from when a Run has started until it is finished, and it is
-  started again if it breaks.
+  is one of these processes from when a foreground Run starts until it finishes, and another
+  one for background calls throughout the life of the line. They are started again if they break.
 
   It has no state of its own. Whatever it is to work on comes with the job, see
   `Shifu.Kernel.Job`.

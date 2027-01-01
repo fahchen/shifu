@@ -18,6 +18,7 @@ defmodule Shifu.EntryTest do
       Entry.input_received("m1", "hi"),
       Entry.call_requested("model", %{}),
       Entry.call_deferred(@call),
+      Entry.call_awaited(@call),
       Entry.call_finished(@call, :ok, "done"),
       Entry.stop_requested(:run, "s1"),
       Entry.assigns_changed(%{mode: :plan}),
@@ -26,12 +27,15 @@ defmodule Shifu.EntryTest do
       Entry.fork_started({"main", 2}),
       Entry.thread_rewound({"main", 0}, "r1"),
       Entry.fork_reported("2", :ok, "done"),
+      Entry.fork_closed(:closed),
       Entry.session_closed()
     ]
 
     assert Enum.map(entries, & &1.type) == Entry.types()
     assert Enum.all?(entries, &match?(%Entry{line: nil, number: nil, written_at: nil}, &1))
-    assert Enum.all?(entries, &(&1.version == 1 and Entry.known_version?(&1)))
+    # That of an application has the version it gives it.
+    assert Enum.all?(entries, &(&1.version == if(&1.type == :custom_recorded, do: 1, else: 2)))
+    assert Enum.all?(entries, &Entry.known_version?/1)
   end
 
   test "every type has metadata" do
@@ -44,6 +48,7 @@ defmodule Shifu.EntryTest do
       Entry.input_received("m1", "hi", meta: meta),
       Entry.call_requested("model", %{}, user: "U7"),
       Entry.call_deferred(@call, meta),
+      Entry.call_awaited(@call, meta),
       Entry.call_finished(@call, :ok, "done", meta),
       Entry.stop_requested(:run, "s1", meta),
       Entry.assigns_changed(%{mode: :plan}, meta: meta),
@@ -52,14 +57,15 @@ defmodule Shifu.EntryTest do
       Entry.fork_started({"main", 2}),
       Entry.thread_rewound({"main", 0}, "r1"),
       Entry.fork_reported("2", :ok, "done"),
+      Entry.fork_closed(:closed),
       Entry.session_closed()
     ]
 
     assert Enum.map(entries, & &1.type) == Entry.types()
-    # Only the kernel writes the last five, and here with no metadata.
-    {others, own} = Enum.split(entries, -5)
+    # Only the kernel writes the last six, and here with no metadata.
+    {others, own} = Enum.split(entries, -6)
     assert Enum.all?(others, &(&1.data.meta == meta))
-    assert Enum.map(own, & &1.data.meta) == [%{}, %{}, %{}, %{}, %{}]
+    assert Enum.map(own, & &1.data.meta) == List.duplicate(%{}, 6)
   end
 
   test "a call without a source or metadata" do

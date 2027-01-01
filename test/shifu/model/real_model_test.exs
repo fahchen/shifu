@@ -136,10 +136,10 @@ defmodule Shifu.RealModelTest do
     session
   end
 
-  # Follows the Run until it is over or a request fails.
+  # Follows the Runs until the model has answered without asking for a tool, or a request fails.
   defp say(session, id, input) do
     :ok = send_and_wait(session, id, input)
-    follow(%{text: nil, pieces: [], tools: [], requests: []})
+    follow(%{text: nil, more?: true, pieces: [], tools: [], requests: []})
   end
 
   defp provider do
@@ -167,13 +167,14 @@ defmodule Shifu.RealModelTest do
       {:shifu, _id, {:entry, %{type: :call_finished, data: %{outcome: :ok} = data}}} ->
         # The text is that of the last answer, not the result of a tool.
         if data.call_id in run.requests,
-          do: follow(%{run | text: data.value[:text]}),
+          do: follow(%{run | text: data.value[:text], more?: data.value.tools != []}),
           else: follow(run)
 
       {:shifu, _id, {:entry, %{type: :call_finished, data: %{value: value}}}} ->
         {:failed, value}
 
-      {:shifu, _id, {:entry, %{type: :run_finished}}} ->
+      # What came of a tool, the model is told in the next Run.
+      {:shifu, _id, {:entry, %{type: :run_finished}}} when not run.more? ->
         {:finished, %{run | pieces: Enum.reverse(run.pieces)}}
 
       {:shifu, _id, _other} ->

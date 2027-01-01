@@ -57,7 +57,8 @@ defmodule Shifu.MergeTest do
   end
 
   defp told(context, name) do
-    for %{type: :input_received, data: %{input_id: {:shifu_fork, ^name}}} = entry <- tape(context),
+    for %{type: :input_received, line: ^name, data: %{input_id: {:shifu_fork, _call}}} = entry <-
+          tape(context),
         do: entry
   end
 

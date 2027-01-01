@@ -30,9 +30,10 @@ defmodule Shifu.Secrets.Scope do
 
   @doc "What is left of reads that were asked for before that entry, once it is written."
   @spec written(t(), Entry.t()) :: t()
-  def written(reads, %Entry{type: :call_deferred, data: %{call_id: id}}) do
+  def written(reads, %Entry{type: type, data: %{call_id: id}})
+      when type in [:call_deferred, :call_awaited] do
     Map.new(reads, fn
-      {key, %{holder: ^id} = read} -> {key, %{read | background?: true}}
+      {key, %{holder: ^id} = read} -> {key, %{read | background?: type == :call_deferred}}
       other -> other
     end)
   end

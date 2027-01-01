@@ -54,7 +54,7 @@ defmodule Shifu.Tool do
 
   ## Running
 
-  `run` is a plain function, or `:fork`, see below. The Session runs it in a process of
+  `run` is a plain function, or says what is to be done about a fork, see below. The Session runs it in a process of
   its own and looks after that: it writes how the call ended, also if the function breaks
   or takes too long, and kills the process if the call is stopped. See
   `t:Shifu.Entry.outcome/0`.
@@ -117,13 +117,18 @@ defmodule Shifu.Tool do
   A plugin that wants the Run to wait changes it back there, or denies the call in
   `c:Shifu.Plugin.check_entry/2`.
 
-  ## A tool that opens a fork
+  ## A tool that is about a fork
 
   With `run: :fork` nothing runs. A call of such a tool opens a fork, as
   `Shifu.fork/3` does: it is told the argument `"task"`, goes on with the
   conversation unless `"blank"` is `true`, and `"config"` names a setup for it. The
   call is in the background if `"background"` is `true`. What the fork concludes is
-  the result of the call. See `Shifu.Forking`.
+  the result of the call.
+
+  With `run: :continue` a call gives the fork `"line"` another `"task"`, and its result is
+  what the fork concludes then. With `run: :close` it closes the fork `"line"`, which can't go
+  on after that. Both are only for forks that the line of the call has opened. See
+  `Shifu.Forking`.
 
   ## A tool that uses another one
 
@@ -227,7 +232,7 @@ defmodule Shifu.Tool do
     field :description, String.t()
     field :input_schema, map()
     field :output_schema, map(), default: %{}
-    field :run, run() | :fork, enforce: true
+    field :run, run() | :fork | :continue | :close, enforce: true
     field :timeout, timeout(), default: :infinity
     field :max_retries, non_neg_integer(), default: 0
     field :retry_delay, non_neg_integer(), default: 200

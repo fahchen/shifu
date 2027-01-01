@@ -24,8 +24,9 @@ defmodule Shifu.Kernel.LinePlugins do
   for the others it asks `init`, with the thread as the fork sees it, and starts processes.
 
   The line that a fork is from notes what each shares, and refuses a change that would end
-  or restart such processes while that fork isn't done. If they end all the same, the fork
-  is told, and shares again. A fork never outlives the process of the line it is from.
+  or restart such processes while that fork has something to do. An idle one holds nothing, and
+  asks what there is before it goes on. If shared processes end, a fork is told in any case, and
+  shares again. A fork never outlives the process of the line it is from.
 
   ## Changes
 
@@ -154,7 +155,10 @@ defmodule Shifu.Kernel.LinePlugins do
       * `at` - what the start waits for, `nil` once the list is known
       * `inherited` - the plugins of that line and what they brought
       * `shared` - the plugins whose processes are those of that line
+      * `released?` - this is an idle fork, and holds nothing of what it shares
       * `sharers` - the lines that share what there is here, and what each does
+      * `fresh?` - what this one has of the line it is from was asked for since it was released,
+        and no fork was told of it yet
       * `askers` - those that want to know what there is
       * `keys` - that processes started here have registered, see `Shifu.Kernel.LineName`
       * `job` - what is asked for now
@@ -201,6 +205,8 @@ defmodule Shifu.Kernel.LinePlugins do
 
     field :inherited, {[PluginConfig.t()], [Setup.part()]}, default: {[], []}
     field :shared, [Shifu.Plugin.id()], default: []
+    field :released?, boolean(), default: false
+    field :fresh?, boolean(), default: false
     field :sharers, %{optional(pid()) => [Shifu.Plugin.id()]}, default: %{}
     field :askers, [pid()], default: []
     field :keys, MapSet.t(), default: MapSet.new()
@@ -302,12 +308,24 @@ defmodule Shifu.Kernel.LinePlugins do
     if done == [], do: plugins, else: tidy(%{plugins | draining: waiting})
   end
 
-  @doc "The line starts no call any more, so it holds nothing of the line it is from."
-  @spec done(t()) :: t()
-  def done(%__MODULE__{} = plugins) do
-    cast_parent(plugins, {:shares, self(), []})
-    plugins
-  end
+  @doc "This fork is idle, so it holds nothing of the line it is from."
+  @spec release(t()) :: t()
+  def release(%__MODULE__{released?: true} = plugins), do: plugins
+
+  def release(%__MODULE__{} = plugins),
+    do: tell_parent(%{plugins | released?: true, fresh?: false})
+
+  @doc """
+  This fork goes on. What it shares may be about to end, so it asks for that as at its start,
+  once no change of its own goes on.
+  """
+  @spec claim(t()) :: t()
+  def claim(%__MODULE__{released?: true, at: nil, job: nil, change: nil} = plugins),
+    do: ask_again(%{plugins | released?: false})
+
+  def claim(%__MODULE__{} = plugins), do: plugins
+
+  defp ask_again(plugins), do: plugins |> event(:down) |> ask_parent(plugins.setup.data)
 
   # What a fork says
 
@@ -333,6 +351,7 @@ defmodule Shifu.Kernel.LinePlugins do
       | at: nil,
         base: on_tape,
         inherited: {configs, parts},
+        fresh?: true,
         without: Map.merge(plugins.without, without)
     }
 
@@ -974,6 +993,14 @@ defmodule Shifu.Kernel.LinePlugins do
 
   # What waits until nothing is about to change
 
+  # What an idle fork had may be gone by now, so it asks for that itself before it answers.
+  defp next(
+         %{setup: %{}, at: nil, job: nil, change: nil, left: [], telling: nil, given_up?: false} =
+           plugins
+       )
+       when plugins.released? and not plugins.fresh? and plugins.askers != [],
+       do: ask_again(plugins)
+
   defp next(
          %{setup: %{}, at: nil, job: nil, change: nil, left: [], telling: nil, given_up?: false} =
            plugins
@@ -994,7 +1021,7 @@ defmodule Shifu.Kernel.LinePlugins do
     end
 
     sharers = Map.merge(plugins.sharers, Map.new(askers, &{&1, ids(setup)}))
-    tell_parent(%{plugins | askers: [], sharers: sharers})
+    tell_parent(%{plugins | askers: [], sharers: sharers, fresh?: false})
   end
 
   defp next_change(plugins) do
@@ -1035,7 +1062,8 @@ defmodule Shifu.Kernel.LinePlugins do
 
   # What this line and its forks have of the processes further up.
   defp tell_parent(plugins) do
-    held = Enum.concat([plugins.shared | Map.values(plugins.sharers)])
+    shared = if plugins.released?, do: [], else: plugins.shared
+    held = Enum.concat([shared | Map.values(plugins.sharers)])
     own = for {id, {_plugin, _part, [_first | _rest]}} <- plugins.has, do: id
     cast_parent(plugins, {:shares, self(), Enum.uniq(held) -- own})
     plugins

@@ -4,11 +4,28 @@ For the final acceptance. They are not part of `mix precommit`, which only forma
 them and runs Credo on them. Each prints its seed and takes it again with `--seed`.
 A failure prints the seed and the Tape, and exits with 1.
 
+## When to run them
+
+Not for every change: all of them in full take about an hour and 20 minutes.
+
+- **While you work on `lib/shifu/kernel` or on these scripts,** run `faults.exs` and
+  `storage_faults.exs` with `--duration 60`. That finds what fails often, and no more.
+- **Before such a change is merged,** run everything below in full, once. Failures have come
+  up after 22 seconds, and after 18 minutes.
+- **After a fix,** run the script that failed for a minute first, and in full once the rest is
+  done. A full run still counts if neither `lib/` nor `stress/` has changed since.
+- **For anything else,** such as docs, examples or tests, there is no need.
+
+Say which of the two it was: a minute is no full run.
+
+## The scripts
+
 ```sh
 # Starts and closes of one ID by 4 processes, callers killed in between.
 mix run stress/start_close.exs --histories 10000
 
-# 50 Sessions with forks whose processes are killed at random, for 30 minutes.
+# 50 Sessions with forks that go on and are closed, and calls that are moved to the
+# background and back, while their processes are killed at random, for 30 minutes.
 mix run stress/faults.exs --duration 1800 --sessions 50
 
 # The same on a storage that fails, hangs and writes late.

@@ -156,7 +156,8 @@ defmodule Shifu.GroupsInSessionTest do
         await(fn -> Shifu.status(session).broken == [] end)
         assert thread(context) == pid
         tasks = Names.via({:workers, context.id})
-        await(fn -> Task.Supervisor.children(tasks) == [] end)
+        {background, _monitor} = :sys.get_state(pid).runtime.background
+        await(fn -> Task.Supervisor.children(tasks) == [background] end)
       end
     end
 

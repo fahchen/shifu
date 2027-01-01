@@ -112,7 +112,7 @@ defmodule Shifu.TapeTest do
   end
 
   test "an entry in a format nobody knows is neither read nor written" do
-    for version <- [0, 2, nil] do
+    for version <- [0, 1, 3, nil] do
       newer = %{entry(2) | version: version}
 
       assert Tape.read(tape({:ok, %{"main" => [entry(1), newer]}})) ==
@@ -130,11 +130,11 @@ defmodule Shifu.TapeTest do
     other = update_in(entry(2).data, &Map.delete(&1, :reason))
 
     assert Tape.read(tape({:ok, %{"main" => [entry(1), other]}})) ==
-             {:error, {:unknown_version, {"main", 2}, 1}}
+             {:error, {:unknown_version, {"main", 2}, 2}}
   end
 
   test "a gap is told first, because what is there may be out of place" do
-    newer = %{entry(3) | version: 2}
+    newer = %{entry(3) | version: 3}
 
     assert Tape.read(tape({:ok, %{"main" => [entry(1), newer]}})) ==
              {:error, {:corrupt, {"main", 2}}}

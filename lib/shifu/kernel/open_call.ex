@@ -24,13 +24,9 @@ defmodule Shifu.Kernel.OpenCall do
     * `try` - the first one whose output still counts
     * `failures` - how often it had failed before its plugin got it
 
-  Of a fork:
+  Of a call that is about a fork:
 
-    * `line` - its name
-    * `worker` - the supervisor of its processes, and the monitor of that
-    * `forks` - what that supervisor was started under
-    * `timer` - once it was asked to end, until it is ended without its answer
-    * `kills` - how often it was killed as it started
+    * `line` - the name of that fork, once it has started
   """
 
   use TypedStructor
@@ -48,10 +44,6 @@ defmodule Shifu.Kernel.OpenCall do
     field :try, pos_integer(), default: 1
     field :failures, non_neg_integer(), default: 0
     field :line, String.t()
-    field :worker, {pid(), reference()}
-    field :forks, pid()
-    field :timer, reference()
-    field :kills, non_neg_integer(), default: 0
   end
 
   @type result :: {Entry.t(), added :: [Entry.t()] | Shifu.Kernel.ModelRewind.wanted()}
