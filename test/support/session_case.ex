@@ -84,7 +84,7 @@ defmodule Shifu.SessionCase do
     plugins = if run == :stays_open, do: Enum.concat(plugins, [StaysOpen]), else: plugins
     plugins = Held.name(without_delay(plugins))
     # Tests don't wait as long as an application does.
-    defaults = [id: context.id, tape: context.storage, plugin_restart_delay: 200]
+    defaults = [id: context.id, tape: context.storage, plugin_restart_delay: 20]
     Keyword.merge(defaults, [plugins: plugins] ++ opts)
   end
 
