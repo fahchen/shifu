@@ -53,6 +53,27 @@ breaks tests that are about something else.
 **Good:** `start(context, retry_delay: 20)`
 **Bad:** `Application.put_env(:shifu, :retry_delay, 20)`
 
+## Let ExUnit stop what a test starts
+
+**Rule:** Start processes with `start_supervised!/1`, and don't stop them by hand or in
+`on_exit`. Stop one yourself only if the test is about that. The Session of a test comes from
+the `start` helper, which has it closed; start another one with
+`start_supervised!({Shifu, options})`.
+
+**Why:** ExUnit stops them in order and waits for that, also when the test fails. By hand, a
+process may be left over, and get in the way of the next test.
+
+**Good:**
+```elixir
+counter = start_supervised!({Agent, fn -> 0 end})
+```
+
+**Bad:**
+```elixir
+{:ok, counter} = Agent.start_link(fn -> 0 end)
+on_exit(fn -> Agent.stop(counter) end)
+```
+
 ## A failure now and then has a cause
 
 **Rule:** Before you call a failure chance, run the test equally often with and without your
