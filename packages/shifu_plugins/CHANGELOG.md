@@ -60,10 +60,4 @@ The first version. Nothing is released yet.
   refuse a key that is written into `:headers`, as `authorization`, `x-api-key`, `api-key`,
   `x-goog-api-key`, `proxy-authorization` or `cookie`.
 
-### Known limits
-
-- The three APIs were tried against DeepSeek, which has all of them, before the last
-  changes to how requests are sent and what they say of earlier reasoning. They weren't
-  tried against the services of OpenAI and Anthropic themselves.
-
 [Unreleased]: https://github.com/fahchen/shifu/compare/main...HEAD

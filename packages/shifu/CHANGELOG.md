@@ -175,8 +175,4 @@ The first version. Nothing is released yet.
   that crashes takes along what it was linked to. Its `idempotency_key` has the line and the
   number of the call: `"s_1:main:7"`.
 
-### Known limits
-
-- Not tested on macOS, with a real power loss, or with several nodes.
-
 [Unreleased]: https://github.com/fahchen/shifu/compare/main...HEAD
