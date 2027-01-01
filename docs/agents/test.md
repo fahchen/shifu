@@ -122,3 +122,15 @@ assert_receive {:DOWN, ^monitor, :process, _pid, _reason}
 ```elixir
 assert Lines.child(call) == Lines.child(call)
 ```
+
+## Run the stress scripts in full only before a merge
+
+**Rule:** For a change in `lib/shifu/kernel`, run `stress/faults.exs` and
+`stress/storage_faults.exs` for a minute while you work, and all scripts in full once before it
+is merged. Other changes need none. See `stress/README.md`.
+
+**Why:** In full they take over an hour, and each fix in `lib/` makes the last run worthless. But
+what needs a rare order of things shows up only after many minutes.
+
+**Good:** `mix run stress/faults.exs --duration 60 --sessions 50` after a fix, all in full at the end.
+**Bad:** All in full after each fix, or a minute that is called a full run.
