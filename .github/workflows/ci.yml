@@ -89,4 +89,17 @@ jobs:
       # The table of the run before names only the module.
       - name: Show the lines without coverage
         if: failure()
-        run: python3 "$GITHUB_WORKSPACE/.github/uncovered.py"
+        run: |
+          python3 "$GITHUB_WORKSPACE/.github/uncovered.py"
+          echo "PROJECT_NAME=$(basename "$PWD")" >> "$GITHUB_ENV"
+
+      - name: Upload the coverage report
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          # A name can't have a slash, and each attempt needs its own.
+          name: coverage-${{ env.PROJECT_NAME }}-${{ github.run_attempt }}
+          path: ${{ matrix.project }}/cover
+          # The examples have none, nor has a run that failed before the tests.
+          if-no-files-found: ignore
+          retention-days: 14
