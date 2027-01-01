@@ -169,7 +169,7 @@ Run 怎样开始和结束、消息怎样排队，见 [Run 和输入](runs.md)。
 | fork 开不起来 | 不再试 | | 开它的调用记 `error` 和原因 |
 | 前台的 Run 崩溃，或被 `Thread` 的崩溃打断 | `Thread`，马上 | 连续 5 次，跑完一个 Run，或被停止，才清零 | Run 记 `:crashed`，空闲，等新的输入 |
 | background Run | `Thread`，马上 | 5 秒内超过 5 次 | 放弃这条线（提案） |
-| `Thread` | `SessionSupervisor` | 5 秒内超过 10 次 | 放弃这条线 |
+| `Thread` | `SessionSupervisor` | 5 秒内超过 10 次，或 `:max_run_restarts` 的两倍，取大的 | 放弃这条线 |
 
 - **为什么不全交给 supervisor。** 它立刻重启，几毫秒就用完次数。所以由监视的进程隔一会儿再试。Run 例外，马上重启（已定）。
 - **存储怎样算连续坏。** 从第一次出错算起，写成一组就清零。15 秒没有再出错，也重新算。只在又出错时才看满没满。（提案）
