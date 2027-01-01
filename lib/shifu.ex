@@ -109,8 +109,8 @@ defmodule Shifu do
     * `:max_run_restarts` - how often in a row a Run is cut off by a crash and goes on, 5 by
       default. The next time it ends as `:crashed`, and the line waits for an input. A Run
       that ends in any other way than `:failed` has the count begin anew.
-    * `:plugin_restart_delay` - milliseconds before the first plugin restart, 200 by
-      default. Each subsequent restart waits twice as long.
+    * `:plugin_restart_delay` - milliseconds before each restart of a plugin whose process
+      broke, 1000 by default. After five in a row it is given up.
     * `:leftover_timeout` - milliseconds that each process which a killed Session, or a
       killed process of a plugin, has left behind may take to end, 5000 by default. Then it
       is killed, too. What replaces it starts only after that.

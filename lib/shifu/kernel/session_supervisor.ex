@@ -46,7 +46,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
     snapshot_every: 100,
     max_proposals: 100,
     max_run_restarts: 5,
-    plugin_restart_delay: 200,
+    plugin_restart_delay: 1_000,
     leftover_timeout: 5_000
   ]
   @required [:id, :tape]

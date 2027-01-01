@@ -46,8 +46,9 @@ defmodule Shifu.Kernel.PluginTest do
 
   # Doesn't wait until the processes are there.
   defp open(context, plugins, extra \\ []) do
-    opts = [id: context.id, tape: context.storage, plugins: Held.name(plugins)]
-    {:ok, session} = Shifu.start_session(opts ++ extra)
+    opts = [id: context.id, tape: context.storage, plugin_restart_delay: 200]
+    opts = Keyword.merge(opts, [plugins: Held.name(plugins)] ++ extra)
+    {:ok, session} = Shifu.start_session(opts)
     :ok = Shifu.subscribe(session)
     session
   end
@@ -326,11 +327,12 @@ defmodule Shifu.Kernel.PluginTest do
     test "that breaks six times in a row is given up, and the line goes on without it", context do
       child = {Child, {1, &right/1, &runs/1}}
       plugins = [{Brings, children: [child]}, {Tells, init: counted(self())}]
-      session = open(context, plugins, plugin_restart_delay: 5)
+      session = open(context, plugins, plugin_restart_delay: 100)
       now(session, %{Brings => :running})
       started = System.monotonic_time(:millisecond)
       for _time <- 1..5, do: crash_plugin_slowly(context, Brings)
-      assert System.monotonic_time(:millisecond) - started >= 155
+      # Each pause is as long as the first. Twice as long each time, it would be 3100.
+      assert (System.monotonic_time(:millisecond) - started) in 500..2_500
       assert {:plugin_failed, Brings} not in notices()
       now(session, %{Brings => :running})
       Process.exit(plugin(context, Brings), :kill)
@@ -351,7 +353,7 @@ defmodule Shifu.Kernel.PluginTest do
       await(fn -> match?(%{broken: []}, Shifu.status(session)) end)
     end
 
-    # The pauses get longer than what `await` has patience for by itself.
+    # A pause may be longer than what `await` has patience for by itself.
     defp crash_plugin_slowly(context, id) do
       pid = plugin(context, id)
       Process.exit(pid, :kill)
@@ -392,7 +394,8 @@ defmodule Shifu.Kernel.PluginTest do
         receive(do: (:go_on -> %{}))
       end
 
-      opts = [id: context.id, tape: context.storage, plugins: Held.name([{Tells, init: init}])]
+      opts = [id: context.id, tape: context.storage, plugin_restart_delay: 200]
+      opts = [plugins: Held.name([{Tells, init: init}])] ++ opts
       starting = Task.async(fn -> Shifu.start_session(opts) end)
       assert_receive {:init, first}
       Process.exit(plugin(context, Tells), :kill)

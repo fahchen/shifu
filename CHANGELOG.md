@@ -117,7 +117,7 @@ The first version. Nothing is released yet.
   is down. A Session under a supervisor of your own is started again when it keeps crashing. A
   stop is answered once it is written. By then the processes of the calls have been told to
   end.
-  - `:plugin_restart_delay` is how long the first restart of a plugin waits, 200 ms by default,
+  - `:plugin_restart_delay` is how long each restart of a plugin waits, 1 second by default,
     and `:leftover_timeout` how long what a killed process has left may take to end, 5 seconds
     by default.
 - **One tree of processes per Session.** `start_session` waits for the `init` of the plugins,

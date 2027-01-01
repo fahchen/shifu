@@ -78,7 +78,9 @@ defmodule Shifu.Kernel.LinePlugins do
 
   @main Lines.main()
 
-  # Until a plugin that broke is tried again, twice as long each time.
+  # Until a plugin that broke is started again, each time.
+  @restart_delay 1_000
+  # Until the Tape is read again, the first time, and twice as long each time after that.
   @first_retry 200
   # After the first time.
   @retries 5
@@ -186,7 +188,7 @@ defmodule Shifu.Kernel.LinePlugins do
     field :session_id, String.t(), enforce: true
     field :line, Entry.line(), enforce: true
     field :hibernate_after, timeout(), enforce: true
-    field :plugin_restart_delay, non_neg_integer(), default: @first_retry
+    field :plugin_restart_delay, non_neg_integer(), default: @restart_delay
     field :leftover_timeout, non_neg_integer(), enforce: true
     field :args, (-> map())
     field :given, PluginList.given()
@@ -243,7 +245,7 @@ defmodule Shifu.Kernel.LinePlugins do
       line: opts[:line],
       worked?: worked?,
       hibernate_after: Keyword.get(opts, :hibernate_after, :infinity),
-      plugin_restart_delay: Keyword.get(opts, :plugin_restart_delay, @first_retry),
+      plugin_restart_delay: Keyword.get(opts, :plugin_restart_delay, @restart_delay),
       leftover_timeout: Keyword.fetch!(opts, :leftover_timeout),
       args: fork && fork.args,
       given: opts[:given] && opts[:given].(),
@@ -654,11 +656,11 @@ defmodule Shifu.Kernel.LinePlugins do
 
     cond do
       what == :tape ->
-        delay = min(delay(@first_retry, min(count, 10)), @last_retry)
+        delay = min(@first_retry * Integer.pow(2, min(count, 10) - 1), @last_retry)
         plugins |> event({:storage_failed, reason}) |> pause(delay)
 
       count <= @retries ->
-        pause(plugins, delay(plugins.plugin_restart_delay, count))
+        pause(plugins, plugins.plugin_restart_delay)
 
       what == :setup ->
         give_up(plugins, reason)
@@ -674,8 +676,6 @@ defmodule Shifu.Kernel.LinePlugins do
   defp what(%{unread?: true}, _reason), do: :tape
   defp what(_plugins, %PluginCrash{plugin: id}), do: id
   defp what(_plugins, _reason), do: :setup
-
-  defp delay(first, count), do: first * Integer.pow(2, count - 1)
 
   defp pause(plugins, delay) do
     later(:read_again, delay)
@@ -863,7 +863,7 @@ defmodule Shifu.Kernel.LinePlugins do
       |> put_in([Access.key(:states), crash.plugin], :starting)
       |> event(:down)
       |> publish()
-      |> start_later(crash.plugin, delay(plugins.plugin_restart_delay, count))
+      |> start_later(crash.plugin, plugins.plugin_restart_delay)
       |> go_on()
     else
       over(%{plugins | crashes: Map.delete(plugins.crashes, crash.plugin)}, plugin, crash)

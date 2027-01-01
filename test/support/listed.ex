@@ -30,9 +30,9 @@ defmodule Shifu.Listed do
   @doc "Starts the Session of a test with just these options, and waits until it is up."
   @spec open(map(), keyword()) :: {:ok, Shifu.session()} | {:error, term()}
   def open(context, opts \\ []) do
-    opts = Shifu.Held.name(opts)
+    defaults = [id: context.id, tape: context.storage, plugin_restart_delay: 200]
 
-    with {:ok, session} <- Shifu.start_session([id: context.id, tape: context.storage] ++ opts) do
+    with {:ok, session} <- Shifu.start_session(Keyword.merge(defaults, Shifu.Held.name(opts))) do
       Shifu.SessionCase.await(fn -> caught_up?(session) end)
       {:ok, session}
     end

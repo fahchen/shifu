@@ -82,7 +82,10 @@ defmodule Shifu.SessionCase do
     {run, opts} = Keyword.pop(opts, :run)
     plugins = Enum.concat(plugins, [{Toolbox, tools: toolbox}])
     plugins = if run == :stays_open, do: Enum.concat(plugins, [StaysOpen]), else: plugins
-    [id: context.id, tape: context.storage, plugins: Held.name(without_delay(plugins))] ++ opts
+    plugins = Held.name(without_delay(plugins))
+    # Tests don't wait as long as an application does.
+    defaults = [id: context.id, tape: context.storage, plugin_restart_delay: 200]
+    Keyword.merge(defaults, [plugins: plugins] ++ opts)
   end
 
   @doc "Sends an input and waits for its answer."
