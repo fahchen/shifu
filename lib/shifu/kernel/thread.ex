@@ -682,7 +682,7 @@ defmodule Shifu.Kernel.Thread do
       word != nil or close != nil -> wind_down(thread)
       untold?(thread) -> tell(arm(thread))
       at_work?(thread) -> report_if_done(arm(thread))
-      true -> rest(thread)
+      true -> rest(disarm(thread))
     end
   end
 
@@ -782,7 +782,7 @@ defmodule Shifu.Kernel.Thread do
 
     # What it was told opened a Run, so there is one that ended last.
     if not open?(thread) and not waiting?(thread) and done?(thread),
-      do: write_last(thread, [report(thread, conclusion(kernel.last_run, session.assigns))]),
+      do: write_last(thread, [report(thread, conclusion(kernel, session.assigns))]),
       else: thread
   end
 
@@ -820,11 +820,15 @@ defmodule Shifu.Kernel.Thread do
   # Whether something is still to be done that doesn't wait for the fork to have its word.
   defp waiting?(thread), do: next_asked(thread) != nil or Queue.count(thread.runtime.queue) > 0
 
-  # The last word is up to the Loop.
-  defp conclusion({:completed, _reason}, assigns), do: {:ok, assigns[:conclusion]}
-  defp conclusion({:cancelled, _reason}, _assigns), do: {:cancelled, nil}
-  defp conclusion({:failed, reason}, _assigns), do: {:error, reason}
-  defp conclusion({:crashed, _reason}, _assigns), do: {:error, :crashed}
+  # The last word is up to the Loop. If only calls were run since, that is of an earlier report.
+  defp conclusion(%{last_run: last_run, model?: model?}, assigns) do
+    case last_run do
+      {:completed, _reason} -> {:ok, if(model?, do: assigns[:conclusion])}
+      {:cancelled, _reason} -> {:cancelled, nil}
+      {:failed, reason} -> {:error, reason}
+      {:crashed, _reason} -> {:error, :crashed}
+    end
+  end
 
   defp report(%{runtime: %{line: line, kernel: kernel}} = thread, {outcome, value}) do
     meta = %{lost: Enum.reverse(kernel.lost)}

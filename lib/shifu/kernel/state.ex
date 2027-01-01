@@ -10,10 +10,11 @@ defmodule Shifu.Kernel.State do
     * `last_input` - the position of the last input on the path, without those that a
       rewind has left
     * `last_run` - how the last Run of the line ended
-    * `lost` - background calls of a fork lost since its last Run ended, newest first
+    * `lost` - background calls of a fork lost since its last Run began, newest first
     * `restarts` - how often in a row Runs of the line were cut off by a crash
     * `closed?` - the Session was closed, and no Run has started or gone on since
-    * `work_since` - when a fork got the first of what it is to report next
+    * `work_since` - when a fork began with what it is to report next
+    * `model?` - whether a Run of kind `:model` is part of that
   """
 
   use TypedStructor
@@ -40,6 +41,7 @@ defmodule Shifu.Kernel.State do
     field :restarts, non_neg_integer(), default: 0
     field :closed?, boolean(), default: false
     field :work_since, DateTime.t()
+    field :model?, boolean(), default: false
   end
 
   @typedoc "An entry to go on with, `{:off, entry}` if it is not on the path of the line."
@@ -86,13 +88,21 @@ defmodule Shifu.Kernel.State do
       do: %{state | work_since: entry.written_at}
 
   def note(
-        %__MODULE__{session: %{line: line}, work_since: nil} = state,
-        %Entry{type: :input_received, line: line, data: %{input_id: {:shifu_fork, _call}}} = entry
-      ),
-      do: %{state | work_since: entry.written_at}
+        %__MODULE__{session: %{line: line}} = state,
+        %Entry{type: :run_started, line: line, data: data} = entry
+      )
+      when line != "main" do
+    %{
+      state
+      | closed?: false,
+        lost: [],
+        work_since: state.work_since || entry.written_at,
+        model?: state.model? or data.kind == :model
+    }
+  end
 
   def note(%__MODULE__{session: %{line: line}} = state, %Entry{type: :run_started, line: line}),
-    do: %{state | closed?: false, lost: []}
+    do: %{state | closed?: false}
 
   def note(
         %__MODULE__{session: %{line: line}} = state,
@@ -135,7 +145,7 @@ defmodule Shifu.Kernel.State do
         %__MODULE__{session: %{line: line}} = state,
         %Entry{type: :fork_reported, line: line, data: %{fork: line}}
       ),
-      do: %{state | work_since: nil}
+      do: %{state | work_since: nil, model?: false}
 
   def note(%__MODULE__{} = state, %Entry{}), do: state
 

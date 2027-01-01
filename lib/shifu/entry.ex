@@ -84,7 +84,7 @@ defmodule Shifu.Entry do
   after it had something to do. `calls` are those that wait for that, on the line it was
   opened from. Their outcomes are written after that, on that line. If there are none, that
   line gets a copy, and `at` is the position of the original. All of them carry the IDs of the
-  background calls lost since the fork's last Run in `meta.lost`. The kernel marks each of these
+  background calls lost since the fork's last Run began in `meta.lost`. The kernel marks each of these
   lost calls with `meta.restarted` in its `:call_finished` entry.
 
   `:fork_closed` is the last entry of a fork, which can't go on after that, and nor can the

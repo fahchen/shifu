@@ -696,6 +696,60 @@ defmodule Shifu.ContinueForkTest do
     end)
   end
 
+  describe "the time limit of a fork" do
+    test "counts anew if nobody knew at first that the last report was written", context do
+      session = open(context)
+      lose_answer(context.faults, :fork_reported)
+      line = idle(context, session, "a", timeout: 60_000)
+      fork = thread_of(context, line)
+      await(fn -> match?(%{deadline: nil, word: nil}, :sys.get_state(fork)) end)
+      assert [_one] = own_reports(context, line)
+    end
+
+    defp lose_answer(faults, type) do
+      append = fn id, line, expected, entries, opts ->
+        :ok = Shifu.Tape.Memory.append(id, line, expected, entries, opts)
+
+        if Enum.any?(entries, &(&1.type == type)),
+          do: {:error, :broken},
+          else: again(faults, type)
+      end
+
+      FaultyTape.break(faults, :append, {:instead, append})
+    end
+
+    defp again(faults, type) do
+      lose_answer(faults, type)
+      :ok
+    end
+
+    test "is also for what the application has it do", context do
+      session = open(context)
+      line = idle(context, session, "a", timeout: 200)
+      plan(context, fn _told, _results -> :ask end)
+      assert push(session, line, "m1", "b") == :ok
+      waiting("b")
+
+      assert [_first, %{data: %{outcome: :error, value: :timeout}}] =
+               await(fn -> with [_one] <- own_reports(context, line), do: nil end)
+    end
+  end
+
+  test "a fork that only ran a tool doesn't give its last answer again", context do
+    session = open(context)
+    line = idle(context, session, "a")
+
+    {:ok, ref} =
+      Shifu.push(session, {:call, "tests", %{}}, id: "c1", line: line, meta: %{message: false})
+
+    assert Shifu.await_reply(ref, 3_000) == :ok
+    assert_receive {:testing, ^line, tests}
+    send(tests, {:return, {:ok, "green"}})
+
+    assert [%{data: %{value: "ok"}}, %{data: %{outcome: :ok, value: nil}}] =
+             await(fn -> with [_one] <- own_reports(context, line), do: nil end)
+  end
+
   test "a fork writes that it is closed once the storage is there again", context do
     session = open(context)
     line = idle(context, session, "a")
