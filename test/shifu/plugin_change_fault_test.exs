@@ -300,28 +300,26 @@ defmodule Shifu.PluginChangeFaultTest do
     assert length(lists(context)) == 3
   end
 
-  test "a plugin that is only there for a call isn't started again once that is over", context do
-    test = self()
+  test "a call is denied if its tool is gone by the time that it can start", context do
+    run = fn _args, _context -> {:ok, "ran"} end
+    tools = {Shifu.Toolbox, tools: %{"a" => [run: run]}}
+    session = running(context, [Shifu.StaysOpen, Held.name(tools)])
+    :ok = send_and_wait(session, "m1", "hi")
+    _state = rest(context)
 
-    run = fn _args, _context ->
-      send(test, :running)
-      Process.sleep(:infinity)
-    end
-
-    parts = fn _thread -> %{tools: [%Shifu.Tool{name: "a", input_schema: %{}, run: run}]} end
-    session = running(context, [Step, Held.name({Brings, parts: parts})])
+    # As while processes change: no call starts. Whether that or the change of the tools is
+    # through first is up to chance otherwise.
+    :sys.replace_state(thread(context), &put_in(&1.runtime.holding?, true))
     :ok = push_and_wait(session, {:call, "a", %{}}, id: "c1")
-    assert_receive :running
-    assert Shifu.remove_plugin(session, Brings) == :ok
+    assert outcomes(context) == []
 
-    # So the next start would only be after a while.
     :sys.replace_state(thread(context), fn state ->
-      put_in(state.plugins.crashes[Brings], {4, System.monotonic_time(:millisecond)})
+      state = put_in(state.runtime.calls.config.tools, %{})
+      put_in(state.runtime.holding?, false)
     end)
 
-    Process.exit(plugin(context, Brings), :kill)
-    await(fn -> match?([{_id, :error, _crash}], outcomes(context)) end)
-    refute is_map_key(rest(context).plugins.processes, Brings)
+    :ok = Shifu.append(session, "n1", Entry.custom_recorded("note", nil))
+    await(fn -> match?([{_id, :denied, :not_registered}], outcomes(context)) end)
   end
 
   test "a plugin that breaks as its removal is written stays away", context do

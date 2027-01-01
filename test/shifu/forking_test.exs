@@ -458,7 +458,7 @@ defmodule Shifu.ForkingTest do
       script(context, [[{"back", %{"summary" => "again"}}]])
       :ok = send_and_wait(session, "m1", "look")
       assert_receive {:back, "again", tool}
-      :ok = Shifu.remove_plugin(session, Late)
+      :ok = Shifu.update_plugin(session, Late, [])
       :atomics.put(wait?, 1, 1)
       line = thread(context)
       send(tool, :go)

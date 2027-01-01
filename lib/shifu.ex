@@ -119,7 +119,7 @@ defmodule Shifu do
 
   `:plugins`, `:tools` and `:forks` are on the Tape, in a `:plugins_changed` entry, which
   is the first one of a new Tape. `add_plugin/3`, `update_plugin/3` and
-  `remove_plugin/2` change the list while the Session runs.
+  `remove_plugin/2` change the list while the Session runs, the last one while it is idle.
 
     * Without `:plugins` the Session has the list on its Tape. A Tape without one that
       has entries can't be started that way, which is `{:error, :no_plugin_list}`.
@@ -269,9 +269,8 @@ defmodule Shifu do
   Its `init` is asked again. Processes of it whose child specification is as before go
   on, the others are ended and started again, also if a tool of it runs.
 
-  Changing the options of `Shifu.Secrets` keeps the secrets that it takes out. It is
-  `{:error, :busy}` while there are any, which is until the line is idle, and the change
-  would turn `:redact` off.
+  If `:redact` of `Shifu.Secrets` is turned off, what was read before that is still taken
+  out, until the line is idle.
   """
   @spec update_plugin(session(), Shifu.Plugin.id(), keyword(), line: Entry.line()) :: reply()
   def update_plugin(session, plugin, plugin_opts, opts \\ []) when is_list(plugin_opts),
@@ -280,15 +279,12 @@ defmodule Shifu do
   @doc """
   Takes a plugin out of the list. See `add_plugin/3`.
 
-  Its private state is gone, what it has written to `assigns` stays. Tools of it that
-  run go on, and its processes stop once they have ended and their results are
-  written. A call of one of its tools that has not started yet is denied with
-  `:not_registered`.
+  The line has to be idle, and no call of it may be open, also none in the background:
+  otherwise it is `{:error, :busy}`, as with `rewind/4`. Try again after `{:idle, line}`,
+  or stop what goes on first. So no plugin is taken away from what still counts on it.
 
-  It is an error while another plugin needs one of its tools. `Shifu.Secrets` can't be
-  taken out while the open Run, or a call in the background, has read a secret, because
-  nothing would take it out of what is written. That is `{:error, :busy}`, try again
-  later.
+  Its private state is gone, what it has written to `assigns` stays. Its processes stop.
+  It is an error while another plugin needs one of its tools.
   """
   @spec remove_plugin(session(), Shifu.Plugin.id(), line: Entry.line()) :: reply()
   def remove_plugin(session, plugin, opts \\ []), do: configure(session, {:remove, plugin}, opts)

@@ -104,7 +104,8 @@ node can go down, and the same `Shifu.start_session/1` goes on where it was.
 
 The plugins, their options and their order are on the Tape as well, so
 `Shifu.start_session(id: "s_1", tape: tape)` is enough then. While the Session runs,
-`Shifu.add_plugin/3`, `Shifu.update_plugin/3` and `Shifu.remove_plugin/2` change them.
+`Shifu.add_plugin/3`, `Shifu.update_plugin/3` and `Shifu.remove_plugin/2` change them,
+the last one only while it is idle.
 Because of that, options may not hold anonymous functions or pids.
 
 `Shifu.rewind(session, id, position)` takes the Session back to an earlier entry:

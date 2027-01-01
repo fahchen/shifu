@@ -110,7 +110,7 @@ end
 
 - **读过以后，遮到空闲为止。** Run 1 读的，Run 2、Run 3 里也遮，不然 `curl -v` 把它打印出来就会写进 Tape，也发给模型。后台调用读过的，遮到它有结局为止，哪怕已经空闲。（已定，[TDR-0050](../tdr/plugins/TDR-0050-redact-until-idle.md)）从 `run_started` 的 [`fresh`](runs.md#开始和结束) 看得出是不是空闲过。（提案）
 - **没读过密钥时，不花时间。** 每条线各算各的。（已定）
-- **可以关。** `redact: false` 只读不遮，默认开着。（已定）
+- **可以关。** `redact: false` 只读不遮，默认开着。（已定）中途关掉，之前读过的仍然遮到原定的时候，之后读的不遮。（已定）
 - **`revise_entry` 最后把关，`prepare_entry` 也遮一遍。** 只在 `revise_entry` 里改模型的回答，会被拒绝，原因是 `{:changed_after, Shifu.Model}`，见[回答](model.md#回答)。两遍都遮，别的插件也看不到密钥。
 - **遮哪些。** 输入、参数、结果、`custom_recorded`、`assigns_changed` 的内容，和每种 Entry 的 `meta`。只有 `read_secret` 和 `read_variable` 自己的参数不动，不然名字里正好有很短的密钥时，就取不到值了。（已定）
 - **转义后的样子也认。** 打印、JSON 和网址里的都认。（已定）几个值重叠时整段一起换掉，用其中最长那个的名字。（已定）
@@ -181,7 +181,7 @@ end
 [插件列表](plugin-list.md)连同选项一起存。引用和来源都是普通数据，所以 Tape 上看得到密钥的名字、环境变量名和 vault 的键，看不到值。重启后照着列表恢复，值重新去取。
 
 - **运行时加名字。** `Shifu.update_plugin` 会问 `init`，所以新名字当场就查，缺了就报错，什么都不变。
-- **去掉 `Shifu.Secrets`。** 还有插件在 `required_tools` 里要它的工具，就不能去掉。没有的话，去掉以后没有人遮，所以还有值要遮时返回 `{:error, :busy}`，空闲以后再去掉。
+- **去掉 `Shifu.Secrets`。** 还有插件在 `required_tools` 里要它的工具，就不能去掉。没有的话，和别的插件一样，[空闲时才能去掉](plugin-list.md#运行时改)，那时已经没有值要遮。
 - **直接写进选项的密钥，Shifu 认不出来。** `Shifu.Model` 拒绝直接写的 `api_key`，也拒绝直接写在 `authorization`、`x-api-key` 这类请求头里的值，见[请求](model.md#请求)。别的地方认不出来。
 - **rewind 退列表，不退值。** 名字和来源跟着退，加回来的先问 `init`。值仍然用时现取。
 

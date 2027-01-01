@@ -31,7 +31,8 @@ defmodule Shifu.Secrets do
     * `:variables` - the same for what isn't secret. It may be written here as it is,
       and is then stored as it is.
 
-    * `:redact` - `false` to only read, and take nothing out. `true` by default.
+    * `:redact` - `false` to only read, and take nothing out. `true` by default. If it is
+      turned off while the Session runs, what was read before is still taken out.
     * `:source_timeout` - positive milliseconds for each source read, including the
       check at startup. Defaults to `5_000`.
 
@@ -152,7 +153,7 @@ defmodule Shifu.Secrets do
         tool(:secret, named.secret, redact?, timeout),
         tool(:variable, named.variable, redact?, timeout)
       ],
-      private: %{redact: redact?, reads: %{}},
+      private: %{reads: %{}},
       # The variables are apart, so a change of the list that only names others leaves
       # the keeper, and what it has, as it is.
       children: [{Keeper, name: keeper(thread), thread: thread}, env_spec(thread, env)]
@@ -167,7 +168,7 @@ defmodule Shifu.Secrets do
   def revise_entry(session, entry), do: clean(session, entry)
 
   @impl Shifu.Plugin
-  def apply_entry(%{private: %{redact: true, reads: reads}} = session, entry),
+  def apply_entry(%{private: %{reads: reads}} = session, entry),
     do: put_private(session, :reads, reads_after(reads, session, entry))
 
   defp reads_after(

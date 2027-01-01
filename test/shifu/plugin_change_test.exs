@@ -200,7 +200,7 @@ defmodule Shifu.PluginChangeTest do
   end
 
   describe "a plugin that is taken out" do
-    test "has its processes until its running tool is done", context do
+    test "stays while one of its tools runs, and its processes end once it is gone", context do
       test = self()
 
       parts = fn thread ->
@@ -220,16 +220,63 @@ defmodule Shifu.PluginChangeTest do
       :ok = push_and_wait(session, {:call, "slow", %{}}, id: "1")
       assert_receive {:running, id, tool}
 
-      changed(context, Shifu.remove_plugin(session, Brings))
-      assert Process.alive?(child)
-      assert push_and_wait(session, {:call, "slow", %{}}, id: "2") == {:rejected, :not_registered}
-
-      monitor = Process.monitor(child)
+      assert Shifu.remove_plugin(session, Brings) == {:error, :busy}
+      assert lists(context) == [[Brings]]
       send(tool, {:return, "done"})
-      assert_receive {:DOWN, ^monitor, :process, ^child, _reason}
+      await_idle(context)
 
       assert %{data: %{call_id: ^id, outcome: :ok, value: "done"}} =
                Enum.find(entries(context), &(&1.type == :call_finished))
+
+      monitor = Process.monitor(child)
+      changed(context, Shifu.remove_plugin(session, Brings))
+      assert_receive {:DOWN, ^monitor, :process, ^child, _reason}
+      assert push_and_wait(session, {:call, "slow", %{}}, id: "2") == {:rejected, :not_registered}
+    end
+
+    test "stays while a call in the background runs, also if the line is idle", context do
+      tools = toolbox(%{"slow" => [run: waits()]})
+      session = running(context, [Counter, Held.name(tools)])
+      :ok = push_and_wait(session, {:call, "slow", %{}}, id: "1", background: true)
+      assert_receive {:running, _id, tool}
+      await_idle(context)
+
+      # It isn't the one that has the tool.
+      assert Shifu.remove_plugin(session, Counter) == {:error, :busy}
+      changed(context, Shifu.update_plugin(session, Counter, step: 2))
+
+      send(tool, {:return, "done"})
+      await(fn -> :call_finished in types(context) end)
+      await_idle(context)
+      changed(context, Shifu.remove_plugin(session, Counter))
+    end
+
+    test "stays between two Runs, when nothing is open but the line isn't idle", context do
+      test = self()
+      # The first Run ends with the fourth entry, and there is another one after it.
+      proposes = fn session ->
+        if session.run == nil and session.number == 4, do: :run, else: :pass
+      end
+
+      session = running(context, [Held.name({Step, propose: proposes}), Counter])
+      _state = rest(context)
+
+      # The input with the start of its Run is one group, and the end of it the next.
+      FaultyTape.after_group(context.faults, 2, fn ->
+        send(test, {:writing, self()})
+        receive(do: (:go_on -> :ok))
+      end)
+
+      {:ok, _ref} = Shifu.push(session, {:user, "hi"}, id: "m1")
+      assert_receive {:writing, writer}
+      removing = Task.async(fn -> Shifu.remove_plugin(session, Counter) end)
+      await_mail(writer)
+      send(writer, :go_on)
+      assert Task.await(removing) == {:error, :busy}
+
+      await_idle(context)
+      assert Enum.count(types(context), &(&1 == :run_finished)) == 2
+      changed(context, Shifu.remove_plugin(session, Counter))
     end
 
     test "doesn't come back if it broke and was about to", context do
@@ -239,30 +286,6 @@ defmodule Shifu.PluginChangeTest do
       # Its last tool is done by then.
       gone = LinePlugins.drain(%{plugins | draining: [Brings], processes: processes}, [])
       assert gone.processes == plugins.processes
-    end
-
-    test "has a call of its tool that did not start denied", context do
-      test = self()
-      session = running(context, [toolbox(%{"a" => [run: &__MODULE__.echo/2]})])
-      _state = rest(context)
-
-      FaultyTape.break(context.faults, :append, fn _id, _line, _expected, _entries, _opts ->
-        send(test, {:writing, self()})
-        receive(do: (:go_on -> :ok))
-      end)
-
-      call = Task.async(fn -> push_and_wait(session, {:call, "a", %{}}, id: "1") end)
-      assert_receive {:writing, writer}
-      remove = Task.async(fn -> Shifu.remove_plugin(session, Toolbox) end)
-      await_mail(writer)
-      send(writer, :go_on)
-
-      assert Task.await(call) == :ok
-      assert Task.await(remove) == :ok
-      await(fn -> :call_finished in types(context) end)
-
-      assert %{data: %{outcome: :denied, value: :not_registered}} =
-               Enum.find(entries(context), &(&1.type == :call_finished))
     end
   end
 
@@ -405,16 +428,25 @@ defmodule Shifu.PluginChangeTest do
       refute inspect(entries(context)) =~ "value-of-a"
     end
 
-    test "can't be taken out, or stop redacting, until the line is idle", context do
+    test "still takes out what was read before it was turned off, and nothing read after",
+         context do
       {session, tool} = reads(context)
-      assert Shifu.remove_plugin(session, Secrets) == {:error, :busy}
-      assert Shifu.update_plugin(session, Secrets, redact: false) == {:error, :busy}
+
+      changed(
+        context,
+        Shifu.update_plugin(session, Secrets, secrets() |> elem(1) |> Keyword.put(:redact, false))
+      )
 
       send(tool, :go_on)
       await(fn -> Enum.count(types(context), &(&1 == :call_finished)) == 2 end)
-      :ok = Shifu.stop(session, "s1", :run)
+      refute inspect(entries(context)) =~ "value-of-a"
+
       await_idle(context)
-      changed(context, Shifu.remove_plugin(session, Secrets))
+      :ok = push_and_wait(session, {:call, "use", %{}}, id: "2")
+      assert_receive {:read, tool}
+      send(tool, :go_on)
+      await(fn -> Enum.count(types(context), &(&1 == :call_finished)) == 4 end)
+      assert inspect(entries(context)) =~ "value-of-a"
     end
 
     test "can't be taken out while a plugin needs it", context do

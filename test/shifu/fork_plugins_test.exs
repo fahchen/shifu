@@ -205,7 +205,7 @@ defmodule Shifu.ForkPluginsTest do
 
   test "a change of the plugins on one line leaves the other as it was", context do
     session = open(context)
-    {_tool, _held, first} = running(context, session, "a")
+    {tool, _held, first} = running(context, session, "a")
     main = runtime(context, "main").kernel.config.plugins
 
     assert Shifu.add_plugin(session, Notes, line: first) == :ok
@@ -225,7 +225,10 @@ defmodule Shifu.ForkPluginsTest do
 
     own = processes(context, first, {Tagged, :own})
     monitor = Process.monitor(own)
-    assert Shifu.remove_plugin(session, {Tagged, :own}, line: first) == :ok
+    assert Shifu.remove_plugin(session, {Tagged, :own}, line: first) == {:error, :busy}
+    send(tool, {:say, "a"})
+    await(fn -> outcome(context, "a") end)
+    assert await(fn -> Shifu.remove_plugin(session, {Tagged, :own}, line: first) == :ok end)
     assert_receive {:DOWN, ^monitor, :process, ^own, _reason}
     assert processes(context, "main", {Tagged, :main}) != nil
   end

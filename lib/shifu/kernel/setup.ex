@@ -13,7 +13,6 @@ defmodule Shifu.Kernel.Setup do
   alias Shifu.Kernel.State
   alias Shifu.Plugin
   alias Shifu.PluginCrash
-  alias Shifu.Secrets.Scope
 
   typed_structor do
     @typedoc """
@@ -80,30 +79,12 @@ defmodule Shifu.Kernel.Setup do
     end
   end
 
-  @doc """
-  Whether the list of plugins may change on a line with that state, which is `idle?`.
+  @doc "Whether the change takes a plugin out of the list that a line with that state has."
+  @spec removes?(t(), State.t()) :: boolean()
+  def removes?(%__MODULE__{state: %{config: config}}, %State{config: before}),
+    do: ids(before) -- ids(config) != []
 
-  Without `Shifu.Secrets` nothing takes out what was read, so that waits until the line is
-  idle. What a fork shares of the processes, `Shifu.Kernel.LinePlugins` has looked at.
-  """
-  @spec may_replace(t(), State.t(), idle? :: boolean()) :: :ok | {:error, :busy}
-  def may_replace(%__MODULE__{} = setup, %State{config: config, session: session}, idle?) do
-    in_use? =
-      Enum.any?(config.plugins, fn plugin ->
-        id = PluginConfig.id(plugin)
-
-        plugin.module == Shifu.Secrets and reads_left?(session.private[id], idle?) and
-          not redacts?(setup.state.config.plugins, id)
-      end)
-
-    if in_use?, do: {:error, :busy}, else: :ok
-  end
-
-  defp reads_left?(%{reads: reads}, idle?),
-    do: map_size(if(idle?, do: Scope.idle(reads), else: reads)) > 0
-
-  defp redacts?(plugins, id),
-    do: Enum.any?(plugins, &(PluginConfig.id(&1) == id and Keyword.get(&1.opts, :redact, true)))
+  defp ids(%Config{plugins: plugins}), do: Enum.map(plugins, &PluginConfig.id/1)
 
   defp required(config, required_tools) do
     missing =

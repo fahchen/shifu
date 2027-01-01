@@ -105,7 +105,8 @@ The first version. Nothing is released yet.
 - **The list of plugins is on the Tape.** An entry `:plugins_changed` holds the plugins with
   their options and order, `:tools` and `:forks`. A Session can be opened again without
   `:plugins`. `Shifu.add_plugin/3`, `Shifu.update_plugin/3` and `Shifu.remove_plugin/2` change
-  the list while it runs. So options have to be storable: anonymous functions, pids, references
+  the list while it runs. To take one out the line has to be idle with no open call, or it is
+  `{:error, :busy}`. So options have to be storable: anonymous functions, pids, references
   and ports fail the start with `{:error, {:unstorable_option, plugin, option}}`, and a named
   function such as `&MyApp.key/0` doesn't.
 - **References in the options of the model.** The `:api_key` and header values of a provider
@@ -120,8 +121,8 @@ The first version. Nothing is released yet.
   value of a secret is not in it. A source has 5 seconds to answer, or `:source_timeout`.
 - **Secrets are taken out of the Tape.** Before an entry is written, `Shifu.Secrets` replaces
   the secrets that were read since the line was idle with `[secret:name]`, unless
-  `redact: false`. The model may repeat in one Run what a tool has read in another. While the
-  line has such secrets, `Shifu.Secrets` can't be taken out and `:redact` can't be turned off.
+  `redact: false`. The model may repeat in one Run what a tool has read in another. If
+  `:redact` is turned off, those that were read before are still taken out until then.
   `Shifu.Secrets.redact/2` does the same for output that doesn't go through plugins, and
   `Shifu.Secrets.hidden_env/1` keeps the variables of secrets from a command.
 - **Sessions.** `Shifu.start_session/1` starts a Session or goes on with the one on the Tape,

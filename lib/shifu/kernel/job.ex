@@ -119,8 +119,11 @@ defmodule Shifu.Kernel.Job do
   defp compute_about({:change, {_setup, true}}, draft, _context),
     do: {if(busy?(draft.state), do: {:error, :busy}, else: :ok), draft}
 
-  defp compute_about({:change, {setup, false}}, draft, _context),
-    do: {Setup.may_replace(setup, draft.state, draft.fresh?), draft}
+  defp compute_about({:change, {setup, false}}, %{state: state} = draft, _context) do
+    # Between two Runs nothing is open, but the line isn't idle.
+    works? = busy?(state) or not draft.fresh?
+    {if(works? and Setup.removes?(setup, state), do: {:error, :busy}, else: :ok), draft}
+  end
 
   defp compute_about({:rewind, _id, wanted}, draft, context),
     do: {ModelRewind.target(context, draft.state, wanted), draft}

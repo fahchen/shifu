@@ -109,7 +109,7 @@ defmodule Shifu.RestartTest do
 
     # The state is computed again, without the tool. Its call goes on.
     line = thread(context)
-    assert Shifu.remove_plugin(session, Shifu.Toolbox) == :ok
+    assert Shifu.update_plugin(session, Shifu.Toolbox, tools: %{}) == :ok
     _state = rest(context)
     assert Shifu.call_state(session, id) == {:ok, :running}
     send(pid, {:ok, "done"})
