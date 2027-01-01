@@ -18,8 +18,14 @@ defmodule Shifu.Plugins.Bash do
 
   Whoever follows the Session gets the output while the command runs, as
   `{:notice, {:output, call_id, piece}}`, see `Shifu.subscribe/2`. A piece is a binary as it comes,
-  which may end within a line or a character. It is all of the output, and **secrets aren't
-  taken out of it**: only the result goes through `Shifu.Plugins.Secrets`.
+  which may end within a line or a character. The pieces are all of the output.
+
+  > #### The pieces may hold secrets {: .warning}
+  >
+  > Only the result goes through `Shifu.Plugins.Secrets`, the pieces don't. If a command prints
+  > a key, whoever follows the Session sees it. So don't store the pieces, write them to a log
+  > or show them to somebody who may not know the keys. Take the result for that, which is on
+  > the Tape once the command has ended.
 
   ## Options
 
