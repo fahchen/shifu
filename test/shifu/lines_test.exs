@@ -503,6 +503,36 @@ defmodule Shifu.LinesTest do
       assert entries |> all() |> Lines.how("1") == :closed
     end
 
+    # A call that ends as its line is closed doesn't say which fork it was for.
+    test "has nothing to be taken once the call that it reports for has ended" do
+      opened = [{{"main", 1}, fork_call()}, {{"1", 1}, Entry.fork_started({"main", 1})}]
+      ended = {{"main", 2}, Entry.call_finished({"main", 1}, :cancelled, nil)}
+      reported = {{"1", 2}, Entry.fork_reported("1", :cancelled, nil, calls: [{"main", 1}])}
+      untaken? = &([opened, &1] |> Enum.concat() |> written() |> all() |> Lines.untaken?("main"))
+
+      assert untaken?.([reported])
+      refute untaken?.([ended, reported])
+      refute untaken?.([reported, ended])
+    end
+
+    test "has nothing to be taken from one below it if the one in between is closed" do
+      opened =
+        for {line, above} <- [{"1", "main"}, {"1/2", "1"}, {"1/2/2", "1/2"}],
+            number = if(above == "main", do: 1, else: 2),
+            entry <- [
+              {{above, number}, fork_call()},
+              {{line, 1}, Entry.fork_started({above, number})}
+            ],
+            do: entry
+
+      closed = {{"1/2", 3}, Entry.fork_closed(:closed)}
+      reported = {{"1/2/2", 2}, Entry.fork_reported("1/2/2", :ok, "a")}
+      untaken? = &([opened, &1] |> Enum.concat() |> written() |> all() |> Lines.untaken?("1"))
+
+      assert untaken?.([reported])
+      refute untaken?.([closed, reported])
+    end
+
     test "has what it reports taken once by the line above" do
       reports = fn entries -> entries |> all() |> Lines.reports("main") end
 

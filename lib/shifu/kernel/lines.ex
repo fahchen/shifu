@@ -38,6 +38,7 @@ defmodule Shifu.Kernel.Lines do
         newest first
       * `forks` - how each one is, see `t:fork/0`
       * `reports` - what forks have concluded with that wasn't taken yet, oldest first
+      * `about` - the fork that each open call is about
       * `sent` - which IDs the application has sent to forks, see `sent?/3`
     """
 
@@ -45,6 +46,7 @@ defmodule Shifu.Kernel.Lines do
     field :jumps, %{optional(Entry.line()) => [{Entry.line_number(), Entry.from()}]}, default: %{}
     field :forks, %{optional(Entry.line()) => fork()}, default: %{}
     field :reports, [report()], default: []
+    field :about, %{optional(Entry.call_id()) => Entry.line()}, default: %{}
     field :sent, MapSet.t({Entry.line(), term()}), default: MapSet.new()
   end
 
@@ -61,7 +63,7 @@ defmodule Shifu.Kernel.Lines do
   @typedoc """
     * `limit` - the time limit for what it is asked to do, in milliseconds
     * `asked` - the calls that wait for its next report
-    * `ended` - those of them that don't wait any more
+    * `ended` - the calls about it that have ended, and that it hasn't named in a report
     * `copied` - the number of the last report that was copied to the line it is from
   """
   @type fork :: %{
@@ -177,18 +179,27 @@ defmodule Shifu.Kernel.Lines do
   defp note(lines, %Entry{type: :thread_rewound} = entry), do: jump(lines, entry)
 
   # Two lines have no order, so this may come after what the fork has written.
-  defp note(lines, %Entry{type: :call_requested, data: %{fork: true, args: args}} = entry),
-    do: change(lines, child(Entry.position(entry)), &%{&1 | limit: args[:timeout]})
+  defp note(lines, %Entry{type: :call_requested, data: %{fork: true, args: args}} = entry) do
+    call = Entry.position(entry)
+
+    lines = put_in(lines.about[call], child(call))
+    change(lines, child(call), &%{&1 | limit: args[:timeout]})
+  end
+
+  defp note(
+         lines,
+         %Entry{type: :call_requested, data: %{fork: :continue, args: %{"line" => fork}}} = entry
+       ),
+       do: put_in(lines.about[Entry.position(entry)], fork)
 
   # Only on its own line. A fork cancels for itself what is open where it goes on from.
   defp note(lines, %Entry{
          type: :call_finished,
          line: line,
-         data: %{call_id: {line, _number} = call, meta: meta}
+         data: %{call_id: {line, _number} = call}
        }) do
     name = child(call)
-    left = for report <- lines.reports, report.calls != [call], do: without(report, call)
-    lines = ended(%{lines | reports: left}, meta[:fork], call)
+    lines = ended(lines, call)
 
     # Nothing of it will ever be there.
     if match?(%{^name => %{how: :requested}}, lines.forks),
@@ -210,7 +221,7 @@ defmodule Shifu.Kernel.Lines do
   defp note(lines, %Entry{type: :fork_reported, line: line, data: %{fork: line} = data} = entry) do
     lines
     |> reported(entry, data.calls, {data.outcome, data.value, data.meta})
-    |> change(line, &%{&1 | how: :idle, asked: [], ended: []})
+    |> change(line, &%{&1 | how: :idle, asked: [], ended: &1.ended -- data.calls})
   end
 
   # The line it is from has a copy.
@@ -230,7 +241,7 @@ defmodule Shifu.Kernel.Lines do
         %{calls: calls} -> reported(lines, entry, calls, {:cancelled, nil, %{}})
       end
 
-    change(lines, line, &%{&1 | how: :closed, asked: [], ended: []})
+    change(lines, line, &%{&1 | how: :closed, asked: [], ended: &1.ended -- data.calls})
   end
 
   defp note(lines, %Entry{}), do: lines
@@ -241,13 +252,20 @@ defmodule Shifu.Kernel.Lines do
   defp change(lines, fork, fun),
     do: %{lines | forks: Map.put(lines.forks, fork, fun.(Map.get(lines.forks, fork, @new)))}
 
-  # The report will name it all the same.
-  defp ended(%{forks: forks} = lines, fork, call) do
-    case forks do
-      %{^fork => %{asked: asked}} ->
-        if call in asked, do: change(lines, fork, &%{&1 | ended: [call | &1.ended]}), else: lines
+  # The fork may have reported for it, or does so later and names it all the same.
+  defp ended(lines, call) do
+    {fork, about} = Map.pop(lines.about, call)
+    lines = %{lines | about: about}
 
-      _of_no_fork ->
+    cond do
+      Enum.any?(lines.reports, &(call in &1.calls)) ->
+        left = for report <- lines.reports, report.calls != [call], do: without(report, call)
+        %{lines | reports: left}
+
+      is_map_key(lines.forks, fork) ->
+        change(lines, fork, &%{&1 | ended: [call | &1.ended]})
+
+      true ->
         lines
     end
   end
@@ -321,8 +339,11 @@ defmodule Shifu.Kernel.Lines do
 
   @doc "Whether a line, or a fork below it, has yet to take what a fork of its own has reported."
   @spec untaken?(t(), Entry.line()) :: boolean()
-  def untaken?(%__MODULE__{reports: reports}, line),
-    do: Enum.any?(reports, &below?(&1.fork, line))
+  def untaken?(%__MODULE__{reports: reports} = lines, line) do
+    Enum.any?(reports, fn %{fork: fork} ->
+      below?(fork, line) and how(lines, parent(fork)) != :closed
+    end)
+  end
 
   @doc "The last number of a line, 0 if it has none."
   @spec last(t(), Entry.line()) :: non_neg_integer()
