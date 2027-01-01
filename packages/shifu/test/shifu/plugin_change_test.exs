@@ -389,7 +389,7 @@ defmodule Shifu.PluginChangeTest do
       assert Shifu.stop(session, "s2", second) == :ok
 
       send(starting, :go_on)
-      await(fn -> not rest(context).runtime.starting? end)
+      await(fn -> not rest(context).runtime.holding? end)
       assert %{status: :requested} = rest(context).runtime.calls.open[second]
 
       :ok = :sys.resume(runs_it)
