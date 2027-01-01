@@ -319,6 +319,11 @@ defmodule Shifu.Kernel.Lines do
   def reports(%__MODULE__{reports: reports}, line),
     do: Enum.filter(reports, &(parent(&1.fork) == line))
 
+  @doc "Whether a line, or a fork below it, has yet to take what a fork of its own has reported."
+  @spec untaken?(t(), Entry.line()) :: boolean()
+  def untaken?(%__MODULE__{reports: reports}, line),
+    do: Enum.any?(reports, &below?(&1.fork, line))
+
   @doc "The last number of a line, 0 if it has none."
   @spec last(t(), Entry.line()) :: non_neg_integer()
   def last(%__MODULE__{last: last}, line), do: Map.get(last, line, 0)

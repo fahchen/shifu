@@ -1009,6 +1009,28 @@ defmodule Shifu.ContinueForkTest do
       assert types(context, outer, :fork_closed) == []
     end
 
+    test "an idle fork takes what one below it reported right before a restart", context do
+      session = open(context)
+      outer = idle(context, session, "a")
+      :ok = fork_and_wait(session, "b", id: "b", line: outer)
+      await(fn -> match?([_first, _second], own_reports(context, outer)) end)
+      inner = Forked.name(context, "b")
+      over(context, session)
+      hold(context, outer)
+      assert push(session, inner, "m1", "c") == :ok
+      writer = holding()
+      [_opened, report] = types(context, inner, :fork_reported)
+      cut(context)
+      Process.exit(writer, :kill)
+
+      again(context)
+      at = Entry.position(report)
+
+      await(fn ->
+        Enum.any?(types(context, outer, :fork_reported), &match?(%{data: %{at: ^at}}, &1))
+      end)
+    end
+
     test "one below an idle fork goes on after the plugins have changed", context do
       session =
         open(context, [Held.name({Starting, fun: fn -> Agent.start_link(fn -> 1 end) end})])

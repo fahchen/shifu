@@ -5,7 +5,7 @@ defmodule Shifu.Kernel.ForkFlow do
   The rules it follows:
 
     * A fork that has something to do has processes, and so has each line above it. An idle
-      one is started once somebody wants something of it.
+      one is started once somebody wants something of it, or a fork of its own has reported.
     * A call that gives a fork something to do ends with what the fork reports next, once what
       it was given is on its line. Of a report that no call waits for, this line gets a copy.
       Both are read from the Tape, so they don't get lost, and none is taken twice.
@@ -204,7 +204,7 @@ defmodule Shifu.Kernel.ForkFlow do
     for fork <- Lines.open_forks(lines, line),
         not is_map_key(runtime.forks.up, fork),
         Lines.how(lines, fork) == :running or Lines.running?(lines, fork) or
-          waiting(runtime, fork) != [],
+          Lines.untaken?(lines, fork) or waiting(runtime, fork) != [],
         reduce: runtime do
       runtime -> start_processes(runtime, fork)
     end
