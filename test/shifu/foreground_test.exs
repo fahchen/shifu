@@ -209,4 +209,31 @@ defmodule Shifu.ForegroundTest do
     send(task, {:done, "up"})
     await_idle(context)
   end
+
+  test "a call that runs again after a restart sees the Session of its request", context do
+    test = self()
+
+    run = fn _args, %{session: session} = tool ->
+      send(test, {:seen, session.assigns[:step], self()})
+      receive do: ({:done, value} -> {:ok, {value, tool.call_id}})
+    end
+
+    options = [toolbox: %{"deploy" => [run: run, max_retries: 2]}, snapshot_every: 1]
+    session = start(context, options)
+    :ok = Shifu.assign(session, :step, 1)
+    :ok = push_and_wait(session, {:call, "deploy", %{}}, id: "deploy", background: true)
+    assert_receive {:seen, 1, _task}
+    [{id, _call}] = Map.to_list(Shifu.status(session).calls)
+    :ok = Shifu.assign(session, :step, 2)
+    assert Shifu.foreground(session, id) == :ok
+
+    supervisor = Shifu.Kernel.Names.whereis({:session, context.id})
+    monitor = Process.monitor(supervisor)
+    Process.exit(supervisor, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^supervisor, :killed}
+    start_again(context, options)
+    assert_receive {:seen, 1, task}
+    send(task, {:done, "up"})
+    await_idle(context)
+  end
 end

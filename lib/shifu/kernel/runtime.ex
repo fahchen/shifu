@@ -1215,7 +1215,8 @@ defmodule Shifu.Kernel.Runtime do
 
   Only of the main line, and only once the plugins have seen everything. A call that is to
   run again after a restart sees the Session of its request, and that comes from the Tape,
-  so there is no snapshot after it for now.
+  so there is no snapshot after it for now. One in the background doesn't run again, but it may
+  be moved to the foreground later.
   """
   @spec snapshot(t()) :: t()
   def snapshot(%__MODULE__{line: @main, behind: nil} = runtime) do
