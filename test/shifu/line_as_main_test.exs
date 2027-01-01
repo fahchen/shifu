@@ -17,6 +17,7 @@ defmodule Shifu.LineAsMainTest do
   alias Shifu.Forking
   alias Shifu.LinesTape
   alias Shifu.Model.Conversation
+  alias Shifu.Plugin
   alias Shifu.Session
 
   @start {"main", 0}
@@ -36,7 +37,6 @@ defmodule Shifu.LineAsMainTest do
     propose: 6,
     finish: 5,
     input: 3,
-    retract: 2,
     defer: 1,
     stop: 1,
     compact: 1,
@@ -168,8 +168,11 @@ defmodule Shifu.LineAsMainTest do
     step(Enum.random(@choices), tape, line, session(tape, line), number)
   end
 
-  defp step(:propose, tape, line, session, _number),
-    do: write(tape, line, Enum.find_value(@proposing, [], &proposed(&1, session)))
+  # The first one that doesn't pass decides, as in the kernel.
+  defp step(:propose, tape, line, session, _number) do
+    answer = Enum.find_value(@proposing, :pass, &proposed(&1, session))
+    write(tape, line, next(answer, session))
+  end
 
   defp step(:finish, tape, line, session, number) do
     case open(session) do
@@ -179,15 +182,7 @@ defmodule Shifu.LineAsMainTest do
   end
 
   defp step(:input, tape, line, _session, number),
-    do: write(tape, line, [Entry.input_received("m#{number}", "input #{number}")])
-
-  # Any one that is on the path, also if the model has seen it, or it was taken back before.
-  defp step(:retract, tape, line, _session, _number) do
-    case for(%{type: :input_received, data: data} <- path_entries(tape, line), do: data.input_id) do
-      [] -> tape
-      ids -> write(tape, line, [DefaultLoop.retract_input(Enum.random(ids))])
-    end
-  end
+    do: write_in_run(tape, line, :model, Entry.input_received("m#{number}", "input #{number}"))
 
   defp step(:defer, tape, line, session, _number) do
     case for({id, %{mode: :foreground, tool: tool}} <- open(session), tool != "model", do: id) do
@@ -204,7 +199,12 @@ defmodule Shifu.LineAsMainTest do
           do: Entry.call_finished(id, :cancelled, nil)
 
     stop = [Entry.stop_requested(:run, "s#{number}") | ended]
-    write(tape, line, Enum.concat(stop, [Entry.run_finished(:stopped)]))
+
+    write(
+      tape,
+      line,
+      Enum.concat(stop, [Entry.run_finished(session.run.id, :cancelled, :stopped)])
+    )
   end
 
   defp step(:compact, tape, line, _session, number) do
@@ -229,12 +229,12 @@ defmodule Shifu.LineAsMainTest do
 
   defp step(:fork, tape, line, _session, number) do
     requested = Entry.fork_requested(%{text: "go", from: nil}, source: {:app, "f#{number}"})
-    tape = LinesTape.add(tape, line, requested)
+    tape = write_in_run(tape, line, :call, requested)
     fork = tape |> LinesTape.tip(line) |> Shifu.Kernel.Lines.child()
 
     tape
     |> LinesTape.go_on(fork, Enum.random([@start | path(tape, line)]))
-    |> LinesTape.add(fork, Entry.input_received({:shifu_fork, fork}, "task #{number}"))
+    |> write_in_run(fork, :model, Entry.input_received({:shifu_fork, fork}, "task #{number}"))
   end
 
   defp random_line(tape), do: Enum.random(["main" | Map.keys(tape.last) -- ["main"]])
@@ -242,13 +242,32 @@ defmodule Shifu.LineAsMainTest do
   defp open(session), do: for({_id, %{outcome: nil}} = call <- session.calls, do: call)
   defp idle?(session), do: session.run == nil and open(session) == []
 
-  # What a plugin wants next, `nil` if that is nothing.
+  # With a Run, if there is none yet.
+  defp write_in_run(tape, line, kind, entry) do
+    {_calls, run} = LinesTape.open(tape, LinesTape.tip(tape, line))
+    write(tape, line, if(run, do: [entry], else: [Entry.run_started(kind, true), entry]))
+  end
+
+  # What a plugin says, `nil` if it passes.
   defp proposed(plugin, session) do
     case plugin.propose(Session.view(session, plugin)) do
-      {:ok, entries} -> Enum.map(entries, &from(&1, plugin))
-      _nothing_now -> nil
+      :pass -> nil
+      {:ok, entries} -> {:ok, Enum.map(entries, &from(&1, plugin))}
+      other -> other
     end
   end
+
+  # What the kernel makes of it.
+  defp next(:pass, %{run: nil}), do: []
+
+  defp next(:pass, %{run: run} = session),
+    do: if(Plugin.busy?(session), do: [], else: [Entry.run_finished(run.id, :completed)])
+
+  defp next(:run, _session), do: [Entry.run_started(:model, false)]
+  defp next({:fail, reason}, session), do: [Entry.run_finished(session.run.id, :failed, reason)]
+  defp next({:ok, entries}, %{run: nil}), do: [Entry.run_started(:call, true) | entries]
+  defp next({:ok, entries}, _session), do: entries
+  defp next(_wait, _session), do: []
 
   # As the kernel notes who has proposed a call.
   defp from(%{type: :call_requested, data: %{source: nil}} = entry, plugin),

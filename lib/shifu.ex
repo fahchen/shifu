@@ -6,7 +6,7 @@ defmodule Shifu do
   you get by applying those entries in order. Three layers build on that:
 
     * the kernel writes entries, and runs calls from beginning to end
-    * a loop plugin decides when to ask the model and when a Run is over
+    * a loop plugin decides when to ask the model
     * the application adds pausing, approval and the like
 
   This module is what an application uses. Plugins and the tools they bring are
@@ -20,7 +20,7 @@ defmodule Shifu do
         )
 
       :ok = Shifu.subscribe(session)
-      {:ok, ref} = Shifu.send_input(session, "m_1", "Where is this function defined?")
+      {:ok, ref} = Shifu.push(session, {:user, "Where is this function defined?"})
       :ok = Shifu.await_reply(ref)
 
   ## Answers
@@ -30,7 +30,10 @@ defmodule Shifu do
   under the same ID again, it is never written twice. `{:rejected, reason}` is
   final.
 
-  All of them wait for that answer, except `send_input/4`. It returns `{:ok, ref}`
+  Each line has a process of its own that answers. If the one of a fork isn't there, because
+  it is about to start or has just broken, that is `{:error, :restarting}`.
+
+  All of them wait for that answer, except `push/3` and `fork/3`. They return `{:ok, ref}`
   as soon as the input is sent, and the answer comes later, exactly one for each
   `ref`, see `check_reply/2` and `await_reply/2`. So an input isn't received before
   its answer is `:ok`: keep it until then.
@@ -53,7 +56,9 @@ defmodule Shifu do
   Which Session: its ID, which `start_session/1` returns. It stays good while the
   processes of the Session restart.
 
-  What a plugin or a tool has, a `t:thread/0`, stands for its Session, too.
+  What a plugin or a tool has, a `t:thread/0`, stands for its line of the Session. So
+  without `:line` it is that line the functions of this module are about, which is the main
+  one for an ID.
   """
   @type session :: String.t() | thread()
 
@@ -65,7 +70,7 @@ defmodule Shifu do
 
   @type reply :: :ok | {:rejected, reason :: term()} | {:error, reason :: term()}
 
-  @typedoc "Stands for an input that was sent and waits for its answer, see `send_input/4`."
+  @typedoc "Stands for what was pushed and waits for its answer, see `push/3`."
   @opaque ref :: :gen_server.request_id()
 
   @type option ::
@@ -76,6 +81,9 @@ defmodule Shifu do
           | {:forks, %{optional(String.t()) => [plugins: [Shifu.Plugin.spec()]]}}
           | {:snapshot_every, pos_integer()}
           | {:max_proposals, pos_integer() | :infinity}
+          | {:max_run_restarts, non_neg_integer()}
+          | {:plugin_restart_delay, non_neg_integer()}
+          | {:leftover_timeout, non_neg_integer()}
 
   @doc """
   Starts a Session, or continues the one that is on the Tape.
@@ -98,6 +106,14 @@ defmodule Shifu do
       happens, 100 by default. After that the plugins aren't asked any more until the
       next message, and subscribers get a notice: usually a plugin forgot when to stop.
       With `:infinity` such a plugin fills the Tape, until somebody notices.
+    * `:max_run_restarts` - how often in a row a Run is cut off by a crash and goes on, 5 by
+      default. The next time it ends as `:crashed`, and the line waits for an input. A Run
+      that ends in any other way than `:failed` has the count begin anew.
+    * `:plugin_restart_delay` - milliseconds before each restart of a plugin whose process
+      broke, 1000 by default. After five in a row it is given up.
+    * `:leftover_timeout` - milliseconds that each process which a killed Session, or a
+      killed process of a plugin, has left behind may take to end, 5000 by default. Then it
+      is killed, too. What replaces it starts only after that.
 
   ## The list of plugins
 
@@ -163,8 +179,9 @@ defmodule Shifu do
   The calling process closes it, and waits until its processes have ended: the calls
   first, then the processes of plugins, then the rest. There is no time limit, and it
   holds up no other Session. A call that is cut off this way is `:unknown` with
-  `:lost` once the Session is started again, unless its tool has `:resend`, as the one of
-  `Shifu.Model` does: then it runs again.
+  `:lost`, unless its tool has another try left, or `:resend`, as the one of `Shifu.Model`
+  has: then it runs again once the Session is started again. One in the background is
+  `:unknown` with `:restarted` in any case.
   """
   @spec close_session(String.t()) :: :ok | {:error, :not_found}
   def close_session(id), do: SessionSupervisor.close(id)
@@ -199,8 +216,8 @@ defmodule Shifu do
   def variable(name) when is_binary(name), do: %Ref{kind: :variable, name: name}
 
   @doc """
-  The name of a line of a Session, whether it is running or not. Without `line` that is
-  the main one.
+  The name of the process of a line of a Session, whether it is running or not. Without
+  `line` that is the main one.
 
   `Shifu.Plugin.name/2` finds the processes of that line with it. A callback of a plugin
   has both in its session: `thread(session.id, session.line)`.
@@ -229,7 +246,7 @@ defmodule Shifu do
   start then, and until they are up nothing is proposed and no call starts, see
   `status/1`. Other things go on, so its callbacks may be asked before.
 
-  Changes are made one after the other. `{:error, :rebuilding}`, `{:error, :restarted}`
+  Changes are made one after the other. `{:error, :storage_down}`, `{:error, :restarted}`
   and `{:error, {:no_reply, reason}}` say that nobody knows: the list may be on the
   Tape or not, and `status/1` doesn't say either. Making the change again is safe, it
   is an error then if it was there, such as `{:duplicate_plugin, plugin}`.
@@ -240,7 +257,7 @@ defmodule Shifu do
           {:before, Shifu.Plugin.id()} | {:line, Entry.line()}
         ]) :: reply()
   def add_plugin(session, plugin, opts \\ []) do
-    opts = Keyword.validate!(opts, before: nil, line: @main)
+    opts = Keyword.validate!(opts, before: nil, line: nil)
     configure(session, {:add, plugin, opts[:before]}, line: opts[:line])
   end
 
@@ -252,8 +269,9 @@ defmodule Shifu do
   Its `init` is asked again. Processes of it whose child specification is as before go
   on, the others are ended and started again, also if a tool of it runs.
 
-  Changing the options of `Shifu.Secrets` keeps what the Run has read. It is
-  `{:error, :busy}` while that is so and the change would turn `:redact` off.
+  Changing the options of `Shifu.Secrets` keeps the secrets that it takes out. It is
+  `{:error, :busy}` while there are any, which is until the line is idle, and the change
+  would turn `:redact` off.
   """
   @spec update_plugin(session(), Shifu.Plugin.id(), keyword(), line: Entry.line()) :: reply()
   def update_plugin(session, plugin, plugin_opts, opts \\ []) when is_list(plugin_opts),
@@ -277,7 +295,7 @@ defmodule Shifu do
 
   # `init` of a plugin may take its time, which has limits of its own.
   defp configure(session, change, opts),
-    do: call(session, on(opts, {:configure, change}), :infinity)
+    do: ask(session, line(opts), {:configure, change}, :infinity)
 
   @doc """
   Goes back to an earlier position of the Tape: the line goes on from there, with
@@ -308,33 +326,111 @@ defmodule Shifu do
   """
   @spec rewind(session(), term(), Entry.from(), line: Entry.line()) :: :ok | {:error, term()}
   def rewind(session, id, position, opts \\ []) when id != nil and is_from(position),
-    do: call(session, on(opts, {:rewind, Entry.thread_rewound(position, id)}), :infinity)
+    do: ask(session, line(opts), {:rewind, Entry.thread_rewound(position, id)}, :infinity)
 
   @doc """
-  Sends an input. It opens a Run if there is none.
+  Pushes something to the Session: what the user says, a tool to run, or whatever else comes
+  from outside.
 
-  The ID makes it safe to send an input again, when the answer was an error or got
-  lost. Only the ID counts: a second input with the same one is `:ok` and isn't
-  written, even if its content is another. So every new input needs a new ID.
+      {:ok, ref} = Shifu.push(session, {:user, "Fix the login test"})
+      {:ok, ref} = Shifu.push(session, {:user, "Deploy it"}, id: "m_42", meta: %{channel: "C1"})
+      {:ok, ref} = Shifu.push(session, {:sensor, %{t: 62}})
+      {:ok, ref} = Shifu.push(session, {:call, "sync_calendar", %{days: 7}}, id: "c_1")
 
-  `meta` is for what isn't part of the content, such as who sent it from which channel.
-  It is written with the input, for plugins and the application to read.
+  | what | on the Tape |
+  | --- | --- |
+  | `{source, content}` | `:input_received`. `source` is an atom that says where it comes from, and a string there. |
+  | `{:call, tool, args}` | `:call_requested`, with `{:app, id}` as its source |
 
-      Shifu.send_input(session, "m1", "deploy it", %{channel: "C1", user: "U7"})
+  It waits until no Run is open. The next Run takes all that waits by then, writes one after
+  the other in the order in which they came, and asks the model if there is an input among
+  them. A stop ends the Run that is open, and what waits begins right after that. It can't
+  be taken back: keep what somebody may think better of until you want it to be done.
+
+  `{:ok, ref}` only says that it waits. The calling process gets exactly one answer for each
+  `ref` once it is written, see `check_reply/2` and `await_reply/2`. Until then it is in
+  memory only, so keep it as well: if the answer is an error, send it again.
+
+  ## Options
+
+    * `:id` - makes it safe to send it again: one that is on the Tape isn't written twice and
+      nothing runs twice, and the answer is `:ok`, whatever it says this time. Without one it
+      gets one of its own, and whoever sends it again has it done again.
+    * `:meta` - a map that is written with it, for what isn't part of the content, such as who
+      sent it. If the default loop is to ask the model because a call has ended, there has to
+      be `%{wake: true}` in there. Without it the model sees the result with its next request.
+    * `:line` - of a fork, the main line without it
+    * `:background` - only of a call: `true` to have it in the background from the start, so
+      that no Run waits for it and only a stop of the call itself ends it. `false` to have the
+      Run wait, even for a tool that says otherwise. Without it, that is up to the tool.
+
+  ## Answers for a call
+
+  `:ok` doesn't wait for the tool. What comes of it is a `:call_finished` entry, for whoever
+  has subscribed. Besides the answers of every `t:reply/0` there are
+
+    * `{:error, {:held, reason}}` - a plugin has it wait. Nothing is written, and nobody
+      keeps it: push it again with the same ID when `reason` is dealt with.
+    * `{:rejected, reason}` - a plugin denied it, or it is a mistake: `:not_registered` if
+      no tool has that name, `{:invalid_args, errors}` if the arguments don't match its
+      schema. Nothing is written, unlike a denied call of the model, which has to
+      learn of that.
+
+  ## Approval
+
+  Plugins see `{:app, id}` as the source of a call. If the tool has a schema, the
+  arguments have strings as keys by then, and other plugins may have changed them. So
+  to approve a call for `Shifu.Examples.Approval`:
+
+      decision = %{source: {:app, "d_1"}, args: %{"env" => "prod"}}
+      :ok = Shifu.append(session, "a_1", Shifu.Entry.custom_recorded("approved", decision))
+      {:ok, ref} = Shifu.push(session, {:call, "deploy", %{env: "prod"}}, id: "d_1")
   """
-  @spec send_input(session(), input_id :: term(), content :: term(), meta :: map(),
-          line: Entry.line()
+  @spec push(
+          session(),
+          {source :: atom(), content :: term()} | {:call, tool :: String.t(), args :: term()},
+          [
+            {:id, term()}
+            | {:meta, map()}
+            | {:line, Entry.line()}
+            | {:background, boolean() | nil}
+          ]
         ) :: {:ok, ref()}
-  def send_input(session, input_id, content, meta \\ %{}, opts \\ []) do
-    refuse_inside_a_callback()
-    request = on(opts, {:take, Entry.input_received(input_id, content, meta)})
-    {:ok, :gen_server.send_request(server(session), request)}
+  def push(session, what, opts \\ [])
+
+  def push(session, {:call, tool, args}, opts) when is_binary(tool) do
+    opts = Keyword.validate!(opts, id: nil, meta: %{}, line: nil, background: nil)
+    %{meta: %{} = meta, background: background} = Map.new(opts)
+
+    if background not in [nil, true, false] do
+      raise ArgumentError, ":background has to be true or false, got: #{inspect(background)}"
+    end
+
+    source = {:app, opts[:id] || generate_id()}
+    entry = Entry.call_requested(tool, args, source: source, background: background)
+    {:ok, send_push(session, opts[:line], put_in(entry.data.meta, meta))}
   end
+
+  def push(session, {source, content}, opts)
+      when is_atom(source) and source not in [nil, :call] do
+    opts = Keyword.validate!(opts, id: nil, meta: %{}, line: nil)
+    %{} = opts[:meta]
+    said = [source: Atom.to_string(source), meta: opts[:meta]]
+    entry = Entry.input_received(opts[:id] || generate_id(), content, said)
+    {:ok, send_push(session, opts[:line], entry)}
+  end
+
+  defp send_push(session, line, entry) do
+    refuse_inside_a_callback()
+    send_request(session, line, {:push, entry})
+  end
+
+  defp generate_id, do: Base.url_encode64(:crypto.strong_rand_bytes(12))
 
   @doc """
   Tells whether a message to the calling process is the answer for `ref`.
 
-  It is for the process that sent the input, in its `handle_info` for instance. Any
+  It is for the process that pushed something, in its `handle_info` for instance. Any
   other message is `:no_reply`, and stays yours to handle.
 
       def handle_info(message, state) do
@@ -355,16 +451,16 @@ defmodule Shifu do
   end
 
   @doc """
-  Waits for the answer for `ref`, in the process that sent the input.
+  Waits for the answer for `ref`, in the process that pushed something.
 
-  When `timeout` milliseconds are over first, it is `{:error, :timeout}`. The answer
-  still comes, so it can be waited for again.
+  That may take as long as the Run that is open. When `timeout` milliseconds are over first,
+  it is `{:error, :timeout}`. The answer still comes, so it can be waited for again.
 
-      {:ok, ref} = Shifu.send_input(session, "m_1", "Hello")
+      {:ok, ref} = Shifu.push(session, {:user, "Hello"}, id: "m_1")
       :ok = Shifu.await_reply(ref)
   """
   @spec await_reply(ref(), timeout()) :: reply()
-  def await_reply(ref, timeout \\ 5_000) do
+  def await_reply(ref, timeout \\ :infinity) do
     case :gen_server.wait_response(ref, timeout) do
       :timeout -> {:error, :timeout}
       response -> answer(response)
@@ -373,7 +469,7 @@ defmodule Shifu do
 
   defp answer({:reply, reply}), do: reply
 
-  # The process that owns the Session isn't there, or has ended.
+  # The process of the line isn't there, or has ended.
   defp answer({:error, {reason, _process}}),
     do: {:error, {:no_reply, Crash.without_args(reason)}}
 
@@ -382,7 +478,7 @@ defmodule Shifu do
 
       Shifu.append(session, "a_1", Shifu.Entry.custom_recorded("approved", decision))
 
-  As with `send_input/3`, a second entry with the same ID is `:ok` and isn't written,
+  As with `push/3`, a second entry with the same ID is `:ok` and isn't written,
   whatever is in it.
 
   A custom entry may have any `:version`. Values for `assigns` have the one that
@@ -395,7 +491,7 @@ defmodule Shifu do
       raise ArgumentError, "an entry of the type #{inspect(type)} can't have another version"
     end
 
-    call(session, on(opts, {:take, put_in(entry.data.entry_id, entry_id)}))
+    ask(session, line(opts), {:take, put_in(entry.data.entry_id, entry_id)})
   end
 
   @doc """
@@ -413,77 +509,13 @@ defmodule Shifu do
   """
   @spec assign(session(), term(), term(), line: Entry.line()) :: reply()
   def assign(session, key, value, opts \\ []),
-    do: call(session, on(opts, {:take, Entry.assigns_changed(%{key => value})}))
-
-  @doc """
-  Starts a tool. It goes the way of any other call: plugins are asked, and it is on
-  the Tape, so the model learns of it and a stop ends it.
-
-      case Shifu.call(session, "deploy", %{env: "prod"}, id: "d_1") do
-        :ok -> :started
-        {:error, {:held, reason}} -> {:wait_for_approval, reason}
-      end
-
-  It opens a Run if there is none. `:ok` doesn't wait for the tool. What comes of it is
-  a `:call_finished` entry, for whoever has subscribed.
-
-  ## Options
-
-    * `:id` - makes it safe to send the call again. Required. One that is on the Tape
-      isn't written and doesn't run again, and the answer is `:ok`, whatever the tool and
-      the arguments are this time.
-    * `:meta` - a map that is written with the call. With `%{wake: false}` it is no
-      reason for the default loop to ask the model.
-    * `:background` - `true` to have it in the background from the start, so that no Run
-      waits for it and only a stop of the call itself ends it. `false` to have the Run
-      wait, even for a tool that says otherwise. Without it, that is up to the tool.
-
-  ## Answers
-
-  Besides those of every `t:reply/0`:
-
-    * `{:error, {:held, reason}}` - a plugin has it wait. Nothing is written, and nobody
-      keeps it: send it again with the same ID when `reason` is dealt with.
-    * `{:error, :stopping}` - the Run is being stopped. Send it again.
-    * `{:rejected, reason}` - a plugin denied it, or it is a mistake: `:not_registered` if
-      no tool has that name, `{:invalid_args, errors}` if the arguments don't match its
-      schema. Nothing is written, unlike a denied call of the model, which has to
-      learn of that.
-
-  ## Approval
-
-  Plugins see `{:app, id}` as the source of the call. If the tool has a schema, the
-  arguments have strings as keys by then, and other plugins may have changed them. So
-  to approve the call above for `Shifu.Examples.Approval`:
-
-      decision = %{source: {:app, "d_1"}, args: %{"env" => "prod"}}
-      :ok = Shifu.append(session, "a_1", Shifu.Entry.custom_recorded("approved", decision))
-      :ok = Shifu.call(session, "deploy", %{env: "prod"}, id: "d_1")
-  """
-  @spec call(session(), tool :: String.t(), args :: term(), [
-          {:id, term()}
-          | {:meta, map()}
-          | {:background, boolean() | nil}
-          | {:line, Entry.line()}
-        ]) :: reply()
-  def call(session, tool, args, opts) when is_binary(tool) do
-    opts = Keyword.validate!(opts, id: nil, meta: %{}, background: nil, line: @main)
-    %{id: id, meta: %{} = meta, background: background, line: line} = Map.new(opts)
-    if id == nil, do: raise(ArgumentError, "a call needs an :id, to be sent again safely")
-
-    if background not in [nil, true, false] do
-      raise ArgumentError, ":background has to be true or false, got: #{inspect(background)}"
-    end
-
-    entry = Entry.call_requested(tool, args, source: {:app, id}, background: background)
-    call(session, on([line: line], {:start, put_in(entry.data.meta, meta)}))
-  end
+    do: ask(session, line(opts), {:take, Entry.assigns_changed(%{key => value})})
 
   @doc """
   Opens a fork: a line of its own that goes on from a position of this one, is told
   `text`, and works while this one does.
 
-      :ok = Shifu.fork(session, "Find out why the tests are slow", id: "f_1")
+      {:ok, ref} = Shifu.fork(session, "Find out why the tests are slow", id: "f_1")
 
   It is a call, with `"fork"` as its tool. So plugins are asked, a stop ends it, and
   it ends in a `:call_finished` entry: the value is what the loop concluded with, for
@@ -496,7 +528,7 @@ defmodule Shifu do
 
   ## Options
 
-    * `:id` - as that of `call/4`. Required.
+    * `:id` - as that of `push/3`, and it is required.
     * `:from` - the position that the fork goes on from. It has to be on the path of the
       line that is forked. `{"main", 0}` is a blank start, and without it the fork goes
       on from the end.
@@ -504,7 +536,7 @@ defmodule Shifu do
     * `:background` - `false` to have the Run wait for the fork. `true` by default.
     * `:timeout` - milliseconds after which the fork is stopped, and the call ends as
       `{:error, :timeout}`. None by default.
-    * `:meta` - as that of `call/4`
+    * `:meta` - as that of `push/3`
     * `:config` - the name of one of the lists in `:forks`, for the fork to use
     * `:plugins` - a list of its own, as for `start_session/1`. Not with `:config`.
 
@@ -517,8 +549,8 @@ defmodule Shifu do
   A plugin that the fork has as the forked line does, with the same options, shares
   its processes. Any other gets processes of its own, see `Shifu.Plugin.name/2`.
 
-  It answers as `call/4` does, and `{:error, {:no_such_position, from}}` for a
-  `:from` that isn't on the path of the line.
+  It waits as anything that is pushed, and is answered like a call, see `push/3`. The answer
+  is `{:error, {:no_such_position, from}}` for a `:from` that isn't on the path of the line.
   """
   @spec fork(session(), text :: term(), [
           {:id, term()}
@@ -529,10 +561,10 @@ defmodule Shifu do
           | {:meta, map()}
           | {:config, String.t() | nil}
           | {:plugins, [Shifu.Plugin.spec()] | nil}
-        ]) :: reply()
+        ]) :: {:ok, ref()}
   def fork(session, text, opts) do
     defaults =
-      [id: nil, from: nil, line: @main, background: true, timeout: nil, meta: %{}] ++
+      [id: nil, from: nil, line: nil, background: true, timeout: nil, meta: %{}] ++
         [config: nil, plugins: nil]
 
     opts = opts |> Keyword.validate!(defaults) |> Map.new()
@@ -544,7 +576,7 @@ defmodule Shifu do
     call_opts = [source: {:app, opts.id}, background: opts.background]
     entry = Entry.fork_requested(args, call_opts)
 
-    call(session, on([line: opts.line], {:start, put_in(entry.data.meta, opts.meta)}))
+    {:ok, send_push(session, opts.line, put_in(entry.data.meta, opts.meta))}
   end
 
   defp check_fork!(%{id: nil}),
@@ -577,9 +609,8 @@ defmodule Shifu do
   stop starts the next Run.
 
   With an error the stop isn't on the Tape yet, or nobody can tell. The processes are
-  killed all the same, and it is written once the storage works again. Only a Session
-  that has just started and couldn't read the Tape so far kills those of a Run later,
-  once it knows them. If its process crashes before the stop is written, it is
+  killed all the same, and it is written once the storage works again, or once a Session
+  that is `:starting` has read its Tape. If its process crashes before the stop is written, it is
   forgotten, so send it again until the answer is `:ok`. With the same ID it is
   written once.
 
@@ -588,18 +619,18 @@ defmodule Shifu do
   @spec stop(session(), stop_id :: term(), Entry.target(), meta :: map(), line: Entry.line()) ::
           reply()
   def stop(session, stop_id, target, meta \\ %{}, opts \\ []),
-    do: call(session, on(opts, {:stop, Entry.stop_requested(target, stop_id, meta)}))
+    do: ask(session, line(opts), {:stop, Entry.stop_requested(target, stop_id, meta)})
 
   @doc """
   Moves a foreground call to the background. The call itself just goes on, and the
   Run no longer waits for it.
 
   The metadata is merged with that of the call. One that belongs there from the start
-  has `background: true`, see `call/4` and `Shifu.Tool`.
+  has `background: true`, see `push/3` and `Shifu.Tool`.
   """
   @spec background(session(), Entry.call_id(), map(), line: Entry.line()) :: reply()
   def background(session, call_id, meta \\ %{}, opts \\ []) when is_map(meta),
-    do: call(session, on(opts, {:background, call_id, meta}))
+    do: ask(session, line(opts), {:background, call_id, meta})
 
   @doc """
   Changes the time limit of a call that runs, in milliseconds or `:infinity`.
@@ -617,13 +648,32 @@ defmodule Shifu do
     * `{:rejected, :not_open}` if it has ended, or there is none of that ID
     * `{:rejected, :fork}` for the call of a fork, which has the `:timeout` of `fork/3`
     * `{:rejected, :fork_finished}` for a call on a fork that has finished
-    * `{:error, :not_running}` if it is on the Tape and hasn't started. Try again.
-    * `{:error, :rebuilding}` as long as nobody knows, because the Tape can't be read
+    * `{:error, :not_running}` if it is on the Tape and hasn't started, or if the Session has
+      yet to read the Tape. Try again.
   """
   @spec set_timeout(session(), Entry.call_id(), timeout()) :: reply()
   def set_timeout(session, {line, _number} = call_id, timeout)
       when timeout == :infinity or (is_integer(timeout) and timeout > 0),
-      do: call(session, on([line: line], {:set_timeout, call_id, timeout}))
+      do: ask(session, line, {:set_timeout, call_id, timeout})
+
+  @doc """
+  How a call is, on any line. `:running` is also one that has yet to start.
+
+      {:ok, {:ok, %{status: 0}}} = Shifu.call_state(session, {"main", 6})
+      {:ok, {:unknown, :lost}} = Shifu.call_state(session, {"main", 9})
+
+  A call that was cut off by a crash may have no outcome on the Tape, see `Shifu.Entry`, so
+  ask here instead of looking for one. This reads the whole Tape. `{:rejected, :not_found}`
+  means that there is no such call.
+  """
+  @spec call_state(session(), Entry.call_id()) ::
+          {:ok, :running | {Entry.outcome(), term()}}
+          | {:rejected, :not_found}
+          | {:error, term()}
+  def call_state(session, call_id) do
+    with {:ok, :none} <- ask(session, @main, {:call_state, call_id}, :infinity),
+         do: {:rejected, :not_found}
+  end
 
   @doc """
   Has the plugins asked again what to do next.
@@ -632,14 +682,14 @@ defmodule Shifu do
   for what comes of that, see `status/1`.
   """
   @spec ask_again(session()) :: :ok | {:error, term()}
-  def ask_again(session), do: call(session, :ask_again)
+  def ask_again(session), do: ask(session, nil, :ask_again)
 
   @doc """
   What the Session is doing.
 
-    * `state` - `:starting` until plugins are ready, then `:ready`, or `:rebuilding`
-      as long as the Tape can't be read. Besides `plugins`, the other keys are only
-      there when it is `:ready`.
+    * `state` - `:starting` until plugins are ready, then `:ready`, or `:storage_down`
+      as long as the Tape can't be read or written. Besides `plugins`, the other keys aren't
+      there while it is `:starting`, or if the Tape was never read.
     * `plugins` - how the processes of each are doing: `:no_processes`, `:starting`,
       `:running` or `:stopped`
     * `position` - of the last entry of the line
@@ -648,8 +698,9 @@ defmodule Shifu do
     * `run` - the open Run, or `nil`
     * `calls` - what is not finished, in the background too, also a call that waits to be
       tried again
+    * `queue` - how many wait that were pushed
     * `held` - calls that plugins propose and another plugin holds, with the reason. One
-      of `call/4` isn't in there, whoever sent it has the reason.
+      that was pushed isn't in there, whoever sent it has the reason.
     * `wait` - what the plugins wait for
     * `broken` - the plugin that broke last, until something has worked again, and the
       ones that are skipped, as `t:Shifu.PluginCrash.t/0`
@@ -661,9 +712,9 @@ defmodule Shifu do
   """
   @spec status(session(), line: Entry.line()) :: map() | {:error, term()} | {:rejected, term()}
   def status(session, opts \\ []) do
-    case Keyword.validate!(opts, line: @main)[:line] do
-      @main -> with_forks(session, call(session, :status))
-      line -> call(session, {:on, line, :status})
+    case target(session, line(opts)) do
+      {_id, @main} = main -> with_forks(main, request(main, :status))
+      fork -> request(fork, :status)
     end
   end
 
@@ -671,30 +722,29 @@ defmodule Shifu do
   # status of the others no longer than that.
   @fork_status_timeout 1_000
 
-  defp with_forks(session, %{} = status) do
-    case call(session, :forks) do
-      [_first | _rest] = names -> Map.put(status, :forks, fork_statuses(session, names))
+  defp with_forks(main, %{} = status) do
+    case request(main, :forks) do
+      [_first | _rest] = names -> Map.put(status, :forks, fork_statuses(main, names))
       _none -> status
     end
   end
 
-  defp with_forks(_session, error), do: error
+  defp with_forks(_main, error), do: error
 
   # One that has ended meanwhile is left out.
-  defp fork_statuses(session, names) do
-    requests =
-      for name <- names,
-          do: {name, :gen_server.send_request(server(session), {:on, name, :status})}
+  defp fork_statuses({id, @main}, names) do
+    requests = for name <- names, do: {name, send_request(id, name, :status)}
 
     until = System.monotonic_time(:millisecond) + @fork_status_timeout
 
     for {name, request} <- requests,
-        status = fork_status(:gen_server.receive_response(request, {:abs, until})),
+        answer = :gen_server.receive_response(request, {:abs, until}),
+        answer != {:reply, {:rejected, :fork_finished}},
         into: %{},
-        do: {name, status}
+        do: {name, fork_status(answer)}
   end
 
-  defp fork_status({:reply, reply}), do: if(is_map(reply), do: reply)
+  defp fork_status({:reply, %{} = status}), do: status
   defp fork_status(_no_answer), do: %{state: :starting}
 
   @doc """
@@ -709,8 +759,10 @@ defmodule Shifu do
   `%{"main" => 12, "21" => 3}`, so that it goes on from there. It gets all of any other
   line.
 
-  The process that sends all this forgets its subscribers when it restarts. Monitor
-  it, and subscribe again with the numbers of the last entries you got:
+  All of this comes from the process of the main line, also for a fork. If that one breaks, the
+  tools, forks and plugins of the whole Session end with it, and the next one goes on from
+  the Tape and knows no subscribers. Monitor it, and subscribe again with the numbers of the
+  last entries you got:
 
       session |> Shifu.thread() |> GenServer.whereis() |> Process.monitor()
 
@@ -747,6 +799,9 @@ defmodule Shifu do
     * `{:plugin_processes_failed, plugin, reason}` - one of them didn't start, or not in
       time, or has a wrong child spec, so none runs
     * `{:plugin_processes_stopped, plugin}` - they crashed too often
+    * `{:idle, line}` - no Run is open on that line and nothing is left to do, until
+      something happens. Calls in the background may still run. It comes after the
+      entries that led to it.
     * `{:too_many_steps, number}` - plugins keep proposing entries without
       anything else happening. They are asked again after the next message.
   """
@@ -759,30 +814,55 @@ defmodule Shifu do
               "%{\"main\" => 12}, got: #{inspect(seen)}"
     end
 
-    call(session, {:subscribe, self(), seen, :start})
+    {id, _line} = target(session, nil)
+    ask(id, @main, {:subscribe, self(), seen, :start})
   end
 
   defp last_number?({line, number}),
     do: is_binary(line) and is_integer(number) and number >= 0
 
-  # The request as one for the line of `:line`.
-  defp on(opts, request) do
-    case Keyword.validate!(opts, line: @main)[:line] do
-      @main -> request
-      line -> {:on, line, request}
-    end
+  defp line(opts), do: Keyword.validate!(opts, line: nil)[:line]
+
+  # Without a line it is the one that the name stands for.
+  defp target(id, line) when is_binary(id), do: {id, line || @main}
+
+  defp target(thread, line) do
+    {id, own} = LineName.line(thread)
+    {id, line || own}
   end
 
+  @doc false
+  # For what asks from inside: a tool, or a process of a plugin.
+  @spec call_now(session(), Entry.line() | nil, Entry.t()) ::
+          {:ok, {Entry.outcome(), term()}} | {:rejected, term()} | {:error, term()}
+  def call_now(session, line, entry), do: ask(session, line, {:call_now, entry}, :infinity)
+
+  defp ask(session, line, request, timeout \\ 5_000),
+    do: session |> target(line) |> request(request, timeout)
+
   # Without an answer nobody knows what happened, which is not the caller's crash.
-  defp call(session, request, timeout \\ 5_000) do
+  defp request(target, request, timeout \\ 5_000) do
     refuse_inside_a_callback()
-    GenServer.call(server(session), request, timeout)
+    {thread, request} = address(target, request)
+    GenServer.call(thread, request, timeout)
   catch
     :exit, reason -> {:error, {:no_reply, reason}}
   end
 
-  defp server(id) when is_binary(id), do: LineName.thread(id, @main)
-  defp server(thread), do: thread
+  defp send_request(session, line, request) do
+    {thread, request} = session |> target(line) |> address(request)
+    :gen_server.send_request(thread, request)
+  end
+
+  # The main line answers for one that has no process.
+  defp address({id, @main}, request), do: {LineName.thread(id, @main), request}
+
+  defp address({id, line}, request) do
+    case GenServer.whereis(LineName.thread(id, line)) do
+      nil -> {LineName.thread(id, @main), {:on, line, request}}
+      pid -> {pid, request}
+    end
+  end
 
   defp refuse_inside_a_callback do
     if Callback.inside?(),

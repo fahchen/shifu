@@ -50,9 +50,9 @@ defmodule Shifu.PluginListTest do
         open(context, plugins: plugins, tools: %{"lint" => Toolbox}, forks: forks)
 
       :ok = send_and_wait(session, "m1", "hi")
-      assert {:ok, %{"main" => [first, input]}} = Tape.read(context.tape)
+      assert {:ok, %{"main" => [first, _run, input | _end]}} = Tape.read(context.tape)
       assert %Entry{number: 1, type: :plugins_changed, version: 1, data: data} = first
-      assert %Entry{number: 2, type: :input_received} = input
+      assert %Entry{number: 3, type: :input_received} = input
 
       list = [{Sees, []}, {Counter, step: 2}, {Toolbox, tools: tools}]
 
@@ -63,6 +63,7 @@ defmodule Shifu.PluginListTest do
       }
 
       assert data == Map.merge(given, %{given: given, meta: %{}})
+      _state = rest(context)
       assert Shifu.status(session).assigns == %{listed: 3, counted: 2}
       assert Shifu.status(session).broken == []
     end

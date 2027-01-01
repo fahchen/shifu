@@ -2,7 +2,7 @@ defmodule Shifu.Tape.Memory do
   @moduledoc """
   Keeps Tapes in the memory of one process.
 
-  They survive a crash of the process that owns the Session, but not of this one
+  They survive a crash of the processes of the Session, but not of this one
   or of the node. Meant for tests, and for Sessions that may be lost.
 
       {:ok, _pid} = Shifu.Tape.Memory.start_link(name: MyApp.Tapes)

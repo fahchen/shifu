@@ -108,6 +108,21 @@ defmodule Shifu.Kernel.ExecutionTest do
     end
   end
 
+  test "that nobody waits for any more has no other try, though it broke before",
+       %{supervisor: supervisor} do
+    execution = start(supervisor, max_retries: 1)
+    Process.exit(trying(1), :kill)
+    assert {:gone, :killed, execution} = news(execution)
+    assert {:goes_on, execution} = Execution.interrupt(execution)
+    assert Execution.broke(execution, :killed) == {:done, {:interrupted, 1, []}}
+  end
+
+  test "that nobody waits for any more doesn't wait for its next try", %{supervisor: supervisor} do
+    execution = start(supervisor, max_retries: 1, retry_delay: 60_000)
+    assert {:retrying, :one, execution} = ends(execution, 1, {:error, :one, []})
+    assert Execution.interrupt(execution) == {:done, {:interrupted, 1, []}}
+  end
+
   describe "the wait for the next try" do
     # How long it waits after each of the failures.
     defp waits(supervisor, fields, reasons) do

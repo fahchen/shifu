@@ -62,14 +62,14 @@ defmodule Shifu.MergeTest do
   end
 
   defp running(context, session, id, opts \\ []) do
-    :ok = Shifu.fork(session, "wait #{id}", [id: id] ++ opts)
+    :ok = fork_and_wait(session, "wait #{id}", [id: id] ++ opts)
     {tool, _context} = waiting(id)
     {tool, name(context, id)}
   end
 
   test "only the last answer of a fork comes back", context do
     session = open(context, [Counts])
-    :ok = Shifu.fork(session, "run held", id: "a")
+    :ok = fork_and_wait(session, "run held", id: "a", meta: %{wake: true})
     {tool, _context} = waiting("tool")
     send(tool, {:say, "seen"})
 
@@ -87,7 +87,7 @@ defmodule Shifu.MergeTest do
   test "a fork isn't done while a call of it or a fork in it has no outcome", context do
     session = open(context)
     {tool, first} = running(context, session, "a")
-    :ok = Shifu.call(session, "held", %{}, id: "c1", background: true, line: first)
+    :ok = push_and_wait(session, {:call, "held", %{}}, id: "c1", background: true, line: first)
     {call, _context} = waiting("tool")
     {inner, _nested} = running(context, session, "b", line: first)
     send(tool, {:say, "early"})
@@ -127,8 +127,8 @@ defmodule Shifu.MergeTest do
 
   test "a subscriber goes on from what it has of each line, and gets all of any other", context do
     session = open(context)
-    :ok = Shifu.fork(session, "one", id: "a")
-    :ok = Shifu.fork(session, "two", id: "b")
+    :ok = fork_and_wait(session, "one", id: "a")
+    :ok = fork_and_wait(session, "two", id: "b")
     ended(context, "a")
     ended(context, "b")
     first = name(context, "a")
@@ -154,12 +154,12 @@ defmodule Shifu.MergeTest do
     end
   end
 
-  # Kills the agent instead of writing how the fork ended on the main line, once.
+  # Kills the thread instead of writing how the fork ended on the main line, once.
   defp fail_on_conclusion(faults, test) do
     FaultyTape.break(faults, :append, fn _id, line, _expected, entries, _opts ->
       if line == "main" and Enum.any?(entries, &(&1.type == :call_finished)) do
         send(test, :writing)
-        Shifu.SessionCase.die(:agent)
+        Shifu.SessionCase.die(:thread)
         raise "the storage failed"
       else
         fail_on_conclusion(faults, test)
@@ -174,12 +174,12 @@ defmodule Shifu.MergeTest do
     {again, _context} = waiting("a")
     send(again, {:return, {:error, {:no_retry, :down}}})
 
-    assert ended(context, "a") == {:error, {:no_retry, :down}}
+    assert ended(context, "a") == {:error, {:model_failed, {:no_retry, :down}}}
   end
 
   test "a fork that takes too long ends as that", context do
     session = open(context)
-    :ok = Shifu.fork(session, "wait a", id: "a", timeout: 100)
+    :ok = fork_and_wait(session, "wait a", id: "a", timeout: 100)
 
     assert ended(context, "a") == {:error, :timeout}
   end
@@ -213,7 +213,7 @@ defmodule Shifu.MergeTest do
   test "a fork goes on after a restart of the node, and its time limit too", context do
     session = open(context)
     {_tool, first} = running(context, session, "a")
-    :ok = Shifu.fork(session, "wait late", id: "b", timeout: 1_000)
+    :ok = fork_and_wait(session, "wait late", id: "b", timeout: 1_000)
     waiting("late")
     limit = DateTime.add(DateTime.utc_now(), 1_000, :millisecond)
     :ok = Shifu.close_session(context.id)
@@ -233,7 +233,7 @@ defmodule Shifu.MergeTest do
     test = context.owner
     fail_on_told(context.faults, test)
 
-    :ok = Shifu.fork(session, "wait a", id: "a")
+    :ok = fork_and_wait(session, "wait a", id: "a")
 
     assert_receive :telling
     {_tool, _context} = waiting("a")
@@ -242,12 +242,12 @@ defmodule Shifu.MergeTest do
     assert [_one] = told(context, name)
   end
 
-  # Kills the agent instead of writing what the fork is told, once.
+  # Kills the thread instead of writing what the fork is told, once.
   defp fail_on_told(faults, test) do
     FaultyTape.break(faults, :append, fn _id, _line, _expected, entries, _opts ->
       if Enum.any?(entries, &match?(%Entry{type: :input_received}, &1)) do
         send(test, :telling)
-        Shifu.SessionCase.die(:agent)
+        Shifu.SessionCase.die(:thread)
         raise "the storage failed"
       else
         fail_on_told(faults, test)

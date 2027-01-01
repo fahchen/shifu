@@ -30,7 +30,6 @@ defmodule Shifu.Model.Anthropic do
 
   @behaviour Shifu.Model.Provider
 
-  alias Shifu.Model.Conversation
   alias Shifu.Model.HTTP
   alias Shifu.Model.Native
   alias Shifu.Model.Request
@@ -83,12 +82,9 @@ defmodule Shifu.Model.Anthropic do
       url
       |> HTTP.post(headers, body, opts.req_options, state, &read(&1, &2, emit, secrets))
       |> result(secrets)
-      |> from(opts.base_url)
+      |> Request.from(opts.base_url)
     end
   end
-
-  defp from({:ok, answer}, url), do: {:ok, Native.from(answer, url)}
-  defp from(error, _url), do: error
 
   defp body(request, max_tokens) do
     params = Map.new(request.params, fn {key, value} -> {to_string(key), value} end)
@@ -97,8 +93,8 @@ defmodule Shifu.Model.Anthropic do
     %{"max_tokens" => max_tokens}
     |> Map.merge(params)
     |> Map.put("messages", messages(request))
-    |> maybe_put("system", request.system)
-    |> maybe_put("tools", if(tools == [], do: nil, else: tools))
+    |> Request.maybe_put("system", request.system)
+    |> Request.maybe_put("tools", if(tools == [], do: nil, else: tools))
     |> Map.put("stream", true)
     |> Map.reject(fn {_key, value} -> is_nil(value) end)
   end
@@ -232,8 +228,6 @@ defmodule Shifu.Model.Anthropic do
   end
 
   defp update_block(state, i, fun), do: put_block(state, i, fun.(Map.get(state.blocks, i, %{})))
-  defp maybe_put(map, _key, nil), do: map
-  defp maybe_put(map, key, value), do: Map.put(map, key, value)
 
   defp result({:error, reason, state}, secrets) do
     if state.stopped?, do: finish(state, secrets), else: {:error, Request.reason(reason, secrets)}
@@ -287,8 +281,7 @@ defmodule Shifu.Model.Anthropic do
 
       not is_map(args) ->
         {:error,
-         {:invalid_tool_call, Request.hide(name, secrets),
-          Request.hide(Conversation.text(args), secrets)}}
+         {:invalid_tool_call, Request.hide(name, secrets), "arguments are not a JSON object"}}
 
       true ->
         tools(
@@ -321,7 +314,8 @@ defmodule Shifu.Model.Anthropic do
 
       _invalid_json ->
         {:error,
-         {:invalid_tool_call, Request.hide(block["name"], secrets), Request.hide(json, secrets)}}
+         {:invalid_tool_call, Request.hide(block["name"], secrets),
+          "arguments are not a JSON object"}}
     end
   end
 

@@ -170,8 +170,14 @@ defmodule Shifu.Model.OpenAI.AnswerTest do
     end
 
     test "has a tool call that can't be read" do
-      for {name, arguments} <- [{"f", "{\"a\":"}, {"f", "[1]"}, {nil, "{}"}] do
-        assert {[], {:error, {:invalid_tool_call, ^name, ^arguments}}} =
+      not_json = "arguments are not a JSON object"
+
+      for {name, arguments, why} <- [
+            {"f", "{\"a\":", not_json},
+            {"f", "[1]", not_json},
+            {nil, "{}", "missing tool name"}
+          ] do
+        assert {[], {:error, {:invalid_tool_call, ^name, ^why}}} =
                  finish([
                    tool(0, %{"id" => "c1"}, %{"name" => name, "arguments" => arguments}),
                    delta(%{}, "tool_calls")

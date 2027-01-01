@@ -73,25 +73,27 @@ File.mkdir_p!("tapes")
   )
 ```
 
-Send it an input, and wait until the Run is over:
+Send it an input, and wait until nothing is left to do:
 
 ```elixir
 :ok = Shifu.subscribe(session)
-{:ok, ref} = Shifu.send_input(session, "m_1", "Roll two dice, and tell me what they show.")
+{:ok, ref} = Shifu.push(session, {:user, "Roll two dice, and tell me what they show."})
 :ok = Shifu.await_reply(ref)
 
 receive do
-  {:shifu, "s_1", {:entry, %{type: :run_finished}}} -> :ok
+  {:shifu, "s_1", {:notice, {:idle, "main"}}} -> :ok
 after
   120_000 -> Shifu.status(session).wait
 end
 
-List.last(Shifu.status(session).assigns.messages).content.text
+Shifu.status(session).assigns[:conclusion]
 ```
 
-The last line is the answer. If `receive` returns something else than `:ok`, there is
-none, and that is what the Session waits for. After `:model_failed`, which means that
-Shifu gave up on the model after up to 4 tries, `flush()` shows why.
+The last line is the last answer of the model. It took two Runs: each asks the model once
+and runs the tools it wants, here to roll the dice and then to say what they show. If the
+answer is `nil`, Shifu gave up on the model after up to 4 tries, and `flush()` shows why: that
+Run has a `:run_finished` with the status `:failed` and the reason. If `receive` returns
+something else than `:ok`, that is what the Session waits for.
 
 `start_session` waits for what `init` of each plugin answers, not for the processes a
 plugin brings along. Until they have started, `Shifu.status/1` says `:starting`, and
@@ -148,7 +150,7 @@ These are in Chinese:
 conversation so far while yours stays free:
 
 ```elixir
-:ok = Shifu.fork(session, "Find out why the tests are slow", id: "f_1")
+{:ok, _ref} = Shifu.fork(session, "Find out why the tests are slow", id: "f_1")
 ```
 
 It is a call like any other: plugins are asked, a stop ends it, and what the fork

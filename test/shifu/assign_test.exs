@@ -42,7 +42,7 @@ defmodule Shifu.AssignTest do
   end
 
   defp running(id) do
-    assert_receive {:running, ^id, pid}, 2_000
+    assert_receive {:running, ^id, pid}
     pid
   end
 
@@ -92,9 +92,9 @@ defmodule Shifu.AssignTest do
       run(context, [{"name", []}], %{"name" => returns({:ok, 1, assigns: %{title: "Fix it"}})})
       finished(context)
 
-      assert [_input, _request, result, assigned, _end] = entries(context)
+      assert [_run, _input, _request, result, assigned, _end] = entries(context)
       assert %{type: :call_finished, data: %{outcome: :ok, value: 1}} = result
-      assert %{type: :assigns_changed, data: %{by: "name", beside: {"main", 4}}} = assigned
+      assert %{type: :assigns_changed, data: %{by: "name", beside: {"main", 5}}} = assigned
       assert assigned.written_at == result.written_at
       assert assigns(context) == %{title: "Fix it"}
     end
@@ -112,7 +112,14 @@ defmodule Shifu.AssignTest do
     test "writes nothing more if there is nothing to set", context do
       run(context, [{"a", []}], %{"a" => returns({:ok, 1, assigns: %{}})})
       finished(context)
-      assert types(context) == [:input_received, :call_requested, :call_finished, :run_finished]
+
+      assert types(context) == [
+               :run_started,
+               :input_received,
+               :call_requested,
+               :call_finished,
+               :run_finished
+             ]
     end
 
     test "sets nothing if what it returns isn't valid", context do
@@ -142,7 +149,7 @@ defmodule Shifu.AssignTest do
 
       finished(context)
       assert assigns(context) == %{}
-      assert %{data: %{outcome: :result_denied}} = Enum.at(entries(context), 2)
+      assert %{data: %{outcome: :result_denied}} = Enum.at(entries(context), 3)
     end
 
     test "has its result denied with the values", context do
@@ -158,12 +165,12 @@ defmodule Shifu.AssignTest do
       assert assigned(context) == []
 
       assert %{data: %{outcome: :result_denied, value: %{was: :ok, reason: "no"}}} =
-               Enum.at(entries(context), 2)
+               Enum.at(entries(context), 3)
     end
 
     test "in the background sets them when it ends", context do
       session = run(context, [{"a", []}], %{"a" => [background: true, run: waits()]})
-      worker = running({"main", 3})
+      worker = running({"main", 4})
       await(fn -> :run_finished in types(context) end)
       assert Shifu.status(session).assigns == %{}
       send(worker, {:return, {:ok, 1, assigns: %{a: 1}}})
@@ -172,20 +179,20 @@ defmodule Shifu.AssignTest do
 
     test "sets nothing if it is stopped first", context do
       session = run(context, [{"a", []}], %{"a" => [run: waits()]})
-      worker = running({"main", 3})
+      worker = running({"main", 4})
       monitor = Process.monitor(worker)
       :ok = Shifu.stop(session, "s1", :run)
       # Until then its result would still count.
-      assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}, 2_000
+      assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}
       send(worker, {:return, {:ok, 1, assigns: %{a: 1}}})
       finished(context)
       assert assigns(context) == %{}
     end
 
-    test "that ends while the agent restarts still sets them once", context do
+    test "that ends after the Tape was read again still sets them once", context do
       run(context, [{"a", []}], %{"a" => [run: waits()]})
-      worker = running({"main", 3})
-      crash(context)
+      worker = running({"main", 4})
+      reread(context)
       send(worker, {:return, {:ok, 1, assigns: %{a: 1}}})
       finished(context)
       assert assigned(context) == [{"a", %{a: 1}}]
@@ -251,7 +258,7 @@ defmodule Shifu.AssignTest do
       assert assigns(context) == %{n: 2}
 
       beside = for %{type: :assigns_changed, data: data} <- entries(context), do: data.beside
-      assert beside == [{"main", 2}, {"main", 2}]
+      assert beside == [{"main", 3}, {"main", 3}]
     end
 
     test "has the word after a tool on the same key", context do
@@ -320,7 +327,7 @@ defmodule Shifu.AssignTest do
 
         assert_receive {:shifu, _id,
                         {:notice, {:plugin_crashed, %PluginCrash{callback: ^callback} = crash}}},
-                       2_000
+                       300
 
         # The list of plugins is on the Tape already, and the input waits behind that.
         about = if callback == :apply_entry, do: :plugins_changed, else: :input_received
@@ -340,8 +347,8 @@ defmodule Shifu.AssignTest do
 
       session = start(context, plugins: [{First, prepare_entry: add}])
       :ok = Shifu.subscribe(session)
-      {:ok, _input} = Shifu.send_input(session, "m1", "hi")
-      assert_receive {:shifu, _id, {:notice, {:plugin_crashed, crash}}}, 2_000
+      {:ok, _input} = Shifu.push(session, {:user, "hi"}, id: "m1")
+      assert_receive {:shifu, _id, {:notice, {:plugin_crashed, crash}}}
       assert %PluginCrash{reason: {:too_many_added, 100}} = crash
     end
   end

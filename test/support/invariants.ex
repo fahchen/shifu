@@ -18,6 +18,8 @@ defmodule Shifu.Invariants do
   alias Shifu.Examples.Guard
   alias Shifu.Examples.Redactor
   alias Shifu.Examples.SlackBridge
+  alias Shifu.Plugin
+  alias Shifu.Session
 
   @tools ["edit_file", "deploy", "run_tests", "backup", "slack_post"]
   @max_repeats 3
@@ -33,11 +35,16 @@ defmodule Shifu.Invariants do
   @spec check(%{entries: [Entry.t()], status: map(), runs: map()}, [module()]) :: [String.t()]
   def check(%{entries: entries, status: status, runs: runs}, plugins) do
     [runs, status] = numbers([runs, status])
-    tape = entries |> Enum.map(&numbered/1) |> read()
+
+    lost =
+      for entry <- lost(entries), do: entry |> numbered() |> Map.update!(:position, &(&1 - 0.5))
+
+    tape = entries |> Enum.map(&numbered/1) |> read(lost)
 
     rules =
       [
         &kernel/1,
+        &run_entries/1,
         &assigns(&1, status, runs),
         &loop/1,
         &rest(&1, status),
@@ -61,6 +68,19 @@ defmodule Shifu.Invariants do
     for rule <- rules, {false, position, problem} <- rule.(tape), do: "#{problem} (#{position})"
   end
 
+  # How calls have ended that nobody wrote the end of.
+  defp lost(entries) do
+    session = %{Session.new("") | number: List.first(entries).number - 1}
+
+    {lost, _session} =
+      Enum.flat_map_reduce(entries, session, fn entry, session ->
+        session = Session.record(session, entry)
+        {Plugin.lost_calls(entry, session), session}
+      end)
+
+    lost
+  end
+
   # All of it is on the main line, so a number is enough to say where something is, and
   # the rules can compare those.
   defp numbered(%Entry{line: "main", number: number} = entry),
@@ -80,11 +100,14 @@ defmodule Shifu.Invariants do
   defp without_alias({plugin, as}) when is_atom(plugin) and is_atom(as), do: plugin
   defp without_alias(source), do: source
 
-  # Every call with the positions of what happened to it.
-  defp read(entries) do
+  # Every call with the positions of what happened to it. What is lost has ended right before
+  # what says that a Run goes on or is over.
+  defp read(entries, lost) do
+    all = Enum.sort_by(entries ++ lost, & &1.position)
+
     calls =
       for %{type: :call_requested, position: id, data: data} <- entries do
-        ends = for %{type: :call_finished, data: %{call_id: ^id}} = entry <- entries, do: entry
+        ends = for %{type: :call_finished, data: %{call_id: ^id}} = entry <- all, do: entry
         moves = for %{type: :call_deferred, data: %{call_id: ^id}} = entry <- entries, do: entry
         stops = for %{type: :stop_requested, data: %{target: ^id}} = entry <- entries, do: entry
         ended = List.first(ends)
@@ -95,7 +118,7 @@ defmodule Shifu.Invariants do
           source: without_alias(data.source),
           args: data.args,
           background: data.background,
-          wake: Enum.all?([data | Enum.map(moves, & &1.data)], &(&1.meta[:wake] != false)),
+          wake: wakes?(data.source, [data | Enum.map(moves, & &1.data)]),
           # Not in the conversation.
           hidden: data.meta[:message] == false,
           ends: length(ends),
@@ -112,8 +135,12 @@ defmodule Shifu.Invariants do
       end
 
     calls = Enum.map(calls, &Map.put(&1, :denied, &1.outcome == :denied))
-    %{entries: entries, calls: calls, runs: runs(entries)}
+    %{entries: entries, all: all, calls: calls, runs: runs(entries)}
   end
+
+  # What the application has started is told to the application.
+  defp wakes?({:app, _id}, datas), do: Enum.any?(datas, &(&1.meta[:wake] == true))
+  defp wakes?(_source, datas), do: Enum.all?(datas, &(&1.meta[:wake] != false))
 
   defp was(nil), do: nil
   defp was(%{data: %{outcome: :result_denied, value: %{was: was}}}), do: was
@@ -122,32 +149,29 @@ defmodule Shifu.Invariants do
   defp position([]), do: nil
   defp position([entry | _rest]), do: entry.position
 
-  # When Runs were stopped and ended. An input that comes during a stop opens the
-  # next one.
+  # Each Run, with the first stop in it, `nil` for what never happened. One that starts
+  # in another one, or ends without being open, is a problem of the kernel.
   defp runs(entries) do
     entries
     |> Enum.reduce([], fn
-      %{type: :run_finished} = entry, [run | runs] -> finish(%{run | end: entry.position}, runs)
-      %{type: :stop_requested, data: %{target: :run}} = entry, runs -> stop(runs, entry.position)
-      %{type: type}, runs when type in [:input_received, :call_requested] -> open(runs, type)
-      _entry, runs -> runs
+      %{type: :run_started, position: at, data: data}, runs ->
+        [%{id: at, kind: data.kind, stop: nil, end: nil, status: nil} | runs]
+
+      %{type: :stop_requested, position: at, data: %{target: :run}}, [%{end: nil} = run | runs] ->
+        [%{run | stop: run.stop || at} | runs]
+
+      %{type: :run_finished, position: at, data: data}, [%{end: nil} = run | runs] ->
+        [%{run | end: at, status: data.status} | runs]
+
+      _entry, runs ->
+        runs
     end)
     |> Enum.reverse()
   end
 
-  defp finish(%{next?: true} = run, runs), do: open([run | runs], :input_received)
-  defp finish(run, runs), do: [run | runs]
-
-  defp open([%{end: nil, stop: stop} = run | runs], :input_received) when stop != nil,
-    do: [%{run | next?: true} | runs]
-
-  defp open([%{end: nil} | _rest] = runs, _type), do: runs
-  defp open(runs, _type), do: [%{stop: nil, end: nil, next?: false} | runs]
-
-  defp stop([%{end: nil} = run | runs], position),
-    do: [%{run | stop: run.stop || position, next?: false} | runs]
-
-  defp stop(runs, _position), do: runs
+  # In which one something is, `nil` between two of them.
+  defp run_at(tape, position),
+    do: Enum.find(tape.runs, &(&1.id < position and &1.end >= position))
 
   # The kernel
 
@@ -164,15 +188,35 @@ defmodule Shifu.Invariants do
         {beside < at and together?(tape.entries, beside, at), at,
          "what a plugin added is in the wrong place"}
       end ++
-      for run <- tape.runs, run.end != nil do
-        {foreground(tape, run.end) == [], run.end, "a Run ends before its calls"}
-      end ++
       for run <- tape.runs,
           run.stop != nil,
           call <- tape.calls,
           call.id > run.stop,
           call.id < run.end do
         {false, call.id, "a call starts in a Run that is being stopped"}
+      end
+  end
+
+  defp run_entries(tape) do
+    for %{type: :run_started, position: at} <- tape.entries do
+      {run_at(tape, at) == nil, at, "a Run starts in another one"}
+    end ++
+      for %{type: :run_finished, position: at, data: data} <- tape.entries do
+        {match?(%{end: ^at}, Enum.find(tape.runs, &(&1.id == data.run))), at,
+         "a Run ends that isn't open"}
+      end ++
+      for call <- tape.calls do
+        {run_at(tape, call.id) != nil, call.id, "a call without a Run"}
+      end ++
+      for run <- tape.runs, run.end != nil do
+        left = foreground(tape, run.end)
+        lost = for %{end: at} = call when at == run.end - 0.5 <- tape.calls, do: call
+        cut_off? = run.status in [:cancelled, :crashed]
+        {left == [] and (cut_off? or lost == []), run.end, "a Run ends before its calls"}
+      end ++
+      for run <- tape.runs, run.end != nil do
+        {run.stop != nil == (run.status == :cancelled), run.end,
+         "a Run is stopped and not cancelled, or the other way round"}
       end
   end
 
@@ -293,16 +337,19 @@ defmodule Shifu.Invariants do
       for request <- requests do
         {news(tape, request.id) != [], request.id, "the model is asked with nothing new"}
       end ++
-      for request <- requests do
-        {not failed?(tape, request.id), request.id, "the model is asked after a failure"}
+      for run <- tape.runs do
+        asked = Enum.count(requests, &(run_at(tape, &1.id) == run))
+
+        {asked <= if(run.kind == :model, do: 1, else: 0), run.id,
+         "a Run asks the model too often"}
+      end ++
+      for request <- requests, failed?(tape, request), run = run_at(tape, request.id) do
+        {run.status in [nil, :failed, :cancelled], request.id, "a Run goes on after a failure"}
       end ++
       for(
         request <- requests,
         do: {request.moved == nil, request.id, "a request in the background"}
-      ) ++
-      for run <- tape.runs, run.end != nil, run.stop > run.end do
-        {news(tape, run.end) == [], run.end, "a Run ends with news for the model"}
-      end ++ tools(tape)
+      ) ++ tools(tape)
   end
 
   defp requests(tape), do: Enum.filter(tape.calls, &(&1.source == DefaultLoop))
@@ -311,33 +358,68 @@ defmodule Shifu.Invariants do
   defp news(tape, position) do
     calls = Map.new(tape.calls, &{&1.id, &1})
 
-    covered =
-      for(%{outcome: :ok} = request <- requests(tape), request.end < position, do: request.id) ++
-        loop_stops(tape, position)
+    answered =
+      for %{outcome: :ok} = request <- requests(tape), request.end < position, do: request
 
-    covered = Enum.max(covered, fn -> 0 end)
+    seen = answered |> Enum.map(& &1.id) |> Enum.max(fn -> 0 end)
 
-    for %{position: at} = entry when at > covered and at < position <- tape.entries,
+    for %{position: at} = entry when at > seen and at < position <- tape.all,
         news?(tape, entry, calls[entry.data[:call_id]]),
+        not dropped?(tape, entry, position),
         do: at
   end
 
   defp news?(_tape, %{type: :input_received}, _call), do: true
+
+  # Only after a failure.
+  defp news?(tape, %{type: :custom_recorded, data: %{name: "retry_model"}, position: at}, _call),
+    do: match?(%{status: :failed}, tape.runs |> Enum.filter(&(&1.end < at)) |> List.last())
+
   defp news?(_tape, _entry, %{hidden: true}), do: false
+  # It is lost with the thread, and that alone opens no Run.
+  defp news?(_tape, %{type: :call_finished}, %{value: :restarted, outcome: :unknown}), do: false
   defp news?(_tape, %{type: :call_deferred}, call), do: call.wake or asked_by_model?(call)
 
-  defp news?(tape, %{type: :call_finished}, call),
-    do: call.source != DefaultLoop and call.wake and not quiet?(tape, call)
+  defp news?(_tape, %{type: :call_finished}, call),
+    do: call.source != DefaultLoop and call.wake and not quiet?(call)
 
   defp news?(_tape, _entry, _call), do: false
+
+  # Whether it was up to a Run that is over without an answer. Of what came in, that is what
+  # was there when the model was asked, and else until the stop.
+  defp dropped?(tape, %{type: type, position: at}, position) do
+    Enum.any?(cuts(tape), fn {taken, over} ->
+      over < position and
+        at < if(type == :call_finished or type == :call_deferred, do: over, else: taken)
+    end)
+  end
+
+  # Up to where inputs are dropped, and where that happens: at the end of a Run, at a stop
+  # between two of them, and at one of a request alone.
+  defp cuts(tape) do
+    requests = requests(tape)
+
+    for run <- tape.runs, run.status in [:cancelled, :failed] do
+      request = Enum.find(requests, &(run_at(tape, &1.id) == run))
+
+      taken =
+        cond do
+          run.kind == :call -> 0
+          request != nil -> request.id
+          true -> run.stop || run.end
+        end
+
+      {taken, run.end}
+    end ++
+      for(at <- run_stops(tape), run_at(tape, at) == nil, do: {0, at}) ++
+      for(%{stopped: at, id: id} when at != nil <- requests, do: {id, at})
+  end
 
   defp asked_by_model?(%{source: {answer, _index}}), do: is_integer(answer)
   defp asked_by_model?(_call), do: false
 
   # A foreground call that was stopped by itself is news, the Run goes on.
-  defp quiet?(tape, call) do
-    if call.moved < call.end, do: call.stopped < call.end, else: stopped_with_run?(tape, call)
-  end
+  defp quiet?(call), do: call.moved < call.end and call.stopped < call.end
 
   # Stops of the Run or of a request.
   defp loop_stops(tape, position) do
@@ -349,24 +431,8 @@ defmodule Shifu.Invariants do
         do: at
   end
 
-  # Whether a request has failed by then, and nobody has said to try again.
-  defp failed?(tape, position) do
-    ended = for run <- tape.runs, run.end < position, do: run.end
-
-    answered =
-      for %{outcome: :ok} = request <- requests(tape), request.end < position, do: request.end
-
-    again =
-      for %{type: :custom_recorded, position: at, data: %{name: "retry_model"}} when at < position <-
-            tape.entries,
-          do: at
-
-    since = Enum.max(ended ++ answered ++ again, fn -> 0 end)
-
-    Enum.any?(requests(tape), fn request ->
-      request.end > since and request.end < position and not stopped?(tape, request)
-    end)
-  end
+  defp failed?(tape, request),
+    do: request.end != nil and request.outcome != :ok and not stopped?(tape, request)
 
   defp tools(tape) do
     {from_app, tools} =
@@ -381,6 +447,9 @@ defmodule Shifu.Invariants do
 
         {Enum.all?(loop_stops(tape, tool.id), &(&1 < request.id)), tool.id,
          "a tool starts after a stop"}
+      end ++
+      for %{source: {answer, _index}} = tool <- tools do
+        {run_at(tape, answer) == run_at(tape, tool.id), tool.id, "a tool starts in another Run"}
       end ++
       for %{denied: false} = tool <- tools do
         {repeats(tools, inputs(tape), tool) < @max_repeats, tool.id, "a tool keeps failing"}
@@ -408,14 +477,13 @@ defmodule Shifu.Invariants do
   # Nothing is left to do.
   defp rest(tape, status) do
     last = length(tape.entries) + 1
-    failed? = failed?(tape, last)
 
     [
       {status.held == [], last, "a call is held for ever"},
       {map_size(status.calls) == 0, last, "a call never ends"},
       {status.broken == [], last, "a plugin breaks"},
-      {failed? or status.run == nil, last, "the Run never ends"},
-      {failed? or news(tape, last) == [], last, "the model never sees something"}
+      {status.run == nil, last, "the Run never ends"},
+      {news(tape, last) == [], last, "the model never sees something"}
     ]
   end
 
@@ -436,7 +504,7 @@ defmodule Shifu.Invariants do
   # change. One that was interrupted by a stop of the Run doesn't count, the next
   # Run has to repeat it. Stopping just the call is a decision against it.
   defp unchecked(tape, calls) do
-    for %{type: :run_finished, position: at, data: %{reason: :done}} <- tape.entries,
+    for %{type: :run_finished, position: at, data: %{status: :completed}} <- tape.entries,
         edit = last_edit(tape, at),
         edit > 0 and edit < at,
         not Enum.any?(calls, &(&1.id > edit and &1.id < at and looked?(tape, &1, at))),

@@ -52,17 +52,17 @@ defmodule Shifu.LinesTape do
     }
   end
 
-  @doc "The calls without an outcome on a path, and whether a Run is open."
+  @doc "The calls without an outcome on a path, and the open Run."
   def open(tape, tip) do
     all = Map.new(tape.entries, &{Entry.position(&1), &1})
 
-    Enum.reduce(path(tape, tip), {[], false}, fn position, {calls, run?} ->
+    Enum.reduce(path(tape, tip), {[], nil}, fn position, {calls, run} ->
       case all[position] do
-        %{type: :call_requested} -> {[position | calls], true}
-        %{type: :call_finished, data: data} -> {List.delete(calls, data.call_id), run?}
-        %{type: :input_received} -> {calls, true}
-        %{type: :run_finished} -> {calls, false}
-        _other -> {calls, run?}
+        %{type: :call_requested} -> {[position | calls], run}
+        %{type: :call_finished, data: data} -> {List.delete(calls, data.call_id), run}
+        %{type: :run_started} -> {calls, position}
+        %{type: :run_finished} -> {calls, nil}
+        _other -> {calls, run}
       end
     end)
   end
@@ -75,13 +75,12 @@ defmodule Shifu.LinesTape do
         else: {Entry.fork_started(from), :forked}
 
     tape = add(tape, line, entry)
-    {calls, run?} = open(tape, tip(tape, line))
+    {calls, run} = open(tape, tip(tape, line))
 
-    stop = if run? or calls != [], do: [Entry.stop_all()], else: []
     ended = for call <- Enum.sort(calls), do: Entry.call_finished(call, :cancelled, left)
-    finished = if run?, do: [Entry.run_finished(:stopped)], else: []
+    finished = if run, do: [Entry.run_finished(run, :cancelled, left)], else: []
 
-    Enum.reduce(stop ++ ended ++ finished, tape, &add(&2, line, &1))
+    Enum.reduce(ended ++ finished, tape, &add(&2, line, &1))
   end
 
   @doc "Some Tape with forks and rewinds."
@@ -102,6 +101,7 @@ defmodule Shifu.LinesTape do
   # As the kernel does it: from somewhere on the path of a line that asks for it there.
   defp fork(tape, step) do
     line = Enum.random(["main" | Map.keys(tape.last) -- ["main"]])
+    tape = in_a_run(tape, line)
 
     tape =
       add(
@@ -115,6 +115,14 @@ defmodule Shifu.LinesTape do
     go_on(tape, name, Enum.random([@start | path(tape, tip)]))
   end
 
+  # Every call is in one.
+  defp in_a_run(tape, line) do
+    case open(tape, tip(tape, line)) do
+      {_calls, nil} -> add(tape, line, Entry.run_started(:call, true))
+      _in_one -> tape
+    end
+  end
+
   # Back to somewhere on its path, or to a blank start.
   defp rewind(tape, line) do
     case tip(tape, line) do
@@ -124,13 +132,15 @@ defmodule Shifu.LinesTape do
   end
 
   defp write(tape, line, step) do
-    {calls, run?} = open(tape, tip(tape, line))
+    {calls, run} = open(tape, tip(tape, line))
 
     choices =
       [Entry.input_received("m#{step}", "hi"), Entry.custom_recorded("note", step)] ++
-        [Entry.call_requested("work", %{}), Entry.assigns_changed(%{step: step})] ++
+        [Entry.assigns_changed(%{step: step})] ++
         for(call <- calls, do: Entry.call_finished(call, :ok, step)) ++
-        if(run? and calls == [], do: [Entry.run_finished(:done)], else: [])
+        if(run == nil, do: [Entry.run_started(:model, true)], else: []) ++
+        if(run != nil, do: [Entry.call_requested("work", %{})], else: []) ++
+        if(run != nil and calls == [], do: [Entry.run_finished(run, :completed)], else: [])
 
     add(tape, line, Enum.random(choices))
   end

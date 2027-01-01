@@ -37,13 +37,20 @@ defmodule Shifu.World do
   import ExUnit.Assertions, only: [flunk: 1]
 
   import Shifu.SessionCase,
-    only: [await: 1, calls_settled?: 1, send_and_wait: 3, without_delay: 1, worker: 2]
+    only: [
+      await: 1,
+      calls_settled?: 1,
+      send_and_wait: 3,
+      without_delay: 1,
+      worker: 2
+    ]
 
   alias Shifu.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Examples.Compaction
   alias Shifu.Held
   alias Shifu.Kernel.Names
+  alias Shifu.Kernel.Runtime
   alias Shifu.Session.Call
   alias Shifu.Tape
   alias Shifu.Toolbox
@@ -231,7 +238,7 @@ defmodule Shifu.World do
 
     results(world, status, entries) ++
       from_user(world.scenario, status, entries) ++
-      decisions(world.scenario, status) ++ resets(status, entries)
+      decisions(world.scenario, status) ++ resets(status, entries) ++ again(entries)
   end
 
   defp results(world, status, entries) do
@@ -335,6 +342,10 @@ defmodule Shifu.World do
   defp from_user(%{data: %{name: "compact", by: :app}}), do: :summaries
   defp from_user(_other), do: nil
 
+  # What waits isn't on the Tape yet.
+  defp may_do(what, _number, %{queue: count}) when what in [:inputs, :calls] and count > 0,
+    do: []
+
   defp may_do(:inputs, number, _status), do: [{:input, number}]
   defp may_do(:stops, number, status), do: stops(status, number)
   defp may_do(:moves, _number, status), do: moves(status)
@@ -368,17 +379,19 @@ defmodule Shifu.World do
   # The application agrees to go on.
   defp resets(status, entries) do
     count = Enum.count(entries, &match?(%{data: %{name: "budget_reset"}}, &1))
-    for(%{reason: :over_budget} <- status.held, do: {:reset, count + 1}) ++ again(status, entries)
+    for %{reason: :over_budget} <- status.held, do: {:reset, count + 1}
   end
 
   # It has the model asked again if a plugin has denied its answer.
-  defp again(%{wait: :model_failed}, entries) do
+  defp again(entries) do
     count = Enum.count(entries, &match?(%{data: %{name: "retry_model"}}, &1))
-    last = entries |> Enum.filter(&(&1.type == :call_finished)) |> List.last()
-    if last.data.outcome == :result_denied, do: [{:again, count + 1}], else: []
-  end
+    outcomes = for %{type: :call_finished, data: data} <- entries, do: data.outcome
 
-  defp again(_status, _entries), do: []
+    if match?(%{type: :run_finished, data: %{status: :failed}}, List.last(entries)) and
+         List.last(outcomes) == :result_denied,
+       do: [{:again, count + 1}],
+       else: []
+  end
 
   # Having it happen
 
@@ -421,45 +434,45 @@ defmodule Shifu.World do
   defp sets(result, _id, _world), do: result
 
   @doc false
-  # The stop is first in the queue of the branch, and the answer is right behind.
+  # The stop is first in the queue of the thread, and the answer is right behind.
   # Public, so that a test can ask for it in a Session that is gone: only a kill in
   # time would get there otherwise.
   @spec answer_after(map(), (-> term())) :: term()
   def answer_after(world, stop) do
-    branch = Names.whereis({:branch, world.id})
+    thread = Names.whereis({:thread, world.id})
     %{calls: calls} = Shifu.status(world.id)
     entries = entries(world)
-    :ok = :sys.suspend(branch)
+    :ok = :sys.suspend(thread)
     task = Task.async(stop)
-    queued(branch, 1)
+    queued(thread, 1)
 
     for {id, %{tool: "model"}} <- calls,
         worker = worker(world, id),
         do: send(worker, {:world, answer(world.scenario, entries), false})
 
-    :ok = :sys.resume(branch)
+    :ok = :sys.resume(thread)
     Task.await(task)
   catch
     # What was waited for and never came is a failure, not a broken world.
     _kind, broken when not is_struct(broken, ExUnit.AssertionError) -> :ok
   end
 
-  defp queued(branch, count) do
+  defp queued(thread, count) do
     await(fn ->
-      {:message_queue_len, waiting} = Process.info(branch, :message_queue_len)
+      {:message_queue_len, waiting} = Process.info(thread, :message_queue_len)
       waiting >= count
     end)
   end
 
   defp tell(session, {:input, number}),
-    do: send_and_wait(session, "input #{number}", "do #{number}")
+    do: pushed(session, {:user, "do #{number}"}, id: "input #{number}")
 
   defp tell(session, {:stop, number, target}), do: Shifu.stop(session, "stop #{number}", target)
   defp tell(session, {:move, id, meta}), do: Shifu.background(session, id, meta)
 
   defp tell(session, {:call, number, background}) do
     opts = [id: "call #{number}", background: background]
-    Shifu.call(session, "search", %{for: number}, opts)
+    pushed(session, {:call, "search", %{for: number}}, opts)
   end
 
   defp tell(session, {:decide, answer, decision}),
@@ -481,6 +494,18 @@ defmodule Shifu.World do
 
   defp tell(session, {:compact, number}),
     do: Shifu.append(session, "compact #{number}", Compaction.compact())
+
+  # It may have to wait for the next Run, which is no reason for the world to wait. If it is
+  # gone with the thread before that, it isn't on the Tape, and is sent again.
+  defp pushed(session, what, opts) do
+    {:ok, ref} = Shifu.push(session, what, opts)
+
+    with {:error, :timeout} <- Shifu.await_reply(ref, 5) do
+      if match?(%{queue: count} when count > 0, Shifu.status(session)),
+        do: :ok,
+        else: {:error, :timeout}
+    end
+  end
 
   # Without an answer it may or may not have arrived, so it is sent again.
   defp send_until(world, fun) do
@@ -545,20 +570,19 @@ defmodule Shifu.World do
   end
 
   @doc false
-  # Public, so that a test can ask about a Session that has no branch right now.
+  # Public, so that a test can ask about a Session that has no thread right now.
   #
-  # What a plugin has told the branch meanwhile may have started something there, so that
+  # What a plugin has told the thread meanwhile may have started something there, so that
   # is looked at after the plugins. It is also looked at before them, which is a lot cheaper
   # than asking them all in vain.
   @spec quiet?(%{:id => String.t(), optional(atom()) => term()}) :: boolean()
   def quiet?(%{id: id} = world),
-    do: branch_quiet?(id) and calls_settled?(world) and branch_quiet?(id)
+    do: thread_quiet?(id) and calls_settled?(world) and thread_quiet?(id)
 
-  defp branch_quiet?(id) do
-    %{runtime: runtime} = :sys.get_state(Names.whereis({:branch, id}))
+  defp thread_quiet?(id) do
+    %{runtime: runtime} = :sys.get_state(Names.whereis({:thread, id}))
 
-    not runtime.advancing? and runtime.group == nil and runtime.storing == nil and
-      runtime.kernel != nil and
+    not runtime.advancing? and runtime.group == nil and Runtime.current?(runtime) and
       Enum.all?(runtime.calls.open, fn {_id, open} -> open.status == :running end)
   catch
     :exit, _gone -> false

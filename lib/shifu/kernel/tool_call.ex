@@ -19,14 +19,18 @@ defmodule Shifu.Kernel.ToolCall do
   alias Shifu.Kernel.Schema
   alias Shifu.Tool.Context
 
-  @doc "The execution of a call. `about` has the fields of its context but `emit`."
-  @spec job(Config.tool(), args :: term(), about :: map()) :: Execution.job()
-  def job({tool, _input, output}, args, about) do
+  @doc """
+  The execution of a call. `about` has the fields of its context but `emit`, and `failures` is
+  how often it has failed before.
+  """
+  @spec job(Config.tool(), args :: term(), about :: map(), non_neg_integer()) :: Execution.job()
+  def job({tool, _input, output}, args, about, failures) do
     %{run: run, name: name} = tool
 
     tool
-    |> Map.take([:timeout, :max_retries, :retry_delay, :max_retry_delay])
+    |> Map.take([:timeout, :max_retries, :retry_delay, :max_retry_delay, :resend])
     |> Map.merge(%{
+      failures: failures,
       id: about.call_id,
       run: fn try ->
         context = struct!(Context, Map.put(about, :emit, &emit(about, try, &1)))
@@ -35,12 +39,12 @@ defmodule Shifu.Kernel.ToolCall do
     })
   end
 
-  # A call and not a cast, so that a tool goes no faster than the agent. What piles up
+  # A call and not a cast, so that a tool goes no faster than the thread. What piles up
   # there would keep a stop waiting, and take up memory without end.
   defp emit(about, try, piece) do
     GenServer.call(about.thread, {:output, about.call_id, try, piece}, :infinity)
   catch
-    # The agent is restarting, or even its names are gone, because Shifu has stopped.
+    # The thread is restarting, or even its names are gone, because Shifu has stopped.
     # Such a piece is lost, and what sends it goes on.
     _kind, _reason -> :ok
   end

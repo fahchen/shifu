@@ -8,7 +8,6 @@ defmodule Shifu.LinesTest do
   alias Shifu.Kernel.Callback
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.Draft
-  alias Shifu.Kernel.Index
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.State
   alias Shifu.Kernel.Storage
@@ -57,13 +56,12 @@ defmodule Shifu.LinesTest do
     end
   end
 
-  # Ends each Run at once.
-  defmodule Done do
+  # Keeps each Run open.
+  defmodule Waits do
     use Shifu.Plugin
 
     @impl Shifu.Plugin
-    def propose(%{run: nil}), do: :pass
-    def propose(_session), do: {:ok, [Shifu.Entry.run_finished(:done)]}
+    def propose(_session), do: {:wait, :ever}
   end
 
   # Proposes what only the kernel writes, once.
@@ -97,13 +95,14 @@ defmodule Shifu.LinesTest do
   defp table do
     add = fn tape, entry -> LinesTape.add(tape, "main", entry) end
 
-    list = %{plugins: [], tools: %{}, forks: %{}, given: nil}
+    list = %{plugins: [{Waits, []}], tools: %{}, forks: %{}, given: nil}
     tape = add.(LinesTape.new(), Entry.plugins_changed(list))
 
-    tape = Enum.reduce(2..17, tape, fn number, tape -> add.(tape, note(number)) end)
+    tape = Enum.reduce(2..16, tape, fn number, tape -> add.(tape, note(number)) end)
 
     tape =
       tape
+      |> add.(Entry.run_started(:model, true))
       |> add.(Entry.input_received("m1", "look up two things"))
       |> add.(Entry.call_requested("model", %{}))
       |> add.(Entry.call_finished({"main", 19}, :ok, "both at once"))
@@ -111,6 +110,8 @@ defmodule Shifu.LinesTest do
       |> add.(fork_call())
       |> LinesTape.go_on("21", {"main", 22})
       |> LinesTape.go_on("22", {"main", 22})
+      |> LinesTape.add("21", Entry.run_started(:model, true))
+      |> LinesTape.add("22", Entry.run_started(:model, true))
       |> LinesTape.add("21", Entry.input_received({:shifu_fork, "21"}, "the first"))
       |> LinesTape.add("22", Entry.input_received({:shifu_fork, "22"}, "the second"))
 
@@ -120,7 +121,7 @@ defmodule Shifu.LinesTest do
       end)
 
     tape
-    |> LinesTape.add("21", Entry.run_finished(:done))
+    |> LinesTape.add("21", Entry.run_finished({"21", 5}, :completed))
     |> add.(Entry.call_finished({"main", 21}, :ok, "found it"))
   end
 
@@ -486,10 +487,9 @@ defmodule Shifu.LinesTest do
 
       assert [
                %{type: :fork_started, data: %{from: {"main", 22}}},
-               %{type: :stop_requested},
-               %{type: :call_finished, number: 3, data: %{call_id: {"main", 21}}},
-               %{type: :call_finished, number: 4, data: %{call_id: {"main", 22}}},
-               %{type: :run_finished} | _own
+               %{type: :call_finished, number: 2, data: %{call_id: {"main", 21}}},
+               %{type: :call_finished, number: 3, data: %{call_id: {"main", 22}}},
+               %{type: :run_finished, data: %{run: {"main", 17}, reason: :forked}} | _own
              ] = laid_down
 
       before = entries |> Enum.drop(-1) |> all()
@@ -500,11 +500,15 @@ defmodule Shifu.LinesTest do
       lines = all(entries)
       assert lines.forks == %{"21" => :finished, "22" => :open}
       assert open(lines) == [{"main", 22}]
-
-      # The agent keeps the same, for the output of the calls.
-      index = Index.add(%Index{lines: %Lines{}, open: %{}}, entries)
-      assert index == %Index{lines: lines, open: Map.new(lines.open, &{&1, 0})}
     end
+  end
+
+  test "the neighbour of a line on the way to another one" do
+    way = fn line -> Enum.map(["main", "2", "2/3", "2/3/4", "5"], &Lines.toward(line, &1)) end
+    assert way.("main") == [nil, "2", "2", "2", "5"]
+    assert way.("2") == ["main", nil, "2/3", "2/3", "main"]
+    assert way.("2/3") == ["2", "2", nil, "2/3/4", "2"]
+    assert way.("22") == List.duplicate("main", 5)
   end
 
   test "what the application has sent to a fork is known by its ID" do
@@ -554,7 +558,7 @@ defmodule Shifu.LinesTest do
     tape = memory(start_supervised!(Memory, id: :lines), context.id, LinesTape.entries(table()))
 
     {0, main} = load(tape, initial(context.id))
-    assert %{run: %{started_at: {"main", 18}}, line: "main", number: 23} = main.session
+    assert %{run: %{id: {"main", 17}}, line: "main", number: 23} = main.session
 
     assert %{{"main", 21} => %{outcome: :ok}, {"main", 22} => %{outcome: nil}} =
              main.session.calls
@@ -569,7 +573,7 @@ defmodule Shifu.LinesTest do
     assert seen(first) == main(1..22) ++ for(number <- 1..15, do: {"21", number})
 
     {0, second} = load(tape, initial(context.id, "22"))
-    assert %{run: %{started_at: {"22", 6}}, number: 13, calls: calls} = second.session
+    assert %{run: %{id: {"22", 5}}, number: 13, calls: calls} = second.session
     assert calls == %{}
     assert seen(second) == main(1..22) ++ for(number <- 1..13, do: {"22", number})
 
@@ -580,26 +584,25 @@ defmodule Shifu.LinesTest do
   test "a Session goes on after the lines on its Tape", context do
     write(context.tape, LinesTape.entries(table()))
 
-    session = start(context)
-    :ok = send_and_wait(session, "m2", "and?")
+    session = start(context, plugins: [Waits])
+    :ok = say_inside(session, "m2", "and?")
     # A subscriber that starts in the middle.
     :ok = Shifu.subscribe(session, %{"main" => 22, "21" => 14, "22" => 13})
 
     assert_receive {:shifu, _, {:entry, %{line: "21", number: 15, type: :run_finished}}}
     assert_receive {:shifu, _, {:entry, %{line: "main", number: 23}}}
-    # The list of plugins comes first, then the input.
+    # The list of plugins comes first, then the Run goes on.
     assert_receive {:shifu, _, {:entry, %{line: "main", number: 24, type: :plugins_changed}}}
-    assert_receive {:shifu, _, {:entry, %{line: "main", number: 25, type: :input_received}}}
-    assert %{position: {"main", 25}, run: %{started_at: {"main", 18}}} = Shifu.status(session)
+    assert_receive {:shifu, _, {:entry, %{line: "main", number: 25, type: :run_restarted}}}
+    assert_receive {:shifu, _, {:entry, %{line: "main", number: 26, type: :input_received}}}
+    assert %{position: {"main", 26}, run: %{id: {"main", 17}}} = Shifu.status(session)
 
     # The fork that isn't finished goes on, too.
-    assert {:ok, _ref} = Shifu.send_input(session, "m3", "and?", %{}, line: "22")
-    assert_receive {:shifu, _, {:entry, %{line: "22", number: 14, data: %{input_id: "m3"}}}}
-    assert %{forks: %{"22" => %{run: %{started_at: {"22", 6}}}}} = Shifu.status(session)
+    assert_receive {:shifu, _, {:entry, %{line: "22", number: 14, type: :run_restarted}}}
+    assert %{forks: %{"22" => %{run: %{id: {"22", 5}}}}} = Shifu.status(session)
   end
 
-  test "what was read for a subscriber is sent, though the index is forgotten meanwhile",
-       context do
+  test "whoever wants only what comes from now on waits until the lines are known", context do
     session = start(context)
     :ok = send_and_wait(session, "m1", "hi")
     _state = rest(context)
@@ -610,69 +613,29 @@ defmodule Shifu.LinesTest do
       receive(do: (:go -> :ok))
     end)
 
-    subscriber =
-      Task.async(fn ->
-        :ok = Shifu.subscribe(session)
-        for _entry <- 1..2, do: assert_receive({:shifu, _id, {:entry, _written}})
-      end)
-
-    assert_receive {:reading, writer}
-    :ok = GenServer.cast(pid(context), {:not_the_end, "main", 99})
-    assert :sys.get_state(pid(context)).index == nil
-    send(writer, :go)
-
-    received = for {:shifu, _id, {:entry, entry}} <- Task.await(subscriber), do: entry.number
-    assert received == [1, 2]
-
-    await(fn -> send_and_wait(session, "m2", "hi") == :ok end)
-  end
-
-  test "what is written while the index is forgotten is written, and sent once", context do
-    session = start(context)
-    :ok = send_and_wait(session, "m1", "hi")
-    _state = rest(context)
-    :ok = Shifu.subscribe(session, %{"main" => 2})
-    test = self()
-    agent = pid(context)
-
-    FaultyTape.break(context.faults, :append, fn _id, _line, _expected, _entries, _opts ->
-      send(test, {:writing, self()})
-      receive(do: (:go -> :ok))
-    end)
-
-    input = Task.async(fn -> send_and_wait(session, "m2", "hi") end)
-    assert_receive {:writing, writer}
-    :ok = GenServer.cast(agent, {:not_the_end, "main", 99})
-    assert :sys.get_state(agent).index == nil
-    send(writer, :go)
-
-    assert Task.await(input) == :ok
-    # The Tape is read first.
-    await(fn -> send_and_wait(session, "m3", "hi") == :ok end)
-    assert_receive {:shifu, _id, {:entry, %{number: 4, data: %{input_id: "m3"}}}}
-    assert_received {:shifu, _id, {:entry, %{number: 3, data: %{input_id: "m2"}}}}
-    refute_received {:shifu, _id, {:entry, _again}}
-    assert pid(context) == agent
-  end
-
-  test "whoever wants only what comes from now on waits until the index is there", context do
-    session = start(context)
-    :ok = send_and_wait(session, "m1", "hi")
-    _state = rest(context)
-    :ok = GenServer.cast(pid(context), {:not_the_end, "main", 99})
-    assert GenServer.call(pid(context), {:subscribe, self(), %{}, :now}) == :ok
+    # The next thread knows of no line until it has read the Tape.
+    old = thread(context)
+    Process.exit(old, :kill)
+    assert_receive {:reading, reader}
+    thread = await(fn -> thread(context) not in [nil, old] && thread(context) end)
+    from_now = Task.async(fn -> GenServer.call(thread, {:subscribe, test, %{}, :now}) end)
+    # From an entry on it needs none.
+    assert Shifu.subscribe(session, %{"main" => 2}) == :ok
+    assert Task.yield(from_now, 0) == nil
+    send(reader, :go)
+    assert Task.await(from_now) == :ok
 
     :ok = send_and_wait(session, "m2", "hi")
-    assert_receive {:shifu, _id, {:entry, %{number: 3, data: %{input_id: "m2"}}}}
+    assert_receive {:shifu, _id, {:entry, %{number: 6, data: %{input_id: "m2"}}}}
     refute_received {:shifu, _id, {:entry, %{number: 2}}}
   end
 
   describe "a snapshot" do
-    # Inputs at 1 and 2, then the main line goes on from 1.
+    # A Run and an input at 1 and 2, then the main line goes on from 1.
     defp rewound do
       LinesTape.new()
+      |> LinesTape.add("main", Entry.run_started(:model, true))
       |> LinesTape.add("main", Entry.input_received("m1", "one"))
-      |> LinesTape.add("main", Entry.input_received("m2", "two"))
       |> LinesTape.go_on("main", {"main", 1})
     end
 
@@ -698,13 +661,13 @@ defmodule Shifu.LinesTest do
       {tape, length} = with_snapshots(context, [1, 2])
       assert {1, state} = load(tape, initial(context.id))
       assert state.session.number == length
-      assert seen(state) == [{"main", 1}, {"main", 3}, {"main", 4}, {"main", 5}]
+      assert seen(state) == [{"main", 1}, {"main", 3}, {"main", 4}]
     end
 
     test "is left out without an earlier one", context do
       {tape, _length} = with_snapshots(context, [2])
       assert {0, state} = load(tape, initial(context.id))
-      assert seen(state) == [{"main", 1}, {"main", 3}, {"main", 4}, {"main", 5}]
+      assert seen(state) == [{"main", 1}, {"main", 3}, {"main", 4}]
     end
 
     test "that can't be asked for leaves the Tape to be read from the start", context do
@@ -724,7 +687,7 @@ defmodule Shifu.LinesTest do
       assert {1, state} = load(tape, initial(context.id), {"main", 1})
       assert seen(state) == [{"main", 1}]
       # The numbers that come after it are taken all the same.
-      assert state.session.number == 5
+      assert state.session.number == 4
     end
   end
 
@@ -733,7 +696,7 @@ defmodule Shifu.LinesTest do
     kept = start_supervised!(%{id: :kept, start: {Agent, :start_link, [fn -> [] end]}})
     reads = :counters.new(1, [])
     storage = {Keeping, server: server, kept: kept, reads: reads}
-    opts = [id: context.id, tape: storage, plugins: [Done], snapshot_every: 4]
+    opts = [id: context.id, tape: storage, plugins: [Notes], snapshot_every: 4]
 
     {:ok, session} = Shifu.start_session(opts)
     for n <- 1..100, do: :ok = send_and_wait(session, n, "hi")
@@ -937,7 +900,7 @@ defmodule Shifu.LinesTest do
   end
 
   # How the last Run of the main line has ended isn't in a snapshot: that is for forks.
-  defp kept(%{session: %{line: "main"}} = state), do: %{state | ended: nil}
+  defp kept(%{session: %{line: "main"}} = state), do: %{state | last_run: nil}
   defp kept(state), do: state
 
   test "a plugin can't propose what lines are made of", context do
@@ -946,6 +909,8 @@ defmodule Shifu.LinesTest do
             Entry.fork_started(@start),
             Entry.thread_rewound(@start, nil),
             Entry.fork_reported("2", :ok, nil),
+            Entry.run_started(:call, true),
+            Entry.run_finished({"main", 2}, :completed),
             fork_call()
           ]) do
       context = %{context | id: "#{context.id} #{number}"}
@@ -955,7 +920,8 @@ defmodule Shifu.LinesTest do
       :ok = send_and_wait(session, "m1", "hi")
 
       assert_receive {:shifu, _, {:notice, {:invalid_proposal, Forger, :only_the_kernel, _}}}
-      assert types(context) == [:input_received]
+      _state = rest(context)
+      assert types(context) == [:run_started, :input_received, :run_finished]
     end
   end
 end

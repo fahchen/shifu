@@ -1,6 +1,6 @@
 defmodule Shifu.Kernel.Storage do
   @moduledoc """
-  What the kernel does with a Tape.
+  What the kernel does with a Tape. A line writes in its own process, and has a task read.
 
   An adapter that crashes is the same as one that answers with an error, such as that it
   took too long: whether something was written is unknown. The log has the stacktrace,
@@ -15,10 +15,10 @@ defmodule Shifu.Kernel.Storage do
   alias Shifu.Entry
   alias Shifu.Kernel.Crash
   alias Shifu.Kernel.Lines
-  alias Shifu.Kernel.ModelRewind
   alias Shifu.Kernel.PluginList
   alias Shifu.Kernel.Snapshot
   alias Shifu.Kernel.State
+  alias Shifu.Session
   alias Shifu.Tape
 
   @main Lines.main()
@@ -146,45 +146,6 @@ defmodule Shifu.Kernel.Storage do
   end
 
   @doc """
-  What a rewind that a call of a line asks for needs to know of its inputs, without the
-  texts that rewinds have left: the position of the last one, `nil` if there is none, and
-  whether one has come that whoever asked for the call hasn't seen.
-
-  That is one after the request of the call, or, if the call comes from the answer
-  of another one, such as of a model, after the request of that one.
-  """
-  @spec inputs(Tape.t(), Entry.call_id()) ::
-          {:ok, Entry.position() | nil, boolean()} | {:error, term()}
-  def inputs(%Tape{} = tape, {line, _number} = call_id) do
-    with {:ok, entries, lines} <- read_on(tape, %Lines{}, %{}) do
-      path =
-        for %Entry{} = entry <- steps(lines, Lines.tip(lines, line), entries), do: entry
-
-      asked_at = asked_at(path, call_id)
-      {before, later} = Enum.split_while(path, &(Entry.position(&1) != asked_at))
-      new = last_input(later)
-      {:ok, new || last_input(before), new != nil}
-    end
-  end
-
-  defp last_input(entries) do
-    with %Entry{} = last <- entries |> Enum.filter(&ModelRewind.from_outside?/1) |> List.last(),
-         do: Entry.position(last)
-  end
-
-  # A source of `{position, index}` names the outcome that asked for the call.
-  defp asked_at(path, call_id) do
-    with %{data: %{source: {answer, _index}}} <- find(path, call_id),
-         %{type: :call_finished, data: data} <- find(path, answer) do
-      data.call_id
-    else
-      _not_from_an_answer -> call_id
-    end
-  end
-
-  defp find(path, position), do: Enum.find(path, &(Entry.position(&1) == position))
-
-  @doc """
   The list of plugins on the path of a line, `nil` if there is none there, or the line
   isn't opened. And whether the Tape is empty.
   """
@@ -223,7 +184,75 @@ defmodule Shifu.Kernel.Storage do
     end)
   end
 
-  @doc "Writes the group of a draft."
+  @doc """
+  What a rewind to a position, or a fork from there, needs to know of the line of `initial`
+  there: the ID of the open Run, which calls are, and the list of plugins.
+  """
+  @spec target(Tape.t(), State.t(), Entry.from()) :: {:ok, map()} | {:error, term()}
+  def target(%Tape{} = tape, %State{} = initial, from) do
+    with {:ok, state, steps, _last} <- load(tape, initial, from) do
+      %{session: session} = Enum.reduce(steps, state, &State.record(&2, &1))
+      calls = for {id, %{outcome: nil}} <- session.calls, do: id
+      list = session.configured
+
+      {:ok,
+       %{from: from, run: session.run && session.run.id, calls: Enum.sort(calls), list: list}}
+    end
+  end
+
+  @doc """
+  How a call is that has any line: `:running`, also if it has yet to start, or its outcome.
+  `:none` if there is no such call.
+
+  One that was cut off may have no entry for that, so this goes through the whole Tape.
+  """
+  @spec call_state(Tape.t(), State.t(), Entry.call_id()) ::
+          {:ok, :running | {Entry.outcome(), term()} | :none} | {:error, term()}
+  def call_state(%Tape{} = tape, %State{} = initial, {line, _number} = id) do
+    initial = put_in(initial.session.line, line)
+
+    with {:ok, state, steps, _last} <- from_start(tape, initial, nil) do
+      {found, _state} = Enum.reduce(steps, {:none, state}, &follow(&1, &2, id))
+      {:ok, found}
+    end
+  end
+
+  defp follow({:off, entry} = step, {found, state}, id),
+    do: {found(entry, nil, found, id), State.record(state, step)}
+
+  defp follow(entry, {found, state}, id) do
+    session = Session.record(state.session, entry)
+    {found(entry, session.calls[id], found, id), State.record(state, entry)}
+  end
+
+  # One that goes on elsewhere lays down for itself how the call has ended.
+  defp found(
+         %{type: :call_finished, line: line, data: %{call_id: {line, _number} = id} = data},
+         _call,
+         _found,
+         id
+       ),
+       do: {data.outcome, data.value}
+
+  defp found(%{type: :call_requested} = entry, _call, found, id),
+    do: if(Entry.position(entry) == id, do: :running, else: found)
+
+  defp found(entry, %{outcome: outcome, lost_at: at}, :running, _id) when at != nil,
+    do:
+      if(Entry.position(entry) == at,
+        do: {outcome, if(outcome == :unknown, do: :lost)},
+        else: :running
+      )
+
+  defp found(_entry, _call, found, _id), do: found
+
+  @doc "What a line has after the entries in `last`."
+  @spec after_last(Tape.t(), Entry.line(), Tape.seen()) :: {:ok, [Entry.t()]} | {:error, term()}
+  def after_last(%Tape{} = tape, line, last) do
+    with {:ok, lines} <- lines(tape, last), do: {:ok, Map.get(lines, line, [])}
+  end
+
+  @doc "Writes a group."
   @spec append(Tape.t(), Entry.line(), non_neg_integer(), [Entry.t(), ...]) ::
           :ok | {:error, term()}
   def append(%Tape{} = tape, line, expected, entries),

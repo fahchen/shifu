@@ -4,10 +4,11 @@ defmodule Shifu.Kernel.ConfigTest do
   import ExUnit.CaptureLog
 
   alias Shifu.DefaultLoop
-  alias Shifu.Kernel.BranchSupervisor
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginConfig
+  alias Shifu.Kernel.SessionSupervisor
+  alias Shifu.Kernel.Waiter
   alias Shifu.PluginCrash
   alias Shifu.Tool
 
@@ -36,49 +37,55 @@ defmodule Shifu.Kernel.ConfigTest do
   defp tool(fields \\ []), do: struct!(@tool, fields)
   defp brings(parts), do: [init: fn _thread -> parts end]
 
-  # What the main line of a Session tells its agent, which is this process.
+  # As this process is told who waits for the start of a Session.
   defp started(plugins, tools \\ %{}) do
     with {:ok, _config} <- Config.new(plugins) do
       id = "config #{System.unique_integer([:positive])}"
-      {:ok, _owner} = Registry.register(Shifu.Registry, {:agent, id}, nil)
+      {:ok, waiter} = Waiter.start()
       server = start_supervised!(Shifu.Tape.Memory, id: {:tapes, id})
       tape = Shifu.Tape.new(id, {Shifu.Tape.Memory, server: server})
-      start_supervised!({Shifu.Kernel.TapeWriter, id: id, tape: tape}, id: {:writer, id})
 
       {:ok, given} = Shifu.Kernel.PluginList.given(plugins: plugins, tools: tools)
       given = Shifu.Held.name(given)
 
       line = [
         id: id,
+        tape: tape,
         line: "main",
         given: fn -> given end,
         snapshot_every: 100,
-        max_proposals: 100
+        max_proposals: 100,
+        max_run_restarts: 5,
+        leftover_timeout: 5_000,
+        waiter: waiter,
+        worked: :atomics.new(1, [])
       ]
 
-      start_supervised!({BranchSupervisor, line}, id: {:line, id})
+      session = start_supervised!({SessionSupervisor, {:fork, line}}, id: {:line, id})
 
       # A child that names no module is looked for on the whole code path, which takes
       # seconds while the other tests keep the code server busy.
-      receive do
-        {:"$gen_cast", {:setup, state}} -> {:ok, state, children(id)}
-        {:"$gen_cast", {:not_set_up, reason}} -> {:error, reason}
-      after
-        10_000 -> flunk("nothing from the line\n#{diagnosis(id)}")
+      try do
+        Waiter.await(waiter, session, 10_000)
+      catch
+        :exit, {:timeout, _call} -> flunk("nothing from the line\n#{diagnosis(id)}")
+      else
+        {:ok, _session} -> with(setup <- brought(id), do: {:ok, setup.state, setup.children})
+        error -> error
       end
     end
   end
 
-  defp children(id), do: :sys.get_state(Names.whereis({:branch, id})).plugins.setup.children
+  defp brought(id), do: :sys.get_state(Names.whereis({:thread, id})).plugins.setup
 
   # Where the line and those it may wait for are, so that one failure is enough to tell
   # whether the search is slow or a message was lost.
   defp diagnosis(id) do
-    branch = Names.whereis({:branch, id})
+    thread = Names.whereis({:thread, id})
     workers = Names.via({:workers, id})
 
     parts =
-      [branch: branch] ++
+      [thread: thread] ++
         for(name <- [:code_server, :erl_prim_loader], do: {name, Process.whereis(name)}) ++
         for pid <- Task.Supervisor.children(workers), do: {:task, pid}
 
@@ -88,7 +95,7 @@ defmodule Shifu.Kernel.ConfigTest do
 
     state =
       try do
-        :sys.get_state(branch, 30_000)
+        :sys.get_state(thread, 30_000)
       catch
         :exit, _reason -> :no_answer
       end

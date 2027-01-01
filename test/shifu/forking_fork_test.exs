@@ -86,6 +86,8 @@ defmodule Shifu.ForkingForkTest do
       status.run == nil and not is_map_key(status, :forks)
     end)
 
+    # The answer to the conclusions may be a Run that has yet to start.
+    await_idle(context)
     rest(context).runtime.kernel.session
   end
 
@@ -278,13 +280,13 @@ defmodule Shifu.ForkingForkTest do
     assert results(over(context, session), "fork") == [cancelled: nil]
   end
 
-  test "one that works goes on after the agent is gone", context do
+  test "one that works goes on while the line reads the Tape again", context do
     session = open_session(context)
     forks(context, [fork("a")])
     :ok = send_and_wait(session, "m1", "go")
     pid = waiting("a")
 
-    crash(context)
+    reread(context)
     send(pid, {:say, "found"})
 
     assert results(over(context, session), "fork") == [ok: "found"]
@@ -317,7 +319,7 @@ defmodule Shifu.ForkingForkTest do
       _task, _results -> :ask
     end)
 
-    :ok = Shifu.fork(session, "a", id: "f1")
+    :ok = fork_and_wait(session, "a", id: "f1")
     pid = waiting("a")
     :ok = send_and_wait(session, "m1", "go")
     await(fn -> Shifu.status(session).run == nil end)
@@ -411,7 +413,7 @@ defmodule Shifu.ForkingForkTest do
       assert name != "main"
     end
 
-    test "leaves no input of its own behind unseen", context do
+    test "leaves what it was sent meanwhile for its next Run", context do
       session = open_session(context)
 
       forks(context, [fork("a")], fn
@@ -423,17 +425,13 @@ defmodule Shifu.ForkingForkTest do
       :ok = send_and_wait(session, "m1", "go")
       pid = waiting("a")
       [{name, _status}] = Map.to_list(Shifu.status(session).forks)
-      {:ok, ref} = Shifu.send_input(session, "m2", "wait", %{}, line: name)
-      :ok = Shifu.await_reply(ref)
+      {:ok, ref} = Shifu.push(session, {:user, "wait"}, id: "m2", line: name)
       send(pid, {:say, [rewind("seen")]})
+      :ok = Shifu.await_reply(ref, 3_000)
       over(context, session)
 
-      assert went_back(context) == []
-
-      assert Enum.any?(
-               own(context, name),
-               &match?(%{data: %{outcome: :error, value: :new_input}}, &1)
-             )
+      assert [%{line: ^name}] = went_back(context)
+      assert Enum.any?(own(context, name), &match?(%{data: %{content: "wait"}}, &1))
     end
 
     test "can be denied its text", context do

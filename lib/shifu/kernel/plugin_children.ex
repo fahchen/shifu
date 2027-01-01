@@ -38,11 +38,10 @@ defmodule Shifu.Kernel.PluginChildren do
   @doc "Ends the supervisor at once, whatever it is doing. Its processes end with it."
   @spec kill(pid()) :: :ok
   def kill(supervisor) do
-    monitor = Process.monitor(supervisor)
     Process.exit(supervisor, :kill)
-
-    receive do
-      {:DOWN, ^monitor, :process, ^supervisor, _reason} -> :ok
-    end
+    # Only waits: whatever this asks for comes after the kill.
+    Supervisor.stop(supervisor)
+  catch
+    :exit, _gone -> :ok
   end
 end

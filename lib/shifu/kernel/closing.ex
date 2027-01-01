@@ -1,10 +1,11 @@
 defmodule Shifu.Kernel.Closing do
   @moduledoc """
-  Finds out whether something of a line has broken, or the line is closing.
+  Finds out whether something of a line has broken, or was ended by its supervisor.
 
-  A process that is gone doesn't tell. So its watcher asks the
-  `Shifu.Kernel.BranchSupervisor`, which answers only if it isn't closing: then something
-  broke. If it is, nobody hears of it, and nothing is to be done or written.
+  A process that is gone doesn't tell. So its watcher asks the supervisor of that process,
+  or the `Shifu.Kernel.SessionSupervisor` above that, which answers only if it isn't ending
+  itself: then something broke. If it is, nobody hears of it, and nothing is to be done or
+  written.
 
   The question is a message, because a supervisor that closes may be waiting for the very
   process that asks.
@@ -19,16 +20,14 @@ defmodule Shifu.Kernel.Closing do
   @spec new() :: t()
   def new, do: :gen_server.reqids_new()
 
-  @doc "Asks whether the line is closing. `label` comes back with the answer."
-  @spec ask(t(), Names.line(), label :: term()) :: t()
-  def ask(asked, line, label) do
-    supervisor = Names.via({:branch_supervisor, line})
-    :gen_server.send_request(supervisor, :count_children, label, asked)
-  end
+  @doc "Asks a supervisor of the line whether it is ending. `label` comes back with the answer."
+  @spec ask(t(), {:session | :workers, Names.line()}, label :: term()) :: t()
+  def ask(asked, supervisor, label),
+    do: :gen_server.send_request(Names.via(supervisor), :count_children, label, asked)
 
   @doc """
-  Whether a message is an answer: `{:broke, label, asked}` if the line isn't closing,
-  `{:closing, asked}` if it is, and `:none` for any other message.
+  Whether a message is an answer: `{:broke, label, asked}` if the supervisor isn't
+  ending, `{:closing, asked}` if it is, and `:none` for any other message.
   """
   @spec answer(t(), message :: term()) :: {:broke, term(), t()} | {:closing, t()} | :none
   def answer(asked, message) do

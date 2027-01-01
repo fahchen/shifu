@@ -40,7 +40,7 @@ id = "pause-demo"
 
 :ok = Shifu.subscribe(session)
 :ok = Shifu.append(session, "pause", Entry.custom_recorded("paused", nil))
-{:ok, ref} = Shifu.send_input(session, "hello", "Say hello")
+{:ok, ref} = Shifu.push(session, {:user, "Say hello"})
 :ok = Shifu.await_reply(ref)
 
 held =

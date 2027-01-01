@@ -32,6 +32,8 @@ defmodule Shifu.Secrets do
       and is then stored as it is.
 
     * `:redact` - `false` to only read, and take nothing out. `true` by default.
+    * `:source_timeout` - positive milliseconds for each source read, including the
+      check at startup. Defaults to `5_000`.
 
   A source is `{:env, "NAME"}`, `{module, key}` for a module with the
   `Shifu.Secrets.Source` behaviour, or a named function such as
@@ -47,8 +49,8 @@ defmodule Shifu.Secrets do
   ## Reads are on the Tape
 
   A read is a call of the internal tool `read_secret` or `read_variable`, with
-  `%{name: name, for: call_id}` as arguments and `message: false`, so it isn't a part
-  of the conversation. Plugins are asked about it. The result of a secret is
+  `%{name: name}` as arguments. It comes from inside of the call that needs the value, see
+  `Shifu.Tool.call/4`, so it isn't a part of the conversation. Plugins are asked about it. The result of a secret is
   `"[secret:name]"`, that of a variable is its value. A secret goes from the source
   to whoever asked for it between processes, and is never in an entry.
 
@@ -58,15 +60,16 @@ defmodule Shifu.Secrets do
 
   ## Redaction
 
-  Before an entry is written, the secrets that the open Run has read are replaced
+  Before an entry is written, the secrets that were read since the line was idle are replaced
   with `[secret:name]`: in inputs, arguments, results, custom entries, values for
   `assigns` and the metadata of every entry. So a tool that puts one into its result
-  or its error doesn't bring it onto the Tape. What a call in the background read is
+  or its error doesn't bring it onto the Tape, nor does the model, which may repeat it some
+  Runs later. What a call in the background read is
   taken out until that call has its outcome. Only the arguments of the reads
   themselves stay.
 
   When a process that a plugin brings along reads while no Run is open, the read has
-  a short Run of its own. The value isn't taken out of what that process writes later,
+  a short Run of its own, and the line is idle after it. So the value isn't taken out of what that process writes later,
   with `Shifu.append/4` for instance.
 
   A value is also found as `inspect` prints it, as JSON encodes it and as it looks
@@ -75,17 +78,17 @@ defmodule Shifu.Secrets do
   with a warning: it may hit words that have nothing to do with it.
 
   A process keeps those values, for nothing but this. If it crashes, they are not
-  taken out any more in that Run. While it is gone, a Run that has asked for a secret
-  writes nothing that plugins are asked about, and fails if that goes on for all tries, as
-  when a plugin breaks. If it crashed too often, it stays gone: close the Session and start
+  taken out any more. While it is gone, a line that has asked for a secret
+  writes nothing that plugins are asked about until it is idle, and its Run fails if that
+  goes on for all tries, as when a plugin breaks. If it crashed too often, it stays gone: close the Session and start
   it again.
 
   Not found are:
 
     * a value that is encoded in another way, such as base64, split up or cut off
     * a value in pieces of iodata, or in a charlist
-    * a secret that no read of the open Run got, such as one that an earlier Run
-      wrote to a file
+    * a secret that nobody has read since the line was idle, such as one that a tool wrote
+      to a file the day before
     * what is not an entry: logs, messages of exceptions in them, what a tool streams
       with `emit`, see `redact/2`, and the list of plugins with its options
     * what a plugin can't change: IDs, names, the reason of an end and the metadata
@@ -125,26 +128,33 @@ defmodule Shifu.Secrets do
     * `{:rejected, reason}`, `{:held, reason}` - a plugin denied the read, or has it
       wait
     * `:cancelled` - the read ended without a value, such as by a stop
-    * what else `Shifu.call/4` answers, such as `:stopping`
+    * what else `Shifu.Tool.call/4` answers, such as `:stopping`
   """
   @type error :: {atom(), String.t()} | {:rejected, term()} | term()
 
   @impl Shifu.Plugin
   def init(thread, opts) do
     {redact?, opts} = Keyword.pop(opts, :redact, true)
+    {timeout, opts} = Keyword.pop(opts, :source_timeout, 5_000)
 
     if not is_boolean(redact?),
       do: raise(ArgumentError, ":redact has to be true or false")
 
+    if not (is_integer(timeout) and timeout > 0),
+      do: raise(ArgumentError, ":source_timeout has to be a positive integer")
+
     named = parse!(opts)
-    check!(named, redact?)
+    check!(named, redact?, timeout)
     env = for {_name, {{:env, variable}, _optional?}} <- named.secret, do: variable
 
     %{
-      tools: [tool(:secret, named.secret, redact?), tool(:variable, named.variable, redact?)],
+      tools: [
+        tool(:secret, named.secret, redact?, timeout),
+        tool(:variable, named.variable, redact?, timeout)
+      ],
       private: %{redact: redact?, reads: %{}},
       # The variables are apart, so a change of the list that only names others leaves
-      # the keeper, and what it has of the open Run, as it is.
+      # the keeper, and what it has, as it is.
       children: [{Keeper, name: keeper(thread), thread: thread}, env_spec(thread, env)]
     }
   end
@@ -165,15 +175,15 @@ defmodule Shifu.Secrets do
          session,
          %{type: :call_requested, data: %{tool: "read_secret"}} = entry
        ),
-       do: Map.put(reads, Entry.position(entry), Scope.read(session.calls, entry.data.args[:for]))
+       do: Map.put(reads, Entry.position(entry), Scope.read(session.calls, holder(entry.data)))
 
   defp reads_after(reads, _session, entry), do: Scope.written(reads, entry)
 
   # The call that asked for a read, if it was one of a call.
-  defp holder(%{for: call_id}), do: call_id
-  defp holder(_args), do: nil
+  defp holder(%{source: {:call, call_id}}), do: call_id
+  defp holder(_of_a_process), do: nil
 
-  # A Run without a read of a secret asks nobody.
+  # Without a read of a secret nobody is asked.
   defp clean(%{private: %{reads: reads}} = session, entry) when map_size(reads) > 0 do
     keeper = session.id |> Shifu.thread(session.line) |> keeper()
 
@@ -251,74 +261,33 @@ defmodule Shifu.Secrets do
   # For `Shifu.Model`, which goes without what is declared `optional` and not there.
   @spec fetch_or_absent(Context.t() | Shifu.thread(), Ref.t()) ::
           {:ok, term()} | :absent | {:error, error()}
-  def fetch_or_absent(%Context{thread: thread, line: line, call_id: call_id}, %Ref{} = ref),
-    do: fetch(thread, line, call_id, ref)
+  def fetch_or_absent(%Context{thread: thread} = context, %Ref{} = ref),
+    do: read(thread, ref, &Tool.call(context, &1, &2, &3))
 
-  def fetch_or_absent(thread, %Ref{} = ref), do: fetch(thread, "main", nil, ref)
+  def fetch_or_absent(thread, %Ref{} = ref), do: read(thread, ref, &call_now(thread, &1, &2, &3))
 
-  # The read is a call of the line that asks for it.
-  defp fetch(thread, line, holder, %Ref{kind: kind, name: name}) do
+  # The value goes past the outcome of the call, which is on the Tape.
+  defp read(thread, %Ref{kind: kind, name: name}, call) do
     keeper = keeper(thread)
-    key = {:app, "shifu:read:" <> Base.encode16(:crypto.strong_rand_bytes(12))}
-    _no_keeper = with_keeper(fn -> Keeper.expect(keeper, key) end)
+    key = Base.url_encode64(:crypto.strong_rand_bytes(12))
+    _gone = with_keeper(fn -> Keeper.expect(keeper, key) end)
+    outcome = call.("read_#{kind}", %{name: name}, meta: %{read: key})
+    answer = with_keeper(fn -> Keeper.take(keeper, key) end)
 
-    args = if holder, do: %{name: name, for: holder}, else: %{name: name}
-    background? = background?(thread, line, holder)
-    opts = [id: elem(key, 1), meta: %{message: false}, background: background?, line: line]
-
-    case Shifu.call(thread, "read_#{kind}", args, opts) do
-      :ok ->
-        read = %{thread: thread, line: line, keeper: keeper, key: key, holder: holder}
-        await(Map.merge(read, %{kind: kind, name: name}))
-
-      refused ->
-        _gone = with_keeper(fn -> Keeper.take(keeper, key) end)
-        refused(refused)
+    case outcome do
+      {:ok, {outcome, _shown}} when outcome in [:ok, :error] -> answered(answer, kind, name)
+      {:ok, {:result_denied, %{reason: reason}}} -> {:error, {:rejected, reason}}
+      {:ok, {_ended, _none}} -> {:error, :cancelled}
+      {:rejected, :not_registered} -> {:error, :not_configured}
+      {:rejected, reason} -> {:error, {:rejected, reason}}
+      {:error, reason} -> {:error, reason}
     end
   end
 
-  defp refused({:rejected, :not_registered}), do: {:error, :not_configured}
-  defp refused({:rejected, reason}), do: {:error, {:rejected, reason}}
-  defp refused({:error, reason}), do: {:error, reason}
-
-  # Until the keeper has the answer. Now and then it says that it hasn't, and then
-  # the read may be over without one.
-  defp await(read) do
-    case with_keeper(fn -> Keeper.await(read.keeper, read.key) end) do
-      :pending -> look(read, Shifu.status(read.thread, line: read.line))
-      answer -> answered(answer, read)
-    end
-  end
-
-  defp look(read, %{state: :ready, calls: calls}) do
-    case Enum.find(calls, fn {_id, call} -> call.source == read.key end) do
-      nil ->
-        case with_keeper(fn -> Keeper.take(read.keeper, read.key) end) do
-          :pending -> await(read)
-          answer -> answered(answer, read)
-        end
-
-      {id, call} ->
-        follow(read, calls, id, call)
-        await(read)
-    end
-  end
-
-  # It is being computed again, or its process is restarting.
-  defp look(read, _not_now), do: await(read)
-
-  # The call that reads may have moved to the background while the read was on its
-  # way. Then the read moves along, so that no Run waits for it.
-  defp follow(%{holder: holder, thread: thread, line: line}, calls, id, call) do
-    if call.mode == :foreground and match?(%{^holder => %{mode: :background}}, calls),
-      do: Shifu.background(thread, id, %{}, line: line)
-  end
-
-  defp answered({:ok, value}, _read), do: {:ok, value.()}
-  defp answered(:none, _read), do: {:error, :cancelled}
-  defp answered(:gone, read), do: answered({:error, :unavailable}, read)
-  defp answered({:error, :absent}, _read), do: :absent
-  defp answered({:error, why}, read), do: {:error, {error(read.kind, why), read.name}}
+  defp answered({:ok, value}, _kind, _name), do: {:ok, value.()}
+  defp answered({:error, :absent}, _kind, _name), do: :absent
+  defp answered({:error, why}, kind, name), do: {:error, {error(kind, why), name}}
+  defp answered(_none, kind, name), do: {:error, {error(kind, :unavailable), name}}
 
   defp error(:secret, :not_found), do: :secret_not_found
   defp error(:secret, :unavailable), do: :secret_unavailable
@@ -326,14 +295,6 @@ defmodule Shifu.Secrets do
   defp error(:variable, :not_found), do: :variable_not_found
   defp error(:variable, :unavailable), do: :variable_unavailable
   defp error(:variable, :unknown), do: :unknown_variable
-
-  # The session of a context is as of the request, so this asks for the mode now.
-  defp background?(_thread, _line, nil), do: false
-
-  defp background?(thread, line, holder) do
-    status = Shifu.status(thread, line: line)
-    match?(%{calls: %{^holder => %{mode: :background}}}, status)
-  end
 
   defp keeper(thread), do: Shifu.Plugin.name(thread, __MODULE__)
   defp env_name(thread), do: Shifu.Plugin.name(thread, {__MODULE__, :env})
@@ -352,31 +313,31 @@ defmodule Shifu.Secrets do
 
   # The read
 
-  defp tool(kind, named, redact?) do
+  defp tool(kind, named, redact?, timeout) do
     %Tool{
       name: "read_#{kind}",
       description: "Reads a #{kind}.",
-      run: fn %{name: name} = args, context ->
-        read(kind, named, name, context, redact? and kind == :secret, holder(args))
+      run: fn %{name: name}, context ->
+        read(kind, named, name, context, redact? and kind == :secret, timeout)
       end,
       internal: true
     }
   end
 
-  defp read(kind, named, name, context, redact?, holder) do
+  defp read(kind, named, name, context, redact?, timeout) do
     answer =
       case named do
-        %{^name => {source, optional?}} -> absent(source(kind, name, source), optional?)
+        %{^name => {source, optional?}} -> absent(source(kind, name, source, timeout), optional?)
         _not_named -> {:error, :unknown}
       end
 
-    %{source: key} = context.session.calls[context.call_id]
+    call = context.session.calls[context.call_id]
 
     answer = hidden(answer)
-    kept = if redact?, do: to_keep(answer, name, context, holder)
+    kept = if redact?, do: to_keep(answer, name, context, holder(call))
 
     deliver = fn ->
-      Keeper.deliver(keeper(context.thread), key, context.call_id, answer, kept)
+      Keeper.deliver(keeper(context.thread), call.meta[:read], context.call_id, answer, kept)
     end
 
     case with_keeper(deliver) do
@@ -402,8 +363,8 @@ defmodule Shifu.Secrets do
     end
   end
 
-  defp source(kind, name, source) do
-    case Source.read(kind, source) do
+  defp source(kind, name, source, timeout) do
+    case Source.read(kind, source, timeout) do
       {:error, {_broken, what}} ->
         warn_broken(kind, name, what)
         {:error, :unavailable}
@@ -429,10 +390,13 @@ defmodule Shifu.Secrets do
   # The options and the check at the start
 
   defp parse!(opts) do
-    unknown = Keyword.keys(opts) -- Keyword.keys(@options)
+    case Keyword.validate(opts, @options) do
+      {:ok, _opts} ->
+        :ok
 
-    if unknown != [],
-      do: raise(ArgumentError, "unknown options for #{inspect(__MODULE__)}: #{inspect(unknown)}")
+      {:error, keys} ->
+        raise ArgumentError, "invalid options for #{inspect(__MODULE__)}: #{inspect(keys)}"
+    end
 
     Map.new(@options, fn {option, kind} ->
       {kind, Map.new(Keyword.get(opts, option, %{}), &named!(kind, &1))}
@@ -445,12 +409,12 @@ defmodule Shifu.Secrets do
   defp named!(kind, {_name, _source}),
     do: raise(ArgumentError, "the name of a #{kind} has to be a string")
 
-  defp check!(named, redact?) do
+  defp check!(named, redact?, timeout) do
     all = for {kind, entries} <- named, {name, entry} <- entries, do: {kind, name, entry}
 
     missing =
       all
-      |> Task.async_stream(&check(&1, redact?),
+      |> Task.async_stream(&check(&1, redact?, timeout),
         max_concurrency: max(length(all), 1),
         timeout: :infinity
       )
@@ -461,8 +425,8 @@ defmodule Shifu.Secrets do
   end
 
   # Only the name comes back, never what the source has.
-  defp check({kind, name, {source, optional?}}, redact?) do
-    case Source.read(kind, source) do
+  defp check({kind, name, {source, optional?}}, redact?, timeout) do
+    case Source.read(kind, source, timeout) do
       {:ok, value} when kind == :secret and redact? ->
         warn_short(name, value)
         []

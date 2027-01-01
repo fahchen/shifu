@@ -34,7 +34,7 @@ defmodule Shifu.TapeTest do
   defp tape(answer), do: Tape.new("s_1", {Echo, answer: answer})
 
   defp entry(line \\ "main", number),
-    do: Entry.put_position(Entry.run_finished(:done), {line, number}, @at)
+    do: Entry.put_position(Entry.run_finished({"main", 1}, :completed), {line, number}, @at)
 
   test "an adapter can be given without options" do
     assert Tape.new("s_1", Echo) == %Tape{session_id: "s_1", adapter: Echo, opts: []}
@@ -75,7 +75,7 @@ defmodule Shifu.TapeTest do
 
   test "entries that are not ready to be written never reach the adapter" do
     undated = %{entry(1) | written_at: nil}
-    unwritten = Entry.run_finished(:done)
+    unwritten = Entry.run_finished({"main", 1}, :completed)
 
     for entries <- [
           [unwritten],
@@ -124,6 +124,13 @@ defmodule Shifu.TapeTest do
     end
 
     refute_received {:append, _id, _line, _expected, _entries}
+  end
+
+  test "nor is one whose data has other fields than its type" do
+    other = update_in(entry(2).data, &Map.delete(&1, :reason))
+
+    assert Tape.read(tape({:ok, %{"main" => [entry(1), other]}})) ==
+             {:error, {:unknown_version, {"main", 2}, 1}}
   end
 
   test "a gap is told first, because what is there may be out of place" do

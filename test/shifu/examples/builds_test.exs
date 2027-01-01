@@ -5,6 +5,7 @@ defmodule Shifu.Examples.BuildsTest do
   alias Shifu.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Examples.Builds
+  alias Shifu.Examples.Builds.Watcher
   alias Shifu.FaultyTape
   alias Shifu.Kernel.Names
 
@@ -35,8 +36,11 @@ defmodule Shifu.Examples.BuildsTest do
     %{session: start(context, opts), service: service, opts: opts}
   end
 
-  defp idle(context, count),
-    do: await(fn -> Enum.count(types(context), &(&1 == :run_finished)) == count end)
+  # Nothing is left to do for that many inputs.
+  defp idle(context, count) do
+    await(fn -> Enum.count(types(context), &(&1 == :input_received)) == count end)
+    await_idle(context)
+  end
 
   defp outcome(context, tool) do
     ids =
@@ -66,7 +70,7 @@ defmodule Shifu.Examples.BuildsTest do
     assert outcome(context, "start_build") == [ok: %{build: 1}]
     assert BuildService.builds(context.service) == [{"main", nil}]
 
-    # The watcher has to listen to the next agent.
+    # The watcher has to listen to the next thread.
     crash(context)
     :ok = send_and_wait(context.session, "m2", "build next")
     idle(context, 2)
@@ -89,7 +93,7 @@ defmodule Shifu.Examples.BuildsTest do
     :ok = send_and_wait(context.session, "m1", "build main")
     idle(context, 1)
 
-    # The watcher and the agent first, then everything.
+    # The watcher and the thread first, then everything.
     Process.exit(watcher(context), :kill)
     crash(context)
     :ok = Shifu.close_session(context.id)
@@ -115,7 +119,7 @@ defmodule Shifu.Examples.BuildsTest do
   end
 
   test "one whose node went down before it was written is found again", context do
-    gone? = fn -> worker(context, {"main", 5}) == nil end
+    gone? = fn -> worker(context, {"main", 6}) == nil end
 
     node = fn ->
       Process.exit(Names.whereis({:session, context.id}), :kill)
@@ -128,7 +132,7 @@ defmodule Shifu.Examples.BuildsTest do
     await(gone?)
     start_again(context, context.opts)
     idle(context, 1)
-    assert outcome(context, "start_build") == [unknown: :lost]
+    assert {{"main", 6}, :unknown, :lost} in outcomes(context)
     :ok = BuildService.finish(context.service, 1, "green")
     idle(context, 2)
     assert results(context) == ["Build 1 is over: green"]
@@ -164,7 +168,7 @@ defmodule Shifu.Examples.BuildsTest do
 
     :ok = send_and_wait(context.session, "m1", "build main")
     assert_receive :started
-    :ok = Shifu.fork(context.session, "hello", id: "f1")
+    :ok = fork_and_wait(context.session, "hello", id: "f1")
     # The fork cancels the call, which is open where it goes on from.
     await(fn -> {:cancelled, :forked} in outcome(context, "start_build") end)
 
@@ -186,7 +190,7 @@ defmodule Shifu.Examples.BuildsTest do
     assert BuildService.builds(context.service) == []
   end
 
-  test "a watcher that is there before the agent waits for it", context do
+  test "a watcher that is there before the thread waits for it", context do
     id = context.id <> " later"
     on_exit(fn -> Shifu.close_session(id) end)
     {:ok, 1} = BuildService.start(context.service, "main", "key")
@@ -210,6 +214,16 @@ defmodule Shifu.Examples.BuildsTest do
     :ok = BuildService.finish(context.service, 1, "green")
     idle(context, 2)
     assert results(context) == ["Build 1 is over: green"]
+  end
+
+  # That of the Session mostly ends with the thread, before it hears of that.
+  test "a watcher follows the thread again after that broke", context do
+    opts = [thread: Shifu.thread(context.id), service: {BuildService, context.service}]
+    watcher = start_supervised!({Watcher, opts})
+    followed = fn -> :sys.get_state(watcher).monitor end
+    before = await(followed)
+    Process.exit(thread(context), :kill)
+    await(fn -> followed.() != before end)
   end
 
   test "a watcher that can't pass on a result crashes, and the next one does", context do

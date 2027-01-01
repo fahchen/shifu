@@ -24,6 +24,9 @@ defmodule Shifu.Kernel.Execution do
   nothing else but `:retrying`. The reason says whether another try is any use, see
   `t:Shifu.Tool.failure/0`. A stop changes neither a result nor a failure that was there
   first.
+
+  If whatever waits for it breaks, it is interrupted, see `interrupt/1`. That is one failure
+  more, unless the job has `:resend`.
   """
 
   use TypedStructor
@@ -42,6 +45,8 @@ defmodule Shifu.Kernel.Execution do
     * `retry_delay` - before the second try, twice as long before each after that
     * `max_retry_delay` - the longest wait, unless `retry_delay` is longer. If the reason
       asks for more, there is no other try.
+    * `failures` - how often it has failed before this
+    * `resend` - to be interrupted is no failure
     * `blame` - only of a callback: the crash it is if it takes too long or its task breaks,
       without the reason
   """
@@ -52,6 +57,8 @@ defmodule Shifu.Kernel.Execution do
           required(:max_retries) => non_neg_integer(),
           required(:retry_delay) => non_neg_integer(),
           required(:max_retry_delay) => non_neg_integer(),
+          optional(:failures) => non_neg_integer(),
+          optional(:resend) => boolean(),
           optional(:blame) => PluginCrash.t()
         }
 
@@ -62,6 +69,7 @@ defmodule Shifu.Kernel.Execution do
   @type outcome ::
           {:ok | :error | :unknown | :cancelled, term(),
            added :: [Entry.t()] | Shifu.Kernel.ModelRewind.wanted() | [notice :: term()]}
+          | {:interrupted, failures :: non_neg_integer(), []}
 
   @typedoc """
     * `{:done, outcome}` - that was it
@@ -85,6 +93,7 @@ defmodule Shifu.Kernel.Execution do
       * `since` - when this try began, in monotonic milliseconds
       * `timer` - its time limit, or until the next one
       * `stop?` - there is to be no other try
+      * `interrupted?` - nor here
     """
 
     field :supervisor, Supervisor.supervisor(), enforce: true
@@ -95,11 +104,15 @@ defmodule Shifu.Kernel.Execution do
     field :since, integer()
     field :timer, reference()
     field :stop?, boolean(), default: false
+    field :interrupted?, boolean(), default: false
   end
 
   @doc "Starts the first try under a `Task.Supervisor`."
   @spec start(Supervisor.supervisor(), job()) :: t()
-  def start(supervisor, job), do: attempt(%__MODULE__{supervisor: supervisor, job: job})
+  def start(supervisor, job) do
+    failures = Map.get(job, :failures, 0)
+    attempt(%__MODULE__{supervisor: supervisor, job: job, try: failures + 1})
+  end
 
   @doc "What a message says about it."
   @spec news(t(), message :: term()) :: news()
@@ -157,6 +170,24 @@ defmodule Shifu.Kernel.Execution do
     do: {:goes_on, kill(%{execution | stop?: true}, {:cancelled, nil, []})}
 
   def stop(%__MODULE__{} = execution), do: {:goes_on, %{execution | stop?: true}}
+
+  @doc """
+  Ends it because whatever waits for it is gone. It is over with what was there first, or it
+  is `:interrupted`, with how often it has failed by then.
+  """
+  @spec interrupt(t()) :: news()
+  def interrupt(%__MODULE__{state: state} = execution) when state in [:waiting, :blocked] do
+    _none = no_timer(execution)
+    {:done, {:interrupted, execution.try - 1, []}}
+  end
+
+  def interrupt(%__MODULE__{state: :running} = execution),
+    do: {:goes_on, kill(%{execution | interrupted?: true}, interrupted(execution))}
+
+  def interrupt(%__MODULE__{} = execution), do: {:goes_on, %{execution | interrupted?: true}}
+
+  defp interrupted(%{try: try, job: job}),
+    do: {:interrupted, if(job[:resend], do: try - 1, else: try), []}
 
   @doc """
   Changes the time limit, of this try and of those to come. It counts from when the try
@@ -229,6 +260,9 @@ defmodule Shifu.Kernel.Execution do
     case delay(execution, reason) do
       nil ->
         {:done, outcome}
+
+      _delay when execution.interrupted? ->
+        {:done, {:interrupted, execution.try, []}}
 
       delay ->
         next = %{execution | state: :waiting, task: nil, try: execution.try + 1}

@@ -49,9 +49,10 @@ defmodule Shifu.Examples.SlackBridgeTest do
 
       session =
         Fold.apply_entries(Fold.new(plugins), plugins, [
+          Entry.run_started(:model, true),
           Entry.input_received("m1", "hello"),
           Entry.call_requested("model", %{}, source: DefaultLoop),
-          Entry.call_finished({"main", 2}, :ok, %{text: "hi", tools: []}),
+          Entry.call_finished({"main", 3}, :ok, %{text: "hi", tools: []}),
           Entry.call_requested("slack_post", %{"text" => "hi"}, source: SlackBridge, wake: false)
         ])
 
@@ -68,18 +69,18 @@ defmodule Shifu.Examples.SlackBridgeTest do
     test "is tried again", context do
       assert {:ok, [%Entry{data: %{args: %{"text" => "hi"}}}]} =
                propose(context, [
-                 Entry.call_finished({"main", 4}, :error, {:not_posted, :offline})
+                 Entry.call_finished({"main", 5}, :error, {:not_posted, :offline})
                ])
     end
 
     test "is not tried again if it was stopped", context do
-      failed = Entry.call_finished({"main", 4}, :error, {:not_posted, :offline})
-      assert propose(context, [Entry.stop_requested({"main", 4}, "s1"), failed]) == :pass
+      failed = Entry.call_finished({"main", 5}, :error, {:not_posted, :offline})
+      assert propose(context, [Entry.stop_requested({"main", 5}, "s1"), failed]) == :pass
 
       assert propose(context, [
                Entry.stop_requested(:run, "s1"),
                failed,
-               Entry.run_finished(:stopped)
+               Entry.run_finished({"main", 1}, :cancelled, :stopped)
              ]) == :pass
     end
 
@@ -90,19 +91,20 @@ defmodule Shifu.Examples.SlackBridgeTest do
         Entry.call_requested("slack_post", %{"text" => "yo"}, source: SlackBridge, wake: false)
 
       dropped = [
-        Entry.call_finished({"main", 4}, :error, {:not_posted, :offline}),
+        Entry.call_finished({"main", 5}, :error, {:not_posted, :offline}),
         Entry.stop_requested(:run, "s1")
       ]
 
       next = [
-        Entry.run_finished(:stopped),
+        Entry.run_finished({"main", 1}, :cancelled, :stopped),
+        Entry.run_started(:model, true),
         Entry.input_received("m2", "hello?"),
         ask,
-        Entry.call_finished({"main", 9}, :ok, %{text: "yo", tools: []}),
+        Entry.call_finished({"main", 11}, :ok, %{text: "yo", tools: []}),
         post,
-        Entry.call_finished({"main", 11}, :error, {:not_posted, :offline}),
+        Entry.call_finished({"main", 13}, :error, {:not_posted, :offline}),
         post,
-        Entry.call_finished({"main", 13}, :error, {:not_posted, :offline})
+        Entry.call_finished({"main", 15}, :error, {:not_posted, :offline})
       ]
 
       assert {:ok, [%Entry{data: %{args: %{"text" => "yo"}}}]} = propose(context, dropped ++ next)

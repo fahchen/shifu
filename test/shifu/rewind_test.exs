@@ -89,12 +89,8 @@ defmodule Shifu.RewindTest do
     over(context, session)
   end
 
-  defp over(context, session) do
-    # A Session that is starting says nothing of a Run.
-    await(fn -> match?(%{run: nil}, Shifu.status(session)) end)
-    _state = rest(context)
-    :ok
-  end
+  # No Run is open between two that follow from each other either.
+  defp over(context, _session), do: await_idle(context)
 
   defp ran(context), do: Agent.get(context.runs, &length/1)
 
@@ -190,13 +186,13 @@ defmodule Shifu.RewindTest do
 
     test "is refused while a Run or a call is open", context do
       session = open_session(context)
-      {:ok, ref} = Shifu.send_input(session, "m1", "use wait")
+      {:ok, ref} = Shifu.push(session, {:user, "use wait"}, id: "m1")
       assert_receive {:running, worker}
       before = all_entries(context)
       assert Shifu.rewind(session, "r1", {"main", 0}) == {:error, :busy}
       assert all_entries(context) == before
       send(worker, :go)
-      :ok = Shifu.await_reply(ref)
+      :ok = Shifu.await_reply(ref, 3_000)
       over(context, session)
 
       # A call in the background goes on after the Run.
@@ -236,10 +232,10 @@ defmodule Shifu.RewindTest do
 
     test "to where a call is open lays it down, and nothing is done again", context do
       session = open_session(context)
-      {:ok, ref} = Shifu.send_input(session, "m1", "use wait")
+      {:ok, ref} = Shifu.push(session, {:user, "use wait"}, id: "m1")
       assert_receive {:running, worker}
       send(worker, :go)
-      :ok = Shifu.await_reply(ref)
+      :ok = Shifu.await_reply(ref, 3_000)
       over(context, session)
       call = requested(context, "wait")
       last = at(session)
@@ -250,9 +246,8 @@ defmodule Shifu.RewindTest do
 
       assert [
                %{type: :thread_rewound},
-               %{type: :stop_requested, data: %{target: :run, stop_id: nil, all: true}},
                %{type: :call_finished, data: cancelled},
-               %{type: :run_finished, data: %{reason: :stopped}}
+               %{type: :run_finished, data: %{status: :cancelled, reason: :rewound}}
              ] = since(context, last)
 
       assert %{call_id: ^call, outcome: :cancelled, value: :rewound} = cancelled
@@ -272,7 +267,6 @@ defmodule Shifu.RewindTest do
 
       assert Enum.map(since(context, last), & &1.type) == [
                :thread_rewound,
-               :stop_requested,
                :run_finished
              ]
     end
@@ -292,7 +286,7 @@ defmodule Shifu.RewindTest do
       _state = rest(context)
 
       assert Enum.map(since(context, last), & &1.type) ==
-               [:thread_rewound, :stop_requested, :call_finished]
+               [:thread_rewound, :call_finished]
     end
 
     test "to a blank start keeps the list of now, also for the next opening", context do
@@ -313,7 +307,7 @@ defmodule Shifu.RewindTest do
       assert messages(context) == ["two"]
     end
 
-    test "stays after the agent and the branch are killed", context do
+    test "stays after the thread is killed twice", context do
       session = open_session(context, [Counter, DefaultLoop], snapshot_every: 1)
       :ok = say(context, session, "m1", "one")
       position = at(session)
@@ -323,7 +317,7 @@ defmodule Shifu.RewindTest do
 
       assert Shifu.rewind(session, "r1", position) == :ok
       crash(context)
-      crash_branch(context)
+      crash(context)
       assert state(context) == then
       assert Shifu.rewind(session, "r1", position) == :ok
     end
@@ -395,13 +389,13 @@ defmodule Shifu.RewindTest do
 
     test "is not gone back to once something is open", context do
       %{session: session, pipeline: pipeline, first: first} = held(context)
-      {:ok, ref} = Shifu.send_input(session, "m2", "use wait")
+      {:ok, ref} = Shifu.push(session, {:user, "use wait"}, id: "m2")
       assert_receive {:running, worker}
       send(pipeline, :go)
 
       assert Task.await(first) == {:error, :busy}
       send(worker, :go)
-      :ok = Shifu.await_reply(ref)
+      :ok = Shifu.await_reply(ref, 3_000)
       refute Enum.any?(all_entries(context), &(&1.type == :thread_rewound))
     end
 
@@ -409,7 +403,7 @@ defmodule Shifu.RewindTest do
       %{pipeline: pipeline, first: first, again: again} = held(context)
       second = again.()
       # The other one waits in line.
-      await(fn -> :queue.len(:sys.get_state(branch(context)).plugins.queue) == 1 end)
+      await(fn -> :queue.len(:sys.get_state(thread(context)).plugins.queue) == 1 end)
       send(pipeline, :go)
 
       assert Task.await(first) == :ok
@@ -417,9 +411,9 @@ defmodule Shifu.RewindTest do
       assert Enum.count(all_entries(context), &(&1.type == :thread_rewound)) == 1
     end
 
-    test "is not gone back to for a branch that is gone", context do
+    test "is not gone back to for a thread that is gone", context do
       %{session: session, pipeline: pipeline, first: first} = held(context)
-      crash_branch(context)
+      crash(context)
       assert {:error, _reason} = Task.await(first)
       send(pipeline, :go)
 
@@ -430,8 +424,8 @@ defmodule Shifu.RewindTest do
   end
 
   describe "a rewind of which a part is killed" do
-    for step <- [:init, :handed_back, :handed_to_agent, :written, :rebuilding],
-        part <- [:agent, :branch, :plugin, :tape_writer] do
+    for step <- [:init, :handed_back, :written, :storage_down],
+        part <- [:thread, :plugin] do
       test "goes through or not at all: #{part} at #{step}", context do
         %{session: session, position: position, answer: answer} = with_fragile(context)
         rewind = fn -> Shifu.rewind(session, "r1", position) end
@@ -474,18 +468,10 @@ defmodule Shifu.RewindTest do
 
     defp hold(:handed_back, context, answer, rewind) do
       {task, release} = hold(:init, context, answer, rewind)
-      branch = suspend(context, :branch)
+      thread = suspend(context, :thread)
       release.()
-      queued(branch)
-      {task, fn -> resume(branch) end}
-    end
-
-    defp hold(:handed_to_agent, context, answer, rewind) do
-      {task, release} = hold(:handed_back, context, answer, rewind)
-      agent = suspend(context, :agent)
-      release.()
-      queued(agent)
-      {task, fn -> resume(agent) end}
+      queued(thread)
+      {task, fn -> resume(thread) end}
     end
 
     defp hold(:written, context, _answer, rewind) do
@@ -493,7 +479,7 @@ defmodule Shifu.RewindTest do
       hold_at_fault(rewind)
     end
 
-    defp hold(:rebuilding, context, _answer, rewind) do
+    defp hold(:storage_down, context, _answer, rewind) do
       wait = waiting()
 
       read = fn ->
@@ -573,7 +559,7 @@ defmodule Shifu.RewindTest do
       {"main", last} = at(session)
       all = for number <- 1..last, do: {"main", number}
       assert seen.() == all
-      crash_branch(context)
+      crash(context)
       assert seen.() == all
       assert session(context).private[Counter].count == 2
     end

@@ -1,5 +1,5 @@
-defmodule Shifu.SendInputTest do
-  @moduledoc "`Shifu.send_input/4` returns at once, and the answer comes later."
+defmodule Shifu.PushReplyTest do
+  @moduledoc "`Shifu.push/3` returns at once, and the answer comes later."
 
   use Shifu.SessionCase, async: true
 
@@ -48,9 +48,9 @@ defmodule Shifu.SendInputTest do
   defp ready(session), do: await(fn -> match?(%{state: :ready}, Shifu.status(session)) end)
 
   # Its answer is the next message for `ref`, and there is no second one. By the
-  # time the status is back, the agent has said all it had to say before.
+  # time the status is back, the thread has said all it had to say before.
   defp answered_once(session, ref) do
-    answer = Shifu.await_reply(ref)
+    answer = Shifu.await_reply(ref, 3_000)
     _status = Shifu.status(session)
     assert Process.info(self(), :messages) == {:messages, []}
     answer
@@ -59,12 +59,12 @@ defmodule Shifu.SendInputTest do
   test "returns at once while the storage hangs, and says later that it is written", context do
     session = start(context)
     hang_append(context)
-    assert {:ok, ref} = Shifu.send_input(session, 0, "hi")
+    assert {:ok, ref} = Shifu.push(session, {:user, "hi"}, id: 0)
     assert_receive {:held, writer}
 
     times =
       for id <- 1..21 do
-        {time, {:ok, _ref}} = :timer.tc(fn -> Shifu.send_input(session, id, "hi") end)
+        {time, {:ok, _ref}} = :timer.tc(fn -> Shifu.push(session, {:user, "hi"}, id: id) end)
         time
       end
 
@@ -79,15 +79,15 @@ defmodule Shifu.SendInputTest do
   test "an input that a plugin refuses is answered with that", context do
     check = fn _session, _entry -> {:deny, :rude} end
     session = start(context, plugins: [{Gate, check_entry: check}])
-    {:ok, ref} = Shifu.send_input(session, "m1", "hi")
+    {:ok, ref} = Shifu.push(session, {:user, "hi"}, id: "m1")
     assert answered_once(session, ref) == {:rejected, :rude}
   end
 
-  test "without an agent there is one error, and the same input is written once", context do
+  test "without a thread there is one error, and the same input is written once", context do
     session = start(context)
     :ok = Shifu.close_session(context.id)
-    {:ok, ref} = Shifu.send_input(session, "m1", "hi")
-    assert Shifu.await_reply(ref) == {:error, {:no_reply, :noproc}}
+    {:ok, ref} = Shifu.push(session, {:user, "hi"}, id: "m1")
+    assert Shifu.await_reply(ref, 3_000) == {:error, {:no_reply, :noproc}}
     refute_received _second
 
     ^session = start(context)
@@ -95,31 +95,29 @@ defmodule Shifu.SendInputTest do
     assert inputs(context) == ["m1"]
   end
 
-  test "an agent that crashes before it is written: one error", context do
+  test "a thread that crashes while it writes: one error", context do
     session = start(context)
     hang_append(context)
-    {:ok, ref} = Shifu.send_input(session, "m1", "hi")
-    assert_receive {:held, writer}
-    kill(:tape_writer, context)
-    refute Process.alive?(writer)
+    {:ok, ref} = Shifu.push(session, {:user, "hi"}, id: "m1")
+    assert_receive {:held, line}
+    send(line, :fail)
     assert {:error, _reason} = answered_once(session, ref)
 
     ready(session)
     hang_append(context)
-    {:ok, ref} = Shifu.send_input(session, "m1", "hi")
-    assert_receive {:held, writer}
-    kill(:agent, context)
-    send(writer, :fail)
-    assert {:error, {:no_reply, :killed}} = Shifu.await_reply(ref)
+    {:ok, ref} = Shifu.push(session, {:user, "hi"}, id: "m1")
+    assert_receive {:held, _writer}
+    kill(:thread, context)
+    assert {:error, {:no_reply, :killed}} = Shifu.await_reply(ref, 3_000)
     refute_received _second
 
-    await(fn -> Names.whereis({:agent, context.id}) != nil end)
+    await(fn -> Names.whereis({:thread, context.id}) != nil end)
     ready(session)
     assert send_and_wait(session, "m1", "hi") == :ok
     assert inputs(context) == ["m1"]
   end
 
-  test "a branch that crashes before it is written: one error", context do
+  test "a thread that crashes before it writes: one error", context do
     test = self()
     asked = :counters.new(1, [])
 
@@ -134,10 +132,10 @@ defmodule Shifu.SendInputTest do
     end
 
     session = start(context, plugins: [{Gate, check_entry: check}])
-    {:ok, ref} = Shifu.send_input(session, "m1", "hi")
+    {:ok, ref} = Shifu.push(session, {:user, "hi"}, id: "m1")
     assert_receive {:asking, _pipeline}
-    kill(:branch, context)
-    assert answered_once(session, ref) == {:error, :killed}
+    kill(:thread, context)
+    assert answered_once(session, ref) == {:error, {:no_reply, :killed}}
 
     ready(session)
     assert send_and_wait(session, "m1", "hi") == :ok
@@ -146,7 +144,7 @@ defmodule Shifu.SendInputTest do
 
   for number <- 1..5 do
     @tag :random
-    test "20 inputs while the agent is killed at random, Session #{number} of 5", context do
+    test "20 inputs while the thread is killed at random, Session #{number} of 5", context do
       seed = :erlang.phash2({ExUnit.configuration()[:seed], unquote(number)})
       :rand.seed(:exsss, seed)
       session = start(context)
@@ -157,16 +155,16 @@ defmodule Shifu.SendInputTest do
         for id <- 1..20, into: %{} do
           if id in kills do
             Process.sleep(:rand.uniform(5) - 1)
-            pid = await(fn -> Names.whereis({:agent, context.id}) end)
+            pid = await(fn -> Names.whereis({:thread, context.id}) end)
             Process.exit(pid, :kill)
           end
 
-          {:ok, ref} = Shifu.send_input(session, id, "hi")
+          {:ok, ref} = Shifu.push(session, {:user, "hi"}, id: id)
           {ref, id}
         end
 
       answers = one_answer_each(refs, %{}, seed)
-      await(fn -> Names.whereis({:agent, context.id}) != nil end)
+      await(fn -> Names.whereis({:thread, context.id}) != nil end)
       ready(session)
       assert Process.info(self(), :messages) == {:messages, []}, "seed #{seed}"
 
@@ -200,7 +198,7 @@ defmodule Shifu.SendInputTest do
 
   test "another message is not the answer, and is left to the caller", context do
     session = start(context)
-    {:ok, ref} = Shifu.send_input(session, "m1", "hi")
+    {:ok, ref} = Shifu.push(session, {:user, "hi"}, id: "m1")
     assert Shifu.check_reply(:other, ref) == :no_reply
     assert Shifu.check_reply({make_ref(), :ok}, ref) == :no_reply
     assert answered_once(session, ref) == :ok
@@ -209,7 +207,7 @@ defmodule Shifu.SendInputTest do
   test "an answer that was waited for too short can be waited for again", context do
     session = start(context)
     hang_append(context)
-    {:ok, ref} = Shifu.send_input(session, "m1", "hi")
+    {:ok, ref} = Shifu.push(session, {:user, "hi"}, id: "m1")
     assert_receive {:held, writer}
     assert Shifu.await_reply(ref, 10) == {:error, :timeout}
 
@@ -228,7 +226,7 @@ defmodule Shifu.SendInputTest do
       )
 
     assert_receive {:starting, child}
-    {:ok, ref} = Shifu.send_input(session, "m1", "hi")
+    {:ok, ref} = Shifu.push(session, {:user, "hi"}, id: "m1")
     assert %{state: :starting} = Shifu.status(session)
     assert Shifu.await_reply(ref, 0) == {:error, :timeout}
 
@@ -285,13 +283,13 @@ defmodule Shifu.SendInputTest do
       # though the first try has failed.
       hang_append(context)
       send(writer, :fail)
-      assert_receive {:held, writer}, 2_000
+      assert_receive {:held, writer}
       _state = :sys.get_state(listener)
       refute_received {:acked, "m1"}
       refute_received {:acked, "m2"}
 
       send(writer, :go_on)
-      for id <- ["m1", "m2", "rude"], do: assert_receive({:acked, ^id}, 2_000)
+      for id <- ["m1", "m2", "rude"], do: assert_receive({:acked, ^id})
       assert Enum.sort(inputs(context)) == ["m1", "m2"]
       assert %{waiting: waiting} = :sys.get_state(listener)
       assert waiting == %{}
@@ -310,7 +308,7 @@ defmodule Shifu.SendInputTest do
       refute_receive {:acked, _id}, 250
 
       ^session = start(context)
-      assert_receive {:acked, "m1"}, 2_000
+      assert_receive {:acked, "m1"}, 600
       assert inputs(context) == ["m1"]
     end
   end

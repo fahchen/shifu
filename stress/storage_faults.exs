@@ -121,7 +121,7 @@ defmodule Stress.StorageFaults do
         rate: 0.03,
         storage_timeout: 200,
         pause: 40,
-        hang: 60_000,
+        hang: 3_000,
         stuck: false
       )
 

@@ -27,7 +27,7 @@ defmodule Shifu.DefaultLoop.RenamedToolTest do
     toolbox = %{"model" => [run: &answer/2], "edit_file" => edit}
     session = start(context, plugins: [Names, DefaultLoop], toolbox: toolbox)
     :ok = send_and_wait(session, "m1", "go")
-    await(fn -> List.last(types(context)) == :run_finished end)
+    await_idle(context)
 
     calls = for %{type: :call_requested, data: data} <- entries(context), do: data.tool
     assert calls == ["model", "edit_file", "model"]

@@ -1,15 +1,20 @@
 # Time per input of a Session that ends a Run for each of them.
 #
 #     mix run bench/inputs.exs
-#
-# It uses the public API only, so it also runs against an earlier commit.
 
 defmodule Bench.Loop do
   use Shifu.Plugin
 
   @impl Shifu.Plugin
-  def propose(%{run: nil}), do: :pass
-  def propose(_session), do: {:ok, [Shifu.Entry.run_finished(:done)]}
+  def init(_thread, _opts), do: %{private: %{new: false}}
+
+  @impl Shifu.Plugin
+  def apply_entry(session, %{type: :input_received}), do: put_private(session, :new, true)
+  def apply_entry(session, %{type: :run_started}), do: put_private(session, :new, false)
+
+  @impl Shifu.Plugin
+  def propose(%{run: nil, private: %{new: true}}), do: :run
+  def propose(_session), do: :pass
 end
 
 inputs = 1_000
@@ -22,13 +27,10 @@ inputs = 1_000
     plugins: [Bench.Loop]
   )
 
-# Sends an input and waits until it is written. Before `send_input` returned
-# first, its answer was what it returned.
+# Sends an input and waits until it is written.
 send_and_wait = fn id ->
-  case Shifu.send_input(session, id, "hi") do
-    :ok -> :ok
-    {:ok, ref} -> Shifu.await_reply(ref)
-  end
+  {:ok, ref} = Shifu.push(session, {:user, "hi"}, id: id)
+  Shifu.await_reply(ref)
 end
 
 # The first input waits until the Session is ready.

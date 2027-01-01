@@ -6,7 +6,6 @@ defmodule Stress do
   """
 
   alias Shifu.Entry
-  alias Shifu.Kernel.Names
 
   @doc """
   Reads `--name value` arguments, `defaults` says which there are and their types.
@@ -119,10 +118,16 @@ defmodule Stress do
       Registry.count(Shifu.Registry) == 0
   end
 
-  @doc "Sends an input and waits for its answer. `opts` as for `Shifu.send_input/5`."
+  @doc "Sends an input and waits for its answer. `opts` as for `Shifu.push/3`."
   @spec send_and_wait(Shifu.session(), term(), term(), keyword()) :: Shifu.reply()
   def send_and_wait(session, input_id, content, opts \\ []) do
-    {:ok, ref} = Shifu.send_input(session, input_id, content, %{}, opts)
+    push_and_wait(session, {:user, content}, [id: input_id] ++ opts)
+  end
+
+  @doc "Pushes something and waits for its answer, which takes until the next Run."
+  @spec push_and_wait(Shifu.session(), tuple(), keyword()) :: Shifu.reply()
+  def push_and_wait(session, what, opts) do
+    {:ok, ref} = Shifu.push(session, what, opts)
     Shifu.await_reply(ref, 10_000)
   end
 
@@ -261,6 +266,7 @@ defmodule Stress.Check do
   """
 
   alias Shifu.Entry
+  alias Shifu.Session
 
   @start {"main", 0}
 
@@ -404,7 +410,20 @@ defmodule Stress.Check do
           reduce: %{},
           do: (m -> Map.merge(m, data.assigns))
 
-    %{open: requested -- finished, run?: run?(path), assigns: assigns}
+    %{open: (requested -- finished) -- lost(path), run?: run?(path), assigns: assigns}
+  end
+
+  # The calls that a crash cut off, which no entry says. The tool `again` runs again.
+  defp lost(path) do
+    session =
+      Enum.reduce(path, Session.new(""), fn %{line: line, number: number} = entry, session ->
+        session = %{session | line: line, number: number - 1}
+        Session.record(session, entry)
+      end)
+
+    for {id, %{lost_at: at, outcome: outcome}} when at != nil and outcome != nil <-
+          session.calls,
+        do: id
   end
 
   @doc "How the status of a line differs from a replay up to where it is, `nil` if it doesn't."
@@ -429,25 +448,10 @@ defmodule Stress.Check do
     end
   end
 
-  # An input that comes after a stop opens the next Run.
   defp run?(path) do
     path
-    |> Enum.reduce({false, false, false}, fn
-      %{type: :input_received}, {_open, stopped?, _after} ->
-        {true, stopped?, stopped?}
-
-      %{type: :call_requested}, {_open, stopped?, after_stop?} ->
-        {true, stopped?, after_stop?}
-
-      %{type: :stop_requested, data: %{target: :run}}, {true, _stopped, _after} ->
-        {true, true, false}
-
-      %{type: :run_finished}, {_open, _stopped, after_stop?} ->
-        {after_stop?, false, false}
-
-      _entry, run ->
-        run
-    end)
-    |> elem(0)
+    |> Enum.filter(&(&1.type in [:run_started, :run_finished]))
+    |> List.last()
+    |> then(&match?(%{type: :run_started}, &1))
   end
 end

@@ -1,10 +1,11 @@
 defmodule Shifu.Examples.KeepUnclear do
   @moduledoc """
-  Has a Run wait when nobody knows what became of a call.
+  Doesn't have the model go on when nobody knows what became of a call.
 
   The default loop leaves that to the model. Where a person should look first,
-  this goes before it. The option `:tools` says for which tools. The next input
-  goes on, and tells the model what the person found.
+  this goes before it. The option `:tools` says for which tools. The Run ends as always,
+  and no other one opens until somebody writes. That input tells the model what the
+  person found.
   """
 
   use Shifu.Plugin
@@ -13,16 +14,21 @@ defmodule Shifu.Examples.KeepUnclear do
   def init(_thread, opts), do: %{private: %{tools: opts[:tools], unclear: []}}
 
   @impl Shifu.Plugin
+  # Those that were cut off with the Run have no entry of their own.
+  def apply_entry(session, %{type: type} = entry) when type in [:run_restarted, :run_finished],
+    do: entry |> lost_calls(session) |> Enum.reduce(session, &apply_entry(&2, &1))
+
   def apply_entry(session, %{type: :call_finished, data: %{outcome: :unknown, call_id: id}}) do
     if session.calls[id].tool in session.private.tools,
       do: put_private(session, :unclear, [id | session.private.unclear]),
       else: session
   end
 
-  def apply_entry(session, %{type: type}) when type in [:input_received, :run_finished],
-    do: put_private(session, :unclear, [])
+  def apply_entry(session, %{type: :input_received}), do: put_private(session, :unclear, [])
 
   @impl Shifu.Plugin
-  def propose(%{private: %{unclear: []}}), do: :pass
-  def propose(session), do: {:wait, {:unknown_outcome, session.private.unclear}}
+  def propose(%{run: nil, private: %{unclear: [_id | _others] = unclear}}),
+    do: {:wait, {:unknown_outcome, unclear}}
+
+  def propose(_session), do: :pass
 end

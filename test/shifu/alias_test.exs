@@ -58,22 +58,23 @@ defmodule Shifu.AliasTest do
       {:call, {Notes, :docs}, "docs"}
     ]
 
-    await(fn -> length(entries(context)) == 7 and who(context) == expected end)
+    await(fn -> length(entries(context)) == 9 and who(context) == expected end)
 
     # Also after everything was computed again.
     crash(context)
     assert send_and_wait(session, "m2", "hi") == :ok
-    await(fn -> length(entries(context)) == 14 end)
+    await(fn -> length(entries(context)) == 18 end)
     assert who(context) == expected ++ expected
   end
 
   test "what a plugin wrote without an alias isn't of one that has an alias", context do
     written = [
+      Entry.run_started(:model, true),
       Entry.input_received("m1", "hi"),
       put_in(Entry.custom_recorded("note", "code").data.by, Notes),
       Entry.call_requested("lint", %{for: "code"}, source: Notes),
-      Entry.call_finished({"main", 3}, :ok, :fine),
-      Entry.run_finished(:done)
+      Entry.call_finished({"main", 4}, :ok, :fine),
+      Entry.run_finished({"main", 1}, :completed)
     ]
 
     at = ~U[2026-12-23 12:30:00Z]
@@ -92,10 +93,10 @@ defmodule Shifu.AliasTest do
       )
 
     assert Shifu.assign(session, :mode, :plan) == :ok
-    await(fn -> match?(%{behind: 0, position: {"main", 7}}, Shifu.status(session)) end)
+    await(fn -> match?(%{behind: 0, position: {"main", 8}}, Shifu.status(session)) end)
     assert who(context) == [{:note, Notes, "code"}, {:call, Notes, "code"}]
     assert send_and_wait(session, "m2", "hi") == :ok
-    await(fn -> length(entries(context)) == 13 end)
+    await(fn -> length(entries(context)) == 16 end)
 
     assert Enum.drop(who(context), 2) == [
              {:note, {Notes, :docs}, "docs"},
@@ -113,7 +114,7 @@ defmodule Shifu.AliasTest do
 
     assert send_and_wait(session, "m1", "hi") == :ok
     await(fn -> List.last(types(context)) == :run_finished end)
-    assert [_input, %{data: %{source: {DefaultLoop, :main}}} | _rest] = entries(context)
+    assert [_run, _input, %{data: %{source: {DefaultLoop, :main}}} | _rest] = entries(context)
     assert %{messages: [_question, %{content: %{text: "hello"}}]} = Shifu.status(session).assigns
   end
 end

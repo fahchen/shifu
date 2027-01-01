@@ -102,7 +102,7 @@ defmodule Shifu.Plugin do
 
   ## Crashes
 
-  Callbacks run outside the process that owns the Session, each in a process of its own,
+  Callbacks run outside the process of the line, each in a process of its own,
   and only one group of entries at a time. A callback that raises, exits, takes its process
   down or takes too long counts as a crash. It is asked again 0.2, 0.4, 0.8, 1.6 and 3.2
   seconds later, and the application gets `{:plugin_crashed, crash}` each time. Whatever it
@@ -120,8 +120,8 @@ defmodule Shifu.Plugin do
     * `:skip`, the default: the Session goes on without it. None of its callbacks is
       called any more until the line is started again or the plugin is configured
       differently.
-    * `:fail_run`: the Run fails. It is stopped, and ends with the reason `:plugin_failed`
-      and `{:plugin_crashed, plugin}` as `:error` in its `meta`. What it was asked about
+    * `:fail_run`: the Run fails. What goes on in it is stopped, and it ends with the status
+      `:failed` and the reason `{:plugin_crashed, plugin}`. What it was asked about
       isn't written, and whoever sent it gets the crash as the answer. Only the result of a
       call is a fact: that there was one is written as `:result_denied`. The next input has
       the plugin asked again. Without an open Run there is nothing to fail.
@@ -129,7 +129,7 @@ defmodule Shifu.Plugin do
   **A plugin that guards something has to be `:fail_run`.** What is skipped checks nothing
   any more: without the one that asks for approval, calls run unapproved, and without the
   one that takes out secrets, they are on the Tape for good. So is one that others can't
-  do without, such as the one that ends the Run. If a plugin has `c:check_entry/2` or
+  do without, such as the one that asks the model. If a plugin has `c:check_entry/2` or
   `c:revise_entry/2` and nobody has said which it is, there is a warning at the start.
 
   Each time it is asked counts by itself. So a plugin that breaks on every `delete_files` is
@@ -255,12 +255,28 @@ defmodule Shifu.Plugin do
   status of the Session. With `:after`, plugins are asked again after that many
   milliseconds even if nothing happened, or right away if that is over already. No
   entries are the same as `:pass`.
+
+  A Run goes on until every plugin passes and none of its foreground calls is open. So
+  `:wait` keeps it open, and so does a call that is held. `{:fail, reason}` has it end as
+  failed: what goes on in it is stopped, and nobody opens the next one for what it was
+  about.
+
+  Without a Run, `:run` opens one of the kind `:model`, in which plugins are asked again. A
+  call opens one of the kind `:call`. `{:wait, reason}` keeps later plugins from doing
+  so, and the line is idle all the same.
+
+  What goes on until the line is idle may take several Runs. The first one after that has
+  `fresh: true` in its `:run_started`, so whatever a plugin keeps for that long goes there.
+
+  `:run` in a Run and `:fail` without one are wrong answers, which is a crash.
   """
   @type step ::
           :pass
           | {:ok, [Entry.t()]}
           | {:wait, reason :: term()}
           | {:wait, reason :: term(), [{:after, integer()}]}
+          | :run
+          | {:fail, reason :: term()}
 
   @doc """
   Says what the plugin brings along. Asked when the Session starts. If it crashes or
@@ -276,8 +292,8 @@ defmodule Shifu.Plugin do
 
   It should look at nothing but the Session. The first plugin that doesn't answer
   `:pass` decides. If other plugins deny its proposal and nothing gets written,
-  the next plugin is asked. The same goes if an entry isn't allowed, such as the end
-  of a Run while there is none: then nothing of the proposal is written, and the
+  the next plugin is asked. The same goes if an entry isn't allowed, such as to stop a call
+  that is over: then nothing of the proposal is written, and the
   application gets a notice. Plugins are also asked when no Run is open, but not
   while one is being stopped: nothing may start then, and the kernel ends it.
   """
@@ -350,9 +366,9 @@ defmodule Shifu.Plugin do
     * `:ok` lets it pass
     * `{:hold, reason}` is for new calls only. The call is not written, and is
       asked about again when it is proposed again. The application gets the reason
-      for one of `Shifu.call/4`, and has to send it again.
+      for one that it has pushed, and has to send it again.
     * `{:deny, reason}` rejects it. A call is written with the outcome `:denied`
-      and never starts, and its arguments stay. One of `Shifu.call/4` is not
+      and never starts, and its arguments stay. One that was pushed is not
       written, and the application gets the reason. A result is written as
       `:result_denied`, which says that the call did run, and what it returned is
       not. An unknown outcome stays unknown, with `{:denied, reason}` in place of
@@ -455,7 +471,7 @@ defmodule Shifu.Plugin do
   same key: `name/2` finds that of the line first, and else the shared one.
   """
   @spec name(Shifu.thread(), term()) :: GenServer.name()
-  def name({:via, Registry, {registry, {:agent, session_id}}}, key),
+  def name({:via, Registry, {registry, {:thread, session_id}}}, key),
     do: {:via, Registry, {registry, {:child, session_id, key}}}
 
   # What `init` of a plugin with processes of its own gets on a fork.
@@ -522,13 +538,60 @@ defmodule Shifu.Plugin do
   stop.
   """
   @spec stopping?(Session.t()) :: boolean()
-  def stopping?(%Session{run: run}), do: run != nil and run.stopped_at != nil
+  def stopping?(%Session{run: run}), do: run != nil and run.stopping
 
-  @doc "Whether the Run still waits for a call."
+  @doc "Whether the open Run still waits for a call."
   @spec busy?(Session.t()) :: boolean()
   def busy?(%Session{calls: calls}) do
     Enum.any?(calls, fn {_id, call} -> call.mode == :foreground and call.outcome == nil end)
   end
+
+  @doc """
+  Runs a tool from a process that the plugin has brought along, and waits for how that ends.
+
+  It doesn't wait for the next Run: it goes with the one that is open, and opens one if there
+  is none. The model doesn't see it. The answers are those of `Shifu.Tool.call/4`, which is
+  for a tool. `thread` is the one that `init` got. `:line` is for a fork that uses the process.
+  Never call it from a callback.
+  """
+  @spec call_now(Shifu.thread(), String.t(), term(), meta: map(), line: Entry.line()) ::
+          {:ok, {Entry.outcome(), term()}} | {:rejected, term()} | {:error, term()}
+  def call_now(thread, tool, args, opts \\ []) do
+    opts = Keyword.validate!(opts, meta: %{}, line: nil)
+    source = {:app, Base.url_encode64(:crypto.strong_rand_bytes(12))}
+    meta = Map.put_new(opts[:meta], :message, false)
+    entry = Entry.call_requested(tool, args, source: source)
+    Shifu.call_now(thread, opts[:line], put_in(entry.data.meta, meta))
+  end
+
+  @doc """
+  How the calls have ended that end with an entry though it is no `:call_finished`: with the
+  `:run_restarted` or the `:run_finished` of a Run that was cut off.
+
+  Each is what its `:call_finished` would be if somebody had been there to write it, at the
+  position of that entry. So a plugin that follows its calls takes these the same way:
+
+      def apply_entry(session, %{type: type} = entry) when type in [:run_restarted, :run_finished],
+        do: entry |> lost_calls(session) |> Enum.reduce(session, &apply_entry(&2, &1))
+  """
+  @spec lost_calls(Entry.t(), Session.t()) :: [Entry.t()]
+  def lost_calls(%Entry{type: type} = entry, %Session{calls: calls})
+      when type in [:run_restarted, :run_finished] do
+    at = Entry.position(entry)
+
+    for {id, %{lost_at: ^at, outcome: outcome}} <- Enum.sort(calls) do
+      value = if outcome == :unknown, do: :lost
+
+      %{
+        Entry.call_finished(id, outcome, value)
+        | line: entry.line,
+          number: entry.number,
+          written_at: entry.written_at
+      }
+    end
+  end
+
+  def lost_calls(%Entry{}, %Session{}), do: []
 
   @doc """
   Proposes a call.
@@ -551,9 +614,13 @@ defmodule Shifu.Plugin do
   @spec defer(Entry.call_id(), map()) :: Entry.t()
   def defer(call_id, meta \\ %{}), do: Entry.call_deferred(call_id, meta)
 
-  @doc "Proposes an input, for instance one that was kept waiting."
-  @spec input(term(), map()) :: Entry.t()
-  def input(content, meta \\ %{}), do: Entry.input_received(nil, content, meta)
+  @doc """
+  Proposes an input, for instance one that was kept waiting. Its source is the plugin,
+  unless `:source` says something else, which is a string.
+  """
+  @spec input(term(), source: String.t(), meta: map()) :: Entry.t()
+  def input(content, opts \\ []),
+    do: Entry.input_received(nil, content, Keyword.put_new(opts, :source, nil))
 
   @doc """
   Builds a custom entry, to propose it or to write it next to another one.
@@ -564,8 +631,4 @@ defmodule Shifu.Plugin do
   @spec custom(String.t(), term(), [{:version, pos_integer()} | {:meta, map()}]) :: Entry.t()
   def custom(name, data, opts \\ []),
     do: Entry.custom_recorded(name, data, Keyword.take(opts, [:version, :meta]))
-
-  @doc "Proposes to finish the Run."
-  @spec run_finished(term(), map()) :: Entry.t()
-  def run_finished(reason \\ :done, meta \\ %{}), do: Entry.run_finished(reason, meta)
 end

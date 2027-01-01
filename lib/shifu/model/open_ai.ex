@@ -62,7 +62,8 @@ defmodule Shifu.Model.OpenAI do
     * `:not_a_stream` - there was an answer, but no events. The `:base_url` may be
       wrong.
     * `{:unfinished_answer, finish_reason}` and `{:invalid_tool_call, name,
-      arguments}` - the model didn't finish, or wrote something that isn't JSON
+      why}` - the model didn't finish, or asked for a tool in a way that can't be used. What
+      it wrote as arguments isn't told, because errors hold no values
     * `:invalid_api_key` - the function returned nothing that can be a key
 
   An error that the same request would get again comes as `{:no_retry, error}`: a wrong
@@ -101,12 +102,9 @@ defmodule Shifu.Model.OpenAI do
       url
       |> HTTP.post(headers, body, opts.req_options, state, &read(&1, &2, emit, secrets))
       |> result(secrets)
-      |> from(opts.base_url)
+      |> Request.from(opts.base_url)
     end
   end
-
-  defp from({:ok, answer}, url), do: {:ok, Native.from(answer, url)}
-  defp from(error, _url), do: error
 
   # Request
 
@@ -202,11 +200,19 @@ defmodule Shifu.Model.OpenAI do
   defp result({:error, reason, state}, secrets) do
     case Answer.finish(state.answer) do
       {:error, :cut_off} -> {:error, Request.reason(reason, secrets)}
-      result -> result
+      result -> hidden(result, secrets)
     end
   end
 
   defp result({:ok, %{error: nil, seen?: false}}, _secrets), do: {:error, :not_a_stream}
-  defp result({:ok, %{error: nil, answer: answer}}, _secrets), do: Answer.finish(answer)
+
+  defp result({:ok, %{error: nil, answer: answer}}, secrets),
+    do: answer |> Answer.finish() |> hidden(secrets)
+
   defp result({:ok, %{error: error}}, _secrets), do: {:error, error}
+
+  defp hidden({:error, {:invalid_tool_call, name, why}}, secrets),
+    do: {:error, {:invalid_tool_call, Request.hide(name, secrets), why}}
+
+  defp hidden(result, _secrets), do: result
 end

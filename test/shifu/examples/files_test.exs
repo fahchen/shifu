@@ -19,7 +19,7 @@ defmodule Shifu.Examples.FilesTest do
     plugins = [{Files, root: context.tmp_dir}, DefaultLoop]
     session = start(context, plugins: plugins, toolbox: %{"model" => [run: answer]})
     :ok = send_and_wait(session, "m1", "go")
-    await(fn -> List.last(types(context)) == :run_finished end)
+    await(fn -> done?(context) end)
 
     names = for {name, _args} <- tools, do: name
     finished = for %{type: :call_finished, data: data} <- entries(context), do: data
@@ -28,6 +28,14 @@ defmodule Shifu.Examples.FilesTest do
     for %{outcome: outcome, value: value, call_id: id} <- finished,
         calls[id] in names,
         do: {outcome, value}
+  end
+
+  # The Run in which the model has nothing more to ask for is over.
+  defp done?(context) do
+    match?(
+      [%{type: :run_finished}, %{data: %{value: %{tools: []}}} | _earlier],
+      context |> entries() |> Enum.reject(&(&1.type == :run_restarted)) |> Enum.reverse()
+    )
   end
 
   defp call(entry), do: {Entry.position(entry), entry.data.tool}
@@ -53,8 +61,11 @@ defmodule Shifu.Examples.FilesTest do
     context = %{context | id: context.id <> " and again"}
     on_exit(fn -> Shifu.close_session(context.id) end)
     edit = {"edit_file", %{"path" => "lib/a.ex", "old" => "two", "new" => "2"}}
+    File.chmod!(Path.join(dir, "lib/a.ex"), 0o755)
     assert ask(context, [edit]) == [ok: "edited"]
     assert File.read!(Path.join(dir, "lib/a.ex")) == "one 2"
+    # Whoever could run it still can.
+    assert Bitwise.band(File.stat!(Path.join(dir, "lib/a.ex")).mode, 0o777) == 0o755
   end
 
   test "stays away from secrets and other directories, and needs all arguments", context do
@@ -64,6 +75,7 @@ defmodule Shifu.Examples.FilesTest do
       ask(context, [
         new.(".env"),
         new.("config/.env.prod/a"),
+        new.(".ENV"),
         new.("../a"),
         new.("/etc/a"),
         {"new_file", %{"path" => 1}},
@@ -71,6 +83,7 @@ defmodule Shifu.Examples.FilesTest do
       ])
 
     assert [
+             denied: ".env is off limits",
              denied: ".env is off limits",
              denied: ".env is off limits",
              denied: "outside of the project",
@@ -84,8 +97,9 @@ defmodule Shifu.Examples.FilesTest do
     assert File.ls!(context.tmp_dir) == []
   end
 
-  # Two calls, so ten groups: the input, three times the model, and the end.
-  for what <- [:agent, :session], group <- 1..12 do
+  # Three Runs, two with a call, so no more than 17 groups: the list of plugins, the input,
+  # the start and the end of each Run, and two for each call.
+  for what <- [:thread, :session], group <- 1..17 do
     test "the model finds out what is in the directory: #{what} dies after group #{group}",
          context do
       FaultyTape.after_group(context.faults, unquote(group), fn -> die(unquote(what)) end)
@@ -99,7 +113,7 @@ defmodule Shifu.Examples.FilesTest do
 
       await(fn ->
         if Names.whereis({:session, context.id}) == nil, do: start_again(context, opts)
-        send_and_wait(session, "m1", "go") == :ok and List.last(types(context)) == :run_finished
+        send_and_wait(session, "m1", "go") == :ok and done?(context)
       end)
 
       assert File.read!(Path.join(context.tmp_dir, "a")) == "two"

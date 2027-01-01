@@ -33,7 +33,7 @@ defmodule Shifu.Examples.SlackBridge.Listener do
   end
 
   # Its own posts come back as messages. Taking them as inputs would have the
-  # agent talk to itself.
+  # Session talk to itself.
   @impl GenServer
   def handle_info({:slack, %{from_me: true} = message}, state) do
     state.slack.ack(message)
@@ -59,7 +59,7 @@ defmodule Shifu.Examples.SlackBridge.Listener do
   end
 
   defp send_on(message, tries, state) do
-    {:ok, ref} = Shifu.send_input(state.thread, message.id, message.text)
+    {:ok, ref} = Shifu.push(state.thread, {:user, message.text}, id: message.id)
     put_in(state.waiting[message.id], {ref, message, tries})
   end
 

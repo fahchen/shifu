@@ -18,18 +18,16 @@ defmodule Shifu.Tape.Jsonl.Limit do
     clock = :atomics.new(1, [])
     :atomics.put(clock, 1, now())
 
-    {pid, monitor} =
-      Process.spawn(
-        fn ->
-          Process.put(__MODULE__, clock)
-          done = attempt(fun)
-          Process.unlink(caller)
-          exit({__MODULE__, done})
-        end,
-        [:link, :monitor]
-      )
+    task =
+      Task.async(fn ->
+        Process.put(__MODULE__, clock)
+        done = attempt(fun)
+        # A caller that traps exits shouldn't hear of this one.
+        Process.unlink(caller)
+        done
+      end)
 
-    wait(pid, monitor, clock, timeout, timeout)
+    wait(task, clock, timeout, timeout)
   end
 
   # A process that breaks by itself has what it worked on in the log.
@@ -39,26 +37,27 @@ defmodule Shifu.Tape.Jsonl.Limit do
     kind, reason -> {kind, reason, __STACKTRACE__}
   end
 
-  defp wait(pid, monitor, clock, timeout, left) do
-    receive do
-      {:DOWN, ^monitor, :process, ^pid, {__MODULE__, {:ok, result}}} ->
+  defp wait(task, clock, timeout, left) do
+    case Task.yield(task, left) do
+      {:ok, {:ok, result}} ->
         result
 
-      {:DOWN, ^monitor, :process, ^pid, {__MODULE__, {kind, reason, stacktrace}}} ->
+      {:ok, {kind, reason, stacktrace}} ->
         :erlang.raise(kind, reason, stacktrace)
-    after
-      left ->
+
+      nil ->
         case :atomics.get(clock, 1) + timeout - now() do
-          left when left > 0 -> wait(pid, monitor, clock, timeout, left)
-          _over -> stop(pid, monitor)
+          left when left > 0 -> wait(task, clock, timeout, left)
+          _over -> stop(task)
         end
     end
   end
 
-  defp stop(pid, monitor) do
-    Process.unlink(pid)
-    Process.exit(pid, :kill)
-    Process.demonitor(monitor, [:flush])
+  # Not with `Task.shutdown/2`, which waits for one that hangs in the file system.
+  defp stop(task) do
+    Process.unlink(task.pid)
+    Process.exit(task.pid, :kill)
+    Process.demonitor(task.ref, [:flush])
     {:error, :timeout}
   end
 

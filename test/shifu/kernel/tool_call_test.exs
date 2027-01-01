@@ -24,7 +24,7 @@ defmodule Shifu.Kernel.ToolCallTest do
       session: nil
     }
 
-    ToolCall.job({tool, nil, output}, %{"a" => 1}, about)
+    ToolCall.job({tool, nil, output}, %{"a" => 1}, about, 0)
   end
 
   # As the kernel has it run.
@@ -38,7 +38,9 @@ defmodule Shifu.Kernel.ToolCallTest do
   test "has the limits of the tool, and the ID of the call" do
     limits = [timeout: 7, max_retries: 1, retry_delay: 2, max_retry_delay: 3]
     job = job(fn _args, _context -> :ok end, limits)
-    assert Map.delete(job, :run) == Map.new([id: {"main", 3}] ++ limits)
+
+    assert Map.delete(job, :run) ==
+             Map.new([id: {"main", 3}, failures: 0, resend: false] ++ limits)
   end
 
   test "gives the function its arguments and a context, and says which try has output" do

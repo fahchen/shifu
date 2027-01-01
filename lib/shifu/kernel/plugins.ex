@@ -18,9 +18,6 @@ defmodule Shifu.Kernel.Plugins do
   alias Shifu.Kernel.Plugin
   alias Shifu.Kernel.PluginChildren
 
-  # In milliseconds, for what somebody has left behind to end.
-  @patience 5_000
-
   @doc "Starts the supervisor of a line."
   @spec start_link(Names.line()) :: Supervisor.on_start()
   def start_link(line),
@@ -29,7 +26,7 @@ defmodule Shifu.Kernel.Plugins do
   @impl DynamicSupervisor
   def init(line) do
     # The line is there first, and waits for this one.
-    :ok = GenServer.cast(Names.via({:branch, line}), :plugins_supervised)
+    :ok = GenServer.cast(Names.via({:thread, line}), :plugins_supervised)
     DynamicSupervisor.init(strategy: :one_for_one)
   end
 
@@ -46,18 +43,19 @@ defmodule Shifu.Kernel.Plugins do
   defp end_orphans(line), do: Execution.end_orphans(Names.via({:workers, line}))
 
   @doc """
-  Starts the process of a plugin, once whatever one that was killed has left is gone.
+  Starts the process of a plugin, once whatever one that was killed has left is gone,
+  which gets `leftover_timeout` milliseconds for that.
 
   Doesn't wait for it: the caller gets what comes of the task, which is the answer of
   `DynamicSupervisor.start_child/2`, or `:unavailable` if there is no supervisor.
   """
-  @spec start_plugin(Plugin.arg()) :: Task.t()
-  def start_plugin(arg) do
+  @spec start_plugin(Plugin.arg(), non_neg_integer()) :: Task.t()
+  def start_plugin(arg, leftover_timeout) do
     line = Names.line(arg.session_id, arg.line)
 
     apart(fn ->
       left = Names.whereis({:plugin_children, line, arg.id})
-      if left, do: PluginChildren.stop(left, @patience)
+      if left, do: PluginChildren.stop(left, leftover_timeout)
       end_orphans(line)
       DynamicSupervisor.start_child(name(line), {Plugin, arg})
     end)

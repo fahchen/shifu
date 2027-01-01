@@ -8,7 +8,6 @@ defmodule Shifu.ExampleCase do
   alias Shifu.FaultyTape
   alias Shifu.Flaky
   alias Shifu.Invariants
-  alias Shifu.Kernel.Names
   alias Shifu.SessionCase
   alias Shifu.Tape
   alias Shifu.World
@@ -17,8 +16,9 @@ defmodule Shifu.ExampleCase do
   # its last one breaks nothing.
   @appends 17
 
-  # What else happens differs from seed to seed.
-  @seeds 3
+  # What else happens differs from seed to seed. One is enough: each group, each way to break
+  # and each scenario has a seed of its own.
+  @seeds 1
 
   using do
     quote do
@@ -29,7 +29,7 @@ defmodule Shifu.ExampleCase do
 
   @doc """
   Plays a scenario over and over. Each time something else happens right after a
-  group is written, before the agent gets to act on it: the agent breaks, or all
+  group is written, before the thread gets to act on it: the thread breaks, or all
   processes of the Session do, or a stop arrives. That is tried with the first
   group, the second and so on. Returns what is wrong.
 
@@ -40,7 +40,7 @@ defmodule Shifu.ExampleCase do
   @spec break_everywhere([module() | {module(), keyword()}], keyword()) :: [term()]
   def break_everywhere(plugins, scenario) do
     walks =
-      for what <- [:kill_agent, :kill_session, :stop], group <- 1..@appends, do: {what, group}
+      for what <- [:kill_thread, :kill_session, :stop], group <- 1..@appends, do: {what, group}
 
     for(break <- [:nothing | walks], seed <- 1..@seeds, do: {break, seed})
     |> Task.async_stream(&problems(plugins, scenario, &1), ordered: false, timeout: 60_000)
@@ -80,17 +80,11 @@ defmodule Shifu.ExampleCase do
   defp plan(faults, id, {what, group}),
     do: FaultyTape.after_group(faults, group, fn -> strike(what, id) end)
 
-  # Runs in the writer, while the agent waits for its answer.
-  defp strike(:kill_agent, _id), do: SessionCase.die(:agent)
+  # Runs in the main line, as it writes.
+  defp strike(:kill_thread, _id), do: SessionCase.die(:thread)
   defp strike(:kill_session, _id), do: SessionCase.die(:session)
 
-  # The stop is there before the agent hears that the group is written. It can't be
-  # answered before that, so this doesn't wait for the answer.
-  defp strike(:stop, id) do
-    spawn(fn -> Shifu.stop(Shifu.thread(id), "right now", :run) end)
-    arrived(Names.whereis({:branch, id}))
-  end
-
-  defp arrived(branch),
-    do: SessionCase.await(fn -> :sys.get_state(branch).runtime.stops != [] end)
+  # The stop is there before anything comes of the group. It isn't answered before that.
+  defp strike(:stop, id),
+    do: SessionCase.meanwhile(fn -> Shifu.stop(Shifu.thread(id), "right now", :run) end)
 end

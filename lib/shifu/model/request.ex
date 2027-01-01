@@ -1,8 +1,10 @@
 defmodule Shifu.Model.Request do
   @moduledoc false
 
+  alias Shifu.DefaultLoop
   alias Shifu.Model.Conversation
   alias Shifu.Model.HTTP
+  alias Shifu.Model.Native
   alias Shifu.Model.SSE
   alias Shifu.Tool
 
@@ -89,6 +91,18 @@ defmodule Shifu.Model.Request do
            do: {:ok, [auth_fn.(key) | more], [key | secrets]}
     end
   end
+
+  @doc "Notes in the answer which service it is from, see `Shifu.Model.Native`."
+  @spec from({:ok, DefaultLoop.answer()} | error, String.t()) ::
+          {:ok, DefaultLoop.answer()} | error
+        when error: {:error, term()}
+  def from({:ok, answer}, url), do: {:ok, Native.from(answer, url)}
+  def from(error, _url), do: error
+
+  @doc "Puts a value into the body, unless there is none."
+  @spec maybe_put(map(), String.t(), term()) :: map()
+  def maybe_put(map, _key, nil), do: map
+  def maybe_put(map, key, value), do: Map.put(map, key, value)
 
   @spec read_sse(binary(), map(), (String.t(), map() -> {:cont | :halt, map()})) ::
           {:cont | :halt, map()}

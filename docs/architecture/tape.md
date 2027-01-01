@@ -14,7 +14,7 @@ Tape 只记录发生过的事实，没有消费进度，也没有 Ack。（已�
 | --- | --- | --- |
 | `input_received` | 输入 ID、来源、内容 | 应用推来，或插件提议 |
 | `run_started` | `kind`，之前是不是空闲，见 [Run](runs.md#开始和结束) | 只有内核 |
-| `run_restarted` | 哪个 Run 在崩溃或重开以后接着跑，`reason` | 只有内核 |
+| `run_restarted` | 哪个 Run 在崩溃或重开以后接着跑，`reason`，哪些调用没有断（`kept`），哪些断了要再跑（`again`） | 只有内核 |
 | `run_finished` | 哪个 Run，`status`，`reason` | 只有内核 |
 | `call_requested` | 工具的名字、参数、来源，是不是一启动就在后台 | 插件提议，或应用推来 |
 | `call_deferred` | 调用 ID。从这里起属于 background Run，原来的 Run 不再等它 | 插件提议，应用发来，或工具或调用写了 `background: true` 时由内核写 |

@@ -72,6 +72,24 @@ defmodule Shifu.Kernel.Lines do
     end
   end
 
+  @doc """
+  The neighbour of a line in the tree on the way to another one, `nil` to itself: a fork of
+  its own, or the line it was opened from.
+  """
+  @spec toward(Entry.line(), Entry.line()) :: Entry.line() | nil
+  def toward(line, line), do: nil
+
+  def toward(line, other) do
+    {names, further} = {names(line), names(other)}
+
+    if further != names and List.starts_with?(further, names),
+      do: further |> Enum.take(length(names) + 1) |> Enum.join("/"),
+      else: parent(line)
+  end
+
+  defp names(@main), do: []
+  defp names(fork), do: String.split(fork, "/")
+
   @doc "Takes the next entry of a line."
   @spec add(t(), Entry.t()) :: t()
   def add(%__MODULE__{} = lines, %Entry{line: line, number: number} = entry) do
