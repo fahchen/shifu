@@ -20,15 +20,13 @@ The first version. Nothing is released yet.
     answer in `propose/1`, and has one fail with `{:fail, reason}`. A Run in which every plugin
     passes is over once its calls are.
   - What comes in during a Run waits, and the next one takes all of it, also after a stop.
-  - A request to the model that fails ends the Run. The next input has the model asked again, or
-    `Shifu.Plugins.DefaultLoop.retry_model/0`.
+  - A request to the model that fails ends the Run. The next input has the model asked again.
   - The result of a call that the application has started, a fork included, is told to the model
     with its next request, and doesn't have it asked unless the call has `wake: true` in its
     metadata.
   - Wait for `{:idle, "main"}` rather than for a `:run_finished` to know that an input is
-    dealt with. `Shifu.Examples.KeepUnclear` lets the Run end, and keeps the next one from
-    opening until there is an input.
-  - `Shifu.Plugins.DefaultLoop` keeps the last answer in `assigns.conclusion`, which a fork reports.
+    dealt with.
+  - What a loop puts in `assigns.conclusion` is what a fork reports.
 - **`Shifu.push/3` is the one way in.** It takes `{source, content}` for an input, such as
   `{:user, "hi"}`, and `{:call, tool, args}` for a tool. Whatever is pushed, a fork included,
   waits for the next Run, which takes all that is there, and `Shifu.status/1` has the number of
@@ -55,8 +53,7 @@ The first version. Nothing is released yet.
   conversation, the plugins' state, `assigns` and the list of plugins. It writes a
   `:thread_rewound` entry, and what was open there as `:cancelled` with `:rewound`.
 - **Forks.** `Shifu.fork/3` opens a line that works beside the one it forks from, with its own
-  Run, calls, stops and approvals. It is a call: its value is what the loop concluded with, for
-  `Shifu.Plugins.DefaultLoop` the last answer of the model. The fork writes that on its own line first,
+  Run, calls, stops and approvals. It is a call: its value is what the loop concluded with. The fork writes that on its own line first,
   as `:fork_reported`. It has the list of plugins of the line it is from, and keeps it.
   `push`, `stop`, `background`, `append`, `assign`, `rewind` and `status` take `line:`,
   `status/1` has `:forks` while some aren't closed, and notices of a fork come as `{:fork, name,
@@ -72,7 +69,8 @@ The first version. Nothing is released yet.
     rewind to before it was opened, or one that takes over what it has, and it is closed if it
     keeps breaking. Its last entry is a `:fork_closed` with the reason, and whatever is sent to
     it then is `{:rejected, :fork_closed}`.
-  - The `:run` of a tool of your own may be `:continue` or `:close` as well.
+  - The `:run` of a tool may be `:fork`, `:continue` or `:close`, and a tool may return
+    `{:rewind, to, text}`. So a plugin can let a model do all of this.
   - Idle forks hold up neither a rewind nor a change of plugins. They take the processes that
     are there when they go on.
 - **Each line answers for itself.** What an application sends for a line goes to the process of
@@ -92,16 +90,8 @@ The first version. Nothing is released yet.
   as signed reasoning, goes back to that service only. A fork that has to go on without a
   plugin that the main line has skipped lets the calls of its tools that run there come to
   their end.
-- **`Shifu.Plugins.Forking`.** The tool `fork` lets the model have forks work on tasks, several at
-  once, and gets what they conclude as results. A tool with `run: :fork` opens a fork that way.
-  `continue_fork` and `close_fork` have one go on or end it.
-  The tools `mark` and `rewind` let the model leave a part of its work behind with a summary of
-  it, also in a fork. A tool may return `{:rewind, to, text}` for that. The default loop
-  doesn't count a request that was cancelled with `:forked` or `:rewound` as failed, and a fork
-  tells the model which of its calls stayed on the line it was forked from.
 - **Plugins that look at the whole Tape.** `init` may return `whole_tape: true`, and a rewind
-  doesn't take that plugin's state back. `Shifu.Examples.Budget` and `Shifu.Examples.AutoLint`
-  do.
+  doesn't take that plugin's state back.
 - **The list of plugins is on the Tape.** An entry `:plugins_changed` holds the plugins with
   their options and order, `:tools` and `:forks`. A Session can be opened again without
   `:plugins`. `Shifu.add_plugin/3`, `Shifu.update_plugin/3` and `Shifu.remove_plugin/2` change
@@ -109,22 +99,6 @@ The first version. Nothing is released yet.
   `{:error, :busy}`. So options have to be storable: anonymous functions, pids, references
   and ports fail the start with `{:error, {:unstorable_option, plugin, option}}`, and a named
   function such as `&MyApp.key/0` doesn't.
-- **References in the options of the model.** The `:api_key` and header values of a provider
-  under `Shifu.Plugins.Model`, and `:model_params`, may hold `Shifu.Plugins.Secrets.secret/1` and `Shifu.Plugins.Secrets.variable/1`.
-  They are read for each request. `Shifu.Examples.Vault` is a source with a cache. The
-  providers of Shifu refuse a key that is written into `:headers`, as `authorization`,
-  `x-api-key`, `api-key`, `x-goog-api-key`, `proxy-authorization` or `cookie`.
-- **Named secrets and variables.** `Shifu.Plugins.Secrets` gives them names, `Shifu.Plugins.Secrets.secret/1` and
-  `Shifu.Plugins.Secrets.variable/1` refer to them in the options of other plugins, and `Shifu.Plugins.Secrets.fetch/2`
-  reads them when they are used. A source is an environment variable, a module with the
-  `Shifu.Plugins.Secrets.Source` behaviour or a named function. Each read is a call on the Tape; the
-  value of a secret is not in it. A source has 5 seconds to answer, or `:source_timeout`.
-- **Secrets are taken out of the Tape.** Before an entry is written, `Shifu.Plugins.Secrets` replaces
-  the secrets that were read since the line was idle with `[secret:name]`, unless
-  `redact: false`. The model may repeat in one Run what a tool has read in another. If
-  `:redact` is turned off, those that were read before are still taken out until then.
-  `Shifu.Plugins.Secrets.redact/2` does the same for output that doesn't go through plugins, and
-  `Shifu.Plugins.Secrets.hidden_env/1` keeps the variables of secrets from a command.
 - **Sessions.** `Shifu.start_session/1` starts a Session or goes on with the one on the Tape,
   which it has to be able to read, and returns the ID, which all functions take. Inputs, stops,
   calls and appended entries carry an ID, so that sending one again is safe.
@@ -198,22 +172,7 @@ The first version. Nothing is released yet.
   which the kernel checks. It can show output while it runs, and set values in `assigns`. One
   that crashes takes along what it was linked to. Its `idempotency_key` has the line and the
   number of the call: `"s_1:main:7"`.
-- **The default loop.** `Shifu.Plugins.DefaultLoop` asks the model whenever there is something it
-  hasn't seen. If a request has failed, it waits for the application. A long conversation can
-  be replaced with a summary.
-- **Models.** `Shifu.Plugins.Model` asks services with the chat completions API of OpenAI, the
-  Responses API of OpenAI and the Messages API of Anthropic. Answers are streamed. A request
-  that failed is sent again if that can help, after 2, 4 and 8 seconds, see `:max_retries`,
-  `:retry_delay` and `:max_retry_delay`. That is one call with one outcome, and one that is cut
-  off by a crash or a restart is sent again under its call ID. A `"model"` tool of your own
-  needs `:max_retries` and `:resend` for the same. A `Shifu.Plugins.Model.Provider` gets the
-  conversation as `:messages`.
-- **Examples.** Plugins for approval, pausing, budgets, redaction, compaction, background tests
-  and more, in the repository.
 
 ### Known limits
 
-- The three APIs were tried against DeepSeek, which has all of them, before the last
-  changes to how requests are sent and what they say of earlier reasoning. They weren't
-  tried against the services of OpenAI and Anthropic themselves.
 - Not tested on macOS, with a real power loss, or with several nodes.

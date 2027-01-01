@@ -20,7 +20,7 @@ defmodule Shifu.ReadmeTest do
   setup context do
     on_exit(fn -> Shifu.close_session("s_1") end)
 
-    blocks = blocks("## Getting started\n", "\n## Design\n")
+    blocks = blocks("## Getting started\n", "\n## Files and commands\n")
 
     service =
       FakeService.start([
@@ -78,34 +78,15 @@ defmodule Shifu.ReadmeTest do
              Shifu.Plugins.Model.init(Shifu.thread("readme"), opts)
   end
 
-  test "a fork answers, goes on and is closed" do
-    [fork, go_on, close] = blocks("## Forks\n", "\n## Examples\n")
-    answer = fn _args, context -> {:ok, %{text: text(context), tools: []}} end
-    toolbox = {Shifu.Toolbox, tools: %{"model" => [run: answer]}}
+  test "the plugins for files and commands start as they are configured" do
+    [list] = blocks("## Files and commands\n", "\n## Design\n")
+    {plugins, _binding} = Code.eval_string(list)
 
-    {:ok, session} =
-      Shifu.start_session(
-        id: "readme_forks",
-        tape: {Shifu.Tape.Memory, server: start_supervised!(Shifu.Tape.Memory)},
-        plugins: Shifu.Held.name([toolbox, Shifu.Plugins.DefaultLoop])
-      )
+    tools =
+      for {plugin, opts} <- plugins,
+          %{name: name} <- plugin.init(Shifu.thread("readme"), opts).tools,
+          do: name
 
-    on_exit(fn -> Shifu.close_session(session) end)
-    :ok = Shifu.subscribe(session)
-
-    {_ref, binding} = Code.eval_string(fork, session: session)
-    assert_receive {:shifu, _id, {:entry, %{type: :call_finished, line: "main", data: first}}}
-    assert %{outcome: :ok, value: "Find out why the tests are slow"} = first
-
-    {_ref, binding} = Code.eval_string(go_on, binding)
-    assert_receive {:shifu, _id, {:entry, %{type: :fork_reported, line: "main", data: second}}}
-    assert %{outcome: :ok, value: "And which one is the slowest?"} = second
-
-    assert {:ok, _binding} = Code.eval_string(close, binding)
-    assert_receive {:shifu, _id, {:entry, %{type: :fork_closed, line: line}}}
-    assert line == binding[:line]
+    assert tools == ["read_file", "new_file", "edit_file", "bash"]
   end
-
-  # What the model was told last.
-  defp text(%{session: %{assigns: %{messages: messages}}}), do: List.last(messages).content
 end

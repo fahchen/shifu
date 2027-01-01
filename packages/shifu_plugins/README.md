@@ -1,10 +1,15 @@
-# Shifu
+# Shifu plugins
 
-Shifu is an event-sourced agent runtime for Elixir. Every fact about a Session is an entry on a durable Tape. After a crash the Session is rebuilt from it and goes on with an unfinished Run. Model and tool calls run in processes of their own, and what they return becomes an entry.
+The plugins that come with [Shifu](https://github.com/fahchen/shifu/blob/main/packages/shifu/README.md), an event-sourced agent runtime for Elixir. With them a Session asks a model and runs the tools it wants. Each is an ordinary plugin that uses nothing but the public interface of the kernel, so you can replace any of them with your own.
 
-- **The kernel** writes the Tape, runs calls from beginning to end, and stops them.
-- **Plugins** decide what to do next, change or refuse what gets written, and bring tools. The default loop, which asks the model, is one of them.
-- **Your application** adds pausing, approval and the like. The [examples](#examples) show how.
+| Plugin | |
+| --- | --- |
+| `Shifu.Plugins.DefaultLoop` | Decides when to ask the model |
+| `Shifu.Plugins.Model` | Asks it: OpenAI, Anthropic, and services with the same APIs |
+| `Shifu.Plugins.Files` | Lets the model read, create and change files below a directory |
+| `Shifu.Plugins.Bash` | Lets it run commands. **It has no sandbox** |
+| `Shifu.Plugins.Forking` | Lets it work in forks, and go back to an earlier point |
+| `Shifu.Plugins.Secrets` | Gives names to keys and settings, and keeps keys off the Tape |
 
 ## Installation
 
@@ -15,7 +20,8 @@ It isn't on Hex yet. Until then, take it from GitHub:
 ```elixir
 def deps do
   [
-    {:shifu, github: "fahchen/shifu"}
+    {:shifu, github: "fahchen/shifu", subdir: "packages/shifu", override: true},
+    {:shifu_plugins, github: "fahchen/shifu", subdir: "packages/shifu_plugins"}
   ]
 end
 ```
@@ -65,13 +71,17 @@ File.mkdir_p!("tapes")
   Shifu.start_session(
     id: "s_1",
     tape: {Shifu.Tape.Jsonl, dir: "tapes"},
-    plugins: [
-      MyApp.Dice,
-      {Shifu.Plugins.Model, provider: {Shifu.Plugins.Model.OpenAI, base_url: "http://localhost:11434/v1"}},
-      {Shifu.Plugins.DefaultLoop, model_params: %{model: "qwen2.5:1.5b"}}
-    ]
+    plugins:
+      Shifu.Plugins.default(
+        provider: {Shifu.Plugins.Model.OpenAI, base_url: "http://localhost:11434/v1"},
+        model_params: %{model: "qwen2.5:1.5b"},
+        plugins: [MyApp.Dice]
+      )
   )
 ```
+
+`Shifu.Plugins.default/1` returns a plain list: your plugins, then `Shifu.Plugins.Model`, then
+`Shifu.Plugins.DefaultLoop`.
 
 Send it an input, and wait until nothing is left to do:
 
@@ -99,22 +109,14 @@ something else than `:ok`, that is what the Session waits for.
 plugin brings along. Until they have started, `Shifu.status/1` says `:starting`, and
 what you send waits.
 
-Everything that happened is in `tapes/s_1/main.jsonl`. So the Session can be closed, or its
-node can go down, and the same `Shifu.start_session/1` goes on where it was.
-
-The plugins, their options and their order are on the Tape as well, so
-`Shifu.start_session(id: "s_1", tape: tape)` is enough then. While the Session runs,
-`Shifu.add_plugin/3`, `Shifu.update_plugin/3` and `Shifu.remove_plugin/2` change them,
-the last one only while it is idle.
-Because of that, options may not hold anonymous functions or pids.
-
-`Shifu.rewind(session, id, position)` takes the Session back to an earlier entry:
-`Shifu.status(session).position` before an input is where to go to send it differently.
-What has happened outside, such as a changed file, stays.
+What is on the Tape, and how to change plugins or go back while the Session runs, is in the
+[README of `shifu`](https://github.com/fahchen/shifu/blob/main/packages/shifu/README.md).
 
 With the plugin `Shifu.Plugins.Forking` the model can do that itself: it marks a point, and
 goes back to it, or to the last input, with a summary of what it found out. It can also
-open [forks](#forks).
+open [forks](https://github.com/fahchen/shifu/blob/main/packages/shifu/README.md#forks): several calls of `fork` in one answer work at once, and what
+each concludes is the result of its call, see
+[`research.exs`](https://github.com/fahchen/shifu/blob/main/examples/scripts/research.exs).
 
 For a service with a key, give it a name with `Shifu.Plugins.Secrets`, and the provider the
 reference. The value is read for each request, is taken out of what is written to the
@@ -134,72 +136,33 @@ the log when a process crashes. These go in front of the other plugins:
 `Shifu.Plugins.Model.OpenAI` is for every service with the chat completions API. There are
 `Shifu.Plugins.Model.OpenAI.Responses` and `Shifu.Plugins.Model.Anthropic` as well.
 
-`Shifu.Plugin` and `Shifu.Tool` say how to write plugins and tools, and `Shifu` what an
-application can do with a Session.
+## Files and commands
+
+These go into `:plugins` like your own:
+
+```elixir
+[
+  {Shifu.Plugins.Files, root: "/srv/app"},
+  {Shifu.Plugins.Bash, dir: "/srv/app", command_timeout: 120_000}
+]
+```
+
+`Shifu.Plugins.Files` stays below its root, also when there are symbolic links.
+`Shifu.Plugins.Bash` doesn't: a command can do whatever the system user can that runs your
+node. That is why `Shifu.Plugins.default/1` leaves it out. Run the node in a container, or have
+each command approved, as [`Approval`](https://github.com/fahchen/shifu/blob/main/examples/plugins/approval.ex) does.
 
 ## Design
 
 These are in Chinese:
 
-- [Design](https://github.com/fahchen/shifu/blob/main/docs/architecture/README.md), one file per topic
-- [Decisions and their reasons](https://github.com/fahchen/shifu/blob/main/docs/tdr/README.md) (TDRs)
-- [Pi research on state, hooks, and lifecycle](https://github.com/fahchen/shifu/blob/main/docs/research/pi-state-hooks-lifecycle.md)
-
-## Forks
-
-`Shifu.fork/3` sends a task off on a line of its own, which goes on from the
-conversation so far while yours stays free:
-
-```elixir
-{:ok, _ref} = Shifu.fork(session, "Find out why the tests are slow", id: "f_1")
-```
-
-It is a call like any other: plugins are asked, a stop ends it, and what the fork
-concludes with comes back as its result. A fork can have plugins of its own, such as a
-cheaper model: `plugins: [...]`, or `config:` with a name from the `:forks` of the
-Session. See [`examples/fork.exs`](../../examples/scripts/fork.exs).
-
-With `Shifu.Plugins.Forking` the model has a tool `fork` for that. Several calls in one
-answer work at once, and what each fork concludes is the result of its call, see
-[`examples/research.exs`](../../examples/scripts/research.exs). Without the plugin the model can't.
-
-A fork that has answered is still there, and knows all it did. The model has it go on with
-`continue_fork` and ends it with `close_fork`. Your application does the same with the line of
-the fork:
-
-```elixir
-[line] = Map.keys(Shifu.status(session).forks)
-{:ok, _ref} = Shifu.push(session, {:user, "And which one is the slowest?"}, line: line)
-```
-
-Until it is closed it can go on, also after a restart:
-
-```elixir
-:ok = Shifu.close_fork(session, line)
-```
-
-## Examples
-
-Runnable examples live in [`examples/`](https://github.com/fahchen/shifu/tree/main/examples),
-with plugin modules to copy from in
-[`examples/plugins/`](https://github.com/fahchen/shifu/tree/main/examples/plugins). They
-aren't part of the package. In a clone of the repository, run the demos with a
-deterministic model:
-
-```sh
-mix deps.get
-mix run examples/approval.exs
-mix run examples/pause_and_resume.exs
-mix run examples/compaction.exs
-mix run examples/fork.exs
-mix run examples/research.exs
-```
-
-Run the example scenarios and recovery tests with `mix test test/shifu/examples`.
+- [Design](https://github.com/fahchen/shifu/blob/main/packages/shifu_plugins/docs/architecture/README.md), one file per plugin
+- [Decisions and their reasons](https://github.com/fahchen/shifu/blob/main/packages/shifu_plugins/docs/tdr/README.md) (TDRs)
 
 ## Test against a real model
 
-`mix test` asks no model service. To run the default loop against one, set where it
+`mix test` asks no model service. In a clone of the
+repository, to run the default loop against one, set where it
 is and which model to ask, then run the tests tagged `real_model`:
 
 | Variable | |
