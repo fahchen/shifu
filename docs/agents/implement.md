@@ -1,3 +1,9 @@
+---
+paths:
+  - "lib/**/*.{ex,exs}"
+  - "examples/**/*.{ex,exs}"
+---
+
 # Implement
 
 What to keep to when you write code.

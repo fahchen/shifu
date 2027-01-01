@@ -1,3 +1,8 @@
+---
+paths:
+  - "test/**/*.{ex,exs}"
+---
+
 # Test
 
 What to keep to when you write or change a test, and when one fails.
