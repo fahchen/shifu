@@ -68,7 +68,7 @@ Tape 只记录发生过的事实，没有消费进度，也没有 Ack。（已�
 - **输入的 `source`。** 从哪里来的，比如 `"user"`、`"sensor"`。插件提议的输入没写时，是插件的名字。（提案）
 - **`background`。** `call_requested` 才有，这个调用是不是一启动就在后台。没写的由内核按工具的默认补上，所以 Tape 上总是 `true` 或 `false`。是 `true` 时后面紧跟一条 `call_deferred`，重放只看那一条。（已定，[TDR-0030](../tdr/calls/TDR-0030-background-of-a-single-call.md)）
 - **`by` 和 `beside`。** `custom_recorded` 和 `assigns_changed` 才有。`by` 是谁写的，`beside` 是它附加在哪条后面，单独写的是 `nil`。都由内核填，所以插件不能冒充应用。（已定）
-- **`fork_reported`。** `%{fork, outcome, value, calls, at}`。`calls` 是开它的那条线上在等这一条的调用，它们的结局照着它写。一个都没有，开它的那条线就写一份，`at` 是原来那条的位置，别的都一样；原来那条的 `at` 是 `nil`。断掉的后台调用在 `meta.lost`。（提案）
+- **`fork_reported`。** `%{fork, outcome, value, calls, at}`。`calls` 是开它的那条线上在等这一条的调用，它们的结局照着它写。一个都没有，开它的那条线就写一份，`at` 是原来那条的位置，别的都一样；原来那条的 `at` 是 `nil`。fork 反复崩溃被放弃时，`at` 是它的 `fork_closed`。断掉的后台调用在 `meta.lost`。（提案）
 - **`fork_closed`。** `%{calls, reason}`。`reason` 是 `:closed`，不要了；`:rewound`，开它的那条线退到了分出它之前，或采用了它；或 `{:failed, 原因}`，它反复崩溃。`calls` 是那时还在等它的调用。（提案）
 - **`meta`。** 附加信息，每种 Entry 都有，比如输入来自哪个频道、谁按的停止。内核只保存，不解释。转到后台时带的附加信息会合并进来。（已定）
 - **`version`。** `data` 的格式版本。`custom_recorded` 的归写它的人管，内核不看。其余的归内核管，现在都是 2。读到不认识的版本、类型或形状就报错，`{:error, {:unknown_version, position, version}}`，整份 Tape 都不用，也不往后写。写之前也查，所以写进去的都读得出来。不做转换。（已定，[TDR-0027](../tdr/tape/TDR-0027-refuse-unknown-versions.md)）

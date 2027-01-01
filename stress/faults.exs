@@ -9,7 +9,9 @@
 # A Session passes if, at rest: its Tape has no gap, each call has one outcome on
 # each line, no call has run twice, what was answered `:ok` is written, `status/1`
 # of the main line and of each open fork is what a replay gives, also once it is
-# opened again, a fork that has ended has no process, and none is left.
+# opened again, what each fork has concluded with is on the line it is from, a fork that was
+# closed has no process, an idle one gets none when the Session is opened again, and in the end
+# none is left.
 
 Code.require_file("support.exs", __DIR__)
 Code.require_file("workload.exs", __DIR__)
@@ -31,6 +33,7 @@ defmodule Stress.Faults do
     :plugin_children,
     :child,
     :workers,
+    :run,
     :task
   ]
 
@@ -105,6 +108,16 @@ defmodule Stress.Faults do
     do: Names.whereis({kind, line, Enum.random([Stress.Procs, {Stress.Procs, :b}])})
 
   defp find(:child, line), do: Names.whereis({:child, line, Enum.random([:a, :b, :c])})
+
+  # That of the foreground or that of the background.
+  defp find(:run, line) do
+    with supervisor when supervisor != nil <- Names.whereis({:workers, line}) do
+      children = DynamicSupervisor.which_children(supervisor)
+      random(for {_id, pid, _type, [Shifu.Kernel.Run]} <- children, is_pid(pid), do: pid)
+    end
+  catch
+    :exit, _gone -> nil
+  end
 
   # One that runs a tool or a callback, computes a group of entries, or replays the Tape.
   defp find(:task, line) do
