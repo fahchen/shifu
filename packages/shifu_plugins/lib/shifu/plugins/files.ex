@@ -118,20 +118,30 @@ defmodule Shifu.Plugins.Files do
     :global.trans({{__MODULE__, path}, self()}, fn -> replace(path, old, new, max) end, [node()])
   end
 
-  # Writes a copy first, so there is never half a file.
   defp replace(path, old, new, max) do
-    copy = "#{path}.#{Base.encode16(:crypto.strong_rand_bytes(4))}.new"
-
     with {:ok, content} <- read(path, max),
          {:ok, %{mode: mode}} <- File.stat(path),
          [before, later] <- String.split(content, old),
-         :ok <- File.write(copy, [before, new, later], [:exclusive]),
-         :ok <- File.chmod(copy, mode),
-         :ok <- File.rename(copy, path) do
+         :ok <- swap(path, [before, new, later], mode) do
       {:ok, "edited"}
     else
       {:error, reason} -> {:error, reason}
       parts -> {:error, "the text is there #{length(parts) - 1} times"}
+    end
+  end
+
+  # Writes a copy first, so there is never half a file.
+  defp swap(path, content, mode) do
+    copy = "#{path}.#{Base.encode16(:crypto.strong_rand_bytes(4))}.new"
+
+    with :ok <- File.write(copy, content, [:exclusive]),
+         :ok <- File.chmod(copy, mode),
+         :ok <- File.rename(copy, path) do
+      :ok
+    else
+      error ->
+        _gone = File.rm(copy)
+        error
     end
   end
 end

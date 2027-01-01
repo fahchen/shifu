@@ -122,6 +122,27 @@ defmodule Shifu.Plugins.FilesTest do
     end
   end
 
+  test "leaves no copy behind if it can't take the place of the file", %{tmp_dir: dir} do
+    path = Path.join(dir, "a")
+    size = 50_000_000
+    File.write!(path, ["one", String.duplicate("a", size)])
+    args = %{"path" => "a", "old" => "one", "new" => "two"}
+    edit = Task.async(fn -> use_tool(dir, "edit_file", args, max_bytes: 2 * size) end)
+
+    # Held back while it writes the copy, until there is a directory in the place of the file.
+    :ok = copied(dir)
+    true = :erlang.suspend_process(edit.pid)
+    File.rm!(path)
+    File.mkdir!(path)
+    true = :erlang.resume_process(edit.pid)
+
+    assert Task.await(edit) == {:error, :eisdir}
+    assert File.ls!(dir) == ["a"]
+  end
+
+  # Without a pause, as the copy is soon complete.
+  defp copied(dir), do: if(length(File.ls!(dir)) == 2, do: :ok, else: copied(dir))
+
   test "no link leads out of the root or to a secret", %{tmp_dir: dir} do
     root = Path.join(dir, "root")
     File.mkdir_p!(Path.join(root, "lib"))
