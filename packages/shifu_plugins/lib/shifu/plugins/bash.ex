@@ -31,8 +31,9 @@ defmodule Shifu.Plugins.Bash do
   has to go on, such as a server, runs in the foreground of a command whose call is in the
   background, see `Shifu.background/3`.
 
-  They get a `SIGKILL`, so they can't clean up. Only a process that has cut itself off, with a
-  session of its own and a parent that is gone, as a daemon does, is not found.
+  They get a `SIGKILL`, so they can't clean up. One that has a process group of its own, as
+  with `set -m`, `setsid` or a daemon, is only found while its parent is there. So it goes on if
+  the command ends before it. The call doesn't wait for it, and leaves out what it prints later.
 
   ## Secrets
 
@@ -49,20 +50,14 @@ defmodule Shifu.Plugins.Bash do
   # The port closes stdin once the process that has opened it is gone, however that ended, so
   # somebody has to wait for that. With `-m` the command has a process group of its own.
   @script """
-  run() {
-    exec 3<&0 4>&1 2>/dev/null
-    set -m
-    "$BASH" -c "$1" </dev/null >&4 2>&4 3<&- 4>&- &
-    command=$!
-    { cat <&3; end_all; } >/dev/null 4>&- &
-    watcher=$!
-    exec 3<&-
-    wait $command
-    status=$?
-    end_all
-    kill -KILL -- -$watcher
-    exit $status
-  }
+  pipe=$(mktemp -d) && mkfifo "$pipe/output" || exit 1
+  exec 3<&0 2>/dev/null
+  set -m
+  cat "$pipe/output" | tail -c "$2" &
+  shortened=$!
+  reader=$(jobs -p %%)
+  exec 4>"$pipe/output"
+  rm -r "$pipe"
 
   # Those that have a group of their own are found by their parents, while these are there.
   end_all() {
@@ -78,8 +73,25 @@ defmodule Shifu.Plugins.Bash do
       }')
   }
 
-  run "$1" | tail -c "$2"
-  exit ${PIPESTATUS[0]}
+  "$BASH" -c "$1" </dev/null >&4 2>&4 3<&- 4>&- &
+  command=$!
+  { cat <&3; end_all; } >/dev/null 4>&- &
+  watcher=$!
+  exec 3<&-
+  wait $command
+  status=$?
+  end_all
+  kill -KILL -- -$watcher
+
+  # What is still there may have the output open for ever. A second is enough to read the rest.
+  exec 4>&-
+  for pause in 0.01 0.02 0.04 0.08 0.15 0.3 0.4; do
+    kill -0 $reader || break
+    sleep $pause
+  done
+  kill -KILL $reader
+  wait $shortened
+  exit $status
   """
 
   @impl Shifu.Plugin

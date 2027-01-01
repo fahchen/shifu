@@ -104,6 +104,15 @@ defmodule Shifu.Plugins.BashTest do
     end
   end
 
+  test "doesn't wait for a process that it leaves in a group of its own", context do
+    file = Path.join(context.tmp_dir, "started")
+    on_exit(fn -> System.cmd("kill", ["-KILL", String.trim(File.read!(file))]) end)
+
+    # It has the output open, and goes on.
+    assert {:ok, %{status: 3, output: "hi\n"}} =
+             run(context, open(context), "set -m; sleep 60 & echo $! > started; echo hi; exit 3")
+  end
+
   describe "the variable of a secret" do
     @print "echo ${#{@env}-none}"
 
