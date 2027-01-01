@@ -27,7 +27,8 @@ The first version. Nothing is released yet.
   conversation as `:messages`.
 - **`Shifu.Plugins.Files`.** The model can read, create and change text files below a directory.
   No path and no symbolic link leads out of it, and `.env` files are off limits.
-- **`Shifu.Plugins.Bash`.** The model can run commands. There is no sandbox, so
+- **`Shifu.Plugins.Bash`.** The model can run commands, and whoever follows the Session gets the
+  output while they run, without secrets taken out of it. There is no sandbox, so
   `Shifu.Plugins.default/1` leaves it out. A stop, a time limit and a crash end the command and
   what it has started.
 - **`Shifu.Plugins.Forking`.** The tool `fork` lets the model have forks work on tasks, several at

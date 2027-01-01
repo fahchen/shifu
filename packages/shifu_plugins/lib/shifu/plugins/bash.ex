@@ -16,13 +16,18 @@ defmodule Shifu.Plugins.Bash do
   the command wrote to both stdout and stderr. A status other than 0 is a result like any
   other, not a failure of the call. The command has nothing to read on stdin.
 
+  Whoever follows the Session gets the output while the command runs, as
+  `{:notice, {:output, call_id, piece}}`, see `Shifu.subscribe/2`. A piece is a binary as it comes,
+  which may end within a line or a character. It is all of the output, and **secrets aren't
+  taken out of it**: only the result goes through `Shifu.Plugins.Secrets`.
+
   ## Options
 
     * `:dir` - where commands run, the directory of the node by default
     * `:command_timeout` - how many milliseconds a command may take, `:infinity` by default.
       `Shifu.set_timeout/3` changes it for one that runs.
-    * `:max_output` - how many bytes of the output are kept, 30,000 by default. Of a longer
-      one it is the end.
+    * `:max_output` - how many bytes of the output are in the result, 30,000 by default. Of
+      a longer one it is the end.
 
   ## What ends with a command
 
@@ -44,6 +49,7 @@ defmodule Shifu.Plugins.Bash do
 
   use Shifu.Plugin
 
+  alias Shifu.Plugins.Bash.Output
   alias Shifu.Plugins.Secrets
   alias Shifu.Tool
 
@@ -53,9 +59,8 @@ defmodule Shifu.Plugins.Bash do
   pipe=$(mktemp -d) && mkfifo "$pipe/output" || exit 1
   exec 3<&0 2>/dev/null
   set -m
-  cat "$pipe/output" | tail -c "$2" &
-  shortened=$!
-  reader=$(jobs -p %%)
+  cat "$pipe/output" &
+  reader=$!
   exec 4>"$pipe/output"
   rm -r "$pipe"
 
@@ -90,7 +95,6 @@ defmodule Shifu.Plugins.Bash do
     sleep $pause
   done
   kill -KILL $reader
-  wait $shortened
   exit $status
   """
 
@@ -111,24 +115,19 @@ defmodule Shifu.Plugins.Bash do
       },
       timeout: opts[:command_timeout],
       run: fn %{"command" => command}, context ->
-        run(command, opts[:dir], opts[:max_output], hidden(context))
+        output = %Output{emit: context.emit, max: opts[:max_output]}
+        run(command, opts[:dir], output, hidden(context))
       end
     }
 
     %{tools: [bash]}
   end
 
-  defp run(command, dir, max, env) do
-    # One more than it may be, to see whether there was more.
-    args = ["-c", @script, "bash", command, "#{max + 1}"]
-    {output, status} = System.cmd("bash", args, cd: dir, env: env)
-    {:ok, %{status: status, output: output |> shorten(max) |> String.replace_invalid()}}
+  defp run(command, dir, output, env) do
+    args = ["-c", @script, "bash", command]
+    {output, status} = System.cmd("bash", args, cd: dir, env: env, into: output)
+    {:ok, %{status: status, output: Output.to_text(output)}}
   end
-
-  defp shorten(output, max) when byte_size(output) <= max, do: output
-
-  defp shorten(output, max),
-    do: "[only the last #{max} bytes]\n" <> binary_part(output, byte_size(output), -max)
 
   # Without the plugin there is nobody to ask. If it is there and its process isn't, this
   # fails, rather than letting the command have them.

@@ -20,4 +20,3 @@
 - [请求模型每次最多等多久](model.md#失败和重试)，[来源怎样写给模型](model.md#请求)
 - [读取和要它的调用属于同一个 Run](secrets.md#取值)，[怎样看出空闲过](secrets.md#遮)
 - [插件 `Shifu.Plugins.Forking` 的名字](forking.md)
-- [命令的输出不边跑边发](files-and-bash.md#shifupluginsbash)

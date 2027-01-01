@@ -41,6 +41,25 @@ defmodule Shifu.Plugins.BashTest do
     assert {:ok, %{output: "a\uFFFD"}} = run(context, session, "printf 'a\\xff'")
   end
 
+  test "shows all of the output while the command runs", context do
+    session = open(context, max_output: 4)
+    :ok = Shifu.subscribe(session)
+    begin(session, "printf first; until [ -e go ]; do sleep 0.01; done; printf second")
+
+    assert_receive {:shifu, _id, {:notice, {:output, call_id, "first"}}}
+    assert Shifu.call_state(session, call_id) == {:ok, :running}
+    File.touch!(Path.join(context.tmp_dir, "go"))
+    assert_receive {:shifu, _id, {:notice, {:output, ^call_id, "second"}}}
+    await_idle(context)
+    assert [{^call_id, :ok, %{output: "[only the last 4 bytes]\ncond"}}] = outcomes(context)
+  end
+
+  test "has nothing to clean up if the output can't be taken" do
+    output = %Bash.Output{emit: fn _piece -> :ok end, max: 1}
+    {output, collect} = Collectable.into(output)
+    assert collect.(output, :halt) == :ok
+  end
+
   test "keeps the end of a long output", context do
     session = open(context, max_output: 4)
     assert {:ok, %{output: "1234"}} = run(context, session, "printf 1234")
