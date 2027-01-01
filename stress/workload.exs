@@ -756,7 +756,8 @@ defmodule Stress.Workload do
        when map_size(calls) == 0 do
     tree = Check.tree(tape)
 
-    at_end?(status, "main", tree) and uncalled(tree) == [] and unanswered(tree) == nil and
+    at_end?(status, "main", tree) and uncalled(tree, "main") == [] and unanswered(tree) == nil and
+      left_behind(tree) == [] and
       Enum.all?(Map.get(status, :forks, %{}), fn {line, of_fork} ->
         idle?(of_fork, line, tree) and reported?(tape[line])
       end)
@@ -767,7 +768,7 @@ defmodule Stress.Workload do
   defp idle?(%{state: :idle}, _line, _tree), do: true
 
   defp idle?(%{state: :ready, behind: 0, run: nil, calls: calls} = status, line, tree),
-    do: map_size(calls) == 0 and at_end?(status, line, tree)
+    do: map_size(calls) == 0 and at_end?(status, line, tree) and uncalled(tree, line) == []
 
   defp idle?(_status, _line, _tree), do: false
 
@@ -806,11 +807,25 @@ defmodule Stress.Workload do
 
   defp at_end?(status, line, tree), do: status.position == Check.tip(tree, line)
 
-  # The inputs on the last line that no call was made for.
-  defp uncalled(tree) do
-    path = main_path(tree)
+  # The inputs on a line that no call was made for. `Stress.Work` still does that, also if the
+  # Run was stopped before.
+  defp uncalled(tree, line) do
+    path = Check.path(tree, Check.tip(tree, line))
     inputs = for %{type: :input_received, data: %{input_id: id}} <- path, do: id
     inputs -- called(path)
+  end
+
+  # The forks that are still to be closed, as the line they are from has left its path to
+  # them or goes on from what they have.
+  defp left_behind(tree) do
+    for fork <- open_forks(tree),
+        path = Check.path(tree, Check.tip(tree, above(fork))),
+        not Enum.any?(
+          path,
+          &(&1.type == :call_requested and Check.child(Entry.position(&1)) == fork)
+        ) or
+          Enum.any?(path, &Check.within?(&1.line, fork)),
+        do: fork
   end
 
   defp main_path(tree), do: Check.path(tree, Check.tip(tree, "main"))
