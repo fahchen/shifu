@@ -761,7 +761,7 @@ defmodule Stress.Workload do
        when map_size(calls) == 0 do
     tree = Check.tree(tape)
 
-    at_end?(status, "main", tree) and uncalled(tree) == [] and
+    at_end?(status, "main", tree) and uncalled(tree) == [] and unanswered(tree) == nil and
       Enum.all?(Map.get(status, :forks, %{}), fn {line, of_fork} ->
         idle?(of_fork, line, tree) and reported?(tape[line])
       end)

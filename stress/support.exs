@@ -457,16 +457,24 @@ defmodule Stress.Check do
 
   # The calls that a crash cut off, which no entry says. The tool `again` runs again.
   defp lost(path) do
-    session =
-      Enum.reduce(path, Session.new(""), fn %{line: line, number: number} = entry, session ->
-        session = %{session | line: line, number: number - 1}
-        Session.record(session, entry)
+    {_session, lost} =
+      Enum.reduce(path, {Session.new(""), []}, fn entry, {session, lost} ->
+        session = %{session | line: entry.line, number: entry.number - 1}
+        session = Session.record(session, entry)
+        {Session.prune(session, entry), newly_lost(session, entry) ++ lost}
       end)
 
+    lost
+  end
+
+  # Only these two entries say that.
+  defp newly_lost(session, %{type: type}) when type in [:run_restarted, :run_finished] do
     for {id, %{lost_at: at, outcome: outcome}} when at != nil and outcome != nil <-
           session.calls,
         do: id
   end
+
+  defp newly_lost(_session, _entry), do: []
 
   @doc "How the status of a line differs from a replay up to where it is, `nil` if it doesn't."
   @spec differs(tree(), map()) :: String.t() | nil
