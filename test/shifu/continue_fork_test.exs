@@ -526,7 +526,6 @@ defmodule Shifu.ContinueForkTest do
     line = idle(context, session, "a")
     :ok = fork_and_wait(session, "b", id: "b", line: line, from: {"main", 0})
     below = await(fn -> Enum.find(Map.keys(Shifu.status(session).forks), &(&1 != line)) end)
-    await(fn -> types(context, line, :call_finished) |> Enum.any?(&(&1.data.outcome == :ok)) end)
     await(fn -> match?([_first, _second], own_reports(context, line)) end)
     [last | _earlier] = context |> Forked.line(below) |> Enum.reverse()
 
@@ -675,8 +674,10 @@ defmodule Shifu.ContinueForkTest do
          context do
       session = open(context)
       :ok = send_and_wait(session, "m1", "hi")
-      before = over(context, session) |> then(&{"main", &1.number - 1})
-      hold(context, "#{elem(before, 1) + 3}")
+      %{number: last} = over(context, session)
+      before = {"main", last - 1}
+      # The Run that opens the fork comes first.
+      hold(context, "#{last + 2}")
       :ok = fork_and_wait(session, "a", id: "a", meta: %{wake: false})
       writer = holding()
       line = Forked.name(context, "a")

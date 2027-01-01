@@ -449,17 +449,18 @@ defmodule Stress.Workload do
   # By the application, or by a call as well.
   defp act(:close, spec, session, n, _on) do
     with_fork(spec, fn fork ->
-      if :rand.uniform(2) == 1 do
-        until_answered(spec, {:close, fork}, fork, fn -> Shifu.close_fork(session, fork) end)
-      else
-        call = {:call, "close", %{"line" => fork}}
-        opts = [id: "x#{n}"] ++ on(above(fork))
-
-        until_answered(spec, {:call, "x#{n}"}, fork, fn ->
-          Stress.push_and_wait(session, call, opts)
-        end)
-      end
+      {id, close} = Enum.random([by_application(session, fork), by_call(session, fork, n)])
+      until_answered(spec, id, fork, close)
     end)
+  end
+
+  defp by_application(session, fork),
+    do: {{:close, fork}, fn -> Shifu.close_fork(session, fork) end}
+
+  defp by_call(session, fork, n) do
+    call = {:call, "close", %{"line" => fork}}
+    opts = [id: "x#{n}"] ++ on(above(fork))
+    {{:call, "x#{n}"}, fn -> Stress.push_and_wait(session, call, opts) end}
   end
 
   # One that was open a moment ago.
@@ -561,44 +562,43 @@ defmodule Stress.Workload do
     deadline = deadline || Stress.now() + @patience
     Watchdog.waiting("an answer to #{inspect(id)}")
 
-    case send.() do
-      :ok ->
+    answer = send.()
+
+    case verdict(answer, elem(id, 0), line) do
+      :written ->
         Watchdog.progress()
         [id]
 
-      {:rejected, reason} = answer ->
-        if not fine?(reason, elem(id, 0), line),
-          do: broken(spec, "#{inspect(id)} answered #{inspect(answer)}")
-
+      {:refused, why} ->
         Watchdog.progress()
-        add({:rejected, reason}, 1)
+        add(why, 1)
         []
 
-      {:error, :busy} when elem(id, 0) == :rewind ->
-        Watchdog.progress()
-        add(:busy, 1)
-        []
-
-      # A fork has not been where the main line has, and may have gone on since.
-      {:error, {:no_such_position, {of, _number}}} when line != "main" or of != "main" ->
-        Watchdog.progress()
-        add(:no_such_position, 1)
-        []
-
-      {:error, {:no_such_position, _position}} = answer ->
-        broken(spec, "#{inspect(id)} answered #{inspect(answer)}")
-
-      {:error, _reason} = answer ->
+      :unsure ->
         still_in_time(spec, id, answer, deadline)
         add(:sent_again, 1)
         ensure(spec)
         Process.sleep(10)
         until_answered(spec, id, line, send, deadline)
 
-      answer ->
+      :wrong ->
         broken(spec, "#{inspect(id)} answered #{inspect(answer)}")
     end
   end
+
+  defp verdict(:ok, _op, _line), do: :written
+
+  defp verdict({:rejected, reason} = answer, op, line),
+    do: if(fine?(reason, op, line), do: {:refused, answer}, else: :wrong)
+
+  defp verdict({:error, :busy}, :rewind, _line), do: {:refused, :busy}
+
+  # A fork has not been where the main line has, and may have gone on since.
+  defp verdict({:error, {:no_such_position, {of, _number}}}, _op, line),
+    do: if(line != "main" or of != "main", do: {:refused, :no_such_position}, else: :wrong)
+
+  defp verdict({:error, _reason}, _op, _line), do: :unsure
+  defp verdict(_answer, _op, _line), do: :wrong
 
   defp still_in_time(spec, id, answer, deadline) do
     if Stress.now() > deadline,
@@ -682,7 +682,12 @@ defmodule Stress.Workload do
     end
 
     add(:reports, Enum.count(entries, &match?(%{type: :fork_reported, data: %{at: nil}}, &1)))
-    add(:copies, Enum.count(entries, &match?(%{type: :fork_reported, data: %{at: {_, _}}}, &1)))
+
+    add(
+      :copies,
+      Enum.count(entries, &match?(%{type: :fork_reported, data: %{at: {_line, _number}}}, &1))
+    )
+
     for %{type: :fork_closed, data: %{reason: reason}} <- entries, do: add(closed(reason), 1)
     add(:forks_left_idle, length(open_forks(tree)))
 
@@ -855,7 +860,7 @@ defmodule Stress.Workload do
   # the calls that waited for it, or a copy.
   defp unanswered(tree) do
     entries = Check.entries(tree)
-    copied = for %{type: :fork_reported, data: %{at: {_, _} = at}} <- entries, do: at
+    copied = for %{type: :fork_reported, data: %{at: at}} when at != nil <- entries, do: at
 
     finished =
       for %{type: :call_finished, line: of, data: %{call_id: {of, _number} = id}} <- entries,

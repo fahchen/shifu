@@ -352,7 +352,10 @@ defmodule Stress.Check do
   # fork that kept breaking it says with what.
   defp copies(entries) do
     all = Map.new(entries, &{Entry.position(&1), &1})
-    copies = for %{type: :fork_reported, data: %{at: {_, _}}} = entry <- entries, do: entry
+
+    copies =
+      for %{type: :fork_reported, data: %{at: at}} = entry when at != nil <- entries, do: entry
+
     at = Enum.map(copies, & &1.data.at)
 
     cond do

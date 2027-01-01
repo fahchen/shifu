@@ -213,15 +213,11 @@ defmodule Stress.StorageFaults do
     do: match?(%{type: :call_finished, line: ^line, data: %{call_id: ^call}}, entry)
 
   defp fork(entries, call) do
-    Enum.find_value(entries, fn entry ->
-      if entry.type == :call_requested and Entry.position(entry) == call do
-        case entry.data do
-          %{fork: true} -> Workload.child(call)
-          %{fork: :continue, args: %{"line" => fork}} -> fork
-          _others -> nil
-        end
-      end
-    end)
+    case Enum.find(entries, &(Entry.position(&1) == call)) do
+      %{type: :call_requested, data: %{fork: true}} -> Workload.child(call)
+      %{type: :call_requested, data: %{fork: :continue, args: %{"line" => fork}}} -> fork
+      _others -> nil
+    end
   end
 
   defp foreground(spec, line, entries, running) do
