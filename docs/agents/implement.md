@@ -2,6 +2,32 @@
 
 What to keep to when you write code.
 
+## Make the code readable, don't explain it
+
+**Rule:** Before you write a comment, try to make it unnecessary: a name that says what
+something is for, a function for each step, and steps in the order in which they happen. Keep
+a comment only for a reason that code can't show.
+
+**Why:** A name is read wherever it is used, and changes with the code. A comment is read in
+one place, and stays as it is when the code changes.
+
+**Good:**
+```elixir
+def close(session) do
+  session |> stop_open_calls() |> write_outcomes() |> tell_subscribers()
+end
+```
+
+**Bad:**
+```elixir
+def close(s) do
+  # stop the calls that have no outcome yet
+  s2 = Enum.reduce(s.calls, s, fn {id, c}, acc -> if c.outcome, do: acc, else: stop(acc, id) end)
+  # now write the outcomes and tell everybody
+  finish(s2, true)
+end
+```
+
 ## Leave messages between processes to OTP
 
 **Rule:** Use a `GenServer`, a `Task`, or a function of the standard library to wait for a
