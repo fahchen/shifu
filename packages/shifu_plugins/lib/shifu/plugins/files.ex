@@ -28,12 +28,13 @@ defmodule Shifu.Plugins.Files do
 
   use Shifu.Plugin
 
+  alias Shifu.Plugins.Options
   alias Shifu.Tool
 
   @impl Shifu.Plugin
   def init(_thread, opts) do
-    opts = Keyword.validate!(opts, [:root, max_bytes: 100_000])
-    root = Keyword.fetch!(opts, :root)
+    opts = Options.validate!(opts, [:root, max_bytes: 100_000])
+    root = Options.fetch!(opts, :root)
     max = opts[:max_bytes]
 
     if not is_binary(root), do: raise(ArgumentError, ":root has to be a string")

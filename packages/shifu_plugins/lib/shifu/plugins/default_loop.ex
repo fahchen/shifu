@@ -126,6 +126,7 @@ defmodule Shifu.Plugins.DefaultLoop do
   import Shifu.Entry, only: [is_from: 1, is_position: 1]
 
   alias Shifu.Entry
+  alias Shifu.Plugins.Options
   alias Shifu.Session
   alias Shifu.Session.Call
 
@@ -286,7 +287,7 @@ defmodule Shifu.Plugins.DefaultLoop do
   @impl Shifu.Plugin
   def init(_thread, opts) do
     private = %{
-      opts: opts |> Keyword.validate!(@defaults) |> Map.new(),
+      opts: opts |> Options.validate!(@defaults) |> Map.new(),
       todo: [],
       news: [],
       seen: @start,

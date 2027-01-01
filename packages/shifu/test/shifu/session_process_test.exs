@@ -355,6 +355,15 @@ defmodule Shifu.SessionProcessTest do
       end
     end
 
+    test "names options that don't exist or are missing, and shows no value", context do
+      for {options, said} <- [
+            {[id: context.id, tape: context.storage, plugin: "whisper"],
+             "unknown or repeated options [:plugin]"},
+            {[id: "whisper"], "the option :tape is missing"}
+          ],
+          do: assert_raise(ArgumentError, said, fn -> Shifu.start_session(options) end)
+    end
+
     test "rejects invalid plugin restart delays and leftover timeouts", context do
       for option <- [:plugin_restart_delay, :leftover_timeout], value <- [-1, "200", nil] do
         options = [{option, value}, id: context.id, tape: context.storage]

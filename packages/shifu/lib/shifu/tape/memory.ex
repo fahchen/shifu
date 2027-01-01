@@ -19,6 +19,8 @@ defmodule Shifu.Tape.Memory do
 
   use Agent
 
+  alias Shifu.Kernel.Options
+
   @empty %{entries: [], number: 0, snapshots: []}
 
   # A rewind goes back to an earlier one. The older ones are dropped.
@@ -83,7 +85,7 @@ defmodule Shifu.Tape.Memory do
     do: put_in(sessions, [Access.key(session_id, %{}), line], tape)
 
   defp ask(opts, fun) do
-    server = Keyword.fetch!(opts, :server)
+    server = Options.fetch!(opts, :server)
     timeout = Keyword.get(opts, :timeout, 5_000)
 
     try do

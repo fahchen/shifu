@@ -36,6 +36,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
+  alias Shifu.Kernel.Options
   alias Shifu.Kernel.PluginList
   alias Shifu.Kernel.Plugins
   alias Shifu.Kernel.Thread
@@ -64,9 +65,9 @@ defmodule Shifu.Kernel.SessionSupervisor do
   """
   @spec prepare(keyword()) :: {:ok, prepared()} | {:error, term()}
   def prepare(opts) do
-    opts = Keyword.validate!(opts, @required ++ @list ++ @defaults)
-    _id = Keyword.fetch!(opts, :id)
-    _tape = Keyword.fetch!(opts, :tape)
+    opts = Options.validate!(opts, @required ++ @list ++ @defaults)
+    _id = Options.fetch!(opts, :id)
+    _tape = Options.fetch!(opts, :tape)
 
     with :ok <- max_proposals(opts[:max_proposals]),
          :ok <- max_run_restarts(opts[:max_run_restarts]),

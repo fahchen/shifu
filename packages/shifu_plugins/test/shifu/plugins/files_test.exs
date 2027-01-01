@@ -114,12 +114,25 @@ defmodule Shifu.Plugins.FilesTest do
   end
 
   test "takes only options that make sense, and doesn't show them", %{tmp_dir: dir} do
-    for {option, wrong} <- [root: ~c"whisper", max_bytes: "whisper", max_bytes: nil, max_bytes: 0] do
+    for {option, wrong} <- [
+          root: ~c"whisper",
+          max_bytes: "whisper",
+          max_bytes: nil,
+          max_bytes: 0
+        ] do
       opts = Keyword.put([root: dir], option, wrong)
       error = assert_raise ArgumentError, fn -> Files.init(Shifu.thread("files"), opts) end
       assert error.message =~ "#{inspect(option)} has to be"
       refute error.message =~ "whisper"
     end
+  end
+
+  test "names an option it doesn't know, or that is missing, and shows no value" do
+    for {opts, said} <- [
+          {[root: "whisper", rot: "whisper"], "unknown or repeated options [:rot]"},
+          {[max_bytes: 4711], "the option :root is missing"}
+        ],
+        do: assert_raise(ArgumentError, said, fn -> Files.init(Shifu.thread("files"), opts) end)
   end
 
   test "leaves no copy behind if it can't take the place of the file", %{tmp_dir: dir} do

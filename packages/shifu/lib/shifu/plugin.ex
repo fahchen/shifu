@@ -201,6 +201,7 @@ defmodule Shifu.Plugin do
 
   alias Shifu.Entry
   alias Shifu.Kernel.LineName
+  alias Shifu.Kernel.Options
   alias Shifu.Session
   alias Shifu.Tool
 
@@ -554,7 +555,7 @@ defmodule Shifu.Plugin do
   @spec call_now(Shifu.thread(), String.t(), term(), meta: map(), line: Entry.line()) ::
           {:ok, {Entry.outcome(), term()}} | {:rejected, term()} | {:error, term()}
   def call_now(thread, tool, args, opts \\ []) do
-    opts = Keyword.validate!(opts, meta: %{}, line: nil)
+    opts = Options.validate!(opts, meta: %{}, line: nil)
     source = {:app, Base.url_encode64(:crypto.strong_rand_bytes(12))}
     meta = Map.put_new(opts[:meta], :message, false)
     entry = Entry.call_requested(tool, args, source: source)

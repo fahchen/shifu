@@ -76,6 +76,7 @@ defmodule Shifu.Tape.Jsonl do
 
   @behaviour Shifu.Tape
 
+  alias Shifu.Kernel.Options
   alias Shifu.Tape.Jsonl.Disk
   alias Shifu.Tape.Jsonl.Limit
   alias Shifu.Tape.Jsonl.Log
@@ -137,7 +138,7 @@ defmodule Shifu.Tape.Jsonl do
     do: if(File.dir?(directory), do: :ok, else: Disk.make_directory(directory))
 
   defp in_time(session_id, opts, fun) do
-    directory = opts |> Keyword.fetch!(:dir) |> Path.join(encode(session_id))
+    directory = opts |> Options.fetch!(:dir) |> Path.join(encode(session_id))
 
     Limit.run(Keyword.get(opts, :timeout, 5_000), fn ->
       if File.exists?(directory <> @ending),

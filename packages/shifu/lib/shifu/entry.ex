@@ -166,6 +166,8 @@ defmodule Shifu.Entry do
 
   use TypedStructor
 
+  alias Shifu.Kernel.Options
+
   @types [
     :run_started,
     :run_restarted,
@@ -294,7 +296,7 @@ defmodule Shifu.Entry do
   """
   @spec input_received(term(), term(), source: term(), meta: map()) :: t()
   def input_received(input_id, content, opts \\ []) do
-    opts = Keyword.validate!(opts, source: "user", meta: %{})
+    opts = Options.validate!(opts, source: "user", meta: %{})
     data = %{input_id: input_id, source: opts[:source], content: content, meta: opts[:meta]}
     new(:input_received, data)
   end
@@ -462,7 +464,7 @@ defmodule Shifu.Entry do
   @spec fork_reported(line(), outcome(), term(), calls: [call_id()], at: position(), meta: map()) ::
           t()
   def fork_reported(fork, outcome, value, opts \\ []) do
-    opts = Keyword.validate!(opts, calls: [], at: nil, meta: %{})
+    opts = Options.validate!(opts, calls: [], at: nil, meta: %{})
     new(:fork_reported, Map.merge(%{fork: fork, outcome: outcome, value: value}, Map.new(opts)))
   end
 

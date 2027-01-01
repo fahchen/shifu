@@ -56,6 +56,7 @@ defmodule Shifu.Plugins.Bash do
   use Shifu.Plugin
 
   alias Shifu.Plugins.Bash.Output
+  alias Shifu.Plugins.Options
   alias Shifu.Plugins.Secrets
   alias Shifu.Tool
 
@@ -106,7 +107,7 @@ defmodule Shifu.Plugins.Bash do
 
   @impl Shifu.Plugin
   def init(_thread, opts) do
-    opts = Keyword.validate!(opts, dir: ".", command_timeout: :infinity, max_output: 30_000)
+    opts = Options.validate!(opts, dir: ".", command_timeout: :infinity, max_output: 30_000)
     check!(Map.new(opts))
 
     bash = %Tool{

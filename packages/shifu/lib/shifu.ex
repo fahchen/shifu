@@ -47,6 +47,7 @@ defmodule Shifu do
   alias Shifu.Kernel.LineName
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
+  alias Shifu.Kernel.Options
   alias Shifu.Kernel.SessionSupervisor
 
   @main Lines.main()
@@ -245,7 +246,7 @@ defmodule Shifu do
           {:before, Shifu.Plugin.id()} | {:line, Entry.line()}
         ]) :: reply()
   def add_plugin(session, plugin, opts \\ []) do
-    opts = Keyword.validate!(opts, before: nil, line: nil)
+    opts = Options.validate!(opts, before: nil, line: nil)
     configure(session, {:add, plugin, opts[:before]}, line: opts[:line])
   end
 
@@ -387,7 +388,7 @@ defmodule Shifu do
   def push(session, what, opts \\ [])
 
   def push(session, {:call, tool, args}, opts) when is_binary(tool) do
-    opts = Keyword.validate!(opts, id: nil, meta: %{}, line: nil, background: nil)
+    opts = Options.validate!(opts, id: nil, meta: %{}, line: nil, background: nil)
     %{meta: %{} = meta, background: background} = Map.new(opts)
 
     if background not in [nil, true, false] do
@@ -401,7 +402,7 @@ defmodule Shifu do
 
   def push(session, {source, content}, opts)
       when is_atom(source) and source not in [nil, :call] do
-    opts = Keyword.validate!(opts, id: nil, meta: %{}, line: nil)
+    opts = Options.validate!(opts, id: nil, meta: %{}, line: nil)
     %{} = opts[:meta]
     said = [source: Atom.to_string(source), meta: opts[:meta]]
     entry = Entry.input_received(opts[:id] || generate_id(), content, said)
@@ -564,7 +565,7 @@ defmodule Shifu do
       [id: nil, from: nil, line: nil, background: true, timeout: nil, meta: %{}] ++
         [config: nil, plugins: nil]
 
-    opts = opts |> Keyword.validate!(defaults) |> Map.new()
+    opts = opts |> Options.validate!(defaults) |> Map.new()
     check_fork!(opts)
 
     args = %{text: text, from: opts.from}
@@ -857,7 +858,7 @@ defmodule Shifu do
   defp last_number?({line, number}),
     do: is_binary(line) and is_integer(number) and number >= 0
 
-  defp line(opts), do: Keyword.validate!(opts, line: nil)[:line]
+  defp line(opts), do: Options.validate!(opts, line: nil)[:line]
 
   # Without a line it is the one that the name stands for.
   defp target(id, line) when is_binary(id), do: {id, line || @main}

@@ -106,6 +106,7 @@ defmodule Shifu.Plugins.Secrets do
   require Logger
 
   alias Shifu.Entry
+  alias Shifu.Plugins.Options
   alias Shifu.Plugins.Secrets.Keeper
   alias Shifu.Plugins.Secrets.Redaction
   alias Shifu.Plugins.Secrets.Ref
@@ -403,13 +404,7 @@ defmodule Shifu.Plugins.Secrets do
   # The options and the check at the start
 
   defp parse!(opts) do
-    case Keyword.validate(opts, @options) do
-      {:ok, _opts} ->
-        :ok
-
-      {:error, keys} ->
-        raise ArgumentError, "invalid options for #{inspect(__MODULE__)}: #{inspect(keys)}"
-    end
+    _opts = Options.validate!(opts, @options)
 
     Map.new(@options, fn {option, kind} ->
       {kind, Map.new(Keyword.get(opts, option, %{}), &named!(kind, &1))}

@@ -108,7 +108,7 @@ defmodule Shifu.AppCallTest do
     test "takes no other options than there are", context do
       session = open(context, [])
 
-      assert_raise ArgumentError, ~r/unknown keys \[:wake\]/, fn ->
+      assert_raise ArgumentError, ~r/unknown or repeated options \[:wake\]/, fn ->
         push_and_wait(session, {:call, "deploy", %{env: "prod"}}, id: 1, wake: false)
       end
 
