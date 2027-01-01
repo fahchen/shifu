@@ -18,6 +18,10 @@ defmodule Shifu.ContinueForkTest do
     use Shifu.Scripted, only: [:check_entry]
   end
 
+  defmodule Breaks do
+    use Shifu.Scripted, only: []
+  end
+
   # The model answers by the last thing it was told and the results it has since then, as `plan`
   # of the test says. `:ask` has the test say what comes.
   setup context do
@@ -658,6 +662,38 @@ defmodule Shifu.ContinueForkTest do
       assert Lines.how(rest(context).runtime.kernel.lines, line) == :closed
       assert %{type: :fork_closed} = List.last(Forked.line(context, line))
     end
+  end
+
+  test "an idle fork whose plugins can't be had is there for when they can", context do
+    broken =
+      start_link_supervised!(%{id: :broken, start: {Agent, :start_link, [fn -> false end]}})
+
+    init = fn _thread -> if Agent.get(broken, & &1), do: raise("old options"), else: %{} end
+    breaks = Held.name({Breaks, on_crash: :fail_run, init: init})
+    toolbox = {Shifu.Toolbox, tools: context.toolbox}
+    session = open(context)
+    line = idle(context, session, "a", plugins: Held.name([breaks, toolbox, DefaultLoop]))
+    :ok = Shifu.close_session(context.id)
+    Agent.update(broken, fn _works -> true end)
+    session = again(context)
+
+    plan(context, fn
+      "go" <> _which, [] -> [continue(line, "b")]
+      "go" <> _which, _results -> "done"
+      _told, _results -> "did b"
+    end)
+
+    :ok = send_and_wait(session, "m1", "go 1")
+    assert results(done(context, session), "continue_fork") == [error: {:plugin_crashed, Breaks}]
+    await(fn -> thread_of(context, line) == nil end)
+    assert %{type: :fork_reported} = List.last(Forked.line(context, line))
+
+    Agent.update(broken, fn _works -> false end)
+    :ok = send_and_wait(session, "m2", "go 2")
+
+    await(fn ->
+      context |> over(session) |> results("continue_fork") |> List.last() == {:ok, "did b"}
+    end)
   end
 
   test "a fork writes that it is closed once the storage is there again", context do

@@ -296,10 +296,29 @@ defmodule Shifu.Kernel.ForkFlow do
     end
   end
 
-  @doc "Takes note that a fork can't go on, which has said so itself."
+  @doc """
+  Takes note that a fork can't go on, which has said so itself. If only its plugins can't be had
+  and it has nothing open, the calls that wait for it fail, and the next one may find them.
+  """
   @spec failed(Runtime.t(), Entry.line(), term()) :: Runtime.t()
-  def failed(%Runtime{} = runtime, fork, reason),
-    do: Runtime.advance(%{runtime | forks: LineForks.failed(runtime.forks, fork, reason)})
+  def failed(%Runtime{} = runtime, fork, reason) do
+    if reason != :background_run_crashed and idle?(runtime, fork),
+      do: rest(runtime, fork, reason),
+      else: Runtime.advance(%{runtime | forks: LineForks.failed(runtime.forks, fork, reason)})
+  end
+
+  # With one below it at work it would be started again right away.
+  defp idle?(%{kernel: %{lines: lines}}, fork) do
+    Lines.how(lines, fork) == :idle and
+      not (Lines.running?(lines, fork) or Lines.untaken?(lines, fork))
+  end
+
+  defp rest(runtime, fork, reason) do
+    runtime =
+      Enum.reduce(waiting(runtime, fork), runtime, &finished(&2, &1.id, {:error, reason, %{}}))
+
+    %{runtime | forks: LineForks.stop(runtime.forks, fork)}
+  end
 
   @doc "Handles that the processes of a fork are gone."
   @spec gone(Runtime.t(), pid(), term()) :: Runtime.t()
@@ -312,7 +331,7 @@ defmodule Shifu.Kernel.ForkFlow do
 
       {:broke, forks} ->
         {:error, text, []} = Execution.crashed(reason)
-        failed(%{runtime | forks: forks}, fork, text)
+        Runtime.advance(%{runtime | forks: LineForks.failed(forks, fork, text)})
     end
   end
 
