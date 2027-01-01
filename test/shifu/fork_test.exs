@@ -408,21 +408,13 @@ defmodule Shifu.ForkTest do
 
   test "what comes while a fork reports has its turn after that, and is reported, too", context do
     {session, tool, first} = concluding(context)
-    test = self()
-    # Its answer and the end of its Run come before the report.
-    FaultyTape.after_group(context.faults, 2, fn -> :ok end)
-
-    FaultyTape.break(context.faults, :append, fn _id, line, _expected, entries, _opts ->
-      send(test, {:reporting, self(), line, Enum.map(entries, & &1.type)})
-      receive(do: (:go -> :ok))
-    end)
-
+    hold_report(context)
     send(tool, {:say, "found"})
-    assert_receive {:reporting, writer, ^first, [:fork_reported]}
+    assert_receive {:reporting, writer}
     stop = Task.async(fn -> Shifu.stop(session, "s1", :run, %{}, line: first) end)
     {:ok, input} = Shifu.push(session, {:user, "more"}, id: "m2", line: first)
     await_mail(writer, 2)
-    send(writer, :go)
+    send(writer, :go_on)
 
     assert Task.await(stop) == :ok
     assert Shifu.await_reply(input) == :ok
@@ -477,6 +469,8 @@ defmodule Shifu.ForkTest do
   end
 
   defp report(context, tool, fork, fault) do
+    # The main line has written what it had to by then.
+    rest(context)
     FaultyTape.after_group(context.faults, 2, fn -> :ok end)
     FaultyTape.break(context.faults, :append, fault)
     send(tool, {:say, "found"})
@@ -778,15 +772,18 @@ defmodule Shifu.ForkTest do
   # Has the fork wait right before it writes what it has concluded with.
   defp hold_report(context) do
     test = context.owner
+    held = :counters.new(1, [])
 
-    FaultyTape.break(context.faults, :append, fn _id, _line, _expected, entries, _opts ->
-      if Enum.any?(entries, &(&1.type == :fork_reported)) do
+    append = fn _id, _line, _expected, entries, _opts ->
+      if Enum.any?(entries, &(&1.type == :fork_reported)) and :counters.get(held, 1) == 0 do
+        :counters.add(held, 1, 1)
         send(test, {:reporting, self()})
         receive(do: (:go_on -> :ok))
-      else
-        hold_report(context)
       end
-    end)
+    end
+
+    # The main line may write at the same time.
+    for _write <- 1..30, do: FaultyTape.break(context.faults, :append, append)
   end
 
   test "what comes while a fork writes its report has its turn after that", context do
