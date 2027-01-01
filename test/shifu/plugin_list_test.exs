@@ -51,7 +51,7 @@ defmodule Shifu.PluginListTest do
 
       :ok = send_and_wait(session, "m1", "hi")
       assert {:ok, %{"main" => [first, _run, input | _end]}} = Tape.read(context.tape)
-      assert %Entry{number: 1, type: :plugins_changed, version: 1, data: data} = first
+      assert %Entry{number: 1, type: :plugins_changed, version: 2, data: data} = first
       assert %Entry{number: 3, type: :input_received} = input
 
       list = [{Sees, []}, {Counter, step: 2}, {Toolbox, tools: tools}]

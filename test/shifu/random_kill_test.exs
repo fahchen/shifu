@@ -144,10 +144,14 @@ defmodule Shifu.RandomKillTest do
       assert {:ok, "done: " <> _text} = Shifu.Forked.outcome(context, id), message
 
       told =
-        for %{type: :input_received, data: %{input_id: {:shifu_fork, ^name}}} <- entries, do: id
+        for %{type: :input_received, line: ^name, data: %{input_id: {:shifu_fork, _call}}} <-
+              entries,
+            do: id
 
       assert told == [id], message
     end
+
+    assert Shifu.Invariants.forks(entries) == [], message
 
     # Each call of each line ends once.
     for {_name, line} <- lines do

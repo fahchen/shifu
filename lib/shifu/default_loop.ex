@@ -116,6 +116,7 @@ defmodule Shifu.DefaultLoop do
     * foreground calls of a Run that is stopped or fails. What came in during that Run and
       the model hasn't been asked about is a reason for the next one.
     * background calls that were stopped, or cut off by a restart
+    * what a fork has concluded with after somebody else told it something
   """
 
   use Shifu.Plugin, on_crash: :fail_run
@@ -319,6 +320,17 @@ defmodule Shifu.DefaultLoop do
     # One that never asks the model leaves all inputs to the next Run.
     taken = if kind == :call, do: @start
     session |> put_private(:taken, taken) |> put_private(:failed, nil)
+  end
+
+  # Somebody else has had a fork do something. The line of the fork has its own.
+  def apply_entry(session, %{type: :fork_reported, data: %{at: {fork, _number}} = data} = entry) do
+    content = {data.outcome, data.value}
+
+    note =
+      "A fork of yours was told something by somebody else. #{note(content, data.meta, fork)}"
+
+    message = %{role: :tool, source: {:fork, fork}, name: "fork", content: content, note: note}
+    say(session, entry, message)
   end
 
   def apply_entry(session, %{type: :run_restarted} = entry), do: lost(session, entry)
@@ -608,7 +620,7 @@ defmodule Shifu.DefaultLoop do
   end
 
   # The model hasn't asked for it, so it only hears how it ended.
-  defp forked_by_others?(call), do: call.fork and not asked_by_model?(call)
+  defp forked_by_others?(call), do: call.fork != false and not asked_by_model?(call)
 
   # A fork cancels what is open where it goes on from, the call that opened it too.
   defp opened_this_line?(data), do: data.outcome == :cancelled and data.value in @left
@@ -642,20 +654,30 @@ defmodule Shifu.DefaultLoop do
   defp wakes?(%Call{source: {:app, _id}, meta: meta}), do: meta[:wake] == true
   defp wakes?(%Call{meta: meta}), do: meta[:wake] != false
 
-  defp reply(session, entry, call, content),
-    do: reply(session, entry, call, content, note(content, entry.data.meta[:lost]))
+  defp reply(session, entry, call, content) do
+    meta = entry.data.meta
+    reply(session, entry, call, content, note(content, meta, meta[:fork]))
+  end
 
   defp reply(session, entry, %{tool: name, source: source}, content, note) do
     message = %{role: :tool, source: source, name: name, content: content, note: note}
     say(session, entry, message)
   end
 
-  defp note(content, lost) when is_list(lost) and lost != [] do
-    warning = "Background calls lost on restart: #{inspect(lost)}. #{@look_first}"
-    [note(content), warning] |> Enum.reject(&is_nil/1) |> Enum.join(" ")
-  end
+  # It needs the line to have the fork go on.
+  defp note(content, meta, fork) do
+    lost = meta[:lost]
+    line = if fork, do: "This is from the fork on line #{inspect(fork)}."
 
-  defp note(content, _lost), do: note(content)
+    warning =
+      if is_list(lost) and lost != [],
+        do: "Background calls lost on restart: #{inspect(lost)}. #{@look_first}"
+
+    case Enum.reject([note(content), line, warning], &is_nil/1) do
+      [] -> nil
+      notes -> Enum.join(notes, " ")
+    end
+  end
 
   defp note({:running, _note}), do: "It goes on in the background. Its result comes later."
 

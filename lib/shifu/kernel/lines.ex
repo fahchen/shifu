@@ -7,11 +7,15 @@ defmodule Shifu.Kernel.Lines do
   names. So the path of a line is found by going back from its last entry, and where it
   doesn't go back one number at a time, that is kept in `jumps`.
 
-  It also keeps what concerns all lines together: which calls have no outcome, and
-  which forks there are. A fork is named after the call that opened it, and it is
-  finished once that call is, with all the forks below it. None of their calls counts as
-  open then: one that was given up may have some without an outcome, which nobody is
-  left to write.
+  ## Forks
+
+  A fork is named after the call that opened it, and its own line says how it is, see
+  `t:how/0`. Once it is closed, so are all the forks below it.
+
+  What a fork reports is for the line it was opened from. `reports/2` has those that line
+  hasn't taken yet: it has an outcome to write for each call the fork was at work for, or,
+  if there is none, a copy of the report. So nothing but the Tape has to get from one to
+  the other.
 
   ## The order of two lines
 
@@ -32,17 +36,49 @@ defmodule Shifu.Kernel.Lines do
       * `last` - the last number of each line
       * `jumps` - for each line its entries that go on from elsewhere, with where that is,
         newest first
-      * `open` - the calls of all lines without an outcome
-      * `forks` - whether each one that was opened is finished
+      * `forks` - how each one is, see `t:fork/0`
+      * `reports` - what forks have concluded with that wasn't taken yet, oldest first
       * `sent` - which IDs the application has sent to forks, see `sent?/3`
     """
 
     field :last, %{optional(Entry.line()) => Entry.line_number()}, default: %{}
     field :jumps, %{optional(Entry.line()) => [{Entry.line_number(), Entry.from()}]}, default: %{}
-    field :open, MapSet.t(Entry.call_id()), default: MapSet.new()
-    field :forks, %{optional(Entry.line()) => :open | :finished}, default: %{}
+    field :forks, %{optional(Entry.line()) => fork()}, default: %{}
+    field :reports, [report()], default: []
     field :sent, MapSet.t({Entry.line(), term()}), default: MapSet.new()
   end
+
+  @typedoc """
+  How a fork is.
+
+    * `:requested` - its call is on the Tape, and the fork hasn't written anything
+    * `:running` - it has something to do
+    * `:idle` - it has reported since, and can go on
+    * `:closed` - it can't go on
+  """
+  @type how :: :requested | :running | :idle | :closed
+
+  @typedoc """
+    * `limit` - the time limit for what it is asked to do, in milliseconds
+    * `asked` - the calls that wait for its next report
+    * `copied` - the number of the last report that was copied to the line it is from
+  """
+  @type fork :: %{
+          how: how(),
+          limit: pos_integer() | nil,
+          asked: [Entry.call_id()],
+          copied: non_neg_integer()
+        }
+
+  @typedoc "What is at that number of the line of a fork, and which calls wait for it."
+  @type report :: %{
+          fork: Entry.line(),
+          number: Entry.line_number(),
+          calls: [Entry.call_id()],
+          outcome: {Entry.outcome(), value :: term(), meta :: map()}
+        }
+
+  @new %{how: :requested, limit: nil, asked: [], copied: 0}
 
   @typedoc "A stretch of a path: the numbers of a line from the first to the last."
   @type stretch :: {Entry.line(), Entry.line_number(), Entry.line_number()}
@@ -55,6 +91,13 @@ defmodule Shifu.Kernel.Lines do
   @spec child(Entry.call_id()) :: Entry.line()
   def child({@main, number}), do: Integer.to_string(number)
   def child({line, number}), do: "#{line}/#{number}"
+
+  @doc "The call that opened a fork."
+  @spec opening(Entry.line()) :: Entry.call_id()
+  def opening(fork) do
+    number = fork |> String.split("/") |> List.last() |> String.to_integer()
+    {parent(fork), number}
+  end
 
   @doc """
   The number of the call on the main line that a fork is from, however many forks are in
@@ -123,21 +166,17 @@ defmodule Shifu.Kernel.Lines do
   @spec add_all(t(), [Entry.t()]) :: t()
   def add_all(%__MODULE__{} = lines, entries), do: Enum.reduce(entries, lines, &add(&2, &1))
 
-  defp note(lines, %Entry{type: type, line: line, number: number, data: %{from: from}})
-       when type in [:fork_started, :thread_rewound],
-       do: %{
-         lines
-         | jumps: Map.update(lines.jumps, line, [{number, from}], &[{number, from} | &1])
-       }
-
-  defp note(lines, %Entry{type: :call_requested, line: line, data: data} = entry) do
-    call = Entry.position(entry)
-    lines = %{lines | open: MapSet.put(lines.open, call)}
-    lines = if data[:fork], do: put_in(lines.forks[child(call)], :open), else: lines
-
-    # Two lines have no order, so this may come after the end of the fork it is of.
-    if finished?(lines, call), do: finish(lines, line), else: lines
+  defp note(lines, %Entry{type: :fork_started, line: line} = entry) do
+    lines
+    |> jump(entry)
+    |> change(line, &%{&1 | how: :running, asked: [opening(line)]})
   end
+
+  defp note(lines, %Entry{type: :thread_rewound} = entry), do: jump(lines, entry)
+
+  # Two lines have no order, so this may come after what the fork has written.
+  defp note(lines, %Entry{type: :call_requested, data: %{fork: true, args: args}} = entry),
+    do: change(lines, child(Entry.position(entry)), &%{&1 | limit: args[:timeout]})
 
   # Only on its own line. A fork cancels for itself what is open where it goes on from.
   defp note(lines, %Entry{
@@ -146,27 +185,121 @@ defmodule Shifu.Kernel.Lines do
          data: %{call_id: {line, _number} = call}
        }) do
     name = child(call)
-    lines = %{lines | open: MapSet.delete(lines.open, call)}
-    if is_map_key(lines.forks, name), do: finish(lines, name), else: lines
+    left = for report <- lines.reports, report.calls != [call], do: without(report, call)
+    lines = %{lines | reports: left}
+
+    # Nothing of it will ever be there.
+    if match?(%{^name => %{how: :requested}}, lines.forks),
+      do: change(lines, name, &%{&1 | how: :closed}),
+      else: lines
+  end
+
+  defp note(lines, %Entry{type: :run_started, line: line}) when line != @main,
+    do: change(lines, line, &%{&1 | how: :running})
+
+  defp note(lines, %Entry{
+         type: :input_received,
+         line: line,
+         data: %{input_id: {:shifu_fork, call}}
+       })
+       when line != @main,
+       do: change(lines, line, &%{&1 | asked: Enum.uniq(Enum.concat(&1.asked, [call]))})
+
+  defp note(lines, %Entry{type: :fork_reported, line: line, data: %{fork: line} = data} = entry) do
+    lines
+    |> change(line, &%{&1 | how: :idle, asked: []})
+    |> reported(entry, data.calls, {data.outcome, data.value, data.meta})
+  end
+
+  # The line it is from has a copy.
+  defp note(lines, %Entry{type: :fork_reported, data: %{fork: fork, at: {fork, number}}}) do
+    lines = change(lines, fork, &%{&1 | copied: number})
+    %{lines | reports: Enum.reject(lines.reports, &(&1.fork == fork and &1.number == number))}
+  end
+
+  # Nobody is left to take what the forks below it have concluded with.
+  defp note(lines, %Entry{type: :fork_closed, line: line, data: data} = entry) do
+    lines = change(lines, line, &%{&1 | how: :closed, asked: []})
+    lines = %{lines | reports: Enum.reject(lines.reports, &below?(&1.fork, line))}
+
+    case data do
+      %{reason: {:failed, reason}} -> reported(lines, entry, data.calls, {:error, reason, %{}})
+      %{calls: []} -> lines
+      %{calls: calls} -> reported(lines, entry, calls, {:cancelled, nil, %{}})
+    end
   end
 
   defp note(lines, %Entry{}), do: lines
 
-  defp finish(lines, name) do
-    below? = &(&1 == name or String.starts_with?(&1, name <> "/"))
+  defp jump(lines, %Entry{line: line, number: number, data: %{from: from}}),
+    do: %{lines | jumps: Map.update(lines.jumps, line, [{number, from}], &[{number, from} | &1])}
 
-    forks =
-      Map.new(lines.forks, fn {fork, how} ->
-        {fork, if(below?.(fork), do: :finished, else: how)}
-      end)
+  defp change(lines, fork, fun),
+    do: %{lines | forks: Map.put(lines.forks, fork, fun.(Map.get(lines.forks, fork, @new)))}
 
-    lines = %{lines | forks: forks}
-    %{lines | open: MapSet.reject(lines.open, &finished?(lines, &1))}
+  defp without(report, call), do: %{report | calls: List.delete(report.calls, call)}
+
+  defp reported(lines, %Entry{line: fork, number: number}, calls, outcome) do
+    if calls == [] and number <= lines.forks[fork].copied do
+      lines
+    else
+      report = %{fork: fork, number: number, calls: calls, outcome: outcome}
+      %{lines | reports: Enum.concat(lines.reports, [report])}
+    end
   end
 
-  @doc "Whether a call is of a fork that is finished."
-  @spec finished?(t(), Entry.call_id()) :: boolean()
-  def finished?(%__MODULE__{forks: forks}, {line, _number}), do: forks[line] == :finished
+  @doc "How a fork is, `nil` if there is none of that name."
+  @spec how(t(), Entry.line()) :: how() | nil
+  def how(%__MODULE__{forks: forks}, fork) do
+    case forks do
+      %{^fork => %{how: how}} -> if(closed_above?(forks, fork), do: :closed, else: how)
+      _no_such_one -> nil
+    end
+  end
+
+  defp closed_above?(forks, fork) do
+    case parent(fork) do
+      @main -> false
+      above -> match?(%{^above => %{how: :closed}}, forks) or closed_above?(forks, above)
+    end
+  end
+
+  @doc "The calls that wait for the next report of a fork, in the order they are on its line."
+  @spec asked(t(), Entry.line()) :: [Entry.call_id()]
+  def asked(%__MODULE__{forks: forks}, fork), do: Map.get(forks, fork, @new).asked
+
+  @doc "The time limit for what a fork is asked to do, in milliseconds."
+  @spec limit(t(), Entry.line()) :: pos_integer() | nil
+  def limit(%__MODULE__{forks: forks}, fork), do: Map.get(forks, fork, @new).limit
+
+  @doc "The forks that aren't closed, of all lines or of one."
+  @spec open_forks(t(), Entry.line() | nil) :: [Entry.line()]
+  def open_forks(%__MODULE__{forks: forks} = lines, line \\ nil) do
+    for {fork, %{how: how}} <- forks,
+        how != :closed,
+        line == nil or parent(fork) == line,
+        how(lines, fork) != :closed,
+        do: fork
+  end
+
+  @doc "Whether a fork below a line has something to do."
+  @spec running?(t(), Entry.line()) :: boolean()
+  def running?(%__MODULE__{forks: forks} = lines, line) do
+    Enum.any?(forks, fn {fork, %{how: how}} ->
+      how == :running and below?(fork, line) and how(lines, fork) == :running
+    end)
+  end
+
+  @doc "Whether a fork was opened from a line, or from a fork below that."
+  @spec below?(Entry.line(), Entry.line()) :: boolean()
+  def below?(@main, _line), do: false
+  def below?(_fork, @main), do: true
+  def below?(fork, line), do: String.starts_with?(fork, line <> "/")
+
+  @doc "What the forks of a line have reported that it hasn't taken yet, oldest first."
+  @spec reports(t(), Entry.line()) :: [report()]
+  def reports(%__MODULE__{reports: reports}, line),
+    do: Enum.filter(reports, &(parent(&1.fork) == line))
 
   @doc "The last number of a line, 0 if it has none."
   @spec last(t(), Entry.line()) :: non_neg_integer()

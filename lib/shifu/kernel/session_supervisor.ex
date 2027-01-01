@@ -15,7 +15,7 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
   They start in that order and end in the reverse one. If one breaks, those after it are
   ended and all of them start again. So without the thread nothing goes on, and the next one
-  computes the line from the Tape: forks that weren't done are opened again, and of a call
+  computes the line from the Tape: forks that were at work are started again, and of a call
   that ran nobody knows what it did, unless its tool has it run again. If that happens more
   than 10 times in 5 seconds, the line is given up, and the Session with it if that is the
   main one.

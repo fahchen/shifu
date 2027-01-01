@@ -14,7 +14,7 @@ defmodule Shifu.Kernel.State do
     * `lost` - background calls of a fork lost since its last Run ended, newest first
     * `restarts` - how often in a row Runs of the line were cut off by a crash
     * `closed?` - the Session was closed, and no Run has started or gone on since
-    * `reported` - what a fork has concluded with, once that is on its line
+    * `work_since` - when a fork got the first of what it is to report next
   """
 
   use TypedStructor
@@ -41,7 +41,7 @@ defmodule Shifu.Kernel.State do
     field :lost, [Entry.call_id()], default: []
     field :restarts, non_neg_integer(), default: 0
     field :closed?, boolean(), default: false
-    field :reported, {Entry.outcome(), term(), map()}
+    field :work_since, DateTime.t()
   end
 
   @typedoc "An entry to go on with, `{:off, entry}` if it is not on the path of the line."
@@ -85,7 +85,13 @@ defmodule Shifu.Kernel.State do
         %__MODULE__{session: %{line: line}} = state,
         %Entry{type: :fork_started, line: line} = entry
       ),
-      do: %{state | forked_at: entry.written_at}
+      do: %{state | forked_at: entry.written_at, work_since: entry.written_at}
+
+  def note(
+        %__MODULE__{session: %{line: line}, work_since: nil} = state,
+        %Entry{type: :input_received, line: line, data: %{input_id: {:shifu_fork, _call}}} = entry
+      ),
+      do: %{state | work_since: entry.written_at}
 
   def note(%__MODULE__{session: %{line: line}} = state, %Entry{type: :run_started, line: line}),
     do: %{state | closed?: false}
@@ -130,9 +136,9 @@ defmodule Shifu.Kernel.State do
 
   def note(
         %__MODULE__{session: %{line: line}} = state,
-        %Entry{type: :fork_reported, line: line, data: %{fork: line} = data}
+        %Entry{type: :fork_reported, line: line, data: %{fork: line}}
       ),
-      do: %{state | reported: {data.outcome, data.value, data.meta}}
+      do: %{state | work_since: nil}
 
   def note(%__MODULE__{} = state, %Entry{}), do: state
 

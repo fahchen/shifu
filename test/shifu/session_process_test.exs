@@ -619,7 +619,7 @@ defmodule Shifu.SessionProcessTest do
     test "with an entry of a newer Shifu isn't used, and nothing is written", context do
       {_adapter, opts} = context.storage
       input = Entry.input_received("m1", "hi")
-      newer = Entry.put_position(%{input | version: 2}, {"main", 1}, DateTime.utc_now())
+      newer = Entry.put_position(%{input | version: 3}, {"main", 1}, DateTime.utc_now())
       # Past the check in Shifu.Tape, as the newer one would. It is there once the list
       # of plugins has been read: on a Tape that has it already, nothing starts.
       write = fn -> :ok = Tape.Memory.append(context.id, "main", 0, [newer], opts) end
@@ -633,7 +633,7 @@ defmodule Shifu.SessionProcessTest do
         end)
 
       assert log =~ "can't read the Tape"
-      assert log =~ ~s({:unknown_version, {"main", 1}, 2})
+      assert log =~ ~s({:unknown_version, {"main", 1}, 3})
       assert entries(context) == [newer]
     end
 
@@ -817,13 +817,13 @@ defmodule Shifu.SessionProcessTest do
 
   test "values for assigns in another version don't get to the Session", context do
     session = start(context)
-    newer = %{Entry.assigns_changed(mode: :plan) | version: 2}
+    newer = %{Entry.assigns_changed(mode: :plan) | version: 3}
 
     assert_raise ArgumentError, ~r/:assigns_changed can't have another version/, fn ->
       Shifu.append(session, "a1", newer)
     end
 
-    assert Shifu.append(session, "a1", %{newer | version: 1}) == :ok
+    assert Shifu.append(session, "a1", %{newer | version: 2}) == :ok
   end
 
   test "a late answer to the thread is ignored", context do

@@ -81,10 +81,11 @@ defmodule Shifu.Kernel.ModelRewind do
   # several rewinds goes before the others. Whoever asked for one from inside waits for it.
   defp busy?(_runtime, _id, %{source: {:call, _holder}}, _others), do: true
 
-  defp busy?(runtime, id, _call, others) do
-    Enum.any?(others, fn {other, open} ->
-      open.mode == :background or open.fork or (other < id and wants?(runtime, other))
-    end)
+  defp busy?(%{kernel: %{lines: lines}, line: line} = runtime, id, _call, others) do
+    Lines.running?(lines, line) or
+      Enum.any?(others, fn {other, open} ->
+        open.mode == :background or open.fork != false or (other < id and wants?(runtime, other))
+      end)
   end
 
   @doc "Has the call fail that asked for a rewind which couldn't be done."
@@ -200,15 +201,20 @@ defmodule Shifu.Kernel.ModelRewind do
     end
   end
 
-  # Only back along the path: what the line has left is not for the model. A fork
-  # keeps what it was told, so it doesn't go back before that.
+  # Only back along the path: what the line has left is not for the model.
   defp on_path?(_runtime, :last_input), do: true
 
-  defp on_path?(%{kernel: %{lines: lines, session: session}}, to) do
-    told = session.ids[{:input_received, {:shifu_fork, session.line}}]
+  defp on_path?(%{kernel: %{lines: lines, session: session} = kernel}, to),
+    do: Lines.on_path?(lines, Lines.tip(lines, session.line), to) and not before_told?(kernel, to)
 
-    Lines.on_path?(lines, Lines.tip(lines, session.line), to) and
-      (told == nil or not Session.later?(session, told, to))
+  @doc "Whether a position is from before a fork was told what it is for. The main line has none."
+  @spec before_told?(State.t(), Entry.from()) :: boolean()
+  def before_told?(%State{session: %{line: line} = session, lines: lines}, to) do
+    told =
+      if line != Lines.main(),
+        do: session.ids[{:input_received, {:shifu_fork, Lines.opening(line)}}]
+
+    told != nil and Lines.on_path?(lines, told, to) and told != to
   end
 
   defp wants?(%{calls: %{open: open}}, id),

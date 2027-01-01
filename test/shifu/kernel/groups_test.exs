@@ -8,6 +8,8 @@ defmodule Shifu.Kernel.GroupsTest do
   alias Shifu.Kernel.Calls
   alias Shifu.Kernel.Groups
   alias Shifu.Kernel.Job
+  alias Shifu.Kernel.LineForks
+  alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.News
   alias Shifu.Kernel.Queue
@@ -32,6 +34,7 @@ defmodule Shifu.Kernel.GroupsTest do
       initial: setup.state,
       kernel: setup.state,
       starting?: false,
+      forks: %LineForks{session_id: id, line: "main"},
       calls: %Calls{session_id: id, line: "main", config: setup.state.config},
       snapshot_every: 100,
       max_proposals: 100,
@@ -176,15 +179,26 @@ defmodule Shifu.Kernel.GroupsTest do
     end
   end
 
-  test "a fork that has concluded refuses what waits, and a stop" do
-    concluded = %{runtime().kernel | reported: {:ok, nil, %{lost: []}}}
-    runtime = %{runtime() | kernel: concluded, outdated?: false}
+  test "a fork that is closed refuses what waits, and a stop" do
+    lines =
+      Lines.add_all(%Lines{}, [
+        Entry.put_position(Entry.fork_started({"main", 0}), {"1", 1}, DateTime.utc_now()),
+        Entry.put_position(Entry.fork_closed(:closed), {"1", 2}, DateTime.utc_now())
+      ])
+
+    runtime = %{
+      runtime()
+      | line: "1",
+        kernel: %{runtime().kernel | lines: lines},
+        outdated?: false
+    }
+
     pushed = Runtime.push(runtime, Entry.input_received("m1", "hi"), {self(), :pushed})
     assert %{queue: queue} = Runtime.refuse_pushed(pushed)
     assert Queue.count(queue) == 0
-    assert_receive {:pushed, {:rejected, :fork_finished}}
+    assert_receive {:pushed, {:rejected, :fork_closed}}
 
     assert %{stops: []} = Runtime.stop(runtime, Entry.stop_requested(:run), {self(), :stopped})
-    assert_receive {:stopped, {:rejected, :fork_finished}}
+    assert_receive {:stopped, {:rejected, :fork_closed}}
   end
 end

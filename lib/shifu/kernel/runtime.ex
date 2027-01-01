@@ -61,6 +61,7 @@ defmodule Shifu.Kernel.Runtime do
   alias Shifu.Kernel.Group
   alias Shifu.Kernel.Groups
   alias Shifu.Kernel.Job
+  alias Shifu.Kernel.LineForks
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.News
@@ -104,6 +105,9 @@ defmodule Shifu.Kernel.Runtime do
       * `asking` - a rewind whose plugins have yet to be got ready, see
         `Shifu.Kernel.LinePlugins`
       * `rewinding` - the call whose rewind goes on, `nil` if none
+      * `forks` - the processes of the forks that this line has opened
+      * `passed_on` - who waits for the answer of a fork that was started for that, by the
+        monitor of its process
       * `kernel` - the state as of the last entry this knows of, `nil` until the Tape was
         read once
       * `behind` - `nil`, or the state plugins have last seen and the entries since
@@ -160,6 +164,8 @@ defmodule Shifu.Kernel.Runtime do
     field :asking, {from(), PluginList.t() | nil}
     field :rewinding, Entry.call_id()
     field :calls, Calls.t(), enforce: true
+    field :forks, LineForks.t(), enforce: true
+    field :passed_on, %{optional(reference()) => GenServer.from()}, default: %{}
     field :snapshot_every, pos_integer(), enforce: true
     field :max_proposals, pos_integer() | :infinity, enforce: true
     field :max_run_restarts, non_neg_integer(), enforce: true
@@ -335,54 +341,32 @@ defmodule Shifu.Kernel.Runtime do
     :ok
   end
 
-  defp neighbours(%{line: @main} = runtime), do: Calls.forks(runtime.calls)
-  defp neighbours(%{line: line} = runtime), do: [Lines.parent(line) | Calls.forks(runtime.calls)]
+  defp neighbours(%{line: @main} = runtime), do: LineForks.lines(runtime.forks)
 
-  # A line above may lack what this one or one below it wrote before it broke.
+  defp neighbours(%{line: line} = runtime),
+    do: [Lines.parent(line) | LineForks.lines(runtime.forks)]
+
+  # A line above may lack what this one or one below it wrote before it broke. And it has to
+  # tell this one again what it is to do.
   defp say_hello(%{line: @main} = runtime, _last), do: runtime
 
   defp say_hello(%{line: line} = runtime, last),
-    do: cast(runtime, Lines.parent(line), {:heard, last, []})
+    do:
+      runtime
+      |> cast(Lines.parent(line), {:heard, last, []})
+      |> tell_parent({:fork_ready, line})
 
-  @doc "The forks that aren't finished."
+  @doc "Tells the line that this fork is from."
+  @spec tell_parent(t(), term()) :: t()
+  def tell_parent(%__MODULE__{line: line} = runtime, message),
+    do: cast(runtime, Lines.parent(line), message)
+
+  @doc "The forks that aren't closed."
   @spec open_forks(t()) :: [Entry.line()]
   def open_forks(%__MODULE__{kernel: nil}), do: []
 
   def open_forks(%__MODULE__{} = runtime),
-    do: Enum.sort(for {name, :open} <- lines(runtime).forks, do: name)
-
-  @doc """
-  What the main line answers for a line that has no process. If there is such a fork and it
-  isn't finished, one is about to start.
-  """
-  @spec without_process(t(), Entry.line(), term()) :: {:error | :rejected, term()} | :ok
-  def without_process(%__MODULE__{kernel: nil, down: nil}, _line, _request),
-    do: {:error, :starting}
-
-  def without_process(%__MODULE__{kernel: nil}, _line, _request), do: {:error, :storage_down}
-
-  def without_process(%__MODULE__{} = runtime, line, request) do
-    lines = lines(runtime)
-
-    case lines.forks do
-      %{^line => :open} -> {:error, :restarting}
-      %{^line => :finished} -> fork_finished(lines, line, request)
-      _no_such_one -> {:error, {:no_such_line, line}}
-    end
-  end
-
-  @doc "What a fork answers that takes nothing more."
-  @spec fork_finished(t(), term()) :: :ok | {:rejected, :fork_finished}
-  def fork_finished(%__MODULE__{kernel: nil}, _request), do: {:rejected, :fork_finished}
-
-  def fork_finished(%__MODULE__{kernel: %{lines: lines}, line: line}, request),
-    do: fork_finished(lines, line, request)
-
-  # What was written before it finished needn't be refused when it is sent again.
-  defp fork_finished(lines, line, {op, entry}) when op in [:take, :push],
-    do: if(Lines.sent?(lines, line, entry), do: :ok, else: {:rejected, :fork_finished})
-
-  defp fork_finished(_lines, _line, _request), do: {:rejected, :fork_finished}
+    do: runtime |> lines() |> Lines.open_forks() |> Enum.sort()
 
   # With what isn't recorded yet.
   defp lines(%{kernel: %{lines: lines}} = runtime), do: Lines.add_all(lines, unrecorded(runtime))
@@ -391,6 +375,10 @@ defmodule Shifu.Kernel.Runtime do
   @spec current?(t()) :: boolean()
   def current?(%__MODULE__{reading: nil, down: nil, outdated?: outdated?}), do: not outdated?
   def current?(%__MODULE__{}), do: false
+
+  @doc "Whether the state is what the Tape has, with all that was heard of other lines."
+  @spec recorded?(t()) :: boolean()
+  def recorded?(%__MODULE__{} = runtime), do: current?(runtime) and unrecorded(runtime) == []
 
   @doc "Goes on with the function, unless something has to be read first."
   @spec if_current(t(), (t() -> t())) :: t()
@@ -542,15 +530,21 @@ defmodule Shifu.Kernel.Runtime do
     advance(%{runtime | queue: queue})
   end
 
-  @doc "Refuses whatever waits, because a fork that is finished takes nothing more."
+  @doc "Has something wait that the line this fork is from wants done, for the call `id`."
+  @spec work(t(), Entry.call_id(), String.t()) :: t()
+  def work(%__MODULE__{kernel: %{session: session}} = runtime, id, text) do
+    entry = Entry.input_received({:shifu_fork, id}, text, source: "parent")
+
+    if Session.find_duplicate(session, entry) || Queue.has?(runtime.queue, entry),
+      do: runtime,
+      else: advance(%{runtime | queue: Queue.add(runtime.queue, entry, nil)})
+  end
+
+  @doc "Refuses whatever waits, because the fork is closed."
   @spec refuse_pushed(t()) :: t()
   def refuse_pushed(%__MODULE__{} = runtime) do
     {items, queue} = Queue.empty(runtime.queue)
-
-    for {entry, froms} <- items,
-        from <- froms,
-        do: reply(from, fork_finished(runtime, {:push, entry}))
-
+    for {_entry, froms} <- items, from <- froms, do: reply(from, {:rejected, :fork_closed})
     %{runtime | queue: queue}
   end
 
@@ -706,12 +700,25 @@ defmodule Shifu.Kernel.Runtime do
   defp not_now(%{kernel: nil, reading: nil}), do: :starting
   defp not_now(_runtime), do: nil
 
+  @doc "Has a call end, without waiting for it, see `Shifu.Kernel.Calls.stop/2`."
+  @spec stop_call(t(), Entry.call_id()) :: t()
+  def stop_call(%__MODULE__{calls: %{open: open}} = runtime, id) do
+    case open do
+      # Nothing takes that back, and it is soon over.
+      %{^id => %{status: :running, line: fork} = call} when fork != nil ->
+        calls = Calls.put(runtime.calls, %{call | stop?: true})
+        %{runtime | calls: calls, forks: LineForks.stop_work(runtime.forks, fork, id)}
+
+      _of_a_tool ->
+        %{runtime | calls: Calls.stop(runtime.calls, id)}
+    end
+  end
+
   # Before the Tape was read for the first time, nothing runs yet.
   defp end_covered(runtime, entry) do
     with %Session{} = session <- session(runtime),
          :ok <- Rules.check(session, entry) do
-      calls = Enum.reduce(covered(session, entry.data), runtime.calls, &Calls.stop(&2, &1))
-      %{runtime | calls: calls}
+      Enum.reduce(covered(session, entry.data), runtime, &stop_call(&2, &1))
     else
       _nothing_to_end -> runtime
     end
@@ -756,12 +763,15 @@ defmodule Shifu.Kernel.Runtime do
   defp write_stops(%{stops: []} = runtime), do: runtime
   defp write_stops(runtime), do: if_current(runtime, &write_stop/1)
 
-  # Nothing comes after what a fork has concluded with.
-  defp write_stop(%{kernel: %{reported: reported}} = runtime) when reported != nil,
-    do: runtime |> stopped({:rejected, :fork_finished}) |> write_stops()
+  # Nothing comes after the end of a fork.
+  defp write_stop(%{kernel: %{lines: lines}, line: line} = runtime) do
+    if Lines.how(lines, line) == :closed,
+      do: runtime |> stopped({:rejected, :fork_closed}) |> write_stops(),
+      else: write_first_stop(runtime)
+  end
 
   # A Run that is about to fail is stopped now.
-  defp write_stop(%{stops: [{entry, _froms} | _later]} = runtime) do
+  defp write_first_stop(%{stops: [{entry, _froms} | _later]} = runtime) do
     case Rules.check(runtime.kernel.session, entry) do
       :ok ->
         runtime = if entry.data.target == :run, do: %{runtime | failed: nil}, else: runtime
@@ -791,8 +801,8 @@ defmodule Shifu.Kernel.Runtime do
   @spec fail_run(t(), term(), :failed | :crashed) :: t()
   def fail_run(%__MODULE__{} = runtime, reason, status \\ :failed) do
     foreground = covered(runtime.kernel.session, %{target: :run})
-    calls = Enum.reduce(foreground, runtime.calls, &Calls.stop(&2, &1))
-    advance(mark_failed(%{runtime | failed: {status, reason}, calls: calls}))
+    runtime = Enum.reduce(foreground, runtime, &stop_call(&2, &1))
+    advance(mark_failed(%{runtime | failed: {status, reason}}))
   end
 
   # The Tape doesn't have it, so every state that comes from there lacks it.
@@ -833,6 +843,21 @@ defmodule Shifu.Kernel.Runtime do
   @doc "Writes the group of a draft and takes over its state."
   @spec write(t(), Draft.t()) :: {written(), t()}
   def write(%__MODULE__{} = runtime, %Draft{} = draft), do: put(runtime, {:draft, draft})
+
+  @doc """
+  Writes the last entry of a fork that has no process, which only the line it is from can do
+  then. If nobody knows whether it is there, the state is read anew.
+  """
+  @spec close_fork(t(), Entry.line(), Entry.t()) :: t()
+  def close_fork(%__MODULE__{kernel: %{lines: lines}} = runtime, fork, entry) do
+    last = Lines.last(lines, fork)
+    entry = Entry.put_position(entry, {fork, last + 1}, now())
+
+    case Storage.append(runtime.tape, fork, last, [entry]) do
+      :ok -> advance(heard(runtime, %{fork => last + 1}, [entry]))
+      {:error, reason} -> failed(runtime, "write to the Tape", reason, :storage_down)
+    end
+  end
 
   defp put(%{tape: tape, line: line} = runtime, group) do
     case Storage.append(tape, line, number(runtime), entries(group)) do

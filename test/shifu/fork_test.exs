@@ -200,7 +200,8 @@ defmodule Shifu.ForkTest do
              state.assigns.messages
   end
 
-  test "a fork takes an input while it runs, and none once it is done", context do
+  test "a fork takes an input while it runs, and once it is idle, but none once it is closed",
+       context do
     session = open(context)
     {tool, _held, first} = running(context, session, "a")
 
@@ -210,27 +211,35 @@ defmodule Shifu.ForkTest do
     # The model sees it in the next Run, and that answer is the conclusion.
     assert {:ok, "done: " <> _rest} = ended(context, "a")
     assert Enum.any?(line(context, first), &match?(%{data: %{content: "more"}}, &1))
+    {:ok, ref} = Shifu.push(session, {:user, "one more"}, id: "m2", line: first)
+    assert Shifu.await_reply(ref, 3_000) == :ok
+
+    assert Shifu.close_fork(session, first) == :ok
+    assert Shifu.close_fork(session, first) == :ok
+    assert Shifu.close_fork(session, "99") == {:error, {:no_such_line, "99"}}
+
     # While its process ends nobody may answer, and whoever sends something does it again.
-    late = fn ->
-      {:ok, ref} = Shifu.push(session, {:user, "late"}, id: "m2", line: first)
+    late = fn id ->
+      {:ok, ref} = Shifu.push(session, {:user, "late"}, id: id, line: first)
       Shifu.await_reply(ref, 3_000)
     end
 
-    assert await(fn -> with {:error, {:no_reply, _ended}} <- late.(), do: nil end) ==
-             {:rejected, :fork_finished}
+    closed = {:rejected, :fork_closed}
+    assert await(fn -> with {:error, {:no_reply, _ended}} <- late.("m4"), do: nil end) == closed
+    # That was written before.
+    assert await(fn -> with {:error, {:no_reply, _ended}} <- late.("m2"), do: nil end) == :ok
 
     status = fn -> Shifu.status(session, line: first) end
-
-    assert await(fn -> with {:error, {:no_reply, _ended}} <- status.(), do: nil end) ==
-             {:rejected, :fork_finished}
+    assert await(fn -> with {:error, {:no_reply, _ended}} <- status.(), do: nil end) == closed
+    await(fn -> not is_map_key(Shifu.status(session), :forks) end)
+    assert %{type: :fork_closed, data: %{reason: :closed}} = List.last(line(context, first))
 
     {:ok, ref} = Shifu.push(session, {:user, "x"}, id: "m3", line: "99")
     assert Shifu.await_reply(ref, 3_000) == {:error, {:no_such_line, "99"}}
 
     fork = fn -> fork_and_wait(session, "x", id: "f2", line: first) end
 
-    assert await(fn -> with {:error, {:no_reply, _ended}} <- fork.(), do: nil end) ==
-             {:rejected, :fork_finished}
+    assert await(fn -> with {:error, {:no_reply, _ended}} <- fork.(), do: nil end) == closed
   end
 
   # What it takes once its model has answered: the answer, the end of the Run and the
@@ -333,7 +342,7 @@ defmodule Shifu.ForkTest do
     assert [%{line: "main", data: %{meta: %{lost: []}}}] = outcomes_of(context, held.line)
   end
 
-  test "what is sent to a fork that reads that it has reported is refused", context do
+  test "what is sent to a fork that reads that it has reported is done after that", context do
     {session, tool, first} = concluding(context)
     test = self()
     # The first read is for the list of plugins.
@@ -347,12 +356,13 @@ defmodule Shifu.ForkTest do
     report(context, tool, first, {:after, fn -> Process.exit(self(), :kill) end})
     assert_receive {:reading, reader}
     fork = Names.whereis({:thread, Names.line(context.id, first)})
-    rewind = {:rewind, Entry.thread_rewound({"main", 0}, "r")}
+    rewind = {:rewind, Entry.thread_rewound({"main", 1}, "r")}
     asked = Task.async(fn -> GenServer.call(fork, rewind) end)
     waits? = &match?(%{about: {:look_back, _entry}}, &1)
     await(fn -> :queue.any(waits?, :sys.get_state(fork).runtime.asked) end)
     send(reader, :go)
-    assert Task.await(asked) == {:rejected, :fork_finished}
+    # A fork keeps what it was told.
+    assert Task.await(asked) == {:error, {:no_such_position, {"main", 1}}}
     passed_on_once(context, session, first, line(context, first))
   end
 
@@ -396,7 +406,7 @@ defmodule Shifu.ForkTest do
     FaultyTape.break(faults, :append, {:instead, append})
   end
 
-  test "what comes while a fork reports is refused, and the report stays last", context do
+  test "what comes while a fork reports has its turn after that, and is reported, too", context do
     {session, tool, first} = concluding(context)
     test = self()
     # Its answer and the end of its Run come before the report.
@@ -414,16 +424,29 @@ defmodule Shifu.ForkTest do
     await_mail(writer, 2)
     send(writer, :go)
 
-    assert Task.await(stop) == {:rejected, :fork_finished}
-    assert Shifu.await_reply(input) == {:rejected, :fork_finished}
+    assert Task.await(stop) == :ok
+    assert Shifu.await_reply(input) == :ok
     assert ended(context, "a") == {:ok, "found"}
+    # Nobody waits for that one, so the main line gets a copy.
+    copy = await(fn -> Enum.find(line(context, "main"), &(&1.type == :fork_reported)) end)
+    assert %{fork: ^first, outcome: :ok, value: "done: \"more\"", at: at, calls: []} = copy.data
     at_rest(context, session)
-    assert %{type: :fork_reported} = last = List.last(line(context, first))
-    refute Enum.any?(line(context, first), &match?(%{data: %{stop_id: "s1"}}, &1))
+
+    assert %{type: :fork_reported, data: %{calls: [], at: nil}} =
+             last = List.last(line(context, first))
+
+    assert at == Entry.position(last)
 
     :ok = Shifu.rewind(session, "r1", Entry.position(last))
     %{runtime: %{kernel: %{session: state}}} = rest(context)
-    assert ["hi", _answer, "wait a", %{text: "found"}] = said(%{session: state})
+
+    assert ["hi", _answer, "wait a", %{text: "found"}, "more", %{text: _more}] =
+             said(%{session: state})
+
+    # The fork is the main line's now, and ends with that.
+    await(fn ->
+      match?(%{type: :fork_closed, data: %{reason: :rewound}}, List.last(line(context, first)))
+    end)
   end
 
   test "a fork in a fork passes its conclusion on once, too", context do
@@ -473,7 +496,9 @@ defmodule Shifu.ForkTest do
     at_rest(context, session)
     assert [%{line: "main"}] = outcomes_of(context, fork)
     assert length(asked(context, "main")) == 2
-    refute is_map_key(Shifu.status(session), :forks)
+    # It can go on, and isn't started for nothing.
+    assert Shifu.status(session).forks == %{fork => %{state: :idle}}
+    assert Shifu.status(session, line: fork) == %{state: :idle}
 
     # The fork has done nothing more.
     assert line(context, fork) == written
@@ -491,7 +516,7 @@ defmodule Shifu.ForkTest do
         do: entry
   end
 
-  test "20 forks run at once, one more inside a fork, and all end", context do
+  test "20 forks run at once, one more inside a fork, and all are idle then", context do
     session = open(context)
     :ok = send_and_wait(session, "m1", "hi")
     at_rest(context, session)
@@ -506,7 +531,8 @@ defmodule Shifu.ForkTest do
 
     Enum.each([inner | tools], &send(&1, {:say, "ok"}))
     for id <- ["inner" | ids], do: assert({:ok, _value} = ended(context, id))
-    refute is_map_key(Shifu.status(session), :forks)
+    await(fn -> Enum.all?(Shifu.status(session).forks, &match?({_line, %{run: nil}}, &1)) end)
+    assert map_size(Shifu.status(session).forks) == 21
   end
 
   test "a plugin can reject a fork", context do
@@ -763,7 +789,7 @@ defmodule Shifu.ForkTest do
     end)
   end
 
-  test "what comes while a fork writes its report is refused", context do
+  test "what comes while a fork writes its report has its turn after that", context do
     session = open(context)
     {tool, _held, line} = running(context, session, "a")
     hold_report(context)
@@ -773,8 +799,8 @@ defmodule Shifu.ForkTest do
     stop = Task.async(fn -> Shifu.stop(session, "s1", :run, %{}, line: line) end)
     await_mail(fork, 2)
     send(fork, :go_on)
-    assert Shifu.await_reply(late) == {:rejected, :fork_finished}
-    assert Task.await(stop) == {:rejected, :fork_finished}
+    assert Shifu.await_reply(late) == :ok
+    assert Task.await(stop) == :ok
     assert ended(context, "a") == {:ok, "ok"}
   end
 
@@ -812,7 +838,8 @@ defmodule Shifu.ForkTest do
   test "what a fork says that nobody waits for any more is nothing", context do
     session = open(context)
     before = at_rest(context, session)
-    GenServer.cast(Shifu.thread(session), {:fork, self(), {:ok, "late", %{}}})
+    GenServer.cast(Shifu.thread(session), {:fork_refused, {"main", 99}, {:cancelled, nil}})
+    GenServer.cast(Shifu.thread(session), {:fork_ready, "99"})
     assert at_rest(context, session) == before
   end
 end

@@ -265,7 +265,7 @@ defmodule Shifu.Session do
 
     each_open(session, fn id, call ->
       cond do
-        call.fork or id in kept -> call
+        call.fork != false or id in kept -> call
         id in again -> %{call | interrupted: call.interrupted + count}
         true -> lost(call, at)
       end
@@ -281,7 +281,7 @@ defmodule Shifu.Session do
       args: data.args,
       source: data.source,
       meta: data.meta,
-      fork: data[:fork] == true
+      fork: Map.get(data, :fork, false)
     }
 
     %{session | calls: Map.put(session.calls, at, call)}
@@ -318,6 +318,7 @@ defmodule Shifu.Session do
               :fork_started,
               :thread_rewound,
               :fork_reported,
+              :fork_closed,
               :session_closed
             ],
        do: session

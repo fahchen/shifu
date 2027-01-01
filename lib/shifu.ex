@@ -314,9 +314,13 @@ defmodule Shifu do
     * `{:error, :busy}` - a Run or a call is open. Stop it first.
     * `{:error, {:no_such_position, position}}` - the line never was there. A position
       is one on the path of the line or on one that it had before, or the last one of
-      a fork that has ended.
+      an idle fork.
     * `{:error, reason}` - a plugin that comes back with the list couldn't start, or
       the Session can't write for now
+
+  Going to the end of an idle fork takes over what that has, and the fork is closed then. So is
+  one that was opened after the position, with what it is at. Any other goes on as before. A
+  fork goes back no further than to what it was told first.
 
   Calls that were open at that position are written as `:cancelled` with `:rewound`
   as their value, and the Run of then is finished. Nothing is run again, and the IDs
@@ -520,11 +524,20 @@ defmodule Shifu do
   It is a call, with `"fork"` as its tool. So plugins are asked, a stop ends it, and
   it ends in a `:call_finished` entry: the value is what the loop concluded with, for
   `Shifu.DefaultLoop` the last answer of the model. Nothing else of the fork comes
-  back. `Shifu.rewind/4` to the last position of a fork that has ended takes over
+  back. `Shifu.rewind/4` to the last position of a fork that is idle takes over
   what it has.
 
   The entries of a fork have its name as their `line`, which other functions
-  here take as an option. `status/2` names those that work.
+  here take as an option. `status/2` names all that aren't closed.
+
+  ## A fork goes on
+
+  A fork that has answered is idle, and remembers all it did. `push/3` with its `:line` gives
+  it more to do, and it is started for that if it has no process, as after a restart. The line
+  it was opened from gets a `:fork_reported` with what it concludes then, also if that is that
+  it was stopped, and `Shifu.DefaultLoop` tells the model so with its next request. The model
+  has the tools `continue_fork` and `close_fork` with `Shifu.Forking`. `close_fork/2` is for one
+  that nobody needs any more.
 
   ## Options
 
@@ -535,7 +548,7 @@ defmodule Shifu do
     * `:line` - the line to fork, the main line without it
     * `:background` - `false` to have the Run wait for the fork. `true` by default.
     * `:timeout` - milliseconds after which the fork is stopped, and the call ends as
-      `{:error, :timeout}`. None by default.
+      `{:error, :timeout}`. None by default. It counts anew each time the fork goes on.
     * `:meta` - as that of `push/3`
     * `:config` - the name of one of the lists in `:forks`, for the fork to use
     * `:plugins` - a list of its own, as for `start_session/1`. Not with `:config`.
@@ -600,6 +613,29 @@ defmodule Shifu do
   end
 
   @doc """
+  Closes a fork that nobody needs any more, and all forks that it has opened.
+
+      :ok = Shifu.close_fork(session, "21")
+
+  What it is at is stopped first, and whoever waits for it hears that it was `:cancelled`. `:ok`
+  says that it is on the Tape, also if the fork was closed before. From then on the fork takes
+  nothing more: anything sent to it is `{:rejected, :fork_closed}`.
+
+  A fork that isn't closed stays, and goes on with whatever it is sent, see `push/3`. It is
+  closed by itself if the line that it was opened from goes back to before that, see `rewind/4`,
+  or if it kept breaking.
+
+  It waits for as long as that can't be written.
+
+  `{:error, {:no_such_line, line}}` if there is no such fork.
+  """
+  @spec close_fork(session(), Entry.line()) :: :ok | {:error, term()}
+  def close_fork(session, line) when is_binary(line) do
+    {id, _own} = target(session, nil)
+    ask(id, Lines.parent(line), {:close_fork, line}, :infinity)
+  end
+
+  @doc """
   Stops the open Run, or one call.
 
   Answers once the stop is on the Tape. From then on no new call starts, and the
@@ -659,7 +695,7 @@ defmodule Shifu do
     * `:ok` if the call was still running
     * `{:rejected, :not_open}` if it has ended, or there is none of that ID
     * `{:rejected, :fork}` for the call of a fork, which has the `:timeout` of `fork/3`
-    * `{:rejected, :fork_finished}` for a call on a fork that has finished
+    * `{:rejected, :fork_closed}` for a call on a fork that is closed
     * `{:error, :not_running}` if it is on the Tape and hasn't started, or if the Session has
       yet to read the Tape. Try again.
   """
@@ -717,10 +753,11 @@ defmodule Shifu do
     * `broken` - the plugin that broke last, until something has worked again, and the
       ones that are skipped, as `t:Shifu.PluginCrash.t/0`
     * `assigns` - what the application, the plugins and the tools share
-    * `forks` - the status of each fork that runs, by name. Only there while
-      some do. One that doesn't answer in a second is `%{state: :starting}`.
+    * `forks` - the status of each fork that isn't closed, by name. Only there if there are
+      some. One that is idle and wasn't needed since the Session was started is
+      `%{state: :idle}`, and one that doesn't answer in a second `%{state: :starting}`.
 
-  With `line: name` it is that of one fork, or `{:rejected, :fork_finished}`.
+  With `line: name` it is that of one fork, or `{:rejected, :fork_closed}`.
   """
   @spec status(session(), line: Entry.line()) :: map() | {:error, term()} | {:rejected, term()}
   def status(session, opts \\ []) do
@@ -743,7 +780,7 @@ defmodule Shifu do
 
   defp with_forks(_main, error), do: error
 
-  # One that has ended meanwhile is left out.
+  # One that was closed meanwhile is left out.
   defp fork_statuses({id, @main}, names) do
     requests = for name <- names, do: {name, send_request(id, name, :status)}
 
@@ -751,7 +788,7 @@ defmodule Shifu do
 
     for {name, request} <- requests,
         answer = :gen_server.receive_response(request, {:abs, until}),
-        answer != {:reply, {:rejected, :fork_finished}},
+        answer != {:reply, {:rejected, :fork_closed}},
         into: %{},
         do: {name, fork_status(answer)}
   end
@@ -866,7 +903,7 @@ defmodule Shifu do
     :gen_server.send_request(thread, request)
   end
 
-  # The main line answers for one that has no process.
+  # The main line answers for one that has no process, or has one start.
   defp address({id, @main}, request), do: {LineName.thread(id, @main), request}
 
   defp address({id, line}, request) do

@@ -5,6 +5,8 @@ defmodule Shifu.Session.Call do
     * `tool`, `args`, `source` - from its `:call_requested` entry
     * `mode` - `:foreground` calls belong to the Run, `:background` calls to
       the Session
+    * `fork` - `true` if it opens a fork, `:continue` if it gives one more to do, and
+      `:close` if it closes one
     * `meta` - from the request, merged with the one from moving it to the
       background. The kernel doesn't interpret it.
     * `stopping` - a stop covers this call, whether it was meant for the call
@@ -25,7 +27,7 @@ defmodule Shifu.Session.Call do
     field :source, term()
     field :outcome, Entry.outcome()
     field :mode, :foreground | :background, default: :foreground
-    field :fork, boolean(), default: false
+    field :fork, boolean() | :continue | :close, default: false
     field :meta, map(), default: %{}
     field :stopping, boolean(), default: false
     field :interrupted, non_neg_integer(), default: 0

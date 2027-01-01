@@ -265,7 +265,8 @@ defmodule Shifu.Kernel.Group do
               :plugins_changed,
               :fork_started,
               :thread_rewound,
-              :fork_reported
+              :fork_reported,
+              :fork_closed
             ],
        do: {:error, :only_the_kernel}
 

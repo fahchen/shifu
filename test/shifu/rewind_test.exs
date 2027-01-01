@@ -140,7 +140,7 @@ defmodule Shifu.RewindTest do
       assert_receive {:shifu, _, {:entry, %{type: :thread_rewound, data: %{from: ^position}}}}
       assert state(context) == then
       assert Enum.take(all_entries(context), length(before)) == before
-      assert [%{type: :thread_rewound, version: 1, data: data}] = since(context, {"main", last})
+      assert [%{type: :thread_rewound, version: 2, data: data}] = since(context, {"main", last})
       assert data == %{from: position, rewind_id: "r1", meta: %{}}
       assert ran(context) == ran
       assert %{run: nil, calls: calls, state: :ready} = Shifu.status(session)
@@ -211,6 +211,7 @@ defmodule Shifu.RewindTest do
         |> LinesTape.add("main", Entry.custom_recorded("note", 1))
         |> LinesTape.add("main", Entry.custom_recorded("note", 2))
         |> LinesTape.go_on("2", {"main", 2})
+        |> LinesTape.add("2", Entry.fork_reported("2", :ok, nil, at: nil))
         |> LinesTape.add("main", Entry.custom_recorded("note", nil))
 
       for {line, entries} <- LinesTape.lines(lines),
@@ -221,7 +222,7 @@ defmodule Shifu.RewindTest do
       before = all_entries(context)
       {"main", last} = at(session)
 
-      for position <- [{"2", 1}, {"2", 2}, {"3", 1}, {"main", last + 1}] do
+      for position <- [{"2", 1}, {"2", 3}, {"3", 1}, {"main", last + 1}] do
         assert Shifu.rewind(session, "r", position) == {:error, {:no_such_position, position}}
       end
 

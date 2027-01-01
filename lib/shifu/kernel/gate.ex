@@ -10,6 +10,7 @@ defmodule Shifu.Kernel.Gate do
 
   alias Shifu.Entry
   alias Shifu.Kernel.Draft
+  alias Shifu.Kernel.Lines
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.Rules
   alias Shifu.Kernel.Schema
@@ -60,7 +61,7 @@ defmodule Shifu.Kernel.Gate do
     end
   end
 
-  # A call that opens a fork is of the kernel, not of a tool.
+  # One that the application opens a fork with is of the kernel, not of a tool.
   defp registered(_state, %Entry{data: %{fork: true}}), do: :ok
 
   defp registered(state, %Entry{type: :call_requested, data: %{tool: tool}} = entry) do
@@ -156,10 +157,10 @@ defmodule Shifu.Kernel.Gate do
   defp complete(state, %Entry{type: :call_requested, data: data} = entry) do
     case Map.fetch(state.config.tools, data.tool) do
       # Whether such a call is in the background is for its arguments to say.
-      {:ok, {%{run: :fork}, input, _output}} ->
+      {:ok, {%{run: kind}, input, _output}} when is_atom(kind) ->
         args = Schema.string_keys(input, data.args)
         data = in_background(data, args, match?(%{"background" => true}, args))
-        %{entry | data: Map.put(data, :fork, true)}
+        %{entry | data: Map.put(data, :fork, if(kind == :fork, do: true, else: kind))}
 
       {:ok, {tool, input, _output}} ->
         args = Schema.string_keys(input, data.args)
@@ -185,7 +186,7 @@ defmodule Shifu.Kernel.Gate do
     {_tool, input, _output} = Map.fetch!(state.config.tools, data.tool)
 
     with :ok <- Schema.check_input(input, data.args),
-         :ok <- known_config(state, data) do
+         :ok <- known(state, data) do
       :ok
     else
       {:error, errors} -> {:deny, {:invalid_args, errors}, entry}
@@ -196,13 +197,23 @@ defmodule Shifu.Kernel.Gate do
   defp valid_args(_state, _entry), do: :ok
 
   # What a model names has to be one of the lists that the application has given.
-  defp known_config(%{session: session}, %{fork: true, args: %{"config" => name}}) do
+  defp known(%{session: session}, %{fork: true, args: %{"config" => name}}) do
     if match?(%{forks: %{^name => _list}}, session.configured),
       do: :ok,
       else: {:unknown, {:no_such_config, name}}
   end
 
-  defp known_config(_state, _data), do: :ok
+  # A line only talks to the forks it has opened itself.
+  defp known(%{session: %{line: line}, lines: lines}, %{fork: kind, args: %{"line" => fork}})
+       when kind in [:continue, :close] do
+    case Lines.how(lines, fork) do
+      nil -> {:unknown, {:no_such_line, fork}}
+      :closed when kind == :continue -> {:unknown, :fork_closed}
+      _open -> if(Lines.parent(fork) == line, do: :ok, else: {:unknown, {:no_such_line, fork}})
+    end
+  end
+
+  defp known(_state, _data), do: :ok
 
   # Everybody is asked, so that what a plugin says doesn't depend on its place.
   @spec check(Draft.t(), prepared()) ::

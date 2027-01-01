@@ -169,8 +169,8 @@ defmodule Shifu.Kernel.RulesTest do
 
     assert Rules.well_formed?(%{custom | version: 2})
     refute Rules.well_formed?(%{custom | version: nil})
-    refute Rules.well_formed?(%{Entry.run_finished({"main", 1}, :completed) | version: 2})
-    refute Rules.well_formed?(%{Entry.assigns_changed(mode: :plan) | version: 2})
+    refute Rules.well_formed?(%{Entry.run_finished({"main", 1}, :completed) | version: 1})
+    refute Rules.well_formed?(%{Entry.assigns_changed(mode: :plan) | version: 1})
 
     refute Rules.well_formed?(:entry)
   end
@@ -187,7 +187,7 @@ defmodule Shifu.Kernel.RulesTest do
 
     refute Rules.same_identity?(call, put_in(call.data.tool, "lint"))
     refute Rules.same_identity?(call, put_in(call.data.source, {{"main", 4}, 2}))
-    refute Rules.same_identity?(call, %{call | version: 2})
+    refute Rules.same_identity?(call, %{call | version: 3})
     refute Rules.same_identity?(call, Entry.run_finished({"main", 1}, :completed))
 
     assigned = Entry.assigns_changed(mode: :plan)

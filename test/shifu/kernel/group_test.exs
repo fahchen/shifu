@@ -374,7 +374,7 @@ defmodule Shifu.Kernel.GroupTest do
         fn entry -> {:ok, entry} end,
         fn _entry -> custom("a", nil) end,
         fn entry -> %{entry | type: :custom_recorded} end,
-        fn entry -> %{entry | version: 2} end,
+        fn entry -> %{entry | version: 3} end,
         fn entry -> put_in(entry.data.input_id, "m2") end,
         fn entry -> %{entry | data: %{input_id: "m1"}} end,
         fn entry -> [entry] end,

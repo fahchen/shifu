@@ -47,7 +47,8 @@ defmodule Shifu.Kernel.Rules do
     plugins_changed: [:forks, :given, :meta, :plugins, :tools],
     fork_started: [:from, :meta],
     thread_rewound: [:from, :meta, :rewind_id],
-    fork_reported: [:fork, :meta, :outcome, :value],
+    fork_reported: [:at, :calls, :fork, :meta, :outcome, :value],
+    fork_closed: [:calls, :meta, :reason],
     session_closed: [:meta]
   }
 
@@ -72,7 +73,7 @@ defmodule Shifu.Kernel.Rules do
   def well_formed?(%Entry{type: type, data: data, version: version} = entry)
       when is_map(data) and is_integer(version) do
     keys = Map.keys(data)
-    # Only a call that opens a fork has `:fork`.
+    # Only a call that is about a fork has `:fork`.
     keys = if type == :call_requested, do: keys -- [:fork], else: keys
 
     Enum.sort(keys) == @keys[type] and is_map(data.meta) and

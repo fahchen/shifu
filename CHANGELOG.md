@@ -58,9 +58,23 @@ The first version. Nothing is released yet.
   Run, calls, stops and approvals. It is a call: its value is what the loop concluded with, for
   `Shifu.DefaultLoop` the last answer of the model. The fork writes that on its own line first,
   as `:fork_reported`. It has the list of plugins of the line it is from, and keeps it.
-  `push`, `stop`, `background`, `append`, `assign`, `rewind` and `status` take `line:`, `status/1` has `:forks` while some run, and notices of a fork come as `{:fork, name,
-  notice}`. A rewind to the end of a finished fork takes over what it has. A fork that can't be
+  `push`, `stop`, `background`, `append`, `assign`, `rewind` and `status` take `line:`,
+  `status/1` has `:forks` while some aren't closed, and notices of a fork come as `{:fork, name,
+  notice}`. A rewind to the end of an idle fork takes over what it has. A fork that can't be
   started is an `:error` of its call.
+- **Forks go on.** A fork that has answered is idle and keeps what it knows. `Shifu.push/3` with
+  its `:line` has it go on, and so does the tool `continue_fork`, which is a call of its own.
+  Each time it is idle again it writes a `:fork_reported`. If no call waits for that, the line it
+  was opened from gets a copy, which the model is told with its next request. After a restart an
+  idle fork is started once somebody needs it. A stop or the time limit of a call ends what the
+  fork is at, and not the fork.
+  - `Shifu.close_fork/2` and the tool `close_fork` close a fork with all below it. So does a
+    rewind to before it was opened, or one that takes over what it has, and it is closed if it
+    keeps breaking. Its last entry is a `:fork_closed` with the reason, and whatever is sent to
+    it then is `{:rejected, :fork_closed}`.
+  - The `:run` of a tool of your own may be `:continue` or `:close` as well.
+  - Idle forks hold up neither a rewind nor a change of plugins. They take the processes that
+    are there when they go on.
 - **Each line answers for itself.** What an application sends for a line goes to the process of
   that line. While a fork has none, because it is about to start or has just broken, the answer
   is `{:error, :restarting}`: send it again. `Shifu.thread/2` is the name of that process, for
@@ -80,6 +94,7 @@ The first version. Nothing is released yet.
   their end.
 - **`Shifu.Forking`.** The tool `fork` lets the model have forks work on tasks, several at
   once, and gets what they conclude as results. A tool with `run: :fork` opens a fork that way.
+  `continue_fork` and `close_fork` have one go on or end it.
   The tools `mark` and `rewind` let the model leave a part of its work behind with a summary of
   it, also in a fork. A tool may return `{:rewind, to, text}` for that. The default loop
   doesn't count a request that was cancelled with `:forked` or `:rewound` as failed, and a fork

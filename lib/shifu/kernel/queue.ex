@@ -27,10 +27,10 @@ defmodule Shifu.Kernel.Queue do
   end
 
   @typedoc "What to write, and who waits for that."
-  @type item :: {Entry.t(), [GenServer.from()]}
+  @type item :: {Entry.t(), [GenServer.from() | nil]}
 
   @doc "Adds something. If the same is there, whoever sent it again waits for that one."
-  @spec add(t(), Entry.t(), GenServer.from()) :: t()
+  @spec add(t(), Entry.t(), GenServer.from() | nil) :: t()
   def add(%__MODULE__{waiting: waiting, taken: taken} = queue, %Entry{} = entry, from) do
     cond do
       has?(taken, entry) -> %{queue | taken: join(taken, entry, from)}
@@ -57,7 +57,12 @@ defmodule Shifu.Kernel.Queue do
     {there, %{queue | waiting: waiting}}
   end
 
-  defp has?(items, entry), do: Enum.any?(items, &same?(&1, entry))
+  @doc "Whether the same is there."
+  @spec has?(t() | [item()], Entry.t()) :: boolean()
+  def has?(%__MODULE__{waiting: waiting, taken: taken}, entry),
+    do: has?(waiting, entry) or has?(taken, entry)
+
+  def has?(items, entry), do: Enum.any?(items, &same?(&1, entry))
 
   defp join(items, entry, from) do
     Enum.map(items, fn {first, froms} = item ->
@@ -97,6 +102,13 @@ defmodule Shifu.Kernel.Queue do
   @spec give_back(t()) :: t()
   def give_back(%__MODULE__{waiting: waiting, taken: taken} = queue),
     do: %{queue | waiting: taken ++ waiting, taken: []}
+
+  @doc "Takes out what is the same as that."
+  @spec drop(t(), Entry.t()) :: t()
+  def drop(%__MODULE__{waiting: waiting, taken: taken} = queue, entry) do
+    others = &Enum.reject(&1, fn item -> same?(item, entry) end)
+    %{queue | waiting: others.(waiting), taken: others.(taken)}
+  end
 
   @doc "Takes out everything, and says who waits for each."
   @spec empty(t()) :: {[item()], t()}
