@@ -183,11 +183,14 @@ defmodule Shifu.Kernel.ForkFlow do
   # What a fork does for nobody
 
   defp stop_left(%{kernel: %{lines: lines, session: session}, forks: forks} = runtime) do
+    {running, rest} =
+      forks |> LineForks.lines() |> Enum.split_with(&(Lines.how(lines, &1) == :running))
+
     forks =
-      for fork <- LineForks.lines(forks),
-          Lines.how(lines, fork) == :running,
-          id = Enum.find(Lines.asked(lines, fork), &(not open?(session, &1))),
-          reduce: forks,
+      for fork <- running,
+          id <- Lines.asked(lines, fork),
+          not open?(session, id),
+          reduce: Enum.reduce(rest, forks, &LineForks.stopped(&2, &1)),
           do: (forks -> LineForks.stop_work(forks, fork, id))
 
     %{runtime | forks: forks}
@@ -223,8 +226,10 @@ defmodule Shifu.Kernel.ForkFlow do
 
   # Once it is opened it has all of this on the Tape, but for what it is told.
   defp args(%{kernel: %{session: session}}, fork) do
-    with %{outcome: nil, args: args} <- session.calls[Lines.opening(fork)],
-         do: LineForks.args(args)
+    case session.calls[Lines.opening(fork)] do
+      %{outcome: nil, args: args} -> LineForks.args(args)
+      _ended -> nil
+    end
   end
 
   @doc "Starts a call that is about a fork."

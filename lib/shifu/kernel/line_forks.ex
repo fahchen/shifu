@@ -111,6 +111,11 @@ defmodule Shifu.Kernel.LineForks do
 
   def ready(%__MODULE__{} = forks, _gone), do: forks
 
+  @doc "Takes note that a fork is at nothing, so what it is asked to stop next is something else."
+  @spec stopped(t(), Entry.line()) :: t()
+  def stopped(%__MODULE__{} = forks, fork),
+    do: update_in(forks.up[fork].told, fn told -> Enum.filter(told, &(&1 == :close)) end)
+
   @doc "Gives a fork something to do, for a call. Told twice, it does it once."
   @spec work(t(), Entry.line(), Entry.call_id(), String.t()) :: :ok
   def work(%__MODULE__{} = forks, fork, id, text), do: cast(forks, fork, {:work, id, text})
