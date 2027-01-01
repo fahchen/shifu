@@ -13,7 +13,7 @@ defmodule Shifu.Examples.Dungeon.Screen do
   alias Shifu.Examples.Dungeon.Words
 
   @typedoc """
-  What is on a page. `hero`, `roll` and `note` may be left out. A `story` has a paragraph in each
+  What is on a page. `hero`, `outcome` and `note` may be left out. A `story` has a paragraph in each
   line.
   """
   @type page :: %{
@@ -22,7 +22,7 @@ defmodule Shifu.Examples.Dungeon.Screen do
           required(:story) => String.t(),
           required(:keys) => String.t(),
           optional(:hero) => Dungeon.hero(),
-          optional(:roll) => map() | nil,
+          optional(:outcome) => Dungeon.outcome() | nil,
           optional(:note) => String.t() | nil
         }
 
@@ -61,6 +61,15 @@ defmodule Shifu.Examples.Dungeon.Screen do
       "# @@@   >>>    ## $#",
       "#  @           ## $#",
       "# @ @          ## $#",
+      "===================="
+    ],
+    [
+      "####################",
+      "#  ^    +    ~    $#",
+      "#  |    |    |    |#",
+      "#  |    |    |    |#",
+      "# %%%  %%%  %%%  %%#",
+      "#                  #",
       "===================="
     ],
     [
@@ -169,7 +178,7 @@ defmodule Shifu.Examples.Dungeon.Screen do
 
   defp title(%{hero: hero, title: title}, words) do
     room = min(hero.room, Dungeon.last_room())
-    {name, _guard} = Enum.at(words.rooms, room - 1)
+    %{name: name} = Enum.at(words.rooms, room - 1)
     "◆ #{title} ◆ #{room}/#{Dungeon.last_room()} #{name}"
   end
 
@@ -180,7 +189,7 @@ defmodule Shifu.Examples.Dungeon.Screen do
   def clean(text), do: String.replace(text, ~r/[^\P{C}\n]/u, "")
 
   defp picture(scene, width, colors?) do
-    scene = Enum.map(scene, &(&1 |> middle(width) |> String.graphemes()))
+    scene = Enum.map(scene, &widen(&1, width))
     player = player(scene)
 
     for {row, y} <- Enum.with_index(scene) do
@@ -197,11 +206,22 @@ defmodule Shifu.Examples.Dungeon.Screen do
     if colors?, do: [IO.ANSI.color_background(behind), paint(color, block)], else: block
   end
 
-  # Smaller scenes, such as those in here, are in the middle.
-  defp middle(row, width) do
-    left = max(div(width - String.length(row), 2), 0)
-    row |> String.pad_leading(String.length(row) + left) |> String.pad_trailing(width)
+  # A scene that is narrower than the page is in the middle, and the first and the last pixel of
+  # each row go on to the sides. That is mostly rock, floor or the dark.
+  defp widen(row, width) do
+    row = String.graphemes(row)
+    missing = max(width - length(row), 0)
+    left = div(missing, 2)
+
+    Enum.concat([
+      row |> List.first() |> side(left),
+      row,
+      row |> List.last() |> side(missing - left)
+    ])
   end
+
+  defp side(edge, count) when edge in [nil, "@"], do: side(" ", count)
+  defp side(edge, count), do: List.duplicate(edge, count)
 
   # Its pixels by their place. It stands on the lowest row that has an `@`.
   defp player(scene) do
@@ -237,7 +257,9 @@ defmodule Shifu.Examples.Dungeon.Screen do
   defp paint(color, text), do: [IO.ANSI.color(color), text]
 
   defp status(page, words) do
-    lines = Enum.concat([hero(page[:hero], words), die(page[:roll], words), note(page[:note])])
+    lines =
+      Enum.concat([hero(page[:hero], words), outcome(page[:outcome], words), note(page[:note])])
+
     if lines == [], do: [], else: Enum.concat(lines, [{nil, ""}])
   end
 
@@ -245,29 +267,52 @@ defmodule Shifu.Examples.Dungeon.Screen do
 
   defp hero(hero, %{labels: labels} = words) do
     max = Dungeon.max_hp()
-    here = min(hero.room, Dungeon.last_room())
-    {_name, guard} = Enum.at(words.rooms, here - 1)
+    way = Enum.map_join(1..Dungeon.last_room(), "━━", &mark(&1, hero.room))
+
+    Enum.concat([
+      [{250, "#{labels.way} #{way}"}],
+      task(hero, words),
+      [
+        {203, "#{labels.hp} #{bar("██", hero.hp, "░░", max)} #{hero.hp}/#{max}"},
+        {180, "#{labels.bag} #{Enum.map_join(hero.bag, " ", &"[#{&1}]")}"}
+      ]
+    ])
+  end
+
+  defp task(%{puzzle: nil, move: nil}, _words), do: []
+
+  defp task(%{puzzle: nil} = hero, %{labels: labels} = words) do
+    room = Enum.at(words.rooms, hero.room - 1)
+    hits = bar("▲", hero.guard, "△", Dungeon.guard(hero.room))
 
     [
-      {250, "#{labels.way} #{Enum.map_join(1..Dungeon.last_room(), "━━", &mark(&1, hero.room))}"},
-      {209, "#{labels.guard} #{bar("▲", hero.guard, "△", Dungeon.guard(here))} #{guard}"},
-      {203, "#{labels.hp} #{bar("██", hero.hp, "░░", max)} #{hero.hp}/#{max}"},
-      {180, "#{labels.bag} #{Enum.map_join(hero.bag, " ", &"[#{&1}]")}"}
+      {209, "#{labels.guard} #{hits} #{room.thing}"},
+      {215, "#{labels.move} #{room.moves[hero.move]}"}
     ]
   end
+
+  defp task(hero, words),
+    do: [{159, "#{words.labels.puzzle} #{words.question.(hero.puzzle)}"}]
 
   defp bar(full, count, empty, max),
     do: String.duplicate(full, count) <> String.duplicate(empty, max - count)
 
-  defp mark(room, room), do: "◉"
-  defp mark(room, here) when room < here, do: "●"
-  defp mark(room, _here), do: if(room == Dungeon.last_room(), do: "◆", else: "○")
+  # Square for a puzzle, round for a fight.
+  defp mark(room, here) do
+    {done, now, open} = if Dungeon.guard(room) == 0, do: {"■", "▣", "□"}, else: {"●", "◉", "○"}
 
-  defp die(nil, _words), do: []
+    cond do
+      room < here -> done
+      room == here -> now
+      true -> open
+    end
+  end
 
-  defp die(roll, words) do
-    color = if roll.success?, do: 120, else: 203
-    [{color, "#{words.labels.die} #{words.roll.(roll)}"}]
+  defp outcome(nil, _words), do: []
+
+  defp outcome(outcome, words) do
+    color = if outcome.lost == 0, do: 120, else: 203
+    [{color, "#{words.labels.outcome} #{words.outcome.(outcome)}"}]
   end
 
   defp note(nil), do: []

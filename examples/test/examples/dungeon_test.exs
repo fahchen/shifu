@@ -4,16 +4,15 @@ defmodule Shifu.Examples.DungeonTest do
   alias Shifu.Examples.Dungeon
   alias Shifu.Plugins.DefaultLoop
 
-  # A model that calls `attempt` with what the user says, one after the other, and then says
-  # "done".
+  # A model that calls the tools that the user says, one after the other, and then says "done".
   defp open_session(context, hero) do
     model = fn _args, %{session: %{assigns: %{messages: messages}}} ->
-      {results, [%{content: attempts} | _older]} =
+      {results, [%{content: calls} | _older]} =
         messages |> Enum.reverse() |> Enum.split_while(&(&1.role != :user))
 
-      case Enum.at(attempts, Enum.count(results, &(&1.role == :tool))) do
+      case Enum.at(calls, Enum.count(results, &(&1.role == :tool))) do
         nil -> {:ok, %{text: "done", tools: []}}
-        args -> {:ok, %{text: nil, tools: [%{name: "attempt", args: args}]}}
+        {tool, args} -> {:ok, %{text: nil, tools: [%{name: tool, args: args}]}}
       end
     end
 
@@ -32,115 +31,243 @@ defmodule Shifu.Examples.DungeonTest do
   end
 
   defp seed_of(roll), do: Enum.find(1..10_000, &match?({^roll, _next}, Dungeon.roll(&1)))
-  defp hero(roll), do: Dungeon.new(seed_of(roll))
 
-  # In the first room a clever plan needs 6, a fair one 10 and a reckless one 14.
-  defp args(plan, more \\ %{}), do: Map.put(more, "plan", plan)
-
-  test "a roll that is high enough beats the guard of the first room, and may find something",
-       context do
-    session = open_session(context, %{hero(10) | hp: 5})
-
-    assert {%{hp: 7, room: 2, guard: 2, bag: ["torch", "rope", "key"]},
-            [{:ok, "Rolled 10, needed 10" <> _rest}]} =
-             turn(context, session, "t1", [args("fair", %{"find" => "key"})])
+  # In the first fight, against a guard that attacks.
+  defp fighter(roll) do
+    hero = roll |> seed_of() |> Dungeon.new() |> Dungeon.enter(2)
+    %{hero | guard: 3, move: :charge}
   end
 
-  test "the guards of the other rooms take more than one success", context do
-    session = open_session(context, %{hero(20) | room: 2, guard: 2})
+  # Dodging is right against that. A clever plan needs 6 then, and 11 if it does anything else.
+  defp attempt(approach, plan, more \\ %{}),
+    do: {"attempt", Map.merge(more, %{"approach" => approach, "plan" => plan})}
 
-    assert {%{room: 2, guard: 1}, [{:ok, _text}]} =
-             turn(context, session, "t1", [args("clever")])
+  defp answer(answer), do: {"answer", %{"answer" => answer}}
+
+  @wrong_levers ["red", "blue", "green", "yellow"]
+
+  # At the entrance, with a puzzle that has another solution than the one above.
+  defp thinker do
+    hero = Dungeon.new(1)
+    assert hero.puzzle.kind == :levers
+    assert hero.puzzle.solution != @wrong_levers
+    hero
   end
 
-  test "one that is too low costs health, and finds nothing", context do
-    session = open_session(context, hero(9))
+  test "the right answer to a puzzle leads to the guard of the next room", context do
+    hero = %{thinker() | hp: 5}
+    session = open_session(context, hero)
 
-    assert {%{hp: 8, room: 1, guard: 1, bag: ["torch", "rope"]}, [{:ok, _text}]} =
-             turn(context, session, "t1", [args("fair", %{"find" => "key"})])
+    assert {%{hp: 7, room: 2, guard: 3, puzzle: nil, move: move}, [{:ok, text}]} =
+             turn(context, session, "t1", [answer(hero.puzzle.solution)])
+
+    assert move in [:charge, :shield, :open]
+    assert text =~ "the way is open"
+    assert text =~ "the flooded hall"
+  end
+
+  test "a wrong answer costs health, and the puzzle stays", context do
+    %{puzzle: puzzle} = hero = thinker()
+    session = open_session(context, hero)
+
+    assert {%{hp: 9, room: 1, puzzle: ^puzzle}, [{:ok, text}]} =
+             turn(context, session, "t1", [answer(@wrong_levers)])
+
+    assert text =~ "wrong, 1 health lost. In the right place:"
+    assert %{right?: false, lost: 1} = Shifu.status(session).assigns.outcome
+  end
+
+  test "from the fifth room on a wrong answer costs more", context do
+    session = open_session(context, Dungeon.enter(Dungeon.new(1), 3))
+
+    [wrong | _others] =
+      ["left", "middle", "right"] -- Dungeon.enter(Dungeon.new(1), 3).puzzle.solution
+
+    assert {%{hp: 9}, [{:ok, _text}]} = turn(context, session, "t1", [answer([wrong])])
+
+    :ok = Shifu.assign(session, :hero, Dungeon.enter(Dungeon.new(1), 5))
+    assert {%{hp: 8}, [{:ok, _text}]} = turn(context, session, "t2", [answer(["0"])])
+  end
+
+  test "the model never gets to see the solution", context do
+    hero = Dungeon.enter(Dungeon.new(1), 7)
+    session = open_session(context, hero)
+    wrong = Enum.find([["1", "2", "3"], ["4", "5", "6"]], &(&1 != hero.puzzle.solution))
+    {%{hp: 8}, [{:ok, text}]} = turn(context, session, "t1", [answer(wrong)])
+
+    assert text =~ "Three different digits"
+    refute text =~ Enum.join(hero.puzzle.solution)
+    refute text =~ Enum.join(hero.puzzle.solution, " ")
+  end
+
+  test "an incomplete answer costs nothing", context do
+    hero = thinker()
+    session = open_session(context, hero)
+
+    assert {^hero, [{:error, refused}]} = turn(context, session, "t1", [answer(["red"])])
+    assert refused =~ "that can't be an answer"
+  end
+
+  test "a puzzle can't be fought, and a guard has no answer", context do
+    hero = thinker()
+    session = open_session(context, hero)
+
+    assert {^hero, [{:error, no_guard}]} =
+             turn(context, session, "t1", [attempt("strike", "clever")])
+
+    assert no_guard =~ "there is no guard here"
+
+    fighter = fighter(20)
+    :ok = Shifu.assign(session, :hero, fighter)
+    assert {^fighter, [{:error, no_puzzle}]} = turn(context, session, "t2", [answer(["red"])])
+    assert no_puzzle =~ "there is no puzzle here"
+  end
+
+  test "what is right against the move of the guard counts twice, anything else once", context do
+    session = open_session(context, fighter(11))
+
+    assert {%{guard: 1, hp: 10, move: move}, [{:ok, _text}]} =
+             turn(context, session, "t1", [attempt("dodge", "clever")])
+
+    assert move in [:shield, :open]
+
+    :ok = Shifu.assign(session, :hero, fighter(11))
+
+    assert {%{guard: 2, hp: 10}, [{:ok, _text}]} =
+             turn(context, session, "t2", [attempt("strike", "clever")])
+  end
+
+  test "each move has its own answer", context do
+    session = open_session(context, fighter(20))
+
+    for {move, right} <- [charge: "dodge", shield: "trick", open: "strike"],
+        approach <- ["dodge", "trick", "strike"] do
+      :ok = Shifu.assign(session, :hero, %{fighter(20) | move: move})
+      {hero, _answers} = turn(context, session, {move, approach}, [attempt(approach, "fair")])
+      assert hero.guard == if(approach == right, do: 1, else: 2), "#{approach} against #{move}"
+    end
+  end
+
+  test "a roll that is too low costs health, finds nothing, and the guard moves on", context do
+    session = open_session(context, fighter(10))
+
+    assert {%{hp: 9, room: 2, guard: 3, move: move, bag: ["torch", "rope"]}, [{:ok, text}]} =
+             turn(context, session, "t1", [attempt("strike", "clever", %{"find" => "key"})])
+
+    assert text =~ "rolled 10, needed 11: failure, 1 health lost"
+    assert move in [:shield, :open]
+  end
+
+  test "a beaten guard lets the player rest, and go on to a puzzle", context do
+    session = open_session(context, %{fighter(20) | guard: 1, hp: 5})
+
+    assert {%{hp: 7, room: 3, guard: 0, move: nil, puzzle: %{kind: :doors}}, [{:ok, _text}]} =
+             turn(context, session, "t1", [attempt("strike", "fair")])
   end
 
   test "it gets harder the deeper the player is, but is never impossible" do
-    assert Dungeon.odds("clever", 1) == {6, 1}
-    assert Dungeon.odds("fair", 3) == {12, 2}
-    assert Dungeon.odds("fair", 4) == {13, 3}
-    assert Dungeon.odds("reckless", 7) == {20, 4}
+    assert Dungeon.odds("clever", true, 2) == {6, 1}
+    assert Dungeon.odds("clever", false, 2) == {11, 1}
+    assert Dungeon.odds("fair", true, 4) == {10, 2}
+    assert Dungeon.odds("fair", true, 6) == {11, 3}
+    assert Dungeon.odds("reckless", false, 8) == {20, 4}
   end
 
-  test "no more fits in a full bag", context do
-    bag = ["a", "b", "c", "d"]
-    session = open_session(context, %{hero(20) | bag: bag})
+  test "what is found goes into the bag, unless that is full", context do
+    session = open_session(context, fighter(20))
+    strike = attempt("strike", "fair", %{"find" => "key"})
+    assert {%{bag: ["torch", "rope", "key"]}, _answers} = turn(context, session, "t1", [strike])
 
-    assert {%{bag: ^bag}, [{:ok, _text}]} =
-             turn(context, session, "t1", [args("fair", %{"find" => "key"})])
+    bag = ["a", "b", "c", "d"]
+    :ok = Shifu.assign(session, :hero, %{fighter(20) | bag: bag})
+    assert {%{bag: ^bag}, [{:ok, _text}]} = turn(context, session, "t2", [strike])
   end
 
   test "an item is used up and helps, if the player has it", context do
-    session = open_session(context, hero(10))
+    session = open_session(context, fighter(7))
 
-    assert {%{room: 2, bag: ["torch"]}, [{:error, no_sword}, {:ok, _text}]} =
+    assert {%{guard: 2, bag: ["torch"]}, [{:error, no_sword}, {:ok, _text}]} =
              turn(context, session, "t1", [
-               args("reckless", %{"use" => "sword"}),
-               args("reckless", %{"use" => "rope"})
+               attempt("strike", "clever", %{"use" => "sword"}),
+               attempt("strike", "clever", %{"use" => "rope"})
              ])
 
     assert no_sword =~ "there is no sword in the bag"
   end
 
-  test "the model gets one attempt for each turn of the player", context do
-    session = open_session(context, hero(20))
+  test "the model gets one try for each turn of the player", context do
+    hero = thinker()
+    session = open_session(context, hero)
 
-    assert {%{room: 2, guard: 2}, [{:ok, _text}, {:error, refused}]} =
-             turn(context, session, "t1", [args("fair"), args("fair")])
+    assert {%{room: 2, guard: 3}, [{:ok, _text}, {:error, refused}]} =
+             turn(context, session, "t1", [
+               answer(hero.puzzle.solution),
+               attempt("strike", "fair")
+             ])
 
     assert refused =~ "the player has to say what to do next"
 
-    :ok = Shifu.assign(session, :hero, hero(20))
-    assert {%{room: 2}, [{:ok, _text}]} = turn(context, session, "t2", [args("fair")])
+    :ok = Shifu.assign(session, :hero, fighter(20))
+
+    assert {%{guard: 2}, [{:ok, _text}]} =
+             turn(context, session, "t2", [attempt("strike", "fair")])
   end
 
-  test "health doesn't go below 0, and nothing is attempted after the end", context do
-    session = open_session(context, %{hero(1) | hp: 1})
+  test "health doesn't go below 0, and nothing is tried after the end", context do
+    session = open_session(context, %{fighter(1) | hp: 1})
 
-    assert {%{hp: 0} = dead, [{:ok, text}]} = turn(context, session, "t1", [args("fair")])
+    assert {%{hp: 0} = dead, [{:ok, text}]} =
+             turn(context, session, "t1", [attempt("strike", "fair")])
+
+    assert text =~ "1 health lost"
     assert text =~ "The player is dead"
     assert Dungeon.result(dead) == :dead
 
-    assert {^dead, [{:error, over}]} = turn(context, session, "t2", [args("fair")])
+    assert {^dead, [{:error, over}]} =
+             turn(context, session, "t2", [attempt("strike", "fair")])
+
     assert over =~ "the game is over"
   end
 
-  test "who gets out of the last room wins", context do
-    session = open_session(context, %{hero(20) | room: 7, guard: 1})
+  test "who beats the last guard wins", context do
+    hero = %{Dungeon.enter(fighter(20), 8) | guard: 2, move: :open}
+    session = open_session(context, hero)
 
-    assert Dungeon.result(hero(20)) == :open
-    assert {won, [{:ok, text}]} = turn(context, session, "t1", [args("fair")])
+    assert Dungeon.result(hero) == :open
+
+    assert {won, [{:ok, text}]} =
+             turn(context, session, "t1", [attempt("strike", "fair")])
+
     assert text =~ "has won"
     assert Dungeon.result(won) == :won
-    assert Dungeon.show(won) =~ "room 7 of 7"
   end
 
   test "after a rewind the same number is rolled again", context do
-    session = open_session(context, hero(10))
+    session = open_session(context, fighter(10))
     position = Shifu.status(session).position
 
-    {%{hp: 7} = failed, [{:ok, "Rolled 10," <> _rest}]} =
-      turn(context, session, "t1", [args("reckless")])
+    {%{hp: 9} = failed, [{:ok, text}]} =
+      turn(context, session, "t1", [attempt("strike", "clever")])
+
+    assert text =~ "rolled 10,"
 
     :ok = Shifu.rewind(session, "r1", position)
     await(fn -> Shifu.status(session).behind == 0 end)
-    assert Shifu.status(session).assigns.hero == hero(10)
+    assert Shifu.status(session).assigns.hero == fighter(10)
 
-    assert {%{hp: 10, room: 2, seed: seed}, [{:ok, "Rolled 10," <> _rest}]} =
-             turn(context, session, "t2", [args("clever")])
+    assert {%{hp: 10, guard: 1, seed: seed}, [{:ok, text}]} =
+             turn(context, session, "t2", [attempt("dodge", "clever")])
 
+    assert text =~ "rolled 10,"
     assert seed == failed.seed
-    assert seed != hero(10).seed
+    assert seed != fighter(10).seed
   end
 
   test "the hero survives a crash of the Session", context do
-    session = open_session(context, hero(10))
-    {hero, _answers} = turn(context, session, "t1", [args("fair", %{"use" => "rope"})])
+    session = open_session(context, fighter(10))
+
+    {hero, _answers} =
+      turn(context, session, "t1", [attempt("dodge", "fair", %{"use" => "rope"})])
 
     :ok = crash(context)
     assert Shifu.status(session).assigns.hero == hero
