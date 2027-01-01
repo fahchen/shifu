@@ -262,7 +262,7 @@ defmodule Shifu.Kernel.GroupTest do
         assert {{:crash, crash}, _draft} =
                  next(state.([{First, step(fn _session -> answer end)}]))
 
-        assert crash.reason == {:invalid_answer, answer}
+        assert crash.reason == :invalid_answer
       end
     end
   end
@@ -394,7 +394,7 @@ defmodule Shifu.Kernel.GroupTest do
         assert %PluginCrash{
                  plugin: First,
                  callback: :prepare_entry,
-                 reason: {:invalid_answer, _value}
+                 reason: :invalid_answer
                } = crash
 
         assert draft.entries == []
@@ -502,7 +502,7 @@ defmodule Shifu.Kernel.GroupTest do
 
         plugins = [{First, add([custom("a", nil)])}, {Second, prepare(forge)}]
         assert {{:crash, crash}, draft} = take(state(plugins), @input)
-        assert %PluginCrash{plugin: Second, reason: {:invalid_answer, _answer}} = crash
+        assert %PluginCrash{plugin: Second, reason: :invalid_answer} = crash
         assert draft.entries == []
       end
     end
@@ -660,7 +660,7 @@ defmodule Shifu.Kernel.GroupTest do
         assert {{:crash, crash}, draft} = take(state(plugins), @input)
 
         assert %PluginCrash{plugin: First, callback: :revise_entry} = crash
-        assert {:invalid_answer, _answer} = crash.reason
+        assert :invalid_answer = crash.reason
         assert draft.entries == []
       end
 
@@ -749,7 +749,7 @@ defmodule Shifu.Kernel.GroupTest do
                  take(state([{First, answer(answer)}]), @input)
 
         assert crash.callback == :check_entry
-        assert crash.reason == {:invalid_answer, answer}
+        assert crash.reason == :invalid_answer
         assert draft.entries == []
       end
     end
@@ -1291,7 +1291,7 @@ defmodule Shifu.Kernel.GroupTest do
 
       change = [prepare_entry: fn _session, entry -> put_in(entry.data.background, :yes) end]
       assert {{:crash, crash}, %{entries: []}} = next(state([{First, change ++ lint()}]))
-      assert %PluginCrash{plugin: First, reason: {:invalid_answer, _entry}} = crash
+      assert %PluginCrash{plugin: First, reason: :invalid_answer} = crash
     end
 
     defp lint, do: propose([call("lint")])

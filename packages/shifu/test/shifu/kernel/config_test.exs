@@ -175,16 +175,17 @@ defmodule Shifu.Kernel.ConfigTest do
   end
 
   test "only a plugin can be configured, with options that make sense" do
-    for wrong <- [Shifu.NoSuchPlugin, "Lint"],
-        do: assert(Config.new([wrong]) == {:error, {:not_a_plugin, wrong}})
+    assert Config.new([Shifu.NoSuchPlugin]) == {:error, {:not_a_plugin, Shifu.NoSuchPlugin}}
+    assert Config.new([Lint, {"Lint", key: "k"}]) == {:error, {:not_a_plugin, {:at, 2}}}
+    assert Config.new([{Lint, %{key: "k"}}]) == {:error, {:options_not_a_list, Lint}}
 
-    for option <- [on_crash: :ignore, timeout: 0, init_timeout: nil],
-        do: assert(Config.new([{Lint, [option]}]) == {:error, {:invalid_option, Lint, option}})
+    for {name, _value} = option <- [on_crash: :ignore, timeout: 0, init_timeout: nil],
+        do: assert(Config.new([{Lint, [option]}]) == {:error, {:invalid_option, Lint, name}})
 
-    assert Config.new([{Lint, as: "docs"}]) == {:error, {:invalid_option, Lint, {:as, "docs"}}}
+    assert Config.new([{Lint, as: "docs"}]) == {:error, {:invalid_option, Lint, :as}}
 
     assert Config.new([Lint, {Lint, as: :docs, timeout: 0}]) ==
-             {:error, {:invalid_option, {Lint, :docs}, {:timeout, 0}}}
+             {:error, {:invalid_option, {Lint, :docs}, :timeout}}
   end
 
   describe "what a plugin brings" do
@@ -222,7 +223,7 @@ defmodule Shifu.Kernel.ConfigTest do
         assert {:error, %PluginCrash{plugin: Empty, callback: :init, reason: reason}} =
                  answers(wrong)
 
-        assert reason == {:invalid_answer, wrong}
+        assert reason == :invalid_answer
       end
     end
 
@@ -331,7 +332,7 @@ defmodule Shifu.Kernel.ConfigTest do
       end
 
       assert started([{Lint, brings(%{tools: [:lint]})}]) ==
-               {:error, {:invalid_tool, Lint, :lint}}
+               {:error, {:invalid_tool, Lint, :not_a_tool}}
 
       # Its plugin doesn't run it, so it can't try it again.
       for {field, value} <- [max_retries: 1, resend: true] do

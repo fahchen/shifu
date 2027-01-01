@@ -551,7 +551,7 @@ defmodule Shifu.RewindTest do
     test "has to say so with a boolean", context do
       plugins = [{Fragile, init: fn _thread -> %{whole_tape: :yes} end}]
 
-      assert {:error, %PluginCrash{reason: {:invalid_answer, _parts}}} =
+      assert {:error, %PluginCrash{reason: :invalid_answer}} =
                open(context, plugins: plugins)
     end
   end

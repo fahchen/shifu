@@ -1244,7 +1244,7 @@ defmodule Shifu.Kernel.Runtime do
 
     Logger.error(fn ->
       "#{inspect(crash.plugin)}#{what} broke in the Session #{session_id(runtime)}: " <>
-        inspect(crash.reason) <> "\n" <> Exception.format_stacktrace(crash.stacktrace)
+        broken(crash.reason) <> "\n" <> Exception.format_stacktrace(crash.stacktrace)
     end)
   end
 
@@ -1264,3 +1264,7 @@ defmodule Shifu.Kernel.Runtime do
 
   defp number(runtime), do: runtime.kernel.session.number
 end
+  # The fields of an exception may hold what it is about. What its message says is up to it.
+  defp broken(reason) when is_exception(reason), do: Exception.format_banner(:error, reason)
+  defp broken(reason), do: inspect(reason)
+

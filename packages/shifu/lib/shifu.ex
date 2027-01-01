@@ -391,7 +391,7 @@ defmodule Shifu do
     %{meta: %{} = meta, background: background} = Map.new(opts)
 
     if background not in [nil, true, false] do
-      raise ArgumentError, ":background has to be true or false, got: #{inspect(background)}"
+      raise ArgumentError, ":background has to be true or false"
     end
 
     source = {:app, opts[:id] || generate_id()}
@@ -585,10 +585,10 @@ defmodule Shifu do
 
   defp check_fork!(%{from: from, timeout: timeout, background: background, meta: meta}) do
     if not (is_nil(from) or is_from(from)),
-      do: raise(ArgumentError, ":from has to be a position, got: #{inspect(from)}")
+      do: raise(ArgumentError, ":from has to be a position")
 
     if not (is_nil(timeout) or (is_integer(timeout) and timeout > 0)),
-      do: raise(ArgumentError, ":timeout has to be milliseconds, got: #{inspect(timeout)}")
+      do: raise(ArgumentError, ":timeout has to be milliseconds")
 
     if not is_boolean(background),
       do: raise(ArgumentError, ":background has to be true or false")
@@ -847,7 +847,7 @@ defmodule Shifu do
     unless Enum.all?(seen, &last_number?/1) do
       raise ArgumentError,
             "expected the last number that is known of each line, such as " <>
-              "%{\"main\" => 12}, got: #{inspect(seen)}"
+              "%{\"main\" => 12}"
     end
 
     {id, _line} = target(session, nil)

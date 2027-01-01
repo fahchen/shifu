@@ -387,7 +387,7 @@ defmodule Shifu.RestartTest do
       options = [id: context.id, tape: context.storage, plugins: [], max_run_restarts: max]
 
       assert Shifu.start_session(options) ==
-               {:error, {:invalid_option, {:max_run_restarts, max}}}
+               {:error, {:invalid_option, :max_run_restarts}}
     end
   end
 

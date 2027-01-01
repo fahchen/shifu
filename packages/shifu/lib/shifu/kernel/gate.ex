@@ -117,14 +117,14 @@ defmodule Shifu.Kernel.Gate do
   end
 
   defp revised(answer, original),
-    do: if(same?(answer, original), do: {:ok, answer}, else: {:error, {:invalid_answer, answer}})
+    do: if(same?(answer, original), do: {:ok, answer}, else: {:error, :invalid_answer})
 
   # `count` is what was added before. Whoever goes over the limit is to blame: there is
   # no telling which of two goes too far.
   defp prepared({entry, added}, original, by, count) when is_list(added) do
     cond do
       not same?(entry, original) or not Enum.all?(added, &may_be_added?/1) ->
-        {:error, {:invalid_answer, {entry, added}}}
+        {:error, :invalid_answer}
 
       count + length(added) > @max_added ->
         {:error, {:too_many_added, @max_added}}
@@ -248,7 +248,7 @@ defmodule Shifu.Kernel.Gate do
   defp verdict(:ok, _holds?), do: {:ok, :ok}
   defp verdict({:hold, _reason} = verdict, true), do: {:ok, verdict}
   defp verdict({:deny, _reason} = verdict, _holds?), do: {:ok, verdict}
-  defp verdict(other, _holds?), do: {:error, {:invalid_answer, other}}
+  defp verdict(_other, _holds?), do: {:error, :invalid_answer}
 
   @spec stricter(verdict(), verdict()) :: verdict()
   defp stricter({:deny, _reason} = verdict, _answer), do: verdict

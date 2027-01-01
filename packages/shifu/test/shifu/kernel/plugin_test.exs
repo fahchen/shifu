@@ -71,7 +71,8 @@ defmodule Shifu.Kernel.PluginTest do
     for {what, children} <- [
           "a module without one": [:no_module],
           "no child at all": [1],
-          "without a start": [%{id: 1}],
+          "without a start": [%{id: 1, token: "whisper"}],
+          "with a start that is none": [%{id: 1, start: "whisper"}],
           "the same twice": [{Agent, :a}, {Agent, :a}],
           "with what no supervisor of these takes": [
             %{id: 1, start: {Agent, :start_link, []}, significant: true, restart: :temporary}
@@ -90,6 +91,7 @@ defmodule Shifu.Kernel.PluginTest do
 
         # Nobody may have subscribed yet when it is told.
         assert log =~ "#{context.id}: {:plugin_processes_failed, #{inspect(Brings)}, "
+        refute log =~ "whisper"
       end
     end
 
@@ -505,7 +507,6 @@ defmodule Shifu.Kernel.PluginTest do
       Process.exit(plugin(context, Brings), :kill)
       await(fn -> match?(%{state: :starting}, Shifu.status(session)) end)
       supervisor = held_back(context)
-      plugins = Names.whereis({:plugins, context.id})
       Process.exit(plugins, :kill)
       gone(plugins)
       # Its turn comes, and there is nobody to start it.
@@ -885,7 +886,7 @@ defmodule Shifu.Kernel.PluginTest do
 
       for {code, result} <- [
             {fn -> parts end, {:ok, {__MODULE__.Tells, parts}}},
-            {fn -> :wrong end, {:crash, {:invalid_answer, :wrong}}},
+            {fn -> :wrong end, {:crash, :invalid_answer}},
             {fn -> Process.exit(self(), :kill) end, {:crash, {:exit, :killed}}}
           ] do
         :ok = Plugin.ask_init(plugin, config)

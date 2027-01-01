@@ -425,11 +425,8 @@ defmodule Shifu.Plugin do
   defp mark!([]), do: nil
   defp mark!(on_crash: mark) when mark in [:skip, :fail_run], do: mark
 
-  defp mark!(other) do
-    raise ArgumentError,
-          "use Shifu.Plugin takes on_crash: :skip or on_crash: :fail_run, got: " <>
-            Macro.to_string(other)
-  end
+  defp mark!(_other),
+    do: raise(ArgumentError, "use Shifu.Plugin takes on_crash: :skip or on_crash: :fail_run")
 
   @doc false
   # What a loaded module says of itself, `nil` if nothing.

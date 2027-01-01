@@ -66,7 +66,7 @@ defmodule Shifu.Kernel.PluginList do
     end)
   end
 
-  defp forks(_other), do: {:error, {:invalid_option, {:forks, :not_a_map}}}
+  defp forks(_other), do: {:error, {:invalid_option, :forks}}
 
   defp fork(name, _fork) when not is_binary(name), do: {:error, :name_not_a_string}
 
@@ -129,7 +129,7 @@ defmodule Shifu.Kernel.PluginList do
   defp with_options(module, opts) do
     case Keyword.get(opts, :as) do
       nil -> {:ok, {module, opts}}
-      as -> {:error, {:invalid_option, module, {:as, as}}}
+      _another -> {:error, {:invalid_option, module, :as}}
     end
   end
 

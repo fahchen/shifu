@@ -31,10 +31,11 @@ defmodule Shifu.Kernel.Config do
   @type tool :: {Tool.t(), Schema.t(), Schema.t()}
 
   @type error ::
-          {:not_a_plugin, term()}
+          {:not_a_plugin, module() | {:at, pos_integer()}}
+          | {:options_not_a_list, module()}
           | {:no_callbacks, module()}
           | {:duplicate_plugin, Plugin.id()}
-          | {:invalid_option, Plugin.id(), {atom(), term()}}
+          | {:invalid_option, Plugin.id(), atom()}
           | {:invalid_tool, Plugin.id(), term()}
           | {:duplicate_tool, String.t(), [Plugin.id()]}
           | {:no_such_tool, String.t(), Plugin.id()}
@@ -44,7 +45,7 @@ defmodule Shifu.Kernel.Config do
   @doc "Checks how the plugins are configured. They have no tools yet."
   @spec new([Plugin.spec()]) :: {:ok, t()} | {:error, error()}
   def new(plugins) do
-    with {:ok, plugins} <- map_ok(plugins, &plugin/1),
+    with {:ok, plugins} <- plugins |> Enum.with_index(1) |> map_ok(&numbered/1),
          :ok <- unique(plugins),
          do: {:ok, %__MODULE__{plugins: plugins, pipeline: pipeline(plugins)}}
   end
@@ -76,6 +77,10 @@ defmodule Shifu.Kernel.Config do
     end
   end
 
+  # What is no plugin may hold anything, so only its place is named.
+  defp numbered({spec, number}),
+    do: with(:error <- plugin(spec), do: {:error, {:not_a_plugin, {:at, number}}})
+
   defp plugin({module, opts}) when is_atom(module) and is_list(opts) do
     {own, opts} = Keyword.split(opts, [:as, :on_crash, :timeout, :init_timeout])
     loaded? = Code.ensure_loaded?(module)
@@ -85,14 +90,15 @@ defmodule Shifu.Kernel.Config do
     cond do
       not loaded? -> {:error, {:not_a_plugin, module}}
       not Enum.any?(Plugin.callbacks(), &has?(plugin, &1)) -> {:error, {:no_callbacks, module}}
-      not is_atom(plugin.as) -> {:error, {:invalid_option, module, {:as, plugin.as}}}
-      wrong = wrong_option(plugin) -> invalid(plugin, wrong)
+      not is_atom(plugin.as) -> {:error, {:invalid_option, module, :as}}
+      wrong = wrong_option(plugin) -> {:error, {:invalid_option, PluginConfig.id(plugin), wrong}}
       true -> {:ok, plugin}
     end
   end
 
   defp plugin(module) when is_atom(module), do: plugin({module, []})
-  defp plugin(other), do: {:error, {:not_a_plugin, other}}
+  defp plugin({module, _opts}) when is_atom(module), do: {:error, {:options_not_a_list, module}}
+  defp plugin(_other), do: :error
 
   defp wrong_option(plugin) do
     cond do
@@ -102,9 +108,6 @@ defmodule Shifu.Kernel.Config do
       true -> nil
     end
   end
-
-  defp invalid(plugin, option),
-    do: {:error, {:invalid_option, PluginConfig.id(plugin), {option, Map.fetch!(plugin, option)}}}
 
   # Only once the module is loaded.
   defp has?(%PluginConfig{module: module}, {callback, arity}),
@@ -174,7 +177,7 @@ defmodule Shifu.Kernel.Config do
     end
   end
 
-  defp tool({plugin, other}), do: {:error, {:invalid_tool, plugin, other}}
+  defp tool({plugin, _other}), do: {:error, {:invalid_tool, plugin, :not_a_tool}}
 
   # A model has to know what the arguments are. `%{}` says that anything is fine.
   defp schema(%{internal: false, input_schema: nil} = tool, :input_schema),

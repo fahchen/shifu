@@ -31,6 +31,13 @@ defmodule Shifu.SessionProcessTest do
     def propose(_session), do: :pass
   end
 
+  defmodule Broken do
+    defexception [:seen]
+
+    @impl Exception
+    def message(_error), do: "it broke"
+  end
+
   defmodule Echo do
     use Shifu.Plugin
 
@@ -319,17 +326,40 @@ defmodule Shifu.SessionProcessTest do
       await(fn -> List.last(types(context)) == :run_finished end)
     end
 
+    test "has neither its answer nor the fields of its exception in the log", context do
+      whisper = "whisper of a plugin"
+
+      for {step, said} <- [
+            {fn _session -> {:ok, whisper} end, ":invalid_answer"},
+            {fn _session -> raise Broken, seen: whisper end, "it broke"}
+          ] do
+        context = %{context | id: "#{context.id} #{said}"}
+
+        log =
+          capture_log(fn ->
+            session = start(context, plugins: [])
+            :ok = Shifu.subscribe(session)
+            :ok = Shifu.add_plugin(session, Shifu.Held.name({First, propose: step}))
+            assert_receive {:shifu, _id, {:notice, {:plugin_crashed, _crash}}}
+            :ok = Shifu.close_session(session)
+          end)
+
+        assert log =~ said
+        refute log =~ whisper
+      end
+    end
+
     test "is not asked at all if the limit makes no sense", context do
       for max <- [0, "100", nil] do
         options = [id: context.id, tape: context.storage, max_proposals: max]
-        assert Shifu.start_session(options) == {:error, {:invalid_option, {:max_proposals, max}}}
+        assert Shifu.start_session(options) == {:error, {:invalid_option, :max_proposals}}
       end
     end
 
     test "rejects invalid plugin restart delays and leftover timeouts", context do
       for option <- [:plugin_restart_delay, :leftover_timeout], value <- [-1, "200", nil] do
         options = [{option, value}, id: context.id, tape: context.storage]
-        assert Shifu.start_session(options) == {:error, {:invalid_option, {option, value}}}
+        assert Shifu.start_session(options) == {:error, {:invalid_option, option}}
       end
     end
 

@@ -77,18 +77,17 @@ defmodule Shifu.Kernel.SessionSupervisor do
   end
 
   defp max_proposals(max) when max == :infinity or (is_integer(max) and max > 0), do: :ok
-  defp max_proposals(other), do: {:error, {:invalid_option, {:max_proposals, other}}}
+  defp max_proposals(_other), do: {:error, {:invalid_option, :max_proposals}}
 
   defp max_run_restarts(max) when is_integer(max) and max >= 0, do: :ok
-  defp max_run_restarts(other), do: {:error, {:invalid_option, {:max_run_restarts, other}}}
+  defp max_run_restarts(_other), do: {:error, {:invalid_option, :max_run_restarts}}
 
   defp plugin_restart_delay(delay) when is_integer(delay) and delay >= 0, do: :ok
 
-  defp plugin_restart_delay(other),
-    do: {:error, {:invalid_option, {:plugin_restart_delay, other}}}
+  defp plugin_restart_delay(_other), do: {:error, {:invalid_option, :plugin_restart_delay}}
 
   defp leftover_timeout(timeout) when is_integer(timeout) and timeout >= 0, do: :ok
-  defp leftover_timeout(other), do: {:error, {:invalid_option, {:leftover_timeout, other}}}
+  defp leftover_timeout(_other), do: {:error, {:invalid_option, :leftover_timeout}}
 
   @doc """
   Starts a Session under `Shifu.Sessions`, and waits until its plugins have said what

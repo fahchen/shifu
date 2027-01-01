@@ -176,7 +176,7 @@ end
 plugins: [{MyApp.Approval, on_crash: :skip}]   # 以应用写的为准
 ```
 
-应用每次坏了都收到 `{:plugin_crashed, crash}`，试完还坏，两种标记都再收到一条 `{:plugin_failed, plugin}`。（已定）
+应用每次坏了都收到 `{:plugin_crashed, crash}`，试完还坏，两种标记都再收到一条 `{:plugin_failed, plugin}`。（已定）回答不认识的东西时，`crash.reason` 是 `:invalid_answer`，不带那个回答，因为里面可能有密钥。日志里也只有异常的说明，没有它的字段。
 
 `Approval` 一问就崩，模型要跑 `delete_files`：
 

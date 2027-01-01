@@ -38,9 +38,9 @@ defmodule Shifu.Kernel.Setup do
   @parts [:tools, :private, :children, :required_tools, :whole_tape]
 
   @doc "Checks what `init` of a plugin answered, see `t:Shifu.Kernel.Callback.check/0`."
-  @spec check(answer :: term()) :: {:ok, map()} | {:error, {:invalid_answer, term()}}
+  @spec check(answer :: term()) :: {:ok, map()} | {:error, :invalid_answer}
   def check(answer),
-    do: if(parts?(answer), do: {:ok, answer}, else: {:error, {:invalid_answer, answer}})
+    do: if(parts?(answer), do: {:ok, answer}, else: {:error, :invalid_answer})
 
   defp parts?(%{} = parts) when not is_struct(parts) do
     lists = Enum.map(@parts -- [:private, :whole_tape], &Map.get(parts, &1, []))

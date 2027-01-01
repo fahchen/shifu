@@ -168,6 +168,9 @@ The first version. Nothing is released yet.
   plugin}}`, those in the background too. The sixth time in a row the plugin is skipped, or the
   Session ends, as `:on_crash` says. A child spec that is wrong stops only that plugin, with
   `{:plugin_processes_failed, plugin, reason}`.
+- **Errors and logs name what is wrong and don't show it.** An option that is wrong is
+  `{:invalid_option, option}` or `{:invalid_option, plugin, option}`, without its value, and a
+  callback that returned what it may not breaks with `:invalid_answer`.
 - **Tools.** A `Shifu.Tool` is a function with a JSON Schema for its arguments and results,
   which the kernel checks. It can show output while it runs, and set values in `assigns`. One
   that crashes takes along what it was linked to. Its `idempotency_key` has the line and the
