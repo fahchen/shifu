@@ -106,8 +106,8 @@ defmodule Shifu.Kernel.Runtime do
         `Shifu.Kernel.LinePlugins`
       * `rewinding` - the call whose rewind goes on, `nil` if none
       * `forks` - the processes of the forks that this line has opened
-      * `passed_on` - who waits for the answer of a fork that was started for that, by the
-        monitor of its process
+      * `passed_on` - who waits for the answer of another process, such as a fork that was
+        started for that, by the monitor of that process
       * `kernel` - the state as of the last entry this knows of, `nil` until the Tape was
         read once
       * `behind` - `nil`, or the state plugins have last seen and the entries since
@@ -1160,6 +1160,11 @@ defmodule Shifu.Kernel.Runtime do
     announce(runtime, runtime.line, notice)
   end
 
+  @doc "Has whoever waits hear of it if the process that is to answer ends before it has."
+  @spec pass_on(t(), pid(), GenServer.from()) :: t()
+  def pass_on(%__MODULE__{} = runtime, pid, from),
+    do: put_in(runtime.passed_on[Process.monitor(pid)], from)
+
   @doc """
   The same for a notice of any line, without the log. The followers are at the main line, so
   that goes up the way of the entries, and comes in their order.
@@ -1259,12 +1264,12 @@ defmodule Shifu.Kernel.Runtime do
   defp log(runtime, notice),
     do: Logger.warning("shifu Session #{session_id(runtime)}: #{inspect(notice)}")
 
+  # The fields of an exception may hold what it is about. What its message says is up to it.
+  defp broken(reason) when is_exception(reason), do: Exception.format_banner(:error, reason)
+  defp broken(reason), do: inspect(reason)
+
   defp warn(runtime, what, reason),
     do: Logger.warning("shifu #{what} of #{session_id(runtime)}: #{inspect(reason)}")
 
   defp number(runtime), do: runtime.kernel.session.number
 end
-  # The fields of an exception may hold what it is about. What its message says is up to it.
-  defp broken(reason) when is_exception(reason), do: Exception.format_banner(:error, reason)
-  defp broken(reason), do: inspect(reason)
-

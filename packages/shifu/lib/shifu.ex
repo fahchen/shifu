@@ -39,7 +39,7 @@ defmodule Shifu do
   its answer is `:ok`: keep it until then.
   """
 
-  import Shifu.Entry, only: [is_from: 1]
+  import Shifu.Entry, only: [is_from: 1, is_position: 1]
 
   alias Shifu.Entry
   alias Shifu.Kernel.Callback
@@ -698,13 +698,13 @@ defmodule Shifu do
 
   A call that was cut off by a crash may have no outcome on the Tape, see `Shifu.Entry`, so
   ask here instead of looking for one. This reads the whole Tape. `{:rejected, :not_found}`
-  means that there is no such call.
+  means that there is no such call. If the read breaks, it is `{:error, reason}`.
   """
   @spec call_state(session(), Entry.call_id()) ::
           {:ok, :running | {Entry.outcome(), term()}}
           | {:rejected, :not_found}
           | {:error, term()}
-  def call_state(session, call_id) do
+  def call_state(session, call_id) when is_position(call_id) do
     with {:ok, :none} <- ask(session, @main, {:call_state, call_id}, :infinity),
          do: {:rejected, :not_found}
   end

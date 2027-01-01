@@ -64,6 +64,19 @@ defmodule Shifu.RestartTest do
     assert Shifu.call_state(session, id) == {:ok, {:unknown, :lost}}
   end
 
+  test "says so if what looks for a call is killed, and takes only the ID of one", context do
+    session = open(context, %{}, [])
+    _state = rest(context)
+
+    FaultyTape.break(context.faults, :read, fn _id, _seen, _opts ->
+      Process.exit(self(), :kill)
+    end)
+
+    assert Shifu.call_state(session, {"main", 1}) == {:error, {:no_reply, :killed}}
+    assert Shifu.call_state(session, {"main", 1}) == {:rejected, :not_found}
+    assert_raise FunctionClauseError, fn -> Shifu.call_state(session, {"main", 0}) end
+  end
+
   test "with a try that is left", context do
     session =
       open(context, %{"a" => blocks(self(), max_retries: 1, retry_delay: 1)}, [{"a", %{}, []}])
