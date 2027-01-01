@@ -306,6 +306,14 @@ defmodule Shifu.SessionCase do
     :exit, _gone -> false
   end
 
+  # Plugins that break while they catch up wait on the line, not in a callback.
+  defp replay_waiting?(context) do
+    match?(
+      %{runtime: %{group: %{by: nil, timer: timer}}} when is_reference(timer),
+      :sys.get_state(thread(context))
+    )
+  end
+
   defp at_rest?(%{group: nil, advancing?: false} = runtime),
     do: Runtime.current?(runtime) or not runtime.set_up?
 
@@ -350,7 +358,14 @@ defmodule Shifu.SessionCase do
   @spec more_tries(map(), pos_integer()) :: Shifu.Kernel.Thread.t()
   def more_tries(context, count \\ 5) do
     _state = rest(context)
-    for(_try <- 1..count, do: next_try(context)) |> List.last()
+
+    # A try that is not waiting yet is left for its timer. The delays double, and
+    # the last ones are longer than the tests wait.
+    for _try <- 1..count do
+      await(fn -> retrying?(context) or replay_waiting?(context) end)
+      next_try(context)
+    end
+    |> List.last()
   end
 
   @doc """
