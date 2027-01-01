@@ -237,8 +237,9 @@ defmodule Shifu.Plugins.ModelInSessionTest do
     session = start_model(context, service, model: model)
     :ok = Shifu.subscribe(session)
     :ok = send_and_wait(session, "m1", "hi")
-    assert_receive {:closed, 1}, 600
-    assert_receive {:closed, 2}, 600
+    # Much longer than it takes, so that it is over only if they never come.
+    assert_receive {:closed, 1}, 5_000
+    assert_receive {:closed, 2}, 5_000
     await(fn -> model_failed?(context) end)
 
     assert_receive {:shifu, _id, {:notice, {:retrying, {"main", 4}, :timeout}}}
