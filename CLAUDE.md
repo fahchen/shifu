@@ -57,7 +57,7 @@ project, which is:
 
 Do not push if it fails. Fix all issues first.
 
-CI also runs `python3 .github/check_links.py`, which finds relative links that lead nowhere.
+CI also runs `elixir .github/check_links.exs`, which finds relative links that lead nowhere.
 
 If a check can't run in your environment, run the others and name the one that didn't run in the commit message and the PR.
 

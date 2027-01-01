@@ -16,8 +16,10 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
+      - name: Install Elixir and Erlang via mise
+        uses: jdx/mise-action@v4
       - name: Check the links between files
-        run: python3 .github/check_links.py
+        run: elixir .github/check_links.exs
 
   test:
     runs-on: ubuntu-24.04
@@ -90,7 +92,11 @@ jobs:
       - name: Show the lines without coverage
         if: failure()
         run: |
-          python3 "$GITHUB_WORKSPACE/.github/uncovered.py"
+          for file in cover/*.html; do
+            grep -A3 'class="miss"' "$file" |
+              sed -nE 's/.*id="L([0-9]+)".*/\1/p; s/.*class="source"><code>(.*)<\/code>.*/\1/p' |
+              paste - - | sed "s|^|$(basename "$file" .html):|"
+          done
           echo "PROJECT_NAME=$(basename "$PWD")" >> "$GITHUB_ENV"
 
       - name: Upload the coverage report
