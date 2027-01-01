@@ -85,3 +85,8 @@ jobs:
 
       - name: Run tests
         run: ${{ matrix.test }}
+
+      # The table of the run before names only the module.
+      - name: Show the lines without coverage
+        if: failure()
+        run: python3 "$GITHUB_WORKSPACE/.github/uncovered.py"
