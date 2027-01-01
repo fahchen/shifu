@@ -302,6 +302,25 @@ defmodule Shifu.ForkingTest do
       assert outcomes(context, "wait") == [{:cancelled, nil}]
     end
 
+    test "is refused from inside of another call, which waits for it", context do
+      test = self()
+
+      outer = fn _args, tool_context ->
+        send(test, {:inner, Shifu.Tool.call(tool_context, "undo", %{})})
+        {:ok, "went on"}
+      end
+
+      undo = fn _args, _context -> {:rewind, :last_input, "back"} end
+      tools = %{"outer" => [run: outer], "undo" => [run: undo]}
+      session = open_session(%{context | toolbox: Map.merge(context.toolbox, tools)})
+      script(context, [[{"outer", %{}}]])
+      :ok = say(context, session, "m1", "look")
+      assert_received {:inner, {:ok, {:error, :busy}}}
+      assert outcomes(context, "undo") == [{:error, :busy}]
+      assert outcomes(context, "outer") == [{:ok, "went on"}]
+      assert went_back(context) == 0
+    end
+
     test "of two in one answer goes back once", context do
       session = open_session(context)
       script(context, [[rewind("one"), rewind("two")]])

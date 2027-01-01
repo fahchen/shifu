@@ -190,7 +190,8 @@ defmodule Shifu.Tool do
       path of the line, `{"main", 0}` for a blank start, or `:last_input`, which is right
       after the last input that no rewind has left. It waits for the other calls of the Run. If it
       can't be done, nothing goes back and the call is an `:error`: `:busy` with a
-      call in the background, or with another such call before it,
+      call in the background, with another such call before it, or if this one was asked for
+      from inside of another,
       `:in_background` if this one is, `{:no_such_position, to}`, `:no_input`,
       `:stopped`, the reason of a plugin that denies the text, or what kept a
       plugin from starting. See `Shifu.Forking`.

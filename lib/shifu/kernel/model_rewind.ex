@@ -57,7 +57,7 @@ defmodule Shifu.Kernel.ModelRewind do
     cond do
       call.stopping or Plugin.stopping?(session) -> {:error, :stopped}
       call.mode == :background -> {:error, :in_background}
-      busy?(runtime, id, Enum.reject(others, &(elem(&1, 0) in inside))) -> {:error, :busy}
+      busy?(runtime, id, call, Enum.reject(others, &(elem(&1, 0) in inside))) -> {:error, :busy}
       others != [] -> :wait
       not on_path?(runtime, to) -> {:error, {:no_such_position, to}}
       true -> :go
@@ -78,8 +78,10 @@ defmodule Shifu.Kernel.ModelRewind do
   end
 
   # What doesn't end by itself before the Run goes on, a fork, and the first of
-  # several rewinds goes before the others.
-  defp busy?(runtime, id, others) do
+  # several rewinds goes before the others. Whoever asked for one from inside waits for it.
+  defp busy?(_runtime, _id, %{source: {:call, _holder}}, _others), do: true
+
+  defp busy?(runtime, id, _call, others) do
     Enum.any?(others, fn {other, open} ->
       open.mode == :background or open.fork or (other < id and wants?(runtime, other))
     end)
