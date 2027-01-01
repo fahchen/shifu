@@ -6,8 +6,10 @@ exclude_test_files = {:files, %{excluded: ["test/"]}}
       name: "default",
       files: %{
         included: [
+          # Of each project, which finds this file above its own folder.
           "lib/",
-          "examples/",
+          "plugins/",
+          "scripts/",
           "stress/",
           "test/"
         ],

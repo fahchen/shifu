@@ -9,7 +9,7 @@ defmodule Shifu.Examples.Compaction do
         DefaultLoop
       ]
 
-  It decides when, how much and which model. The `Shifu.DefaultLoop` replaces the
+  It decides when, how much and which model. The `Shifu.Plugins.DefaultLoop` replaces the
   messages. This stands before it, to get its turn before the model does.
 
   ## Options
@@ -24,7 +24,7 @@ defmodule Shifu.Examples.Compaction do
       Leave room for the next messages and the answer.
     * `:keep` - how many of the last messages stay word for word, 10 by default.
       More of them stay if they belong together, see
-      `Shifu.DefaultLoop.split_messages/2`, or if the model hasn't seen them yet.
+      `Shifu.Plugins.DefaultLoop.split_messages/2`, or if the model hasn't seen them yet.
     * `:prompt` - what the user who asks for the summary says
 
   The next summary includes the one before. All of them are on the Tape, so a restart
@@ -41,8 +41,8 @@ defmodule Shifu.Examples.Compaction do
 
   use Shifu.Plugin
 
-  alias Shifu.DefaultLoop
   alias Shifu.Entry
+  alias Shifu.Plugins.DefaultLoop
 
   @tool "compact"
   @tries 3

@@ -2,12 +2,31 @@
 
 Event-sourced agent runtime for Elixir/OTP.
 
+## Layout
+
+Three mix projects, each with its own `mix.exs`, `mix.lock`, tests and docs:
+
+- `packages/shifu`: the kernel, on Hex as `shifu`. Its code names no plugin, and its tests use
+  the small loop and the small tools in `test/support`.
+- `packages/shifu_plugins`: the plugins that come with it, on Hex as `shifu_plugins`, all below
+  `Shifu.Plugins`.
+- `examples`: plugins and scripts to read and to copy. It isn't published.
+
+Run `mix` in the folder of the project. The last two take `shifu` from this repository because
+`mise.toml` sets `SHIFU_LOCAL=1`. Without mise, set that yourself. To build the package of
+`shifu_plugins`, unset it: `env -u SHIFU_LOCAL mix hex.build`.
+
+Once `shifu` is on Hex, a release of `shifu_plugins` has to be preceded by a run of its tests
+against that `shifu`, without `SHIFU_LOCAL`. That has yet to be set up.
+
+The spec is in `docs/architecture` of each package, and the decisions behind it in `docs/tdr`.
+
 ## Rules by stage
 
 Read the file before you begin with the stage. To review code, read all three.
 
 - **Plan**, what to build and where: `docs/agents/plan.md`
-- **Implement**, code in `lib/` or `examples/`: `docs/agents/implement.md`
+- **Implement**, code in `lib/` of a package or in `examples/`: `docs/agents/implement.md`
 - **Test**, a test that you write or change, or one that fails: `docs/agents/test.md`
 
 Claude Code loads these files by itself, through the links in `.claude/rules/`, Codex through
@@ -25,16 +44,20 @@ knowing what led to it.
 Elixir and Erlang versions are in `mise.toml`. Run `mise install` to get them.
 
 While you write code, run only the tests that the change touches. Once the feature is
-written, run `mix precommit` once before you push. It runs:
+written, run `mise run precommit` once before you push. It runs `mix precommit` in each
+project, which is:
 
 - `compile --warnings-as-errors`
 - `deps.unlock --unused`
 - `format`
 - `credo --strict`
 - `dialyzer`
-- `test --cover` (coverage threshold is 100%, so an uncovered branch fails the build)
+- `test --cover` (in the packages the threshold is 100%, each with its own tests, so an
+  uncovered branch fails the build; `examples` runs `test` and has no threshold)
 
-Do not push if `mix precommit` fails. Fix all issues first.
+Do not push if it fails. Fix all issues first.
+
+CI also runs `elixir .github/check_links.exs`, which finds relative links that lead nowhere.
 
 If a check can't run in your environment, run the others and name the one that didn't run in the commit message and the PR.
 

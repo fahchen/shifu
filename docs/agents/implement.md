@@ -1,7 +1,9 @@
 ---
 paths:
-  - "lib/**/*.{ex,exs}"
-  - "examples/**/*.{ex,exs}"
+  - "packages/shifu/lib/**/*.{ex,exs}"
+  - "packages/shifu_plugins/lib/**/*.{ex,exs}"
+  - "examples/plugins/**/*.{ex,exs}"
+  - "examples/scripts/**/*.{ex,exs}"
 ---
 
 # Implement

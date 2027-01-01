@@ -11,9 +11,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  links:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Elixir and Erlang via mise
+        uses: jdx/mise-action@v4
+      - name: Check the links between files
+        run: elixir .github/check_links.exs
+
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - project: packages/shifu
+            test: mix test --cover
+          - project: packages/shifu_plugins
+            test: mix test --cover
+          # Without a threshold.
+          - project: examples
+            test: mix test
+    defaults:
+      run:
+        working-directory: ${{ matrix.project }}
     env:
       FORCE_COLOR: 1
     steps:
@@ -28,11 +52,11 @@ jobs:
         uses: actions/cache@v6
         with:
           path: |
-            deps
-            _build
-          key: ${{ runner.os }}-${{ hashFiles('mise.toml') }}-${{ hashFiles('**/mix.lock') }}
+            ${{ matrix.project }}/deps
+            ${{ matrix.project }}/_build
+          key: ${{ runner.os }}-${{ matrix.project }}-${{ hashFiles('mise.toml') }}-${{ hashFiles(format('{0}/mix.lock', matrix.project)) }}
           restore-keys: |
-            ${{ runner.os }}-${{ hashFiles('mise.toml') }}-
+            ${{ runner.os }}-${{ matrix.project }}-${{ hashFiles('mise.toml') }}-
       - name: Install dependencies
         run: mix deps.get
       - name: Compile deps
@@ -53,13 +77,48 @@ jobs:
       - name: Cache Dialyzer PLT
         uses: actions/cache@v6
         with:
-          path: priv/plts
-          key: plt-${{ runner.os }}-${{ hashFiles('mise.toml') }}-${{ hashFiles('**/mix.lock') }}
+          path: ${{ matrix.project }}/priv/plts
+          key: plt-${{ runner.os }}-${{ matrix.project }}-${{ hashFiles('mise.toml') }}-${{ hashFiles(format('{0}/mix.lock', matrix.project)) }}
           restore-keys: |
-            plt-${{ runner.os }}-${{ hashFiles('mise.toml') }}-
+            plt-${{ runner.os }}-${{ matrix.project }}-${{ hashFiles('mise.toml') }}-
 
       - name: Run Dialyzer
         run: mix dialyzer --format github
 
       - name: Run tests
-        run: mix test --cover
+        run: ${{ matrix.test }}
+
+      # The table of the run before names only the module.
+      - name: Show the lines without coverage
+        id: uncovered
+        if: failure()
+        uses: actions/github-script@v9
+        env:
+          PROJECT: ${{ matrix.project }}
+        with:
+          script: |
+            const fs = require("fs")
+            const path = require("path")
+            const cover = path.join(process.env.PROJECT, "cover")
+            const files = fs.existsSync(cover) ? fs.readdirSync(cover) : []
+
+            for (const file of files.filter((name) => name.endsWith(".html"))) {
+              const page = fs.readFileSync(path.join(cover, file), "utf8")
+              const missed = /<tr class="miss">.*?id="L(\d+)".*?<code>(.*?)<\/code>/gs
+              for (const [, line, code] of page.matchAll(missed))
+                core.info(`${path.parse(file).name}:${line}: ${code}`)
+            }
+
+            // The name of an artifact can't have a slash.
+            core.setOutput("project", path.basename(process.env.PROJECT))
+
+      - name: Upload the coverage report
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          # Each attempt needs a name of its own.
+          name: coverage-${{ steps.uncovered.outputs.project }}-${{ github.run_attempt }}
+          path: ${{ matrix.project }}/cover
+          # The examples have none, nor has a run that failed before the tests.
+          if-no-files-found: ignore
+          retention-days: 14
