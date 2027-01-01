@@ -786,6 +786,14 @@ defmodule Shifu.ContinueForkTest do
       pid
     end
 
+    # What the line above has written may come before that.
+    defp await_stop(fork) do
+      await(fn ->
+        {:messages, messages} = Process.info(fork, :messages)
+        Enum.any?(messages, &match?({:"$gen_cast", {:stop_work, _call}}, &1))
+      end)
+    end
+
     # A call of the model that has a fork do `task`, on which that waits.
     defp at_work(context, session, line, task) do
       plan(context, fn
@@ -831,7 +839,7 @@ defmodule Shifu.ContinueForkTest do
       line = Forked.name(context, "a")
       assert Shifu.stop(session, "s1", Lines.opening(line)) == :ok
       fork = thread_of(context, line)
-      await_mail(fork, 1)
+      await_stop(fork)
       send(writer, :give_up)
       assert await(fn -> Forked.outcome(context, "a") end) == {:cancelled, nil}
       assert :ok = write.()
@@ -917,7 +925,7 @@ defmodule Shifu.ContinueForkTest do
       line = Forked.name(context, "a")
       fork = thread_of(context, line)
       assert Shifu.stop(session, "s1", Lines.opening(line)) == :ok
-      await_mail(fork, 1)
+      await_stop(fork)
       send(writer, :go_on)
       assert await(fn -> Forked.outcome(context, "a") end) == {:cancelled, nil}
       assert types(context, line, :input_received) == []
