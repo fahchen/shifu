@@ -1256,6 +1256,9 @@ defmodule Shifu.Kernel.Runtime do
   defp log(runtime, {:unchecked_result, call_id, _result}),
     do: log(runtime, {:unchecked_result, call_id})
 
+  defp log(runtime, {:plugin_processes_started, _plugin} = notice),
+    do: Logger.debug("shifu Session #{session_id(runtime)}: #{inspect(notice)}")
+
   defp log(runtime, notice),
     do: Logger.warning("shifu Session #{session_id(runtime)}: #{inspect(notice)}")
 
