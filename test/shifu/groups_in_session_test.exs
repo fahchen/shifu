@@ -64,8 +64,7 @@ defmodule Shifu.GroupsInSessionTest do
   end
 
   defp switch(on?) do
-    {:ok, switch} = Agent.start_link(fn -> on? end)
-    switch
+    start_supervised!({Agent, fn -> on? end}, id: make_ref())
   end
 
   defp on?(switch), do: Agent.get(switch, & &1)

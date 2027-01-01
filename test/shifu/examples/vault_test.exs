@@ -15,7 +15,9 @@ defmodule Shifu.Examples.VaultTest do
   def now(vault), do: Agent.get(vault, & &1.now)
 
   setup context do
-    {:ok, vault} = Agent.start_link(fn -> %{answer: {:ok, "made-up-1"}, now: 0} end)
+    vault =
+      start_supervised!({Agent, fn -> %{answer: {:ok, "made-up-1"}, now: 0} end}, id: make_ref())
+
     name = {:global, {__MODULE__, context.test}}
 
     opts = [

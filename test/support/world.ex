@@ -82,12 +82,11 @@ defmodule Shifu.World do
 
   Returns the entries on the Tape, the last status and how often each call ran.
   """
-  @spec play(keyword()) :: %{entries: [Entry.t()], status: map(), runs: map()}
-  def play(opts) do
+  @spec play(keyword(), pid()) :: %{entries: [Entry.t()], status: map(), runs: map()}
+  def play(opts, runs) do
     {session, scenario} = Keyword.split(opts, [:id, :tape, :plugins, :snapshot_every])
     {seed, scenario} = Keyword.pop(scenario, :seed, 0)
     scenario = @defaults |> Keyword.merge(scenario) |> Map.new()
-    {:ok, runs} = Agent.start_link(fn -> %{} end)
 
     tape = Tape.new(session[:id], session[:tape])
 

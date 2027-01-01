@@ -69,8 +69,7 @@ defmodule Shifu.SecretsTest do
   def from_function, do: {:ok, "made-up-function-token"}
 
   defp vault(answer) do
-    {:ok, pid} = Elixir.Agent.start_link(fn -> answer end)
-    pid
+    start_supervised!({Elixir.Agent, fn -> answer end}, id: make_ref())
   end
 
   defp change(vault, answer), do: Elixir.Agent.update(vault, fn _old -> answer end)

@@ -199,7 +199,7 @@ defmodule Shifu.AssignTest do
     end
 
     test "doesn't lose them while a plugin breaks on its result", context do
-      {:ok, broken} = Agent.start_link(fn -> true end)
+      broken = start_supervised!({Agent, fn -> true end}, id: make_ref())
 
       break = fn _session, entry ->
         if entry.type == :assigns_changed and Agent.get(broken, & &1),

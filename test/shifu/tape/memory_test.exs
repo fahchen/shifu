@@ -36,8 +36,8 @@ defmodule Shifu.Tape.MemoryTest do
     assert Process.info(self(), :messages) == {:messages, []}
   end
 
-  test "a server that is gone is no timeout", %{tape: tape, server: server} do
-    :ok = Agent.stop(server)
+  test "a server that is gone is no timeout", %{tape: tape} do
+    :ok = stop_supervised!(Shifu.Tape.Memory)
     assert {:noproc, _call} = catch_exit(Tape.read(tape))
   end
 end

@@ -336,7 +336,7 @@ defmodule Shifu.SecretsRedactTest do
     end
 
     test "of the old and the new value of a secret that changed on the way", context do
-      {:ok, value} = Elixir.Agent.start_link(fn -> "made-up-old-value" end)
+      value = start_supervised!({Elixir.Agent, fn -> "made-up-old-value" end}, id: make_ref())
       opts = [secrets: %{"github" => {Vault, fetcher(value)}}]
 
       twice =
@@ -356,15 +356,14 @@ defmodule Shifu.SecretsRedactTest do
 
     # A source that gives what the Agent has right now.
     defp fetcher(value) do
-      {:ok, source} =
-        Elixir.Agent.start_link(fn -> fn -> {:ok, Elixir.Agent.get(value, & &1)} end end)
-
-      source
+      start_supervised!({Elixir.Agent, fn -> fn -> {:ok, Elixir.Agent.get(value, & &1)} end end},
+        id: make_ref()
+      )
     end
 
     test "of a short secret comes with a warning that has the name only", context do
       short = "made7by"
-      {:ok, value} = Elixir.Agent.start_link(fn -> short end)
+      value = start_supervised!({Elixir.Agent, fn -> short end}, id: make_ref())
 
       opts = [secrets: %{"pin" => {Vault, fetcher(value)}}]
       toolbox = %{"use" => reading(&{:ok, "pin is " <> &1}, "pin")}
@@ -386,7 +385,7 @@ defmodule Shifu.SecretsRedactTest do
     end
 
     test "warns as well when a secret got short since the start", context do
-      {:ok, value} = Elixir.Agent.start_link(fn -> "long-enough-at-first" end)
+      value = start_supervised!({Elixir.Agent, fn -> "long-enough-at-first" end}, id: make_ref())
       opts = [secrets: %{"pin" => {Vault, fetcher(value)}}]
       toolbox = %{"use" => reading(&{:ok, &1}, "pin")}
 
@@ -426,8 +425,7 @@ defmodule Shifu.SecretsRedactTest do
     end
 
     defp constant(value) do
-      {:ok, source} = Elixir.Agent.start_link(fn -> fn -> {:ok, value} end end)
-      source
+      start_supervised!({Elixir.Agent, fn -> fn -> {:ok, value} end end}, id: make_ref())
     end
 
     test "can be turned off, and the read still has no value", context do

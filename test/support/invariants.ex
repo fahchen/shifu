@@ -29,7 +29,7 @@ defmodule Shifu.Invariants do
   @doc """
   Checks a Session that has come to rest.
 
-  Takes what `Shifu.World.play/1` returns, and the plugins the Session had. A
+  Takes what `Shifu.World.play/2` returns, and the plugins the Session had. A
   `Shifu.Examples.Budget` must have allowed two requests.
   """
   @spec check(%{entries: [Entry.t()], status: map(), runs: map()}, [module()]) :: [String.t()]

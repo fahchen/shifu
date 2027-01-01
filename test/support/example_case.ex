@@ -33,7 +33,7 @@ defmodule Shifu.ExampleCase do
   processes of the Session do, or a stop arrives. That is tried with the first
   group, the second and so on. Returns what is wrong.
 
-  Takes the options of `Shifu.World.play/1`. The Tapes are in memory, unless
+  Takes the options of `Shifu.World.play/2`. The Tapes are in memory, unless
   there is a `:tape`. With `:faults` there is also a `Shifu.Flaky` that breaks that
   many times.
   """
@@ -43,14 +43,16 @@ defmodule Shifu.ExampleCase do
       for what <- [:kill_thread, :kill_session, :stop], group <- 1..@appends, do: {what, group}
 
     for(break <- [:nothing | walks], seed <- 1..@seeds, do: {break, seed})
-    |> Task.async_stream(&problems(plugins, scenario, &1), ordered: false, timeout: 60_000)
+    |> Enum.map(&prepare(plugins, scenario, &1))
+    |> Task.async_stream(&problems/1, ordered: false, timeout: 60_000)
     |> Enum.flat_map(fn {:ok, problems} -> problems end)
   end
 
-  defp problems(plugins, scenario, {break, seed}) do
+  defp prepare(plugins, scenario, {break, seed}) do
     id = "#{inspect(break)} #{System.unique_integer([:positive])}"
-    {:ok, server} = Tape.Memory.start_link([])
-    {:ok, faults} = FaultyTape.start_link([])
+    server = start_supervised!(Tape.Memory, id: make_ref())
+    faults = start_supervised!(FaultyTape, id: make_ref())
+    runs = start_supervised!({Agent, fn -> %{} end}, id: make_ref())
     plan(faults, id, break)
 
     {count, scenario} = Keyword.pop(scenario, :faults, 0)
@@ -58,16 +60,21 @@ defmodule Shifu.ExampleCase do
     {{adapter, opts}, scenario} = Keyword.pop(scenario, :tape, {Tape.Memory, server: server})
     tape = {FaultyTape, [adapter: adapter, faults: faults] ++ opts}
     seed = :erlang.phash2({scenario, break, seed})
-    played = World.play([id: id, plugins: plugins, tape: tape, seed: seed] ++ scenario)
+    opts = [id: id, plugins: plugins, tape: tape, seed: seed] ++ scenario
+    {break, opts, runs}
+  end
 
-    for problem <- Invariants.check(played, Enum.map(plugins, &name/1)),
+  defp problems({break, opts, runs}) do
+    played = World.play(opts, runs)
+
+    for problem <- Invariants.check(played, Enum.map(opts[:plugins], &name/1)),
         do: {break, problem, Enum.map_join(played.entries, "\n", &show/1)}
   end
 
   defp flaky(0), do: []
 
   defp flaky(count) do
-    {:ok, faults} = Flaky.start_link(count)
+    faults = start_supervised!(%{id: make_ref(), start: {Flaky, :start_link, [count]}})
     [{Flaky, faults: faults, timeout: 20}]
   end
 
