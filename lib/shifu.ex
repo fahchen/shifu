@@ -625,7 +625,8 @@ defmodule Shifu do
   closed by itself if the line that it was opened from goes back to before that, see `rewind/4`,
   or if it kept breaking.
 
-  It waits for as long as that can't be written.
+  It waits for as long as the fork takes to stop. While the storage is known to be down, the
+  answer is `{:error, :storage_down}`, and nothing is closed.
 
   `{:error, {:no_such_line, line}}` if there is no such fork.
   """
@@ -827,8 +828,9 @@ defmodule Shifu do
     * `{:session_failed, reason}` - the Session ends right after this, because its
       storage didn't work for a minute, `{:storage, reason}`, or a plugin that may not be
       skipped broke with every try, `{:plugin_crashed, plugin}`: its `init` after a restart,
-      or its process. If it ends because its processes crash too often, there is no notice,
-      see `monitor_session/1`.
+      or its process. It is `:background_run_crashed` if the process that runs the calls in
+      the background kept crashing. If it ends because its processes crash too often, there is
+      no notice, see `monitor_session/1`.
     * `{:invalid_proposal, plugin, reason, entry}` - the plugin proposed something that
       isn't allowed, so all of its proposal was dropped and the next plugin was asked
     * `{:left_processes, plugin, callback}` - the callback returned and left processes that

@@ -44,7 +44,7 @@ summary: 每条线最多一个前台的 Run，另有一个常驻的 background R
 - 每条线同时最多一个前台的 Run，和一个 background Run。background Run 负责调度，常驻。
 - `Plugin` 知道自己的每个 Task 属于哪个 Run，那个 Run 没了就停掉。
 - 插件崩溃只影响这条线上的这个插件。
-- 补的那一条由 background Run 写，通知应用，不为它开新的 Run，模型在下一个 Run 里看到。写了 `max_retries` 的也一样，不重跑：次数只在 `Plugin` 活着时数，不为它另外记。
+- 补的那一条由 `Thread` 写，通知应用，不为它开新的 Run，模型在下一个 Run 里看到。写了 `max_retries` 的也一样，不重跑：次数只在 `Plugin` 活着时数，不为它另外记。
 
 见 [background Run](../../architecture/runs.md#background-run) 和[谁坏了会怎样](../../architecture/processes.md#谁坏了会怎样)。
 
