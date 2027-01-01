@@ -378,13 +378,18 @@ defmodule Stress.Check do
 
   defp copy?(_copy, _other), do: false
 
+  @doc "The name of the fork that a call opens."
+  @spec child(Entry.call_id()) :: Entry.line()
+  def child({"main", number}), do: "#{number}"
+  def child({line, number}), do: "#{line}/#{number}"
+
   @doc "Whether a fork was closed, or one that it is below."
   @spec closed?(tree(), Entry.line()) :: boolean()
   def closed?(tree, line) do
     never =
       for {_at, %{type: :call_finished, data: %{call_id: call, meta: %{opened: false}}}} <-
             tree.entries,
-          do: Stress.Workload.child(call)
+          do: child(call)
 
     closed = for {fork, tip} <- tree.tips, tree.entries[tip].type == :fork_closed, do: fork
     Enum.any?(closed ++ never, &within?(line, &1))

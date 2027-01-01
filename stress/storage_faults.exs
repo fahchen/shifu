@@ -200,7 +200,7 @@ defmodule Stress.StorageFaults do
     own = for %{line: ^fork} = entry <- entries, do: entry
 
     given? = fn
-      %{type: :fork_started} -> fork == Workload.child(call)
+      %{type: :fork_started} -> fork == Check.child(call)
       entry -> match?(%{type: :input_received, data: %{input_id: {:shifu_fork, ^call}}}, entry)
     end
 
@@ -223,7 +223,7 @@ defmodule Stress.StorageFaults do
 
   defp fork(entries, call) do
     case Enum.find(entries, &(Entry.position(&1) == call)) do
-      %{type: :call_requested, data: %{fork: true}} -> Workload.child(call)
+      %{type: :call_requested, data: %{fork: true}} -> Check.child(call)
       %{type: :call_requested, data: %{fork: :continue, args: %{"line" => fork}}} -> fork
       _others -> nil
     end

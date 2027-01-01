@@ -535,7 +535,7 @@ defmodule Stress.Workload do
 
     forks =
       for %{type: :call_requested, data: %{fork: true}} = entry <- entries, into: %{} do
-        {Entry.position(entry), child(Entry.position(entry))}
+        {Entry.position(entry), Check.child(Entry.position(entry))}
       end
 
     # A fork that goes on from there cancels the call for itself, which doesn't count.
@@ -544,11 +544,6 @@ defmodule Stress.Workload do
         is_map_key(tree.tips, line),
         do: {line, data.outcome}
   end
-
-  @doc "The name of the fork that a call opens."
-  @spec child(Entry.call_id()) :: Entry.line()
-  def child({"main", number}), do: "#{number}"
-  def child({line, number}), do: "#{line}/#{number}"
 
   defp open_calls(session, line) do
     case Shifu.status(session, on(line)) do
