@@ -16,8 +16,8 @@ Run `mix` in the folder of the project. The last two take `shifu` from this repo
 `mise.toml` sets `SHIFU_LOCAL=1`. Without mise, set that yourself. To build the package of
 `shifu_plugins`, unset it: `env -u SHIFU_LOCAL mix hex.build`.
 
-Once `shifu` is on Hex, a release of `shifu_plugins` has to be preceded by a run of its tests
-against that `shifu`, without `SHIFU_LOCAL`. That has yet to be set up.
+A GitHub Release publishes a package to Hex, see `docs/releasing.md`. The Release workflow
+tests `shifu_plugins` against `shifu` from Hex, without `SHIFU_LOCAL`.
 
 The spec is in `docs/architecture` of each package, and the decisions behind it in `docs/tdr`.
 
