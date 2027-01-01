@@ -57,7 +57,6 @@ defmodule Shifu.SessionProcessTest do
       warning = "Session #{context.id} has a propose/1"
       assert capture_log(fn -> start(context) end) =~ warning
       other = %{context | id: context.id <> " 2"}
-      on_exit(fn -> Shifu.close_session(other.id) end)
 
       refute capture_log(fn -> start(other, plugins: [Passes]) end) =~
                "#{other.id} has a propose/1"
@@ -293,7 +292,6 @@ defmodule Shifu.SessionProcessTest do
             {:infinity, 251, nil}
           ] do
         context = %{context | id: "#{context.id} #{max}"}
-        on_exit(fn -> Shifu.close_session(context.id) end)
         session = start(context, plugins: [{First, propose: count}], max_proposals: max)
 
         await(fn ->

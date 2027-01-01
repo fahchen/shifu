@@ -914,7 +914,6 @@ defmodule Shifu.LinesTest do
             fork_call()
           ]) do
       context = %{context | id: "#{context.id} #{number}"}
-      on_exit(fn -> Shifu.close_session(context.id) end)
       session = start(context, plugins: [{Forger, entry: entry}])
       :ok = Shifu.subscribe(session)
       :ok = send_and_wait(session, "m1", "hi")

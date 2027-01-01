@@ -324,7 +324,9 @@ defmodule Shifu.ForkPluginsTest do
   end
 
   test "a fork with plugins that don't work ends with that", context do
-    {:ok, answers} = GenServer.start_link(Answers, self())
+    answers =
+      start_link_supervised!(%{id: Answers, start: {GenServer, :start_link, [Answers, self()]}})
+
     session = open(context)
     GenServer.cast(answers, :wait)
 
@@ -352,7 +354,9 @@ defmodule Shifu.ForkPluginsTest do
   end
 
   test "a fork that is on the Tape asks again until its plugins work", context do
-    {:ok, answers} = GenServer.start_link(Answers, self())
+    answers =
+      start_link_supervised!(%{id: Answers, start: {GenServer, :start_link, [Answers, self()]}})
+
     session = open(context)
     own = list(context, [{Asking, ask: answers}])
     {_tool, _held, first} = running(context, session, "a", plugins: own)
@@ -372,7 +376,9 @@ defmodule Shifu.ForkPluginsTest do
   end
 
   test "a fork waits for a change of the line it is from", context do
-    {:ok, answers} = GenServer.start_link(Answers, self())
+    answers =
+      start_link_supervised!(%{id: Answers, start: {GenServer, :start_link, [Answers, self()]}})
+
     session = open(context)
     GenServer.cast(answers, :wait)
 
@@ -404,7 +410,9 @@ defmodule Shifu.ForkPluginsTest do
   end
 
   test "a fork asks again when the process of the line it is from is gone", context do
-    {:ok, answers} = GenServer.start_link(Answers, self())
+    answers =
+      start_link_supervised!(%{id: Answers, start: {GenServer, :start_link, [Answers, self()]}})
+
     session = open(context)
     GenServer.cast(answers, :wait)
 
@@ -453,7 +461,9 @@ defmodule Shifu.ForkPluginsTest do
   end
 
   test "a plugin of a fork whose process breaks while init is asked is asked again", context do
-    {:ok, answers} = GenServer.start_link(Answers, self())
+    answers =
+      start_link_supervised!(%{id: Answers, start: {GenServer, :start_link, [Answers, self()]}})
+
     session = open(context)
     :ok = GenServer.cast(answers, :wait)
     :ok = fork_and_wait(session, "hi", id: "a", plugins: list(context, [{Asking, ask: answers}]))

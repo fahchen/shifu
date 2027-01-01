@@ -131,9 +131,7 @@ defmodule Shifu.Model.EditedAnswerTest do
   end
 
   defp other(context, number) do
-    context = %{context | id: "#{context.id} #{number}"}
-    on_exit(fn -> Shifu.close_session(context.id) end)
-    context
+    %{context | id: "#{context.id} #{number}"}
   end
 
   defp model(%{provider: provider}), do: provider

@@ -199,7 +199,7 @@ defmodule Shifu.AssignTest do
     end
 
     test "doesn't lose them while a plugin breaks on its result", context do
-      {:ok, broken} = Agent.start_link(fn -> true end)
+      broken = start_supervised!({Agent, fn -> true end}, id: make_ref())
 
       break = fn _session, entry ->
         if entry.type == :assigns_changed and Agent.get(broken, & &1),
@@ -320,7 +320,6 @@ defmodule Shifu.AssignTest do
             prepare_entry: fn session, entry -> {entry, [assign(session, :a, 1)]} end
           ] do
         context = %{context | id: "#{context.id} #{callback}"}
-        on_exit(fn -> Shifu.close_session(context.id) end)
         session = start(context, plugins: [{First, [{callback, answer}]}])
         :ok = Shifu.subscribe(session)
         input = Task.async(fn -> send_and_wait(session, "m1", "hi") end)

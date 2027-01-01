@@ -47,7 +47,6 @@ defmodule Shifu.Examples.FilesTest do
     assert File.read!(Path.join(dir, "lib/a.ex")) == "one two"
 
     context = %{context | id: context.id <> " again"}
-    on_exit(fn -> Shifu.close_session(context.id) end)
 
     edits = [
       {"new_file", %{"path" => "lib/a.ex", "content" => ""}},
@@ -59,7 +58,6 @@ defmodule Shifu.Examples.FilesTest do
              [error: :eexist, error: :enoent, error: "the text is there 0 times"]
 
     context = %{context | id: context.id <> " and again"}
-    on_exit(fn -> Shifu.close_session(context.id) end)
     edit = {"edit_file", %{"path" => "lib/a.ex", "old" => "two", "new" => "2"}}
     File.chmod!(Path.join(dir, "lib/a.ex"), 0o755)
     assert ask(context, [edit]) == [ok: "edited"]

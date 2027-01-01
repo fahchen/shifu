@@ -137,7 +137,7 @@ defmodule Shifu.PluginChangeFaultTest do
 
   test "a change that waits until plugins have caught up is over if they start over", context do
     test = self()
-    {:ok, way} = Agent.start_link(fn -> :break end)
+    way = start_supervised!({Agent, fn -> :break end}, id: make_ref())
 
     apply_entry = fn state, entry ->
       case entry.type == :stop_requested and Agent.get(way, & &1) do

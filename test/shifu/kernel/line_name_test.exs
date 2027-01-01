@@ -33,21 +33,37 @@ defmodule Shifu.Kernel.LineNameTest do
     assert GenServer.whereis(name.("1/2")) == nil
     assert {:badarg, _what} = catch_exit("1" |> name.() |> via() |> LineName.send(:hello))
 
-    {:ok, main} = Agent.start_link(fn -> :main end, name: name.("main"))
+    main =
+      start_supervised!(%{
+        id: :main,
+        start: {Agent, :start_link, [fn -> :main end, [name: name.("main")]]}
+      })
+
     assert GenServer.whereis(name.("1/2")) == main
     assert GenServer.whereis(own.("1/2")) == nil
 
-    {:ok, first} = Agent.start_link(fn -> :first end, name: own.("1"))
+    first =
+      start_supervised!(%{
+        id: :first,
+        start: {Agent, :start_link, [fn -> :first end, [name: own.("1")]]}
+      })
+
     assert Agent.get(name.("1/2"), & &1) == :first
     assert Agent.get(name.("main"), & &1) == :main
 
     assert "1" |> name.() |> via() |> LineName.send(:hello) == first
-    :ok = Agent.stop(first)
+    :ok = stop_supervised!(:first)
     assert GenServer.whereis(name.("1")) == main
 
     # Taken by one that found none.
-    :ok = Agent.stop(main)
-    {:ok, lazy} = Agent.start_link(fn -> :lazy end, name: name.("2"))
+    :ok = stop_supervised!(:main)
+
+    lazy =
+      start_supervised!(%{
+        id: :lazy,
+        start: {Agent, :start_link, [fn -> :lazy end, [name: name.("2")]]}
+      })
+
     assert GenServer.whereis(own.("2")) == lazy
     assert {:error, _reason} = Agent.start(fn -> raise "no" end, name: name.("3"))
     {:via, LineName, mine} = name.("4")
@@ -60,7 +76,12 @@ defmodule Shifu.Kernel.LineNameTest do
   test "a line doesn't go up for a key of its own, nor while it doesn't know its keys" do
     id = "#{__MODULE__} #{System.unique_integer()}"
     name = &Plugin.name(LineName.thread(id, &1), :key)
-    {:ok, main} = Agent.start_link(fn -> :main end, name: name.("main"))
+
+    main =
+      start_supervised!(%{
+        id: :main,
+        start: {Agent, :start_link, [fn -> :main end, [name: name.("main")]]}
+      })
 
     # No process of the line.
     assert GenServer.whereis(name.("1")) == nil

@@ -69,8 +69,7 @@ defmodule Shifu.SecretsTest do
   def from_function, do: {:ok, "made-up-function-token"}
 
   defp vault(answer) do
-    {:ok, pid} = Elixir.Agent.start_link(fn -> answer end)
-    pid
+    start_supervised!({Elixir.Agent, fn -> answer end}, id: make_ref())
   end
 
   defp change(vault, answer), do: Elixir.Agent.update(vault, fn _old -> answer end)
@@ -452,7 +451,6 @@ defmodule Shifu.SecretsTest do
         context = %{context | id: "#{context.id} #{number}"}
         context = %{context | tape: Tape.new(context.id, context.storage)}
         vault = vault(answer)
-        on_exit(fn -> Shifu.close_session(context.id) end)
 
         log =
           capture_log([colors: [enabled: false]], fn ->
@@ -471,7 +469,6 @@ defmodule Shifu.SecretsTest do
       # What the source links to logs for itself, so only the Tape is looked at.
       context = %{context | id: "#{context.id} linked"}
       context = %{context | tape: Tape.new(context.id, context.storage)}
-      on_exit(fn -> Shifu.close_session(context.id) end)
       session = session(context, [secrets: %{"a" => {Vault, vault(linked)}}], [Shifu.secret("a")])
       open_issue(session)
       assert_receive {:fetched, [error: {:secret_unavailable, "a"}]}

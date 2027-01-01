@@ -65,8 +65,7 @@ defmodule Shifu.SecretsModelTest do
   end
 
   defp vault(answer) do
-    {:ok, pid} = Elixir.Agent.start_link(fn -> answer end)
-    pid
+    start_supervised!({Elixir.Agent, fn -> answer end}, id: make_ref())
   end
 
   defp change(vault, answer), do: Elixir.Agent.update(vault, fn _old -> answer end)
@@ -292,7 +291,6 @@ defmodule Shifu.SecretsModelTest do
       end
 
       context = %{context | id: "#{context.id} #{what}"}
-      on_exit(fn -> Shifu.close_session(context.id) end)
 
       plugins = [
         {Secrets, secrets: %{"key" => {Vault, vault({:ok, @key})}}},

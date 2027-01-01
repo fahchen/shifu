@@ -944,7 +944,12 @@ defmodule Shifu.Kernel.ForksTest do
         ] do
       line = {context.id, inspect(reason)}
       name = Names.via({:forks, line})
-      {:ok, _pid} = GenServer.start_link(Answers, {:error, reason}, name: name)
+
+      start_link_supervised!(%{
+        id: name,
+        start: {GenServer, :start_link, [Answers, {:error, reason}, [name: name]]}
+      })
+
       assert Forks.start(line, id: context.id, line: "1") == answer
     end
   end
@@ -956,7 +961,11 @@ defmodule Shifu.Kernel.ForksTest do
     forks = Names.whereis(name)
     {id, _pid, _type, _modules} = List.keyfind(Supervisor.which_children(line), forks, 1)
     :ok = Supervisor.terminate_child(line, id)
-    {:ok, _pid} = GenServer.start_link(Answers, {:error, :killed}, name: Names.via(name))
+
+    start_link_supervised!(%{
+      id: name,
+      start: {GenServer, :start_link, [Answers, {:error, :killed}, [name: Names.via(name)]]}
+    })
 
     :ok = fork(session, "f1", "hi")
     await(fn -> outcome(context, "f1") end)

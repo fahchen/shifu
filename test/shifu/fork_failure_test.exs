@@ -64,7 +64,7 @@ defmodule Shifu.ForkFailureTest do
   end
 
   setup context do
-    {:ok, cut} = Agent.start_link(fn -> [] end)
+    cut = start_supervised!({Agent, fn -> [] end}, id: make_ref())
     {_adapter, opts} = context.storage
     storage = {CutTape, Keyword.put(opts, :cut, cut)}
     %{cut: cut, storage: storage, toolbox: Forked.toolbox(self())}
