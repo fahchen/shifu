@@ -1,11 +1,14 @@
 # Changelog
 
-All notable changes to Shifu are written down here. The format is that of
+All notable changes to the `shifu` package are written down here. The format is that of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0, a minor version
 may break what worked before.
 
-## Unreleased
+This package is versioned on its own. Tags look like `shifu-v0.1.0`. The plugins that
+come with Shifu have [their own changelog](../shifu_plugins/CHANGELOG.md).
+
+## [Unreleased]
 
 The first version. Nothing is released yet.
 
@@ -60,15 +63,14 @@ The first version. Nothing is released yet.
   notice}`. A rewind to the end of an idle fork takes over what it has. A fork that can't be
   started is an `:error` of its call.
 - **Forks go on.** A fork that has answered is idle and keeps what it knows. `Shifu.push/3` with
-  its `:line` has it go on, and so does the tool `continue_fork`, which is a call of its own.
-  Each time it is idle again it writes a `:fork_reported`. If no call waits for that, the line it
-  was opened from gets a copy, which the model is told with its next request. After a restart an
-  idle fork is started once somebody needs it. A stop or the time limit of a call ends what the
-  fork is at, and not the fork.
-  - `Shifu.close_fork/2` and the tool `close_fork` close a fork with all below it. So does a
-    rewind to before it was opened, or one that takes over what it has, and it is closed if it
-    keeps breaking. Its last entry is a `:fork_closed` with the reason, and whatever is sent to
-    it then is `{:rejected, :fork_closed}`.
+  its `:line` has it go on. Each time it is idle again it writes a `:fork_reported`. If no call
+  waits for that, the line it was opened from gets a copy, which the model is told with its
+  next request. After a restart an idle fork is started once somebody needs it. A stop or the
+  time limit of a call ends what the fork is at, and not the fork.
+  - `Shifu.close_fork/2` closes a fork with all below it. So does a rewind to before it was
+    opened, or one that takes over what it has, and it is closed if it keeps breaking. Its last
+    entry is a `:fork_closed` with the reason, and whatever is sent to it then is
+    `{:rejected, :fork_closed}`.
   - The `:run` of a tool may be `:fork`, `:continue` or `:close`, and a tool may return
     `{:rewind, to, text}`. So a plugin can let a model do all of this.
   - Idle forks hold up neither a rewind nor a change of plugins. They take the processes that
@@ -173,6 +175,4 @@ The first version. Nothing is released yet.
   that crashes takes along what it was linked to. Its `idempotency_key` has the line and the
   number of the call: `"s_1:main:7"`.
 
-### Known limits
-
-- Not tested on macOS, with a real power loss, or with several nodes.
+[Unreleased]: https://github.com/fahchen/shifu/compare/main...HEAD

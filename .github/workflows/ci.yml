@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install Elixir and Erlang via mise
-        uses: jdx/mise-action@v4
+        uses: jdx/mise-action@v5
       - name: Check the links between files
         run: elixir .github/check_links.exs
 
@@ -44,7 +44,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install Elixir and Erlang via mise
-        uses: jdx/mise-action@v4
+        uses: jdx/mise-action@v5
       - name: Install Hex package manager
         run: |
           mix local.hex --force
