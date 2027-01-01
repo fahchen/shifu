@@ -976,6 +976,23 @@ defmodule Shifu.ContinueForkTest do
       assert types(context, line, :stop_requested) == []
     end
 
+    test "a fork that didn't stop in time reports for a call that has ended", context do
+      session = open(context)
+      line = idle(context, session, "a")
+      call = at_work(context, session, line, "b")
+      waiting("b")
+      fork = thread_of(context, line)
+      gone = Process.monitor(fork)
+      :ok = :sys.suspend(fork)
+      assert Shifu.stop(session, "s1", call) == :ok
+      send(thread(context), {:fork_timeout, line, call})
+      assert_receive {:DOWN, ^gone, :process, _pid, _reason}
+      assert results(done(context, session), "continue_fork") == [cancelled: nil]
+
+      await(fn -> match?([_first, _second], types(context, line, :fork_reported)) end)
+      assert Lines.reports(rest(context).runtime.kernel.lines, "main") == []
+    end
+
     test "one below an idle fork is closed while that has no processes", context do
       session = open(context)
       outer = idle(context, session, "a")

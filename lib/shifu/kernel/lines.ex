@@ -61,12 +61,14 @@ defmodule Shifu.Kernel.Lines do
   @typedoc """
     * `limit` - the time limit for what it is asked to do, in milliseconds
     * `asked` - the calls that wait for its next report
+    * `ended` - those of them that don't wait any more
     * `copied` - the number of the last report that was copied to the line it is from
   """
   @type fork :: %{
           how: how(),
           limit: pos_integer() | nil,
           asked: [Entry.call_id()],
+          ended: [Entry.call_id()],
           copied: non_neg_integer()
         }
 
@@ -78,7 +80,7 @@ defmodule Shifu.Kernel.Lines do
           outcome: {Entry.outcome(), value :: term(), meta :: map()}
         }
 
-  @new %{how: :requested, limit: nil, asked: [], copied: 0}
+  @new %{how: :requested, limit: nil, asked: [], ended: [], copied: 0}
 
   @typedoc "A stretch of a path: the numbers of a line from the first to the last."
   @type stretch :: {Entry.line(), Entry.line_number(), Entry.line_number()}
@@ -182,11 +184,11 @@ defmodule Shifu.Kernel.Lines do
   defp note(lines, %Entry{
          type: :call_finished,
          line: line,
-         data: %{call_id: {line, _number} = call}
+         data: %{call_id: {line, _number} = call, meta: meta}
        }) do
     name = child(call)
     left = for report <- lines.reports, report.calls != [call], do: without(report, call)
-    lines = %{lines | reports: left}
+    lines = ended(%{lines | reports: left}, meta[:fork], call)
 
     # Nothing of it will ever be there.
     if match?(%{^name => %{how: :requested}}, lines.forks),
@@ -207,8 +209,8 @@ defmodule Shifu.Kernel.Lines do
 
   defp note(lines, %Entry{type: :fork_reported, line: line, data: %{fork: line} = data} = entry) do
     lines
-    |> change(line, &%{&1 | how: :idle, asked: []})
     |> reported(entry, data.calls, {data.outcome, data.value, data.meta})
+    |> change(line, &%{&1 | how: :idle, asked: [], ended: []})
   end
 
   # The line it is from has a copy.
@@ -219,14 +221,16 @@ defmodule Shifu.Kernel.Lines do
 
   # Nobody is left to take what the forks below it have concluded with.
   defp note(lines, %Entry{type: :fork_closed, line: line, data: data} = entry) do
-    lines = change(lines, line, &%{&1 | how: :closed, asked: []})
     lines = %{lines | reports: Enum.reject(lines.reports, &below?(&1.fork, line))}
 
-    case data do
-      %{reason: {:failed, reason}} -> reported(lines, entry, data.calls, {:error, reason, %{}})
-      %{calls: []} -> lines
-      %{calls: calls} -> reported(lines, entry, calls, {:cancelled, nil, %{}})
-    end
+    lines =
+      case data do
+        %{reason: {:failed, reason}} -> reported(lines, entry, data.calls, {:error, reason, %{}})
+        %{calls: []} -> lines
+        %{calls: calls} -> reported(lines, entry, calls, {:cancelled, nil, %{}})
+      end
+
+    change(lines, line, &%{&1 | how: :closed, asked: [], ended: []})
   end
 
   defp note(lines, %Entry{}), do: lines
@@ -237,13 +241,27 @@ defmodule Shifu.Kernel.Lines do
   defp change(lines, fork, fun),
     do: %{lines | forks: Map.put(lines.forks, fork, fun.(Map.get(lines.forks, fork, @new)))}
 
+  # The report will name it all the same.
+  defp ended(%{forks: forks} = lines, fork, call) do
+    case forks do
+      %{^fork => %{asked: asked}} ->
+        if call in asked, do: change(lines, fork, &%{&1 | ended: [call | &1.ended]}), else: lines
+
+      _of_no_fork ->
+        lines
+    end
+  end
+
   defp without(report, call), do: %{report | calls: List.delete(report.calls, call)}
 
   defp reported(lines, %Entry{line: fork, number: number}, calls, outcome) do
-    if calls == [] and number <= lines.forks[fork].copied do
+    %{copied: copied, ended: ended} = Map.get(lines.forks, fork, @new)
+    waiting = calls -- ended
+
+    if waiting == [] and (calls != [] or number <= copied) do
       lines
     else
-      report = %{fork: fork, number: number, calls: calls, outcome: outcome}
+      report = %{fork: fork, number: number, calls: waiting, outcome: outcome}
       %{lines | reports: Enum.concat(lines.reports, [report])}
     end
   end
