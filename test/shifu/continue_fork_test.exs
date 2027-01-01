@@ -528,6 +528,25 @@ defmodule Shifu.ContinueForkTest do
       assert answer =~ "green"
     end
 
+    test "a fork reports a call lost during a Run that then goes on to its end", context do
+      plan(context, fn
+        "test", [] -> [{"tests", %{}}]
+        "test", _results -> :ask
+      end)
+
+      session = open(context)
+      :ok = fork_and_wait(session, "test", id: "a")
+      waiting("test")
+      line = Forked.name(context, "a")
+      [%{data: %{call_id: lost}}] = types(context, line, :call_deferred)
+
+      cut(context)
+      again(context)
+      send(waiting("test"), {:say, "over"})
+      assert await(fn -> Forked.outcome(context, "a") end) == {:ok, "over"}
+      assert [%{data: %{meta: %{lost: [^lost]}}}] = types(context, line, :fork_reported)
+    end
+
     defp after_loss(note),
       do: if(note =~ "calls lost on restart", do: "test again", else: "nothing")
   end

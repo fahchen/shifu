@@ -92,7 +92,7 @@ defmodule Shifu.Kernel.State do
       do: %{state | work_since: entry.written_at}
 
   def note(%__MODULE__{session: %{line: line}} = state, %Entry{type: :run_started, line: line}),
-    do: %{state | closed?: false}
+    do: %{state | closed?: false, lost: []}
 
   def note(
         %__MODULE__{session: %{line: line}} = state,
@@ -101,7 +101,6 @@ defmodule Shifu.Kernel.State do
       do: %{
         state
         | last_run: {data.status, data.reason},
-          lost: [],
           restarts: if(data.status == :failed, do: state.restarts, else: 0)
       }
 
