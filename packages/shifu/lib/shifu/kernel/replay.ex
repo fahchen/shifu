@@ -103,8 +103,9 @@ defmodule Shifu.Kernel.Replay do
   end
 
   # An exit of the callback itself is caught, so this comes from the supervisor.
+  # `:noproc` is the same as `:killed`: the task was gone before it was monitored.
   defp down(_at, :shutdown), do: :ended
-  defp down(nil, :killed), do: :ended
+  defp down(nil, reason) when reason in [:killed, :noproc], do: :ended
   # Without a plugin to blame it is a mistake in the kernel.
   defp down(nil, reason), do: exit({:shifu_kernel, reason})
   defp down(at, reason), do: {:crash, %{at | reason: {:exit, Crash.without_args(reason)}}}

@@ -156,7 +156,9 @@ The first version. Nothing is released yet.
   a restart. A line that crashes more than 10 times in 5 seconds is given up, or more than twice
   `:max_run_restarts` if that is more. A Session whose
   storage doesn't work for a minute ends, and says `{:session_failed, reason}` before that.
-  `Shifu.monitor_session/1` monitors a whole Session, whatever it ends of.
+  `Shifu.monitor_session/1` monitors a whole Session, whatever it ends of. Closing a Session
+  while a line is still catching up from the Tape ends that catch-up, and doesn't take the
+  line down as a kernel mistake.
 - **Plugins.** `Shifu.Plugin` has six callbacks, all of them optional, to propose what comes
   next, to change or refuse what gets written, and to keep state. They run outside the process
   of the line, each in one of its own, with a time limit. A plugin can be configured more than
