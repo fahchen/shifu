@@ -1,4 +1,4 @@
-"""Gives Codex the rules in docs/agents, as .claude/rules does for Claude Code.
+"""Gives Codex and pi the rules in docs/agents, as .claude/rules does for Claude Code.
 
 Rules without `paths` are loaded when a session starts, the others when a command or a patch
 names a file that they are for.
