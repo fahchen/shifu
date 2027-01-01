@@ -699,7 +699,8 @@ defmodule Shifu do
 
   A call that was cut off by a crash may have no outcome on the Tape, see `Shifu.Entry`, so
   ask here instead of looking for one. This reads the whole Tape. `{:rejected, :not_found}`
-  means that there is no such call. If the read breaks, it is `{:error, reason}`.
+  means that there is no such call. It is `{:error, reason}` if the storage answers with an
+  error, and `{:error, {:no_reply, reason}}` if the process that reads breaks.
   """
   @spec call_state(session(), Entry.call_id()) ::
           {:ok, :running | {Entry.outcome(), term()}}
