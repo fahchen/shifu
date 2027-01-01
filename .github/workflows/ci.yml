@@ -40,6 +40,7 @@ jobs:
         working-directory: ${{ matrix.project }}
     env:
       FORCE_COLOR: 1
+      SHIFU_LOCAL: "1"
     steps:
       - uses: actions/checkout@v7
       - name: Install Elixir and Erlang via mise
@@ -59,6 +60,8 @@ jobs:
             ${{ runner.os }}-${{ matrix.project }}-${{ hashFiles('mise.toml') }}-
       - name: Install dependencies
         run: mix deps.get
+      - name: Check for vulnerable dependencies
+        run: mix hex.audit
       - name: Compile deps
         run: mix deps.compile
 

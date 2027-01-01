@@ -12,9 +12,10 @@ Three mix projects, each with its own `mix.exs`, `mix.lock`, tests and docs:
   `Shifu.Plugins`.
 - `examples`: plugins and scripts to read and to copy. It isn't published.
 
-Run `mix` in the folder of the project. The last two take `shifu` from this repository because
-`mise.toml` sets `SHIFU_LOCAL=1`. Without mise, set that yourself. To build the package of
-`shifu_plugins`, unset it: `env -u SHIFU_LOCAL mix hex.build`.
+Run `mix` in the folder of the project. `shifu_plugins` takes `shifu` from this repository
+because `mise.toml` sets `SHIFU_LOCAL=1`. `examples` always takes both packages from this
+repository. Without mise, set `SHIFU_LOCAL=1` yourself for `shifu_plugins`. To build the
+package of `shifu_plugins`, unset it: `env -u SHIFU_LOCAL mix hex.build`.
 
 Once `shifu` is on Hex, a release of `shifu_plugins` has to be preceded by a run of its tests
 against that `shifu`, without `SHIFU_LOCAL`. That has yet to be set up.
