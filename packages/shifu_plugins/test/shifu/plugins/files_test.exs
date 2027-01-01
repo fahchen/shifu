@@ -113,6 +113,69 @@ defmodule Shifu.Plugins.FilesTest do
     assert read.(".", []) == {:error, "not a file"}
   end
 
+  test "reads a range of lines, counted from 1", %{tmp_dir: dir} do
+    File.write!(Path.join(dir, "a"), "one\ntwo\nthree\nfour")
+
+    read = fn args, opts -> use_tool(dir, "read_file", Map.put(args, "path", "a"), opts) end
+
+    assert read.(%{"start_line" => 2, "end_line" => 3}, []) == {:ok, "two\nthree\n"}
+    assert read.(%{"start_line" => 3}, []) == {:ok, "three\nfour"}
+    assert read.(%{"end_line" => 1}, []) == {:ok, "one\n"}
+    assert read.(%{"start_line" => 2, "end_line" => 9}, []) == {:ok, "two\nthree\nfour"}
+
+    assert read.(%{"start_line" => 5}, []) ==
+             {:error, "the range starts past the end of the file"}
+
+    assert read.(%{"start_line" => 3, "end_line" => 2}, []) ==
+             {:error, "start_line is after end_line"}
+
+    assert read.(%{"start_line" => 0}, []) == {:error, "start_line has to be a positive integer"}
+    assert read.(%{"end_line" => "2"}, []) == {:error, "end_line has to be a positive integer"}
+
+    assert read.(%{"start_line" => 2, "end_line" => 3}, max_bytes: 8) ==
+             {:error, "10 bytes are more than 8"}
+
+    File.write!(Path.join(dir, "big"), "one\n" <> String.duplicate("x", 20) <> "\nthree\n")
+
+    assert use_tool(dir, "read_file", %{"path" => "big"}, max_bytes: 10) ==
+             {:error, "31 bytes are more than 10"}
+
+    assert use_tool(dir, "read_file", %{"path" => "big", "start_line" => 3, "end_line" => 3},
+             max_bytes: 10
+           ) == {:ok, "three\n"}
+
+    File.write!(Path.join(dir, "raw"), <<"one\n", 0xFF, "\n">>)
+
+    assert use_tool(dir, "read_file", %{"path" => "raw", "start_line" => 2, "end_line" => 2}) ==
+             {:error, "not a text file"}
+
+    assert use_tool(dir, "read_file", %{"path" => ".", "start_line" => 1}) ==
+             {:error, "not a file"}
+
+    assert use_tool(dir, "read_file", %{"path" => "none", "start_line" => 1}) == {:error, :enoent}
+
+    File.write!(Path.join(dir, "shut"), "one\n")
+    File.chmod!(Path.join(dir, "shut"), 0o000)
+
+    assert use_tool(dir, "read_file", %{"path" => "shut", "start_line" => 1}) ==
+             {:error, :eacces}
+
+    File.chmod!(Path.join(dir, "shut"), 0o644)
+
+    File.write!(Path.join(dir, "empty"), "")
+
+    assert use_tool(dir, "read_file", %{"path" => "empty", "start_line" => 1}) ==
+             {:error, "the range starts past the end of the file"}
+  end
+
+  test "the model can ask for a range of lines", %{tmp_dir: dir} = context do
+    File.write!(Path.join(dir, "a"), "one\ntwo\nthree\n")
+
+    assert ask(context, [
+             {"read_file", %{"path" => "a", "start_line" => 2, "end_line" => 2}}
+           ]) == [ok: "two\n"]
+  end
+
   test "no link leads out of the root or to a secret", %{tmp_dir: dir} do
     root = Path.join(dir, "root")
     File.mkdir_p!(Path.join(root, "lib"))
