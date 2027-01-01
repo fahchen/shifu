@@ -8,10 +8,11 @@
   description: "Searches the docs.", # 写给模型看的说明
   input_schema: %{type: "object"},   # 参数的 JSON Schema。模型看得到的工具必填
   output_schema: %{type: "array"},   # 结果的 JSON Schema，可以不写
-  run: fn args, context -> ... end,  # 必填，开 fork 的工具写 :fork
+  run: fn args, context -> ... end,  # 必填。和 fork 有关的工具写 :fork、:continue 或 :close
   timeout: :infinity,                # 每一次尝试最多跑多久，单位毫秒
   max_retries: 0,                    # 失败后再试几次。重复跑也安全的才写
   retry_delay: 200,                  # 第一次重试前等多久，之后每次翻一倍
+  max_retry_delay: 60_000,           # 重试前最多等多久
   resend: false,                     # 写 true，崩溃恢复后总是重新跑，不算次数。请求模型用
   background: false,                 # 写 true，一启动就在后台。单个调用可以另外指定
   internal: false                    # 写 true，模型看不到，也不能要求它
@@ -32,9 +33,9 @@ context.session       # 写下意图那一刻的 Session，不含 private
 context.emit          # 先给人看一段输出，不写 Tape
 ```
 
-`run` 是普通函数，在一个 `Task` 里跑，由带来它的插件的 `Plugin` 管时限、重试和停止。写工具的人不管理进程。（已定）`max_retries` 已定，`retry_delay` 和 `resend` 是（提案）。
+`run` 是普通函数，在一个 `Task` 里跑，由带来它的插件的 `Plugin` 管时限、重试和停止。写工具的人不管理进程。（已定）`max_retries` 已定，`retry_delay`、`max_retry_delay` 和 `resend` 是（提案）。
 
-`run: :fork` 的工具不跑任何函数：调用它就开一个 fork，见[工具 `fork`](forks.md#工具-fork)。（已定）
+`run: :fork` 的工具不跑任何函数：调用它就开一个 fork，见[工具 `fork`](forks.md#工具-fork)。（已定）`run: :continue` 让一个 fork 接着做，`run: :close` 结束它，也不跑函数，见[工具 `continue_fork` 和 `close_fork`](forks.md#工具-continue_fork-和-close_fork)。（提案）
 
 `{:rewind, to, text}` 让这条线退回去。`to` 是路径上的位置，或 `:last_input`。规则见[工具 `mark` 和 `rewind`](forks.md#工具-mark-和-rewind)。（已定）
 
@@ -43,7 +44,7 @@ context.emit          # 先给人看一段输出，不写 Tape
 - **没有这个工具。** 记 `denied`，原因是 `:not_registered`，不启动，也不再问插件，因为插件不能改工具的名字。（已定）
 - **时限。** `run` 默认不限，超过 `timeout` 就结束它，算一次失败，不再试就记 `error`，原因是 `:timeout`。转到后台不会重新计时。（已定）应用能[改时限](calls.md#改时限)。
 - **重试。** 默认不重试，因为可能有副作用，比如邮件发了两封。重复跑也安全的，比如读文件、查天气，自己写 `max_retries`。（已定，[TDR-0049](../tdr/calls/TDR-0049-retry-by-kind.md)）
-- **说明重试有没有用。** 原因写成 `{:no_retry, 原因}`，就不再试；写成 `{:retry_after, 毫秒, 原因}`，就至少等这么久。（提案）
+- **说明重试有没有用。** 原因写成 `{:no_retry, 原因}`，就不再试；写成 `{:retry_after, 毫秒, 原因}`，就至少等这么久，比 `max_retry_delay` 还长就不再试。（提案）
 - **让模型选在不在后台。** 给工具加一个参数，比如 `background`，带来工具的插件照它改这个调用：（已定，[TDR-0030](../tdr/calls/TDR-0030-background-of-a-single-call.md)）
 
   ```elixir
@@ -60,7 +61,7 @@ context.emit          # 先给人看一段输出，不写 Tape
 
 ## 在工具里再调用工具
 
-工具跑到一半，还要跑另一个工具时，用 `Shifu.Tool.call(context, tool, args)`。它是一次真的调用：问插件、写进 Tape、能停止。它不排队，马上跑，和发起它的调用属于同一个 Run，`source` 是 `{:call, 发起它的调用 ID}`。返回的是那次调用的结局。插件自带的进程用 `Shifu.Plugin.call_now(thread, tool, args)`，没有 Run 时开一个 `:call` 的 Run。（提案）
+工具跑到一半，还要跑另一个工具时，用 `Shifu.Tool.call(context, tool, args)`。它是一次真的调用：问插件、写进 Tape、能停止。它不排队，马上跑，和发起它的调用属于同一个 Run，`source` 是 `{:call, 发起它的调用 ID}`。返回 `{:ok, {结局, 内容}}`，比如 `{:ok, {:error, :timeout}}`；被拒绝是 `{:rejected, reason}`，没写成是 `{:error, reason}`。插件自带的进程用 `Shifu.Plugin.call_now(thread, tool, args)`，回答一样，没有 Run 时开一个 `:call` 的 Run。（提案）
 
 发起它的调用结束、重试或要求 rewind 时，它还没结束，就停掉，记 `cancelled`。（已定）
 
