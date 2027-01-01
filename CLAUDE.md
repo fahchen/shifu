@@ -2,6 +2,17 @@
 
 Event-sourced agent runtime for Elixir/OTP.
 
+## Rules by stage
+
+Read the file before you begin with the stage. To review code, read all three.
+
+- **Plan**, what to build and where: `docs/agents/plan.md`
+- **Implement**, code in `lib/` or `examples/`: `docs/agents/implement.md`
+- **Test**, a test that you write or change, or one that fails: `docs/agents/test.md`
+
+A rule is about a kind of mistake, not about one that was made, and can be understood without
+knowing what led to it.
+
 ## Pre-commit
 
 Elixir and Erlang versions are in `mise.toml`. Run `mise install` to get them.
@@ -26,3 +37,4 @@ If a check can't run in your environment, run the others and name the one that d
 - Semantic commit messages: `feat:`, `fix:`, `chore:`, `refactor:`, `test:`, `docs:`
 - Small commits: one logical change per commit, not multiple unrelated changes bundled together
 - Submit changes as PRs, not direct commits to main
+- Commits, PRs and answers to reviews are in English, without `Co-Authored-By`, "Generated with" or a link to a session
