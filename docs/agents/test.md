@@ -1,6 +1,6 @@
 # Test
 
-What to keep to when you write or change a test.
+What to keep to when you write or change a test, and when one fails.
 
 ## Wait for the state, not for the answer before it
 
@@ -54,23 +54,24 @@ break those that rely on the old one.
 **Good:** `start(context, plugins: plugins, plugin_restart_delay: 20)`
 **Bad:** `Application.put_env(:shifu, :plugin_restart_delay, 20)`
 
-## The Session ID is what keeps tests apart
+## Don't call a failure flaky before you have compared
 
-**Rule:** Give each Session in a test an ID of its own, and have an assertion on a log look
-for that ID. Add no `name` option and no `Registry` for each test.
+**Rule:** Repeat the test on your change and on the code before it, equally often and often
+enough for how rarely it fails. Then fix it, or write down what you know.
 
-**Why:** All names of processes come from the ID. `capture_log` also gets what the other tests
-log.
+**Why:** A failure once in 5,000 runs says nothing after 1,000. Some that looked like chance
+were bugs of the kernel.
 
-**Good:** `assert log =~ "the storage of #{context.id} broke"`
-**Bad:** `assert log == ""`, or the ID `"s_1"` in two files.
+**Good:** "2 of 12,500 on `main`, 3 of 8,700 here, so it was there before."
+**Bad:** "It passed when I ran it again."
 
-## No exceptions for an environment
+## See a regression test fail for the right reason
 
-**Rule:** Code and tests do the same everywhere. Don't look at `CI`, `MIX_ENV` or the like to
-do less, or something else.
+**Rule:** Run it on the code before the fix, and read why it fails. It has to be the bug, and
+it has to be the test you mean.
 
-**Why:** What is left out there is no longer checked, and a failure can't be repeated locally.
+**Why:** A wrong argument also fails on the old code, and a wrong line number runs another
+test, which passes.
 
-**Good:** All combinations run locally and in CI.
-**Bad:** `if System.get_env("CI"), do: Enum.take(crashes, 3), else: crashes`
+**Good:** On the old code: "waited too long for await_idle", and the bug is a Run that hangs.
+**Bad:** On the old code: "1 failed", and nobody looked at the message.

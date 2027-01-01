@@ -26,18 +26,6 @@ receive do
 end
 ```
 
-## An exit reason doesn't say who is to blame
-
-**Rule:** Before you report that something broke, ask the supervisor right above the process
-whether it is ending, and don't count on the order in which `:DOWN` messages come.
-
-**Why:** A supervisor ends several processes at once. Whoever watches one of them may hear of
-it first, and blame a plugin that did nothing wrong.
-
-**Good:** The supervisor of the tasks is asked about a callback that is gone. While it ends,
-it doesn't answer, and nobody is blamed.
-**Bad:** `{:DOWN, ref, :process, _pid, reason}` is reported as a crash of the plugin at once.
-
 ## Errors and logs of Shifu never show values
 
 **Rule:** Say what is wrong and name the tool, the option or the plugin, but leave out

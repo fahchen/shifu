@@ -2,17 +2,6 @@
 
 What to settle before you write code.
 
-## Ask what the spec leaves open, one question at a time
-
-**Rule:** Ask one question, with a concrete example, what each choice costs, and the one you
-recommend.
-
-**Why:** A list of abstract questions gets a short answer that fits more than one of them.
-
-**Good:** "A tool `cleanup` calls `undo`, which asks for a rewind. Refuse it with `:busy`, or
-end `cleanup`? I would refuse it: `cleanup` can then ask for the rewind itself."
-**Bad:** "How should nested rewinds, idle notices and timeouts behave?"
-
 ## A new ability goes into a plugin or the application
 
 **Rule:** Change the kernel only if its public interface isn't enough to write the ability

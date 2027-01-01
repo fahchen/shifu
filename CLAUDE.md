@@ -4,17 +4,14 @@ Event-sourced agent runtime for Elixir/OTP.
 
 ## Rules by stage
 
-What is particular to this repository. Read the file before you begin with the stage:
+Read the file before you begin with the stage. To review code, read all three.
 
 - **Plan**, what to build and where: `docs/agents/plan.md`
 - **Implement**, code in `lib/` or `examples/`: `docs/agents/implement.md`
-- **Test**, a test that you write or change: `docs/agents/test.md`
-- **Debug**, a test that fails, or a bug: `docs/agents/debug.md`
+- **Test**, a test that you write or change, or one that fails: `docs/agents/test.md`
 
-To review code, read all four.
-
-A new rule has a **Rule**, a **Why** and a **Good** and a **Bad** example. Add only what
-somebody who knows Elixir and has read the spec has got wrong here more than once.
+Add a rule only if somebody who knows Elixir and has read the spec got it wrong here more
+than once.
 
 ## Pre-commit
 
