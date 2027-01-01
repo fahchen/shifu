@@ -14,6 +14,10 @@ defmodule Shifu.Examples.DungeonGame do
   alias Shifu.Examples.Dungeon.Screen
   alias Shifu.Examples.Dungeon.Words
 
+  # For each row of a page, so about half a second for all of it.
+  @beam_ms 15
+  @clear_below "\e[J"
+
   @spec choose_language(pos_integer()) :: Words.language() | :quit
   def choose_language(width) do
     show_page(%{width: width, words: Words.get(:en)}, Screen.languages())
@@ -35,18 +39,32 @@ defmodule Shifu.Examples.DungeonGame do
     tell(game, "Begin. Describe the entrance. Nothing is attempted yet.", false)
   end
 
-  defp tell(game, text, crash?) do
+  defp tell(game, text, crash?, retries \\ 2) do
     say(game.words.thinking)
+    start = Shifu.status(game.session).position
     {:ok, ref} = Shifu.push(game.session, {:user, text})
     :ok = Shifu.await_reply(ref)
 
     case follow(game, crash?, :not_started) do
       {:ok, game} ->
-        next(game)
+        if retries > 0 and garbled?(game),
+          do: game |> go_back(start) |> tell(text, false, retries - 1),
+          else: next(game)
 
       {{:failed, reason}, _game} ->
         say("The model can't be asked: #{inspect(reason)}")
     end
+  end
+
+  # Now and then a model writes the call of a tool into its answer instead of making it. Asked
+  # again from before the turn it does better, and as the die falls the same way, nothing else
+  # changes.
+  defp garbled?(game),
+    do: caught_up(game.session).assigns.conclusion =~ ~r/<[^>]*(invoke|parameter|tool_call)/
+
+  defp go_back(game, position) do
+    :ok = Shifu.rewind(game.session, make_ref(), position)
+    game
   end
 
   defp teach(_game, []), do: :ok
@@ -76,11 +94,25 @@ defmodule Shifu.Examples.DungeonGame do
   defp scene(assigns, :open), do: assigns[:scene] || []
   defp scene(_assigns, result), do: Screen.ending(result)
 
-  # A page takes the place of the one before it, if the terminal can do that.
   defp show_page(game, page) do
-    colors? = IO.ANSI.enabled?()
-    if colors?, do: IO.write([IO.ANSI.clear(), IO.ANSI.home()])
-    say(Screen.render(page, game.words, game.width, colors?))
+    if IO.ANSI.enabled?(),
+      do: page |> Screen.render(game.words, game.width, true) |> scan(game.width),
+      else: page |> Screen.render(game.words, game.width, false) |> say()
+  end
+
+  # As on an old monitor: a beam goes from top to bottom, and leaves the new page in the place of
+  # the one before it.
+  defp scan(page, width) do
+    beam = [IO.ANSI.color(194), String.duplicate("▀", 2 * width + 2), IO.ANSI.reset()]
+    IO.write(IO.ANSI.home())
+
+    for row <- String.split(page, "\n") do
+      IO.write([IO.ANSI.clear_line(), beam, "\r"])
+      Process.sleep(@beam_ms)
+      IO.write([IO.ANSI.clear_line(), row, "\n"])
+    end
+
+    IO.write(@clear_below)
   end
 
   defp read(prompt) do
@@ -101,7 +133,7 @@ defmodule Shifu.Examples.DungeonGame do
     do: next(%{game | note: game.words.nothing_to_undo})
 
   defp command("undo", %{turns: [position | turns]} = game, _result) do
-    :ok = Shifu.rewind(game.session, make_ref(), position)
+    game = go_back(game, position)
     next(%{game | turns: turns, note: game.words.undone})
   end
 
