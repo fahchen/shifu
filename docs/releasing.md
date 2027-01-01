@@ -66,8 +66,9 @@ Wait until the Release workflow has published `shifu` and that version is on
 gh release create shifu_plugins-v0.1.0 --target main --title "shifu_plugins 0.1.0" --notes-file packages/shifu_plugins/CHANGELOG.md
 ```
 
-The workflow unsets `SHIFU_LOCAL`, so the tests and the package use `shifu` from Hex. Hex
-refuses a package that still has a path dependency.
+The workflow sets `mise_env: release`, which loads `mise.release.toml` and unsets
+`SHIFU_LOCAL`, so the tests and the package use `shifu` from Hex. Hex refuses a package
+that still has a path dependency.
 
 ## If a publish fails
 
