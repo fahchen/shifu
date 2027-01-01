@@ -1,11 +1,16 @@
 # Changelog
 
-All notable changes to the plugins that come with Shifu are written down here. The format is that of
+All notable changes to the `shifu_plugins` package are written down here. The format is that of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0, a minor version
 may break what worked before.
 
-## Unreleased
+This package is versioned on its own. Tags look like `shifu_plugins-v0.1.0`. It depends on
+the kernel [`shifu`](../shifu/CHANGELOG.md) with `~> 0.1` while the kernel is below 1.0,
+which takes every 0.x release of `shifu`. Once `shifu` reaches 1.0, that requirement
+becomes `~> 1.0`.
+
+## [Unreleased]
 
 The first version. Nothing is released yet.
 
@@ -33,30 +38,27 @@ The first version. Nothing is released yet.
   `Shifu.Plugins.default/1` leaves it out. A stop, a time limit and a crash end the command and
   what it has started.
 - **`Shifu.Plugins.Forking`.** The tool `fork` lets the model have forks work on tasks, several at
-  once, and gets what they conclude as results.
-  `continue_fork` and `close_fork` have one go on or end it.
-  The tools `mark` and `rewind` let the model leave a part of its work behind with a summary of
-  it, also in a fork. The default loop
-  doesn't count a request that was cancelled with `:forked` or `:rewound` as failed, and a fork
-  tells the model which of its calls stayed on the line it was forked from.
-- **Named secrets and variables.** `Shifu.Plugins.Secrets` gives them names, `Shifu.Plugins.Secrets.secret/1` and
-  `Shifu.Plugins.Secrets.variable/1` refer to them in the options of other plugins, and `Shifu.Plugins.Secrets.fetch/2`
-  reads them when they are used. A source is an environment variable, a module with the
-  `Shifu.Plugins.Secrets.Source` behaviour or a named function. Each read is a call on the Tape; the
-  value of a secret is not in it. A source has 5 seconds to answer, or `:source_timeout`.
-- **Secrets are taken out of the Tape.** Before an entry is written, `Shifu.Plugins.Secrets` replaces
-  the secrets that were read since the line was idle with `[secret:name]`, unless
+  once, and gets what they conclude as results. `continue_fork` and `close_fork` have one go on
+  or end it. The tools `mark` and `rewind` let the model leave a part of its work behind with a
+  summary of it, also in a fork. The default loop doesn't count a request that was cancelled
+  with `:forked` or `:rewound` as failed, and a fork tells the model which of its calls stayed
+  on the line it was forked from.
+- **Named secrets and variables.** `Shifu.Plugins.Secrets` gives them names,
+  `Shifu.Plugins.Secrets.secret/1` and `Shifu.Plugins.Secrets.variable/1` refer to them in the
+  options of other plugins, and `Shifu.Plugins.Secrets.fetch/2` reads them when they are used. A
+  source is an environment variable, a module with the `Shifu.Plugins.Secrets.Source` behaviour
+  or a named function. Each read is a call on the Tape; the value of a secret is not in it. A
+  source has 5 seconds to answer, or `:source_timeout`.
+- **Secrets are taken out of the Tape.** Before an entry is written, `Shifu.Plugins.Secrets`
+  replaces the secrets that were read since the line was idle with `[secret:name]`, unless
   `redact: false`. The model may repeat in one Run what a tool has read in another. If
   `:redact` is turned off, those that were read before are still taken out until then.
   `Shifu.Plugins.Secrets.redact/2` does the same for output that doesn't go through plugins, and
   `Shifu.Plugins.Secrets.hidden_env/1` keeps the variables of secrets from a command.
 - **References in the options of the model.** The `:api_key` and header values of a provider
-  under `Shifu.Plugins.Model`, and `:model_params`, may hold `Shifu.Plugins.Secrets.secret/1` and `Shifu.Plugins.Secrets.variable/1`.
-  They are read for each request. The providers of Shifu refuse a key that is written into `:headers`, as `authorization`,
-  `x-api-key`, `api-key`, `x-goog-api-key`, `proxy-authorization` or `cookie`.
+  under `Shifu.Plugins.Model`, and `:model_params`, may hold `Shifu.Plugins.Secrets.secret/1` and
+  `Shifu.Plugins.Secrets.variable/1`. They are read for each request. The providers of Shifu
+  refuse a key that is written into `:headers`, as `authorization`, `x-api-key`, `api-key`,
+  `x-goog-api-key`, `proxy-authorization` or `cookie`.
 
-### Known limits
-
-- The three APIs were tried against DeepSeek, which has all of them, before the last
-  changes to how requests are sent and what they say of earlier reasoning. They weren't
-  tried against the services of OpenAI and Anthropic themselves.
+[Unreleased]: https://github.com/fahchen/shifu/compare/main...HEAD

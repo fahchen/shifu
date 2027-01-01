@@ -1,0 +1,3 @@
+# Loaded when MISE_ENV=release, as the Release workflow does. Hex refuses a path dep.
+[env]
+SHIFU_LOCAL = false
