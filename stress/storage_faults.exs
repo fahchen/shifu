@@ -186,7 +186,7 @@ defmodule Stress.StorageFaults do
         call_id -> [call_id]
       end
 
-    forks = for call <- calls, fork = works_for(entries, call), do: fork
+    forks = for call <- calls, fork = works_for(entries, call, calls), do: fork
 
     Enum.filter(running, fn {{at, _number} = call, _pid} ->
       call in calls or Enum.any?(forks, &Check.within?(at, &1))
@@ -194,8 +194,8 @@ defmodule Stress.StorageFaults do
   end
 
   # The fork that is at work for a call: it has on its line what it was given, and hasn't
-  # reported since.
-  defp works_for(entries, {line, _number} = call) do
+  # reported since. If a call that isn't stopped is about the same fork, it may go on for that.
+  defp works_for(entries, {line, _number} = call, stopped) do
     fork = fork(entries, call)
     own = for %{line: ^fork} = entry <- entries, do: entry
 
@@ -205,8 +205,17 @@ defmodule Stress.StorageFaults do
     end
 
     open? = not Enum.any?(entries, &finished?(&1, line, call))
+
+    others =
+      for %{type: :call_requested, line: ^line} = entry <- entries,
+          other = Entry.position(entry),
+          other not in stopped,
+          fork != nil and fork(entries, other) == fork,
+          not Enum.any?(entries, &finished?(&1, line, other)),
+          do: other
+
     since = Enum.take_while(Enum.reverse(own), &(&1.type not in [:fork_reported, :fork_closed]))
-    if open? and Enum.any?(since, given?), do: fork
+    if open? and others == [] and Enum.any?(since, given?), do: fork
   end
 
   defp finished?(entry, line, call),
