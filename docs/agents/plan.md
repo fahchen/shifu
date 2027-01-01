@@ -2,57 +2,55 @@
 
 What to settle before you write code.
 
-## A new ability goes into a plugin or the application
+## Build outside of the kernel first
 
-**Rule:** Change the kernel only if its public interface isn't enough to write the ability
-outside of it.
+**Rule:** Write a new ability as a plugin or in the application. Change the kernel only if its
+public interface isn't enough for that.
 
-**Why:** Even the model and the secrets are plugins. What is in the kernel can't be left out
-or replaced.
+**Why:** A plugin can be left out or replaced. What is in the kernel is there for everybody.
 
-**Good:** A plugin with `check_entry/2` that asks somebody before a tool runs.
-**Bad:** An `:approval` option of `Shifu.start_session/1`.
+**Good:** A plugin that asks somebody before a tool runs.
+**Bad:** An option of the kernel for approvals.
 
-## No compatibility code
+## Replace completely
 
-**Rule:** Until the first release a breaking change is fine. What is replaced goes completely,
-also from `examples/`, `stress/`, `bench/` and the docs; only superseded TDRs keep old names.
+**Rule:** Until the first release, write no code for old names, options or formats. Remove
+what is replaced everywhere, also from examples, scripts and docs.
 
-**Good:** An old Tape is refused with `:unknown_version`.
-**Bad:** `opts[:delay] || opts[:retry_delay]`, so that the old name still works.
+**Why:** Two ways to do the same thing have to be tested and explained for ever.
 
-## Decisions are on the Tape, and replay only reads them
+**Good:** `opts[:retry_delay]`
+**Bad:** `opts[:retry_delay] || opts[:delay]`
 
-**Rule:** Write down what was decided when it was decided. Never work it out again from the
-plugins and options of today.
+## Record a decision, don't work it out again
 
-**Why:** They may have changed: with another `max_retries`, a call that went on would now have
-been given up.
+**Rule:** If a decision depends on something that can change, such as options, code or the
+time, write the outcome to the Tape. Replay only reads it.
 
-**Good:** `:run_restarted` lists in `again` which calls run again, and replay goes by that.
-**Bad:** Replay looks up the `max_retries` of the tool to find out whether a call ran again.
+**Why:** Worked out again later, it can come out different, and then the state no longer fits
+what has happened.
 
-## Go through every case of a call
+**Good:** The entry says that the call is tried again.
+**Bad:** Replay compares the number of failures with the limit that is configured now.
 
-**Rule:** When you change how calls work, check each one: in the foreground and the
-background, in a fork, from inside of another call, tried again, stopped, timed out. For a new
-entry, check a crash just before and just after it is written, and plugins that were changed
-since.
+## Go through the combinations, not only the cases
 
-**Why:** Bugs were mostly where two of these meet, such as an inner call in the background
-whose outer call runs again.
+**Rule:** List the states that a change can meet, and check them in pairs: foreground or
+background, main line or fork, nested, tried again, stopped, timed out, and a crash before and
+after each write.
 
-**Good:** A test for each case that the change can reach.
-**Bad:** A test for a foreground call on the main line, and nothing else.
+**Why:** Each case alone mostly works. Bugs are where two of them meet.
 
-## Before something waits, ask who waits for it
+**Good:** "Nested and in the background, while the outer call is tried again."
+**Bad:** "Works in the foreground, and works in the background."
 
-**Rule:** For each new wait, say what ends it, also if that fails, and check that it doesn't
-wait for the one who waits.
+## Every wait has an end
 
-**Why:** Such a Run stays open for ever, and all that is pushed waits behind it. No process
-crashes, so nothing is logged.
+**Rule:** For each wait, say what ends it, also when that fails, and check that the other side
+doesn't wait for this one, directly or through others.
 
-**Good:** A rewind stops the calls that its own call has left open, and then waits for them.
-**Bad:** A rewind waits for the calls inside its own call, which are only stopped once the
-rewind is written.
+**Why:** Two that wait for each other don't crash and log nothing. Everything behind them just
+stops.
+
+**Good:** Stop what is left over, then wait until it has ended.
+**Bad:** Wait for what is left over, which is only stopped after the wait.

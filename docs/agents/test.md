@@ -2,76 +2,74 @@
 
 What to keep to when you write or change a test, and when one fails.
 
-## Wait for the state, not for the answer before it
+## Wait for what you assert
 
-**Rule:** An answer says that one thing is done, not that the Session is at rest. Before you
-change or look at something else, wait for that with `await/1`, `rest/1` or `await_idle/1`.
+**Rule:** Wait until the state that you check is there. Don't wait for a time, or for
+something that comes before it, such as an answer.
 
-**Why:** After an answer there may be one more try, or the Tape is still to be read again. The
-test then fails once in some hundred runs.
+**Why:** Whoever answers may still have work to do. Such a test passes almost always, and
+fails on a busy machine.
 
 **Good:**
 ```elixir
-assert {:error, :conflict} = Shifu.append(session, "a1", entry)
-await(fn -> match?(%{position: {"main", 5}}, Shifu.status(session)) end)
+:ok = send_input(session)
+await(fn -> status(session).run == nil end)
 ```
 
 **Bad:**
 ```elixir
-assert {:error, :conflict} = Shifu.append(session, "a1", entry)
-assert %{position: {"main", 5}} = Shifu.status(session)
+:ok = send_input(session)
+assert status(session).run == nil
 ```
 
-## Get to a race on purpose
+## Bring about the order that you test
 
-**Rule:** If a line is only reached when two things happen in a certain order, write a test
-that brings about that order: hold a process with `:sys.suspend/1`, or have a tool or the
-Tape wait for a message.
+**Rule:** If code is for two things that happen in a certain order, have the test hold one of
+them back until the other is done.
 
-**Why:** The coverage has to be 100 %. A line that is covered by chance turns CI red for a
-change that has nothing to do with it.
+**Why:** The coverage has to be 100 %. A line that is only reached by chance fails the build
+for a change that has nothing to do with it.
 
 **Good:**
 ```elixir
 :ok = :sys.suspend(supervisor)
-Process.exit(plugin, :kill)
+Process.exit(child, :kill)
 ```
 
 **Bad:**
 ```elixir
-Process.exit(plugin, :kill)
+Process.exit(child, :kill)
 Process.sleep(50)
 ```
 
-## Keep times short through options, for one Session
+## Keep what a test sets up to itself
 
-**Rule:** Give a test a short delay or limit as an option of its Session. Never change the
-application environment for it, and don't rely on a default.
+**Rule:** Pass times, limits and names as options of what the test starts. Change nothing that
+other tests can read, and don't rely on a default.
 
-**Why:** The tests run at the same time and share that environment, and a new default would
-break those that rely on the old one.
+**Why:** Tests run at the same time. A shared setting changes under them, and a new default
+breaks tests that are about something else.
 
-**Good:** `start(context, plugins: plugins, plugin_restart_delay: 20)`
-**Bad:** `Application.put_env(:shifu, :plugin_restart_delay, 20)`
+**Good:** `start(context, retry_delay: 20)`
+**Bad:** `Application.put_env(:shifu, :retry_delay, 20)`
 
-## Don't call a failure flaky before you have compared
+## A failure now and then has a cause
 
-**Rule:** Repeat the test on your change and on the code before it, equally often and often
-enough for how rarely it fails. Then fix it, or write down what you know.
+**Rule:** Before you call a failure chance, run the test equally often with and without your
+change, and often enough for how rarely it fails. Then fix it, or write down what you know.
 
-**Why:** A failure once in 5,000 runs says nothing after 1,000. Some that looked like chance
-were bugs of the kernel.
+**Why:** It may be a real bug that needs a certain order, and a few runs that pass say nothing
+about a failure once in thousands.
 
-**Good:** "2 of 12,500 on `main`, 3 of 8,700 here, so it was there before."
+**Good:** "It fails as often without the change: 2 of 12,000 runs against 3 of 9,000."
 **Bad:** "It passed when I ran it again."
 
-## See a regression test fail for the right reason
+## Show that a test finds the bug
 
-**Rule:** Run it on the code before the fix, and read why it fails. It has to be the bug, and
-it has to be the test you mean.
+**Rule:** Run a regression test without the fix, and read why it fails. It has to fail because
+of the bug.
 
-**Why:** A wrong argument also fails on the old code, and a wrong line number runs another
-test, which passes.
+**Why:** It may fail for another reason, such as a wrong argument, and then protects nothing.
 
-**Good:** On the old code: "waited too long for await_idle", and the bug is a Run that hangs.
-**Bad:** On the old code: "1 failed", and nobody looked at the message.
+**Good:** Without the fix: "waited too long", and the bug is that it hangs.
+**Bad:** Without the fix: "1 failed", and nobody read the message.

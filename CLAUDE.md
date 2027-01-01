@@ -10,8 +10,8 @@ Read the file before you begin with the stage. To review code, read all three.
 - **Implement**, code in `lib/` or `examples/`: `docs/agents/implement.md`
 - **Test**, a test that you write or change, or one that fails: `docs/agents/test.md`
 
-Add a rule only if somebody who knows Elixir and has read the spec got it wrong here more
-than once.
+A rule is about a kind of mistake, not about one that was made, and can be understood without
+knowing what led to it.
 
 ## Pre-commit
 
