@@ -1,0 +1,130 @@
+defmodule Shifu.Plugins.Bash do
+  @moduledoc """
+  Lets a model run commands with `bash`.
+
+      plugins: [{Shifu.Plugins.Bash, dir: "/srv/app", command_timeout: 120_000}, ...]
+
+  > #### No sandbox {: .warning}
+  >
+  > A command can do whatever the system user can that runs the node: read and delete files
+  > anywhere, use the network, and read the keys of that user. `Shifu.Plugins.default/1`
+  > leaves this plugin out for that reason. Run the node in a container, or as a user who
+  > can do little, or have a plugin of your own hold each call until somebody approves it,
+  > in `c:Shifu.Plugin.check_entry/2`.
+
+  The tool `bash` takes a `command` and returns `%{status: status, output: output}`, with what
+  the command wrote to both stdout and stderr. A status other than 0 is a result like any
+  other, not a failure of the call. The command has nothing to read on stdin.
+
+  ## Options
+
+    * `:dir` - where commands run, the directory of the node by default
+    * `:command_timeout` - how many milliseconds a command may take, `:infinity` by default.
+      `Shifu.set_timeout/3` changes it for one that runs.
+    * `:max_output` - how many bytes of the output are kept, 30,000 by default. Of a longer
+      one it is the end.
+
+  ## What ends with a command
+
+  A stop, the time limit and a crash of what runs the call end the command and all that it has
+  started. So does its own end: what it leaves behind in the background is ended as well. What
+  has to go on, such as a server, runs in the foreground of a command whose call is in the
+  background, see `Shifu.background/3`.
+
+  They get a `SIGKILL`, so they can't clean up. Only a process that has cut itself off, with a
+  session of its own and a parent that is gone, as a daemon does, is not found.
+
+  ## Secrets
+
+  With `Shifu.Plugins.Secrets` in the list of plugins, the variables that secrets come from are
+  not in the environment of the command, see `Shifu.Plugins.Secrets.hidden_env/1`. That is no
+  protection from a command that looks for them, for instance in `/proc`.
+  """
+
+  use Shifu.Plugin
+
+  alias Shifu.Plugins.Secrets
+  alias Shifu.Tool
+
+  # The port closes stdin once the process that has opened it is gone, however that ended, so
+  # somebody has to wait for that. With `-m` the command has a process group of its own.
+  @script """
+  run() {
+    exec 3<&0 4>&1 2>/dev/null
+    set -m
+    "$BASH" -c "$1" </dev/null >&4 2>&4 3<&- 4>&- &
+    command=$!
+    { cat <&3; end_all; } >/dev/null 4>&- &
+    watcher=$!
+    exec 3<&-
+    wait $command
+    status=$?
+    end_all
+    kill -KILL -- -$watcher
+    exit $status
+  }
+
+  # Those that have a group of their own are found by their parents, while these are there.
+  end_all() {
+    kill -STOP -- -$command
+    kill -KILL -- -$command $(ps -A -o pid= -o ppid= | awk -v top=$command '
+      { parent[$1] = $2 }
+      END {
+        for (pid in parent) {
+          up = pid
+          while (up > 1 && up in parent && up != top) up = parent[up]
+          if (up == top) print pid
+        }
+      }')
+  }
+
+  run "$1" | tail -c "$2"
+  exit ${PIPESTATUS[0]}
+  """
+
+  @impl Shifu.Plugin
+  def init(_thread, opts) do
+    opts = Keyword.validate!(opts, dir: ".", command_timeout: :infinity, max_output: 30_000)
+
+    bash = %Tool{
+      name: "bash",
+      description:
+        "Runs a command with bash. Returns its exit status and the end of what it has printed. " <>
+          "What it leaves running in the background is ended with it.",
+      input_schema: %{
+        type: "object",
+        properties: %{command: %{type: "string"}},
+        required: ["command"],
+        additionalProperties: false
+      },
+      timeout: opts[:command_timeout],
+      run: fn %{"command" => command}, context ->
+        run(command, opts[:dir], opts[:max_output], hidden(context))
+      end
+    }
+
+    %{tools: [bash]}
+  end
+
+  defp run(command, dir, max, env) do
+    # One more than it may be, to see whether there was more.
+    args = ["-c", @script, "bash", command, "#{max + 1}"]
+    {output, status} = System.cmd("bash", args, cd: dir, env: env)
+    {:ok, %{status: status, output: output |> shorten(max) |> String.replace_invalid()}}
+  end
+
+  defp shorten(output, max) when byte_size(output) <= max, do: output
+
+  defp shorten(output, max),
+    do: "[only the last #{max} bytes]\n" <> binary_part(output, byte_size(output), -max)
+
+  # Without the plugin there is nobody to ask. If it is there and its process isn't, this
+  # fails, rather than letting the command have them.
+  defp hidden(%{thread: thread} = context) do
+    %{plugins: plugins} = Shifu.status(thread)
+
+    if Enum.any?(Map.keys(plugins), &(&1 == Secrets or match?({Secrets, _alias}, &1))),
+      do: Secrets.hidden_env(context),
+      else: []
+  end
+end

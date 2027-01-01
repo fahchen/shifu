@@ -5,9 +5,9 @@ defmodule Shifu.Examples.TogetherTest do
   alias Shifu.Examples.AutoLint
   alias Shifu.Examples.BackgroundTests
   alias Shifu.Examples.Backup
-  alias Shifu.Examples.Files
   alias Shifu.Examples.SlackBridge
   alias Shifu.Plugins.DefaultLoop
+  alias Shifu.Plugins.Files
 
   @moduletag :tmp_dir
 

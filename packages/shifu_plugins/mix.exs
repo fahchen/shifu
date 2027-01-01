@@ -21,7 +21,7 @@ defmodule Shifu.Plugins.MixProject do
       ],
       description:
         "Plugins for Shifu, the event-sourced agent runtime: a loop that asks a model, models, " <>
-          "forks and secrets.",
+          "files, commands, forks and secrets.",
       package: package(),
       source_url: @source_url,
       docs: docs()

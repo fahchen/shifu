@@ -1,11 +1,11 @@
-defmodule Shifu.Examples.FilesTest do
+defmodule Shifu.Plugins.FilesTest do
   use Shifu.SessionCase, async: true
 
   alias Shifu.Entry
-  alias Shifu.Examples.Files
   alias Shifu.FaultyTape
   alias Shifu.Kernel.Names
   alias Shifu.Plugins.DefaultLoop
+  alias Shifu.Plugins.Files
 
   @moduletag :tmp_dir
 
@@ -81,18 +81,87 @@ defmodule Shifu.Examples.FilesTest do
       ])
 
     assert [
-             denied: ".env is off limits",
-             denied: ".env is off limits",
-             denied: ".env is off limits",
-             denied: "outside of the project",
-             denied: "outside of the project",
+             denied: {:invalid_args, unknown},
              denied: {:invalid_args, missing},
-             denied: {:invalid_args, unknown}
-           ] = results
+             error: ".env is off limits",
+             error: ".env is off limits",
+             error: ".env is off limits",
+             error: "outside of the project",
+             error: "outside of the project"
+           ] = Enum.sort(results)
 
     assert Enum.join(missing) =~ "'content' is required"
     assert Enum.join(unknown) =~ "'mode'"
     assert File.ls!(context.tmp_dir) == []
+  end
+
+  # What a tool answers, without a Session.
+  defp use_tool(dir, name, args, opts \\ []) do
+    %{tools: tools} = Files.init(Shifu.thread("files"), [root: dir] ++ opts)
+    Enum.find(tools, &(&1.name == name)).run.(args, nil)
+  end
+
+  test "reads text files, up to a size", %{tmp_dir: dir} do
+    File.write!(Path.join(dir, "a"), "één")
+    File.write!(Path.join(dir, "b"), <<0xFF>>)
+    read = &use_tool(dir, "read_file", %{"path" => &1}, &2)
+
+    assert read.("a", max_bytes: 5) == {:ok, "één"}
+    assert read.("a", max_bytes: 4) == {:error, "5 bytes are more than 4"}
+    assert read.("b", []) == {:error, "not a text file"}
+    assert read.("none", []) == {:error, :enoent}
+    assert read.(".", []) == {:error, "not a file"}
+  end
+
+  test "no link leads out of the root or to a secret", %{tmp_dir: dir} do
+    root = Path.join(dir, "root")
+    File.mkdir_p!(Path.join(root, "lib"))
+
+    for file <- ["secret", "root/.env", "root/lib/a"],
+        do: File.write!(Path.join(dir, file), "one")
+
+    links = [
+      {"../secret", "up"},
+      {Path.join(dir, "secret"), "absolute"},
+      {"..", "parent"},
+      {".env", "env"},
+      {"lib", "inside"}
+    ]
+
+    for {to, link} <- links, do: File.ln_s!(to, Path.join(root, link))
+
+    for tool <- ["read_file", "edit_file", "new_file"],
+        {path, reason} <- [
+          {"up", "outside of the project"},
+          {"absolute", "outside of the project"},
+          {"parent/secret", "outside of the project"},
+          {"parent/new", "outside of the project"},
+          {"env", ".env is off limits"}
+        ] do
+      args = %{"path" => path, "old" => "one", "new" => "two", "content" => "two"}
+      assert {tool, path, use_tool(root, tool, args)} == {tool, path, {:error, reason}}
+    end
+
+    assert File.read!(Path.join(dir, "secret")) == "one"
+    assert File.read!(Path.join(root, ".env")) == "one"
+    assert Enum.sort(File.ls!(dir)) == ["root", "secret"]
+    assert use_tool(root, "read_file", %{"path" => "inside/a"}) == {:ok, "one"}
+  end
+
+  test "edits of one file at the same time all stay", %{tmp_dir: dir} do
+    numbers = Enum.map(1..50, &"<#{&1}>")
+    File.write!(Path.join(dir, "a"), numbers)
+
+    edits =
+      Task.async_stream(
+        numbers,
+        &use_tool(dir, "edit_file", %{"path" => "a", "old" => &1, "new" => "."}),
+        max_concurrency: 50
+      )
+
+    assert Enum.all?(edits, &(&1 == {:ok, {:ok, "edited"}}))
+    assert File.read!(Path.join(dir, "a")) == String.duplicate(".", 50)
+    assert File.ls!(dir) == ["a"]
   end
 
   # Three Runs, two with a call, so no more than 17 groups: the list of plugins, the input,
