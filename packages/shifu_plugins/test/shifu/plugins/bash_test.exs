@@ -5,13 +5,8 @@ defmodule Shifu.Plugins.BashTest do
   alias Shifu.Plugins.Secrets
 
   @moduletag :tmp_dir
-  @env "SHIFU_BASH_TEST_TOKEN"
-
-  # No other test reads this variable.
-  setup_all do
-    System.put_env(@env, "made-up-token")
-    on_exit(fn -> System.delete_env(@env) end)
-  end
+  # Erlang sets it for itself, so it is there without a change that other tests could see.
+  @env "BINDIR"
 
   defp open(context, opts \\ [], others \\ []),
     do: start(context, plugins: [{Bash, Keyword.put(opts, :dir, context.tmp_dir)} | others])
@@ -142,7 +137,8 @@ defmodule Shifu.Plugins.BashTest do
     end
 
     test "is there without Shifu.Plugins.Secrets, which nobody has told of it", context do
-      assert {:ok, %{output: "made-up-token\n"}} = run(context, open(context), @print)
+      value = System.fetch_env!(@env) <> "\n"
+      assert {:ok, %{output: ^value}} = run(context, open(context), @print)
     end
 
     test "is not there in a fork either", context do

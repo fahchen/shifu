@@ -279,7 +279,7 @@ defmodule Shifu.SessionProcessTest do
       id = context.id
 
       # Refused messages don't write anything, and so don't start it again.
-      Process.sleep(20)
+      _state = rest(context)
       assert length(types(context)) == 100
       assert Shifu.ask_again(session) == :ok
       # That is another hundred groups.
