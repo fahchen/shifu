@@ -2,12 +2,19 @@
 
 Event-sourced agent runtime for Elixir/OTP.
 
-## Rules
+## Rules by stage
 
-Before you write or review code, read all of `RULES.md`. The next line loads it where
-imports work. If you don't see its text here, open the file yourself.
+What is particular to this repository. Read the file before you begin with the stage:
 
-@RULES.md
+- **Plan**, what to build and where: `docs/agents/plan.md`
+- **Implement**, code in `lib/` or `examples/`: `docs/agents/implement.md`
+- **Test**, a test that you write or change: `docs/agents/test.md`
+- **Debug**, a test that fails, or a bug: `docs/agents/debug.md`
+
+To review code, read all four.
+
+A new rule has a **Rule**, a **Why** and a **Good** and a **Bad** example. Add only what
+somebody who knows Elixir and has read the spec has got wrong here more than once.
 
 ## Pre-commit
 
@@ -33,3 +40,4 @@ If a check can't run in your environment, run the others and name the one that d
 - Semantic commit messages: `feat:`, `fix:`, `chore:`, `refactor:`, `test:`, `docs:`
 - Small commits: one logical change per commit, not multiple unrelated changes bundled together
 - Submit changes as PRs, not direct commits to main
+- Commits, PRs and answers to reviews are in English, without `Co-Authored-By`, "Generated with" or a link to a session
