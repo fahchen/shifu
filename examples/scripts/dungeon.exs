@@ -2,12 +2,8 @@
 #
 #     DEEPSEEK_API_KEY=... mix run scripts/dungeon.exs
 #
-# Write what you do, in any language. Besides that there are:
-#
-#     undo             goes back to before your last turn
-#     crash            kills the process of the Session, which goes on from its Tape
-#     crash <action>   does something, and kills it while the model thinks about that
-#     q                quits
+# It can be played in English and in Chinese, and begins with a short tutorial, which can be
+# skipped.
 #
 # SHIFU_MODEL is the model to ask, `deepseek-flash` without it.
 
@@ -15,23 +11,37 @@ defmodule Shifu.Examples.DungeonGame do
   @moduledoc "Takes what the player writes to the Session, and shows what comes of it."
 
   alias Shifu.Examples.Dungeon
+  alias Shifu.Examples.Dungeon.Screen
+  alias Shifu.Examples.Dungeon.Words
 
-  @spec play(Shifu.session()) :: :ok
-  def play(session) do
-    # `seen` is the last entry that was shown, and `turns` where each turn began.
-    game = %{session: session, seen: 0, turns: []}
+  @spec choose_language(pos_integer()) :: Words.language() | :quit
+  def choose_language(width) do
+    show_page(%{width: width, words: Words.get(:en)}, Screen.languages())
+
+    case read("> ") do
+      "1" -> :en
+      "2" -> :zh
+      "q" -> :quit
+      _other -> choose_language(width)
+    end
+  end
+
+  @spec play(Shifu.session(), Words.t(), pos_integer()) :: :ok
+  def play(session, words, width) do
+    # `seen` is the last entry that was looked at, and `turns` where each turn began.
+    game = %{session: session, words: words, width: width, seen: 0, turns: [], note: nil}
     :ok = Shifu.subscribe(session)
+    teach(game, Screen.tutorial(words))
     tell(game, "Begin. Describe the entrance. Nothing is attempted yet.", false)
   end
 
   defp tell(game, text, crash?) do
-    say("...")
+    say(game.words.thinking)
     {:ok, ref} = Shifu.push(game.session, {:user, text})
     :ok = Shifu.await_reply(ref)
 
     case follow(game, crash?, :not_started) do
       {:ok, game} ->
-        say("\n#{Shifu.status(game.session).assigns.conclusion}")
         next(game)
 
       {{:failed, reason}, _game} ->
@@ -39,15 +49,38 @@ defmodule Shifu.Examples.DungeonGame do
     end
   end
 
-  defp next(game) do
-    hero = caught_up(game.session).assigns.hero
-    say("\n[#{Dungeon.show(hero)}]")
+  defp teach(_game, []), do: :ok
 
-    case Dungeon.result(hero) do
-      :won -> say("You win!")
-      :dead -> "You are dead. undo or q? " |> read() |> command(game, :dead)
-      :open -> "> " |> read() |> command(game, :open)
-    end
+  defp teach(game, [page | pages]) do
+    show_page(game, page)
+    if read("> ") == "", do: teach(game, pages), else: :ok
+  end
+
+  defp next(%{words: words} = game) do
+    %{hero: hero} = assigns = caught_up(game.session).assigns
+    result = Dungeon.result(hero)
+
+    show_page(game, %{
+      title: words.title,
+      scene: scene(assigns, result),
+      hero: hero,
+      roll: assigns[:roll],
+      note: game.note,
+      story: "#{assigns.conclusion}\n\n#{words.ending[result]}",
+      keys: words.keys[result]
+    })
+
+    if result != :won, do: "> " |> read() |> command(%{game | note: nil}, result), else: :ok
+  end
+
+  defp scene(assigns, :open), do: assigns[:scene] || []
+  defp scene(_assigns, result), do: Screen.ending(result)
+
+  # A page takes the place of the one before it, if the terminal can do that.
+  defp show_page(game, page) do
+    colors? = IO.ANSI.enabled?()
+    if colors?, do: IO.write([IO.ANSI.clear(), IO.ANSI.home()])
+    say(Screen.render(page, game.words, game.width, colors?))
   end
 
   defp read(prompt) do
@@ -57,23 +90,22 @@ defmodule Shifu.Examples.DungeonGame do
     end
   end
 
-  defp command("q", _game, _result), do: say("\nBye.")
+  defp command("q", game, _result), do: say("\n#{game.words.bye}")
 
-  defp command("undo", %{turns: []} = game, _result) do
-    say("There is nothing to undo.")
+  defp command("help", game, _result) do
+    teach(game, Screen.tutorial(game.words))
     next(game)
   end
+
+  defp command("undo", %{turns: []} = game, _result),
+    do: next(%{game | note: game.words.nothing_to_undo})
 
   defp command("undo", %{turns: [position | turns]} = game, _result) do
     :ok = Shifu.rewind(game.session, make_ref(), position)
-    say("Back to before your last turn. The next roll stays the same.")
-    next(%{game | turns: turns})
+    next(%{game | turns: turns, note: game.words.undone})
   end
 
-  defp command("crash", game, _result) do
-    crash(game)
-    next(game)
-  end
+  defp command("crash", game, _result), do: game |> crash() |> next()
 
   defp command(text, game, result) when text == "" or result == :dead, do: next(game)
   defp command("crash " <> action, game, :open), do: turn(game, action, true)
@@ -90,10 +122,11 @@ defmodule Shifu.Examples.DungeonGame do
     receive do
       {:shifu, ^id, {:entry, %{number: number} = entry}} when number > seen ->
         game = %{game | seen: number}
-        state = show(entry, state)
-        crash_now? = crash? and match?(%{data: %{tool: "model"}}, entry)
-        if crash_now?, do: crash(game)
-        follow(game, crash? and not crash_now?, state)
+        state = show(entry, game.words, state)
+
+        if crash? and match?(%{data: %{tool: "model"}}, entry),
+          do: follow(crash(game), false, state),
+          else: follow(game, crash?, state)
 
       {:shifu, ^id, {:notice, {:idle, "main"}}} when state != :not_started ->
         {state, game}
@@ -105,17 +138,17 @@ defmodule Shifu.Examples.DungeonGame do
     end
   end
 
-  defp show(%{type: :run_started}, _state), do: :ok
+  defp show(%{type: :run_started}, _words, _state), do: :ok
 
-  defp show(%{type: :run_finished, data: %{status: :failed, reason: reason}}, _state),
+  defp show(%{type: :run_finished, data: %{status: :failed, reason: reason}}, _words, _state),
     do: {:failed, reason}
 
-  defp show(%{type: :call_finished, data: %{value: "Rolled " <> _rest = text}}, state) do
-    say("* #{text}")
+  defp show(%{type: :assigns_changed, data: %{assigns: %{roll: roll}}}, words, state) do
+    say(Screen.clean(words.roll.(roll)))
     state
   end
 
-  defp show(_entry, state), do: state
+  defp show(_entry, _words, state), do: state
 
   # The next process reads the Tape, and knows nobody who followed the one before it.
   defp crash(game) do
@@ -124,7 +157,7 @@ defmodule Shifu.Examples.DungeonGame do
     Process.exit(killed, :kill)
     await(fn -> GenServer.whereis(thread) not in [nil, killed] end)
     :ok = Shifu.subscribe(game.session, %{"main" => game.seen})
-    say("Killed #{inspect(killed)}. #{inspect(GenServer.whereis(thread))} goes on from the Tape.")
+    %{game | note: game.words.killed.(killed, GenServer.whereis(thread))}
   end
 
   # After a rewind and after a crash, `assigns` may be older than the Tape for a moment.
@@ -146,6 +179,7 @@ defmodule Shifu.Examples.DungeonGame do
 end
 
 alias Shifu.Examples.Dungeon
+alias Shifu.Examples.Dungeon.Words
 alias Shifu.Examples.DungeonGame
 alias Shifu.Plugins.Model.OpenAI
 alias Shifu.Plugins.Secrets
@@ -153,15 +187,35 @@ alias Shifu.Tape
 
 System.get_env("DEEPSEEK_API_KEY") || raise "DEEPSEEK_API_KEY isn't set"
 
+size = fn
+  {:ok, size}, _no_terminal -> size
+  {:error, :enotsup}, no_terminal -> no_terminal
+end
+
+# A pixel takes two columns. The picture has at most half of the height, and leaves room for the
+# text below it.
+rows = size.(:io.rows(), 24)
+width = (div(size.(:io.columns(), 80), 2) - 2) |> max(20) |> min(40)
+height = rows |> div(2) |> min(rows - 17) |> max(6) |> min(20)
+
+# It would end up in the middle of the page.
+Logger.configure(level: :warning)
+
+language = DungeonGame.choose_language(width)
+if language == :quit, do: System.halt(0)
+words = Words.get(language)
+
 system = """
 You are the game master of a short text adventure. The player is in a dungeon of 5 rooms and
-looks for the treasure in the last one. They begin with a torch and a rope.
+looks for the treasure in the last one. They begin with what is
+in the bag: #{Enum.join(words.bag, ", ")}.
 
-For each action of the player call `attempt` once, and then tell what happens in two or three
-sentences that fit the result, and what the player faces now. Never decide yourself whether
-something works, and don't name numbers. If the player only asks something, answer without
-`attempt`. End with what is there, not with a list of choices. Write in the language of the
-player's last action, in plain text. Names of items stay in English in `attempt`.
+For each action of the player call `attempt` once. Then call `draw` once with what the player
+sees now, seen from the side. Then tell what happens in two or three sentences that fit the
+result, and what the player faces now. Never decide yourself whether something works, and don't
+name numbers. At the very beginning draw the entrance, without `attempt`. If the player only
+asks something, answer without both tools. End with what is there, not with a list of choices.
+Write in #{words.language}, in plain text, and name items that are found in #{words.language}, too.
 """
 
 {:ok, server} = Tape.Memory.start_link([])
@@ -176,10 +230,13 @@ player's last action, in plain text. Names of items stay in English in `attempt`
           {OpenAI, base_url: "https://api.deepseek.com", api_key: Secrets.secret("deepseek")},
         system: system,
         model_params: %{model: System.get_env("SHIFU_MODEL", "deepseek-flash")},
-        plugins: [{Secrets, secrets: %{"deepseek" => {:env, "DEEPSEEK_API_KEY"}}}, Dungeon]
+        plugins: [
+          {Secrets, secrets: %{"deepseek" => {:env, "DEEPSEEK_API_KEY"}}},
+          {Dungeon, width: width, height: height}
+        ]
       )
   )
 
-:ok = Shifu.assign(session, :hero, Dungeon.new(:rand.uniform(1_000_000_000)))
-:ok = DungeonGame.play(session)
+:ok = Shifu.assign(session, :hero, Dungeon.new(:rand.uniform(1_000_000_000), words.bag))
+:ok = DungeonGame.play(session, words, width)
 :ok = Shifu.close_session(session)

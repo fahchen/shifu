@@ -120,4 +120,35 @@ defmodule Shifu.Examples.DungeonTest do
     :ok = crash(context)
     assert Shifu.status(session).assigns.hero == hero
   end
+
+  test "a picture is cut and filled up to the size of the canvas, which the model knows",
+       context do
+    model = fn _args, %{session: %{assigns: %{messages: messages}, tools: tools}} ->
+      case List.last(messages) do
+        %{role: :user, content: rows} ->
+          {:ok, %{text: nil, tools: [%{name: "draw", args: %{"rows" => rows}}]}}
+
+        %{role: :tool} ->
+          {:ok, %{text: tools["draw"].description, tools: []}}
+      end
+    end
+
+    session =
+      start(context,
+        plugins: [{Dungeon, width: 4, height: 3}, DefaultLoop],
+        toolbox: %{"model" => [run: model]}
+      )
+
+    draw = fn id, rows ->
+      :ok = send_and_wait(session, id, rows)
+      :ok = await_idle(context)
+      Shifu.status(session).assigns
+    end
+
+    assert %{scene: ["/--\\", "|@  ", "    "], conclusion: told} =
+             draw.("t1", ["/--\\--", "|@"])
+
+    assert told =~ "4 pixels wide and 3 high"
+    assert %{scene: ["?[2J", "a?b ", "1   "]} = draw.("t2", ["\e[2J", "a墙b", "1", "2"])
+  end
 end
