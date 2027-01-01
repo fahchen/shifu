@@ -973,6 +973,29 @@ defmodule Shifu.ContinueForkTest do
       assert types(context, outer, :fork_closed) == []
     end
 
+    test "one below an idle fork goes on after the plugins have changed", context do
+      session =
+        open(context, [Held.name({Starting, fun: fn -> Agent.start_link(fn -> 1 end) end})])
+
+      outer = idle(context, session, "a")
+      :ok = fork_and_wait(session, "b", id: "b", line: outer)
+      await(fn -> match?([_first, _second], own_reports(context, outer)) end)
+      inner = Forked.name(context, "b")
+      over(context, session)
+      await(fn -> :sys.get_state(thread_of(context, outer)).plugins.released? end)
+      await(fn -> :sys.get_state(thread_of(context, inner)).plugins.released? end)
+      assert Shifu.remove_plugin(session, Starting) == :ok
+
+      plan(context, fn _told, _results -> :ask end)
+      {:ok, _ref} = Shifu.push(session, {:user, "c"}, id: "m2", line: inner)
+      model = waiting("c")
+      # Both still have the plugin on their lists, and the main line has ended what they shared.
+      assert %{Starting => :running} = Shifu.status(session, line: outer).plugins
+      assert %{Starting => :no_processes} = Shifu.status(session, line: inner).plugins
+      send(model, {:say, "did c"})
+      said(context, inner, "did c")
+    end
+
     test "a fork is stopped and then runs out of time", context do
       session = open(context)
       line = idle(context, session, "a", timeout: 60_000)
