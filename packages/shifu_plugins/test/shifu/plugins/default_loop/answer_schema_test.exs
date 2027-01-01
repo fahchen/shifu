@@ -1,8 +1,8 @@
 defmodule Shifu.Plugins.DefaultLoop.AnswerSchemaTest do
   use ExUnit.Case, async: true
 
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Kernel.Schema
+  alias Shifu.Plugins.DefaultLoop
 
   test "it takes what the loop can work with" do
     {:ok, schema} = Schema.build(DefaultLoop.answer_schema())

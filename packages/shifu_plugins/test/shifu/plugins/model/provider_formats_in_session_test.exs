@@ -1,8 +1,8 @@
 defmodule Shifu.Plugins.Model.ProviderFormatsInSessionTest do
   use Shifu.SessionCase, async: true
 
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.FakeService
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Plugins.Model.Anthropic
   alias Shifu.Plugins.Model.OpenAI.Responses
 
@@ -70,7 +70,8 @@ defmodule Shifu.Plugins.Model.ProviderFormatsInSessionTest do
           ]
         },
         plugins: [
-          {Shifu.Plugins.Model, provider: {provider, base_url: @url, req_options: service}},
+          {Shifu.Plugins.Model,
+           retry_delay: 0, provider: {provider, base_url: @url, req_options: service}},
           {DefaultLoop, model_params: %{model: "integration-test"}}
         ]
       )

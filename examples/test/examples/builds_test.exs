@@ -2,12 +2,12 @@ defmodule Shifu.Examples.BuildsTest do
   use Shifu.SessionCase, async: true
 
   alias Shifu.BuildService
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Examples.Builds
   alias Shifu.Examples.Builds.Watcher
   alias Shifu.FaultyTape
   alias Shifu.Kernel.Names
+  alias Shifu.Plugins.DefaultLoop
 
   # Starts a build when it is asked to, and says what it was told last.
   defp model(_args, %{session: %{assigns: %{messages: messages}}} = context) do

@@ -1,10 +1,10 @@
 defmodule Shifu.Examples.AddedTest do
   use Shifu.ExampleCase, async: true
 
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Examples.AutoLint
   alias Shifu.Examples.BackgroundTests
   alias Shifu.Examples.Redactor
+  alias Shifu.Plugins.DefaultLoop
 
   defmodule Quote do
     @moduledoc "Adds a copy of every result."

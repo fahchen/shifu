@@ -41,8 +41,8 @@ defmodule Shifu.Examples.Compaction do
 
   use Shifu.Plugin
 
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
+  alias Shifu.Plugins.DefaultLoop
 
   @tool "compact"
   @tries 3

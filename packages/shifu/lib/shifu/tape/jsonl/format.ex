@@ -333,7 +333,7 @@ defmodule Shifu.Tape.Jsonl.Format do
   defp key(key) when is_atom(key), do: name(key)
   defp key(key), do: inspected(key)
 
-  # `Shifu.Plugins.DefaultLoop` and not `Elixir.Shifu.Plugins.DefaultLoop`.
+  # `MyApp.Loop` and not `Elixir.MyApp.Loop`.
   defp name(atom), do: atom |> Atom.to_string() |> String.replace_prefix("Elixir.", "")
 
   defp inspected(term) do

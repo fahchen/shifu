@@ -23,6 +23,12 @@ defmodule Shifu.SessionCaseTest do
     assert worker(context, {"main", 1}) == nil
   end
 
+  test "how a call ended that is open on another line" do
+    entry = Shifu.Entry.call_finished({"main", 2}, :cancelled, :forked)
+    entry = Shifu.Entry.put_position(entry, {"2", 1}, DateTime.utc_now())
+    assert endings([entry]) == [{{"main", 2}, :cancelled, :forked}]
+  end
+
   test "a line that ends before it answers", %{id: id} do
     start = [Ends, nil, [name: Names.via({:thread, id})]]
     spec = %{id: Ends, start: {GenServer, :start_link, start}, restart: :temporary}

@@ -11,7 +11,6 @@ defmodule Shifu.PluginChangeTest do
   alias Shifu.Kernel.LinePlugins
   alias Shifu.Listed.Counter
   alias Shifu.PluginCrash
-  alias Shifu.Plugins.Secrets
   alias Shifu.Tool
   alias Shifu.Toolbox
 
@@ -45,6 +44,8 @@ defmodule Shifu.PluginChangeTest do
     await(fn -> Shifu.Listed.caught_up?(Shifu.thread(context.id)) end)
     :ok
   end
+
+  defp slowly(test), do: %{id: :slow, start: {__MODULE__, :start_slowly, [Held.name(test)]}}
 
   # A tool that tells the test when it runs, and waits for what to return.
   defp waits(test \\ self()) do
@@ -344,7 +345,7 @@ defmodule Shifu.PluginChangeTest do
       parts = fn _thread ->
         %{
           tools: [%Tool{name: "b", run: waits(test), input_schema: %{}, output_schema: %{}}],
-          children: [%{id: :slow, start: {__MODULE__, :start_slowly, [Held.name(test)]}}]
+          children: [slowly(test)]
         }
       end
 
@@ -364,6 +365,36 @@ defmodule Shifu.PluginChangeTest do
       assert_receive {:running, ^second, tool}
       send(tool, {:return, 1})
       await(fn -> List.last(outcomes(context)) == {second, :ok, 1} end)
+    end
+
+    test "never starts a call that was stopped while another one takes its time to end",
+         context do
+      test = self()
+      parts = fn _thread -> %{children: [slowly(test)]} end
+      # A plugin each, so that the second one could start.
+      plugins = [toolbox(%{"b" => [run: waits(test)]}, :b), Shifu.StaysOpen]
+      session = start(context, toolbox: %{"a" => [run: waits(test)]}, plugins: plugins)
+      :ok = push_and_wait(session, {:call, "a", %{}}, id: "1", background: true)
+      assert_receive {:running, first, _tool}
+
+      :ok = Shifu.add_plugin(session, Held.name({Brings, parts: parts}))
+      assert_receive {:starting, starting}
+      :ok = push_and_wait(session, {:call, "b", %{}}, id: "2", background: true)
+      [second] = Map.keys(Shifu.status(session).calls) -- [first]
+
+      # It can't end the first one.
+      {runs_it, _plugin} = rest(context).runtime.calls.open[first].plugin
+      :ok = :sys.suspend(runs_it)
+      assert Shifu.stop(session, "s1", first) == :ok
+      assert Shifu.stop(session, "s2", second) == :ok
+
+      send(starting, :go_on)
+      await(fn -> not rest(context).runtime.starting? end)
+      assert %{status: :requested} = rest(context).runtime.calls.open[second]
+
+      :ok = :sys.resume(runs_it)
+      await(fn -> length(outcomes(context)) == 2 end)
+      assert Enum.sort(outcomes(context)) == [{first, :cancelled, nil}, {second, :cancelled, nil}]
     end
   end
 
@@ -389,71 +420,6 @@ defmodule Shifu.PluginChangeTest do
                Shifu.status(session)
 
       assert length(lists(context)) == 2
-    end
-  end
-
-  describe "Shifu.Plugins.Secrets" do
-    defp secrets(more \\ []) do
-      {Secrets, [secrets: %{"a" => {__MODULE__, :a}}] ++ more}
-    end
-
-    @behaviour Shifu.Plugins.Secrets.Source
-    @impl Shifu.Plugins.Secrets.Source
-    def fetch(:a), do: {:ok, "value-of-a"}
-    def fetch(:b), do: {:ok, "value-of-b"}
-
-    defp reads(context, more \\ []) do
-      test = self()
-
-      use_it = fn _args, tool ->
-        {:ok, value} = Secrets.fetch(tool, Secrets.secret("a"))
-        send(test, {:read, self()})
-        receive(do: (:go_on -> {:ok, value}))
-      end
-
-      tools = %{"use" => [run: use_it]}
-      session = running(context, [secrets() | more] ++ [Held.name(toolbox(tools))])
-      :ok = push_and_wait(session, {:call, "use", %{}}, id: "1")
-      assert_receive {:read, tool}
-      {session, tool}
-    end
-
-    test "keeps what was read through a change of its options", context do
-      {session, tool} = reads(context)
-      more = %{"a" => {__MODULE__, :a}, "b" => {__MODULE__, :b}}
-      changed(context, Shifu.update_plugin(session, Secrets, secrets: more))
-      send(tool, :go_on)
-
-      await(fn -> Enum.count(types(context), &(&1 == :call_finished)) == 2 end)
-      refute inspect(entries(context)) =~ "value-of-a"
-    end
-
-    test "still takes out what was read before it was turned off, and nothing read after",
-         context do
-      {session, tool} = reads(context)
-
-      changed(
-        context,
-        Shifu.update_plugin(session, Secrets, secrets() |> elem(1) |> Keyword.put(:redact, false))
-      )
-
-      send(tool, :go_on)
-      await(fn -> Enum.count(types(context), &(&1 == :call_finished)) == 2 end)
-      refute inspect(entries(context)) =~ "value-of-a"
-
-      await_idle(context)
-      :ok = push_and_wait(session, {:call, "use", %{}}, id: "2")
-      assert_receive {:read, tool}
-      send(tool, :go_on)
-      await(fn -> Enum.count(types(context), &(&1 == :call_finished)) == 4 end)
-      assert inspect(entries(context)) =~ "value-of-a"
-    end
-
-    test "can't be taken out while a plugin needs it", context do
-      session = running(context, [secrets(), Needs])
-
-      assert Shifu.remove_plugin(session, Secrets) ==
-               {:error, {:missing_tool, "read_secret", Needs}}
     end
   end
 end

@@ -3,10 +3,12 @@ defmodule Shifu.Plugins.ModelInSessionTest do
   # that is made up.
   use Shifu.SessionCase, async: true
 
+  import Shifu.ModelCase
+
   import ExUnit.CaptureLog
 
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.FakeService
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Plugins.Model
 
   @key "sk-very-secret-key"
@@ -261,7 +263,7 @@ defmodule Shifu.Plugins.ModelInSessionTest do
     answers = [%{text: "hi", tools: "none"}, %{text: nil, tools: [%{args: %{}}]}, %{text: "ok"}]
     answers = start_supervised!({Agent, fn -> answers end})
 
-    plugins = [{Model, provider: {Sloppy, answers: answers}}, DefaultLoop]
+    plugins = [{Model, retry_delay: 0, provider: {Sloppy, answers: answers}}, DefaultLoop]
     session = start(context, plugins: plugins)
     :ok = Shifu.subscribe(session)
     :ok = send_and_wait(session, "m1", "hi")
@@ -458,9 +460,13 @@ defmodule Shifu.Plugins.ModelInSessionTest do
       capture_log(fn ->
         broken = fn -> {:ok, _key} = Process.get(:vault, {:error, @key}) end
         service = FakeService.start([])
-        provider = {Shifu.Plugins.Model.OpenAI, base_url: @url, api_key: broken, req_options: service}
 
-        session = start(context, plugins: [{Model, provider: provider}, DefaultLoop])
+        provider =
+          {Shifu.Plugins.Model.OpenAI, base_url: @url, api_key: broken, req_options: service}
+
+        session =
+          start(context, plugins: [{Model, retry_delay: 0, provider: provider}, DefaultLoop])
+
         :ok = send_and_wait(session, "m1", "hi")
         await(fn -> model_failed?(context) end)
       end)
@@ -485,11 +491,12 @@ defmodule Shifu.Plugins.ModelInSessionTest do
     {loop, opts} = Keyword.split(opts, [:model_params])
 
     provider =
-      {Shifu.Plugins.Model.OpenAI, base_url: @url, api_key: &__MODULE__.key/0, req_options: service}
+      {Shifu.Plugins.Model.OpenAI,
+       base_url: @url, api_key: &__MODULE__.key/0, req_options: service}
 
     plugins = [
       {Files, schema: @schema, test: self()},
-      {Model, [provider: provider] ++ model},
+      {Model, [retry_delay: 0, provider: provider] ++ model},
       {DefaultLoop, Keyword.merge([model_params: %{model: "large"}], loop)}
     ]
 

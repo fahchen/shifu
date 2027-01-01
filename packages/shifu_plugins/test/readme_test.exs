@@ -68,12 +68,14 @@ defmodule Shifu.ReadmeTest do
     assert File.exists?(Path.join(binding[:dir], "s_1/main.jsonl"))
 
     # The options for a service with a key are fine, too.
-    {[{Shifu.Plugins.Secrets, _secrets}, {Shifu.Plugins.Model, opts}], _binding} = Code.eval_string(key)
+    {[{Shifu.Plugins.Secrets, _secrets}, {Shifu.Plugins.Model, opts}], _binding} =
+      Code.eval_string(key)
 
     assert {Shifu.Plugins.Model.OpenAI, [base_url: "https://api.openai.com/v1"] ++ _rest} =
              opts[:provider]
 
-    assert %{required_tools: ["read_secret"]} = Shifu.Plugins.Model.init(Shifu.thread("readme"), opts)
+    assert %{required_tools: ["read_secret"]} =
+             Shifu.Plugins.Model.init(Shifu.thread("readme"), opts)
   end
 
   test "a fork answers, goes on and is closed" do

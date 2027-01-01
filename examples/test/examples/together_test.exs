@@ -2,12 +2,12 @@ defmodule Shifu.Examples.TogetherTest do
   use Shifu.SessionCase, async: true
 
   alias Shifu.Chat
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Examples.AutoLint
   alias Shifu.Examples.BackgroundTests
   alias Shifu.Examples.Backup
   alias Shifu.Examples.Files
   alias Shifu.Examples.SlackBridge
+  alias Shifu.Plugins.DefaultLoop
 
   @moduletag :tmp_dir
 

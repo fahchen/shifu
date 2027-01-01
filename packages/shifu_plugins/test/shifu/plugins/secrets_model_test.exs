@@ -3,9 +3,9 @@ defmodule Shifu.Plugins.SecretsModelTest do
   # with a service that is made up.
   use Shifu.SessionCase, async: true
 
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.FakeService
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Plugins.Model
   alias Shifu.Plugins.Model.Anthropic
   alias Shifu.Plugins.Model.OpenAI
@@ -77,7 +77,7 @@ defmodule Shifu.Plugins.SecretsModelTest do
 
   defp model(service, opts, provider \\ OpenAI) do
     provider_opts = [base_url: @url, req_options: service] ++ opts
-    {Model, provider: {provider, provider_opts}}
+    {Model, retry_delay: 0, provider: {provider, provider_opts}}
   end
 
   defp session(context, plugins) do
@@ -352,7 +352,7 @@ defmodule Shifu.Plugins.SecretsModelTest do
 
   test "gives a provider of its own the key as a function", context do
     secrets = {Secrets, secrets: %{"key" => {Vault, vault({:ok, @key})}}}
-    own = {Model, provider: {Own, test: self(), api_key: Secrets.secret("key")}}
+    own = {Model, retry_delay: 0, provider: {Own, test: self(), api_key: Secrets.secret("key")}}
     session = session(context, [secrets, own])
 
     # At the start there is no value yet.
@@ -364,7 +364,7 @@ defmodule Shifu.Plugins.SecretsModelTest do
 
   test "needs nothing for a provider without references", context do
     thread = Shifu.thread(context.id)
-    parts = Model.init(thread, provider: {Own, test: self()})
+    parts = Model.init(thread, provider: {Own, test: Shifu.Held.name(self())})
     refute Map.has_key?(parts, :required_tools)
     assert %{tools: [_model]} = Model.init(thread, provider: Bare)
   end

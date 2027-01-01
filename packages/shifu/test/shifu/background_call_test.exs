@@ -2,10 +2,10 @@ defmodule Shifu.BackgroundCallTest do
   use Shifu.SessionCase, async: true
 
   alias Shifu.Caller
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.FaultyTape
   alias Shifu.Kernel.Names
+  alias Shifu.SmallLoop
 
   defmodule Gate do
     use Shifu.Scripted, only: [:check_entry]
@@ -293,7 +293,7 @@ defmodule Shifu.BackgroundCallTest do
     end
 
     toolbox = %{"deploy" => [run: waits(), max_retries: 2], "model" => [run: model]}
-    options = [toolbox: toolbox, plugins: [DefaultLoop]]
+    options = [toolbox: toolbox, plugins: [SmallLoop]]
     session = start(context, options)
     :ok = push_and_wait(session, {:call, "deploy", %{}}, id: "c1", background: true)
     id = {"main", 3}
@@ -453,7 +453,7 @@ defmodule Shifu.BackgroundCallTest do
   test "the model isn't asked about one that says so", context do
     toolbox = %{"server" => [run: fn _args, _context -> {:ok, "up"} end]}
     toolbox = Map.put(toolbox, "model", run: fn _args, _context -> {:ok, %{text: "hm"}} end)
-    session = start(context, plugins: [DefaultLoop], toolbox: toolbox)
+    session = start(context, plugins: [SmallLoop], toolbox: toolbox)
 
     opts = [id: "c1", background: true, meta: %{wake: false}]
     assert push_and_wait(session, {:call, "server", %{}}, opts) == :ok
@@ -481,7 +481,7 @@ defmodule Shifu.BackgroundCallTest do
 
     session =
       start(context,
-        plugins: [{Shell, run: waits()}, DefaultLoop],
+        plugins: [{Shell, run: waits()}, SmallLoop],
         toolbox: %{"model" => [run: ask]}
       )
 

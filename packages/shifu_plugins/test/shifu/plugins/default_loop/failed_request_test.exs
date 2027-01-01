@@ -3,8 +3,10 @@ defmodule Shifu.Plugins.DefaultLoop.FailedRequestTest do
 
   use Shifu.SessionCase, async: true
 
-  alias Shifu.Plugins.DefaultLoop
+  import Shifu.ModelCase
+
   alias Shifu.FakeService
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Plugins.Model
 
   test "a wrong key is tried once, whatever the service", context do
@@ -13,7 +15,12 @@ defmodule Shifu.Plugins.DefaultLoop.FailedRequestTest do
       # One more request would fail the test.
       service = FakeService.start([[{:response, 401, []}, {:send, "wrong key"}]])
       options = [base_url: "http://model.test/v1", req_options: service]
-      session = start(context, plugins: [{Model, provider: {provider, options}}, DefaultLoop])
+
+      session =
+        start(context,
+          plugins: [{Model, retry_delay: 0, provider: {provider, options}}, DefaultLoop]
+        )
+
       :ok = send_and_wait(session, "m1", "hi")
       await(fn -> model_failed?(context) end)
 

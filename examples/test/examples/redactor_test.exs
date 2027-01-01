@@ -1,11 +1,11 @@
 defmodule Shifu.Examples.RedactorTest do
   use Shifu.SessionCase, async: true
 
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Examples.Guard
   alias Shifu.Examples.Memory
   alias Shifu.Examples.Redactor
+  alias Shifu.Plugins.DefaultLoop
 
   # Also what Memory knows about the user.
   def recall(_text), do: ["The token for deploying is sk-1."]

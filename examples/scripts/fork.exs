@@ -51,9 +51,9 @@ defmodule Shifu.Examples.ForkPrinter do
   end
 end
 
-alias Shifu.Plugins.DefaultLoop
 alias Shifu.Examples.ForkDemo
 alias Shifu.Examples.ForkPrinter
+alias Shifu.Plugins.DefaultLoop
 alias Shifu.Tape
 
 {:ok, server} = Tape.Memory.start_link([])

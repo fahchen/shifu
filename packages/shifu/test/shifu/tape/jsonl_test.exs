@@ -106,7 +106,7 @@ defmodule Shifu.Tape.JsonlTest do
       assert Tape.save_snapshot(tape, "main", %{number: 1}) == {:error, :unknown_format}
       assert Tape.load_snapshot(tape, "main") == {:error, :unknown_format}
 
-      opts = [id: "refused", tape: storage, plugins: [Shifu.Plugins.DefaultLoop]]
+      opts = [id: "refused", tape: storage, plugins: [Shifu.SmallLoop]]
       assert Shifu.start_session(opts) == {:error, :unknown_format}
       assert files(dir) == before
     end

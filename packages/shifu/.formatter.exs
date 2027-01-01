@@ -1,5 +1,5 @@
 # Used by "mix format"
 [
   import_deps: [:typed_structor],
-  inputs: ["{mix,.formatter}.exs", "{config,lib,examples,stress,test}/**/*.{ex,exs}"]
+  inputs: ["{mix,.formatter}.exs", "{bench,lib,stress,test}/**/*.{ex,exs}"]
 ]

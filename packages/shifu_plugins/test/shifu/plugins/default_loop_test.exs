@@ -3,9 +3,9 @@ defmodule Shifu.Plugins.DefaultLoopTest do
 
   import ExUnit.CaptureLog
 
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Fold
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Session
 
   setup do
@@ -130,6 +130,25 @@ defmodule Shifu.Plugins.DefaultLoopTest do
         assert after_it.private == session.private
         assert next(after_it) == next(session)
       end
+    end
+  end
+
+  describe "what somebody else is the source of" do
+    test "says where an input comes from, unless that talks to the model", %{session: s} do
+      say = &fold(s, [Entry.input_received("m1", "hi", source: &1)])
+      assert [%{content: "From slack: hi"}] = say.("slack").assigns.messages
+
+      for source <- ["user", "parent", "rewind"],
+          do: assert([%{content: "hi"}] = say.(source).assigns.messages)
+    end
+
+    test "has the model read what a fork answered to somebody else, and doesn't ask it",
+         %{session: s} do
+      s = fold(s, [Entry.fork_reported("2", :ok, "found", at: {"2", 4})])
+      assert [message] = s.assigns.messages
+      assert %{role: :tool, source: {:fork, "2"}, name: "fork", content: {:ok, "found"}} = message
+      assert message.note =~ "told something by somebody else"
+      assert next(s) == :pass
     end
   end
 
@@ -559,6 +578,14 @@ defmodule Shifu.Plugins.DefaultLoopTest do
 
       assert next(s) == :pass
       assert List.last(s.assigns.messages).content == {:ok, "2 failures"}
+    end
+
+    test "that a restart has cut off don't wake the model", %{session: s} do
+      s = s |> fold([Entry.call_deferred({"main", 5})]) |> ask()
+      s = over(fold(s, [answer(tip(s), "they are running")]))
+      s = fold(s, [Entry.call_finished({"main", 5}, :unknown, :restarted)])
+      assert List.last(s.assigns.messages).content == {:unknown, :restarted}
+      assert next(s) == :pass
     end
 
     test "of others that don't want to wake the model, don't when they get there", context do

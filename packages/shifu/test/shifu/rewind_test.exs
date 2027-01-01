@@ -5,17 +5,13 @@ defmodule Shifu.RewindTest do
 
   import Shifu.Listed
 
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
-  alias Shifu.Examples.AutoLint
-  alias Shifu.Examples.Budget
-  alias Shifu.Examples.Builds.Watcher
-  alias Shifu.Examples.SlackBridge
   alias Shifu.FaultyTape
   alias Shifu.Kernel.Names
   alias Shifu.LinesTape
   alias Shifu.Listed.Counter
   alias Shifu.PluginCrash
+  alias Shifu.SmallLoop
   alias Shifu.Tape
 
   # What `init` does is up to the test.
@@ -79,7 +75,7 @@ defmodule Shifu.RewindTest do
     Map.merge(context, %{runs: runs, toolbox: toolbox})
   end
 
-  defp open_session(context, plugins \\ [Counter, DefaultLoop], opts \\ []),
+  defp open_session(context, plugins \\ [Counter, SmallLoop], opts \\ []),
     do: start(context, [plugins: plugins, toolbox: context.toolbox] ++ opts)
 
   # Sends an input and waits until the Run it opens is over. The answer to the input
@@ -169,19 +165,6 @@ defmodule Shifu.RewindTest do
       assert messages(context) == ["one"]
       :ok = Shifu.rewind(session, "r2", second)
       assert state(context) == then
-    end
-
-    test "to before a summary has the messages as they were", context do
-      session = open_session(context)
-      :ok = say(context, session, "m1", "one")
-      :ok = say(context, session, "m2", "two")
-      position = at(session)
-      messages = session(context).assigns.messages
-      :ok = Shifu.append(session, "c1", DefaultLoop.compacted(position, "both"))
-      assert [%{summary: true} | _rest] = session(context).assigns.messages
-
-      :ok = Shifu.rewind(session, "r1", position)
-      assert session(context).assigns.messages == messages
     end
 
     test "is refused while a Run or a call is open", context do
@@ -309,7 +292,7 @@ defmodule Shifu.RewindTest do
     end
 
     test "stays after the thread is killed twice", context do
-      session = open_session(context, [Counter, DefaultLoop], snapshot_every: 1)
+      session = open_session(context, [Counter, SmallLoop], snapshot_every: 1)
       :ok = say(context, session, "m1", "one")
       position = at(session)
       then = state(context)
@@ -338,7 +321,7 @@ defmodule Shifu.RewindTest do
 
     defp with_fragile(context) do
       answer = start_supervised!({Agent, fn -> fn -> %{} end end}, id: :answer)
-      session = open_session(context, [Counter, DefaultLoop, fragile(answer)])
+      session = open_session(context, [Counter, SmallLoop, fragile(answer)])
       assert_receive {:init, _pipeline}
       :ok = say(context, session, "m1", "one")
       position = at(session)
@@ -353,7 +336,7 @@ defmodule Shifu.RewindTest do
       assert Shifu.rewind(session, "r1", position) == :ok
       assert_received {:init, _pipeline}
 
-      assert [{Counter, []}, {DefaultLoop, _loop}, {Fragile, _fragile}, _toolbox] =
+      assert [{Counter, []}, {SmallLoop, _loop}, {Fragile, _fragile}, _toolbox] =
                session(context).configured.plugins
 
       assert session(context).private[Counter].count == 1
@@ -449,7 +432,7 @@ defmodule Shifu.RewindTest do
       end
     end
 
-    defp part(context, :plugin), do: plugin(context, DefaultLoop)
+    defp part(context, :plugin), do: plugin(context, SmallLoop)
     defp part(context, part), do: Names.whereis({part, context.id})
 
     # Starts the rewind and stops it at the step. The function lets it go on.
@@ -548,7 +531,7 @@ defmodule Shifu.RewindTest do
 
   describe "a plugin that looks at the whole Tape" do
     test "isn't taken back, also when the Session is computed again", context do
-      session = open_session(context, [Whole, Counter, DefaultLoop], snapshot_every: 1)
+      session = open_session(context, [Whole, Counter, SmallLoop], snapshot_every: 1)
       :ok = say(context, session, "m1", "one")
       position = at(session)
       :ok = say(context, session, "m2", "two")
@@ -570,64 +553,6 @@ defmodule Shifu.RewindTest do
 
       assert {:error, %PluginCrash{reason: {:invalid_answer, _parts}}} =
                open(context, plugins: plugins)
-    end
-
-    test "such as Budget still counts what was spent", context do
-      session = open_session(context, [{Budget, max: 9}, DefaultLoop])
-      :ok = say(context, session, "m1", "one")
-      :ok = say(context, session, "m2", "two")
-      position = at(session)
-      for id <- 3..5, do: :ok = say(context, session, "m#{id}", "more")
-      assert session(context).private[Budget].used == 5
-
-      :ok = Shifu.rewind(session, "r1", position)
-      assert session(context).private[Budget].used == 5
-    end
-
-    test "such as AutoLint knows of files changed in what was left", context do
-      edit = [run: fn _args, _context -> {:ok, "edited"} end]
-      toolbox = Map.put(context.toolbox, "edit_file", edit)
-      session = open_session(%{context | toolbox: toolbox}, [AutoLint, DefaultLoop])
-      :ok = say(context, session, "m1", "one")
-      position = at(session)
-      :ok = say(context, session, "m2", "use edit_file")
-      assert session(context).assigns.lint == :ok
-
-      :ok = Shifu.rewind(session, "r1", position)
-      assert %{calls: calls} = session(context).private[AutoLint]
-      assert calls == %{}
-      assert session(context).assigns.lint == :ok
-    end
-  end
-
-  describe "the examples" do
-    test "the watcher of Builds leaves a build alone that a line has left", context do
-      service = start_supervised!({Agent, fn -> [] end}, id: :service)
-      state = %{thread: :none, service: {Agent, service}, seen: %{}, starting: MapSet.new()}
-      requested = %{Entry.call_requested("start_build", %{}) | line: "main", number: 1}
-      left = %{Entry.call_finished({"main", 1}, :cancelled, :rewound) | line: "main", number: 2}
-
-      {:noreply, state} = Watcher.handle_info({:shifu, context.id, {:entry, requested}}, state)
-      {:noreply, state} = Watcher.handle_info({:shifu, context.id, {:entry, left}}, state)
-      # It never asked the service, which has no such function, and waits for what becomes
-      # of the call.
-      assert state.starting == MapSet.new([{"main", 1}])
-    end
-
-    test "SlackBridge posts no answer of a fork" do
-      call = %Shifu.Session.Call{tool: "model", args: %{}, source: nil, meta: %{}}
-
-      session = %{
-        Shifu.Session.new("s_1")
-        | line: "3",
-          calls: %{{"main", 1} => call},
-          private: %{queue: [], sending: nil}
-      }
-
-      entry = Entry.call_finished({"main", 1}, :ok, %{text: "done", tools: []})
-      session = SlackBridge.apply_entry(session, entry)
-      assert SlackBridge.propose(session) == :pass
-      assert {:ok, [%{type: :call_requested}]} = SlackBridge.propose(%{session | line: "main"})
     end
   end
 end

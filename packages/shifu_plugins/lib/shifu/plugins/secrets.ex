@@ -133,6 +133,17 @@ defmodule Shifu.Plugins.Secrets do
   """
   @type error :: {atom(), String.t()} | {:rejected, term()} | term()
 
+  @doc """
+  Stands for the secret of that name, in the options of a plugin. This
+  plugin names it and reads it.
+  """
+  @spec secret(String.t()) :: Ref.t()
+  def secret(name) when is_binary(name), do: %Ref{kind: :secret, name: name}
+
+  @doc "The same for a variable, which isn't secret."
+  @spec variable(String.t()) :: Ref.t()
+  def variable(name) when is_binary(name), do: %Ref{kind: :variable, name: name}
+
   @impl Shifu.Plugin
   def init(thread, opts) do
     {redact?, opts} = Keyword.pop(opts, :redact, true)

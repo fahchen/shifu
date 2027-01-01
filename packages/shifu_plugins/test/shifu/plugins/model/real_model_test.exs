@@ -8,8 +8,8 @@ defmodule Shifu.RealModelTest do
   # See "Test against a real model" in the README.
   use Shifu.SessionCase, async: true
 
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Plugins.Model.Anthropic
   alias Shifu.Plugins.Model.OpenAI
 

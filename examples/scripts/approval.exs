@@ -34,11 +34,11 @@ defmodule Shifu.Examples.ApprovalDemo do
   end
 end
 
-alias Shifu.Plugins.DefaultLoop
 alias Shifu.Entry
 alias Shifu.Examples.Approval
 alias Shifu.Examples.ApprovalDemo
 alias Shifu.Examples.PrintTape
+alias Shifu.Plugins.DefaultLoop
 alias Shifu.Tape
 
 {:ok, server} = Tape.Memory.start_link([])

@@ -1,9 +1,9 @@
 defmodule Shifu.Examples.PauseTest do
   use Shifu.SessionCase, async: true
 
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Examples.Pause
+  alias Shifu.Plugins.DefaultLoop
 
   setup context do
     test = self()

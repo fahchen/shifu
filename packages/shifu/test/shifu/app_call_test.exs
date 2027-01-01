@@ -1,10 +1,9 @@
 defmodule Shifu.AppCallTest do
   use Shifu.SessionCase, async: true
 
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
-  alias Shifu.Examples.Approval
   alias Shifu.FaultyTape
+  alias Shifu.SmallLoop
 
   defmodule Gate do
     use Shifu.Scripted
@@ -56,7 +55,7 @@ defmodule Shifu.AppCallTest do
 
   describe "a call of the application" do
     test "is on the Tape, runs, and the model learns of it", context do
-      session = open(context, [DefaultLoop])
+      session = open(context, [SmallLoop])
 
       assert push_and_wait(session, {:call, "deploy", %{env: "prod"}},
                id: "d_1",
@@ -84,7 +83,7 @@ defmodule Shifu.AppCallTest do
     end
 
     test "doesn't wake the model if it says so", context do
-      session = open(context, [DefaultLoop])
+      session = open(context, [SmallLoop])
 
       assert push_and_wait(session, {:call, "deploy", %{env: "a"}}, id: 1, meta: %{wake: false}) ==
                :ok
@@ -123,7 +122,7 @@ defmodule Shifu.AppCallTest do
 
   describe "sending it again" do
     test "doesn't run it twice, whatever is in it, also after a restart", context do
-      session = open(context, [DefaultLoop])
+      session = open(context, [SmallLoop])
       assert push_and_wait(session, {:call, "deploy", %{env: "prod"}}, id: "d_1") == :ok
       # While it runs, or right after that.
       assert push_and_wait(session, {:call, "deploy", %{env: "prod"}}, id: "d_1") == :ok
@@ -159,15 +158,22 @@ defmodule Shifu.AppCallTest do
 
   describe "a plugin" do
     test "can have it wait, until it is sent again", context do
-      session = open(context, [Approval, DefaultLoop])
+      check = fn
+        session, %{type: :call_requested, data: %{tool: "deploy", args: args}} ->
+          if session.assigns[:approved] == args, do: :ok, else: {:hold, :needs_approval}
+
+        _session, _entry ->
+          :ok
+      end
+
+      session = open(context, [{Gate, check_entry: check}, SmallLoop])
       send_it = fn -> push_and_wait(session, {:call, "deploy", %{env: "prod"}}, id: "d_1") end
 
       for _time <- 1..2, do: assert(send_it.() == {:error, {:held, :needs_approval}})
       assert entries(context) == []
       assert %{held: [], run: nil} = Shifu.status(session)
 
-      decision = %{source: {:app, "d_1"}, args: %{"env" => "prod"}}
-      assert Shifu.append(session, "a_1", Entry.custom_recorded("approved", decision)) == :ok
+      assert Shifu.assign(session, :approved, %{"env" => "prod"}) == :ok
       # Nobody kept it.
       refute_receive {:deployed, _call_id, _args}, 20
 

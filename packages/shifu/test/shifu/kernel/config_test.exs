@@ -3,13 +3,13 @@ defmodule Shifu.Kernel.ConfigTest do
 
   import ExUnit.CaptureLog
 
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Kernel.Config
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.SessionSupervisor
   alias Shifu.Kernel.Waiter
   alias Shifu.PluginCrash
+  alias Shifu.SmallLoop
   alias Shifu.Tool
 
   defmodule Lint do
@@ -393,9 +393,9 @@ defmodule Shifu.Kernel.ConfigTest do
     end
 
     test "is the model for the default Loop" do
-      assert started([DefaultLoop]) == {:error, {:missing_tool, "model", DefaultLoop}}
+      assert started([SmallLoop]) == {:error, {:missing_tool, "model", SmallLoop}}
       model = {Lint, brings(%{tools: [tool(name: "model", internal: true)]})}
-      assert {:ok, _state, []} = started([DefaultLoop, model])
+      assert {:ok, _state, []} = started([SmallLoop, model])
     end
   end
 end

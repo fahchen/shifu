@@ -48,7 +48,6 @@ defmodule Shifu do
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.SessionSupervisor
-  alias Shifu.Plugins.Secrets.Ref
 
   @main Lines.main()
 
@@ -203,17 +202,6 @@ defmodule Shifu do
       pid -> {:ok, Process.monitor(pid)}
     end
   end
-
-  @doc """
-  Stands for the secret of that name, in the options of a plugin. `Shifu.Plugins.Secrets`
-  names it and reads it.
-  """
-  @spec secret(String.t()) :: Ref.t()
-  def secret(name) when is_binary(name), do: %Ref{kind: :secret, name: name}
-
-  @doc "The same for a variable, which isn't secret."
-  @spec variable(String.t()) :: Ref.t()
-  def variable(name) when is_binary(name), do: %Ref{kind: :variable, name: name}
 
   @doc """
   The name of the process of a line of a Session, whether it is running or not. Without

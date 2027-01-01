@@ -1,8 +1,8 @@
 defmodule Shifu.AliasTest do
   use Shifu.SessionCase, async: true
 
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
+  alias Shifu.SmallLoop
   alias Shifu.Tape
 
   # Notes every input, counts its own notes and calls, and finishes nothing.
@@ -110,11 +110,11 @@ defmodule Shifu.AliasTest do
     model = fn _args, _context -> {:ok, %{text: "hello", tools: []}} end
 
     session =
-      start(context, plugins: [{DefaultLoop, as: :main}], toolbox: %{"model" => [run: model]})
+      start(context, plugins: [{SmallLoop, as: :main}], toolbox: %{"model" => [run: model]})
 
     assert send_and_wait(session, "m1", "hi") == :ok
     await(fn -> List.last(types(context)) == :run_finished end)
-    assert [_run, _input, %{data: %{source: {DefaultLoop, :main}}} | _rest] = entries(context)
+    assert [_run, _input, %{data: %{source: {SmallLoop, :main}}} | _rest] = entries(context)
     assert %{messages: [_question, %{content: %{text: "hello"}}]} = Shifu.status(session).assigns
   end
 end

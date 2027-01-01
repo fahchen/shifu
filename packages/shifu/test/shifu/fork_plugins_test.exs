@@ -5,13 +5,11 @@ defmodule Shifu.ForkPluginsTest do
 
   import Shifu.Forked
 
-  alias Shifu.Plugins.DefaultLoop
-  alias Shifu.FakeService
   alias Shifu.FaultyTape
   alias Shifu.Forked
   alias Shifu.Held
   alias Shifu.Kernel.Names
-  alias Shifu.Plugins.Secrets
+  alias Shifu.SmallLoop
   alias Shifu.Toolbox
 
   # A plugin with a process that holds its `:tag`, and a tool that says it.
@@ -101,12 +99,6 @@ defmodule Shifu.ForkPluginsTest do
     def handle_cast(answer, {test, _earlier}), do: {:noreply, {test, answer}}
   end
 
-  @token "made-up-token-of-main"
-  @other "made-up-token-of-a-fork"
-
-  def secret, do: {:ok, @token}
-  def other_secret, do: {:ok, @other}
-
   setup do
     test = self()
     %{owner: test, toolbox: Forked.toolbox(test)}
@@ -114,7 +106,7 @@ defmodule Shifu.ForkPluginsTest do
 
   # A list for a fork, with the loop and the tools that all of them need.
   defp list(context, plugins),
-    do: Held.name(plugins ++ [DefaultLoop, {Toolbox, tools: context.toolbox}])
+    do: Held.name(plugins ++ [SmallLoop, {Toolbox, tools: context.toolbox}])
 
   defp open(context, opts \\ []) do
     {plugins, opts} = Keyword.pop(opts, :plugins, [])
@@ -167,9 +159,9 @@ defmodule Shifu.ForkPluginsTest do
       running(context, session, "b", plugins: list(context, [{Tagged, as: :b, key: :b, tag: 2}]))
 
     assert [data] = configured(context, first)
-    assert ids(data) == [Notes, DefaultLoop, Toolbox]
+    assert ids(data) == [Notes, SmallLoop, Toolbox]
     assert [data] = configured(context, second)
-    assert ids(data) == [Tagged, DefaultLoop, Toolbox]
+    assert ids(data) == [Tagged, SmallLoop, Toolbox]
 
     refute Enum.any?(tape(context), fn
              %{type: :call_requested, data: %{args: args}} -> is_map_key(args, :config)
@@ -644,158 +636,5 @@ defmodule Shifu.ForkPluginsTest do
       assert Names.whereis({:plugin, Names.line(context.id, fork), {Toolbox, :slow}}) == nil
       refute_received {:shifu, _id, {:notice, {:fork, ^fork, {:plugin_crashed, _crash}}}}
     end
-  end
-
-  test "another service gets the text and tools, not what the first one thought", context do
-    test = self()
-    events = {:response, 200, [{"content-type", "text/event-stream"}]}
-
-    said = fn delta, reason ->
-      chunk = %{choices: [%{index: 0, delta: delta, finish_reason: reason}]}
-      [events, {:send, "data: #{JSON.encode!(chunk)}\n\ndata: [DONE]\n\n"}]
-    end
-
-    call = %{
-      index: 0,
-      id: "call_1",
-      function: %{name: "lookup", arguments: "{}"},
-      extra_content: "signed by the first"
-    }
-
-    service =
-      FakeService.start(fn %{url: url, body: body} ->
-        send(test, {:asked, url, JSON.decode!(body)})
-
-        if body =~ ~s("tool"),
-          do: said.(%{content: "found it", reasoning_content: "thought"}, "stop"),
-          else: said.(%{reasoning_content: "thought", tool_calls: [call]}, "tool_calls")
-      end)
-
-    model = fn url ->
-      [
-        {Shifu.Plugins.Model, provider: {Shifu.Plugins.Model.OpenAI, base_url: url, req_options: service}},
-        {DefaultLoop, model_params: %{model: "m"}},
-        {Toolbox, tools: %{"lookup" => [run: fn _args, _context -> {:ok, "a"} end]}}
-      ]
-    end
-
-    [model_plugin, loop, {Toolbox, tools: tools}] = model.("http://one.test")
-    session = start(context, plugins: [model_plugin, loop], toolbox: Map.new(tools))
-    :ok = send_and_wait(session, "m1", "look it up")
-    assert_receive {:asked, "http://one.test" <> _path, _first}
-    assert_receive {:asked, "http://one.test" <> _path, again}
-    assert inspect(again) =~ "thought"
-    assert inspect(again) =~ "signed by the first"
-    await(fn -> Shifu.status(session).run == nil end)
-    rest(context)
-
-    :ok = fork_and_wait(session, "go on", id: "a", plugins: Held.name(model.("http://two.test")))
-
-    assert_receive {:asked, "http://two.test" <> _path, %{"messages" => messages}}
-    refute inspect(messages) =~ "thought"
-    refute inspect(messages) =~ "signed by the first"
-    assert Enum.any?(messages, &match?(%{"tool_calls" => [%{"id" => "call_1"}]}, &1))
-    assert Enum.any?(messages, &match?(%{"content" => "found it"}, &1))
-    assert await(fn -> outcome(context, "a") end) == {:ok, "found it"}
-  end
-
-  # A Session with Secrets on the main line and others on a fork, whose `"fetch"`
-  # tool tells the test what it got.
-  defp two_keepers(context) do
-    test = self()
-
-    fetch = fn _args, context ->
-      got = Secrets.fetch(context, Secrets.secret("token"))
-      send(test, {:fetched, got})
-      {:ok, "got #{inspect(got)}"}
-    end
-
-    context = %{context | toolbox: Map.put(context.toolbox, "fetch", run: fetch)}
-    session = open(context, plugins: [{Secrets, secrets: %{"token" => &__MODULE__.secret/0}}])
-    own = list(context, [{Secrets, secrets: %{"token" => &__MODULE__.other_secret/0}}])
-    {_tool, _held, first} = running(context, session, "a", plugins: own)
-    %{session: session, line: first, key: Names.line(context.id, first)}
-  end
-
-  defp gone(pid) do
-    monitor = Process.monitor(pid)
-    Process.exit(pid, :kill)
-    assert_receive {:DOWN, ^monitor, :process, ^pid, _reason}
-  end
-
-  # Only once there is a process again that says what to take out.
-  defp written_without_secrets(context, %{line: line}) do
-    await(fn ->
-      Enum.any?(line(context, line), &match?(%{data: %{value: "got " <> _rest}}, &1))
-    end)
-
-    on_tape = inspect(tape(context), limit: :infinity, printable_limit: :infinity)
-    refute on_tape =~ @token
-    refute on_tape =~ @other
-  end
-
-  test "a fork whose own process is gone doesn't find that of the main line", context do
-    %{session: session, key: line, line: first} = keepers = two_keepers(context)
-    keeper = await(fn -> Names.whereis({:child, line, Secrets}) end)
-    supervisor = Names.whereis({:plugin_children, line, Secrets})
-    # So it isn't started again before the test is done.
-    :ok = :sys.suspend(supervisor)
-    gone(keeper)
-
-    # What is read isn't written while nobody can say what to take out, so nobody has it.
-    :ok = push_and_wait(session, {:call, "fetch", %{}}, id: "c1", line: first)
-    refute_receive {:fetched, _got}, 200
-    assert Names.whereis({:child, context.id, Secrets}) != nil
-    :ok = :sys.resume(supervisor)
-    assert_receive {:fetched, got}, 3_000
-    assert got == {:error, {:secret_unavailable, "token"}}
-    written_without_secrets(context, keepers)
-  end
-
-  test "nor while the process of its plugin is gone too", context do
-    %{key: line, line: first} = keepers = two_keepers(context)
-    await(fn -> Names.whereis({:child, line, Secrets}) end)
-    plugins = Names.whereis({:plugins, line})
-    # So that one isn't started again before the test is done.
-    :ok = :sys.suspend(plugins)
-    gone(Names.whereis({:plugin, line, Secrets}))
-    await(fn -> Names.whereis({:child, line, Secrets}) == nil end)
-
-    name = context.id |> Shifu.thread(first) |> Shifu.Plugin.name(Secrets)
-    assert GenServer.whereis(name) == nil
-    assert Names.whereis({:child, context.id, Secrets}) != nil
-
-    :ok = :sys.resume(plugins)
-    await(fn -> GenServer.whereis(name) end)
-    :ok = push_and_wait(keepers.session, {:call, "fetch", %{}}, id: "c1", line: first)
-    assert_receive {:fetched, {:ok, @other}}
-    written_without_secrets(context, keepers)
-  end
-
-  test "each line takes out the secrets with a list of its own", context do
-    echo = fn _args, context ->
-      {:ok, value} = Secrets.fetch(context, Secrets.secret("token"))
-      {:ok, "it is #{value}"}
-    end
-
-    context = %{context | toolbox: Map.put(context.toolbox, "echo", run: echo)}
-    session = open(context, plugins: [{Secrets, secrets: %{"token" => &__MODULE__.secret/0}}])
-    own = list(context, [{Secrets, secrets: %{"token" => &__MODULE__.other_secret/0}}])
-    {_tool, _held, first} = running(context, session, "a", plugins: own)
-
-    :ok = push_and_wait(session, {:call, "echo", %{}}, id: "c1", line: first)
-    :ok = push_and_wait(session, {:call, "echo", %{}}, id: "c2")
-
-    results = fn line ->
-      for %{type: :call_finished, data: %{value: "it is " <> value}} <- line(context, line),
-          do: value
-    end
-
-    assert await(fn -> results.(first) == ["[secret:token]"] end)
-    assert await(fn -> results.("main") == ["[secret:token]"] end)
-    assert Enum.any?(line(context, first), &match?(%{data: %{tool: "read_secret"}}, &1))
-    on_tape = inspect(tape(context), limit: :infinity, printable_limit: :infinity)
-    refute on_tape =~ @token
-    refute on_tape =~ @other
   end
 end

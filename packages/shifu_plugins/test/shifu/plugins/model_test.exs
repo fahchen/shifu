@@ -1,9 +1,9 @@
 defmodule Shifu.Plugins.ModelTest do
   use ExUnit.Case, async: true
 
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Fold
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Plugins.Model
   alias Shifu.Tool
 

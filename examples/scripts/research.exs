@@ -83,9 +83,9 @@ defmodule Shifu.Examples.ResearchPrinter do
   end
 end
 
-alias Shifu.Plugins.DefaultLoop
 alias Shifu.Examples.ResearchDemo
 alias Shifu.Examples.ResearchPrinter
+alias Shifu.Plugins.DefaultLoop
 alias Shifu.Plugins.Forking
 alias Shifu.Tape
 

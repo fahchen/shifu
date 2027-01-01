@@ -30,10 +30,10 @@ defmodule Shifu.Examples.CompactionDemo do
   end
 end
 
-alias Shifu.Plugins.DefaultLoop
 alias Shifu.Examples.Compaction
 alias Shifu.Examples.CompactionDemo
 alias Shifu.Examples.PrintTape
+alias Shifu.Plugins.DefaultLoop
 alias Shifu.Tape
 
 {:ok, server} = Tape.Memory.start_link([])

@@ -41,16 +41,15 @@ defmodule Shifu.World do
       await: 1,
       calls_settled?: 1,
       send_and_wait: 3,
-      without_delay: 1,
       worker: 2
     ]
 
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Examples.Compaction
   alias Shifu.Held
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.Runtime
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Session.Call
   alias Shifu.Tape
   alias Shifu.Toolbox
@@ -114,7 +113,7 @@ defmodule Shifu.World do
 
     session
     |> Keyword.update!(:plugins, fn plugins ->
-      plugins |> without_delay() |> Enum.concat([{Toolbox, tools: tools}]) |> Held.name()
+      plugins |> Enum.concat([{Toolbox, tools: tools}]) |> Held.name()
     end)
     |> Keyword.put(:tools, Map.new(names, &{&1, Toolbox}))
   end

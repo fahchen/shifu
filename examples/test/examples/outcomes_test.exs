@@ -1,7 +1,6 @@
 defmodule Shifu.Examples.OutcomesTest do
   use Shifu.ExampleCase, async: true
 
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Examples.Approval
   alias Shifu.Examples.AutoLint
@@ -10,6 +9,7 @@ defmodule Shifu.Examples.OutcomesTest do
   alias Shifu.Examples.Guard
   alias Shifu.Examples.SlackBridge
   alias Shifu.Fold
+  alias Shifu.Plugins.DefaultLoop
 
   defmodule Silent do
     @moduledoc false

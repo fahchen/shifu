@@ -1,8 +1,8 @@
 defmodule Shifu.Plugins.Model.SummaryTest do
   use Shifu.SessionCase, async: true
 
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.FakeService
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Plugins.Model.Anthropic
   alias Shifu.Plugins.Model.Native
   alias Shifu.Plugins.Model.OpenAI.Responses
@@ -57,7 +57,10 @@ defmodule Shifu.Plugins.Model.SummaryTest do
     test = self()
     service = FakeService.start(&answer(&1, test))
     provider = {Anthropic, base_url: @url, req_options: service}
-    start(context, plugins: [{Shifu.Plugins.Model, provider: provider, max_retries: 0}, DefaultLoop])
+
+    start(context,
+      plugins: [{Shifu.Plugins.Model, provider: provider, max_retries: 0}, DefaultLoop]
+    )
   end
 
   defp say(context, session, text) do

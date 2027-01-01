@@ -1,3 +1,27 @@
 [tools]
 erlang = "29.0.5"
 elixir = "1.20.3-otp-29"
+
+# `shifu_plugins` takes `shifu` from this repository and not from Hex. See CLAUDE.md.
+[env]
+SHIFU_LOCAL = "1"
+
+[tasks.precommit]
+description = "All checks of all projects"
+run = [
+  { task = "precommit:shifu" },
+  { task = "precommit:shifu_plugins" },
+  { task = "precommit:examples" },
+]
+
+[tasks."precommit:shifu"]
+dir = "packages/shifu"
+run = "mix precommit"
+
+[tasks."precommit:shifu_plugins"]
+dir = "packages/shifu_plugins"
+run = "mix precommit"
+
+[tasks."precommit:examples"]
+dir = "examples"
+run = "mix precommit"

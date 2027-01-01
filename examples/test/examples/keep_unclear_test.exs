@@ -1,8 +1,8 @@
 defmodule Shifu.Examples.KeepUnclearTest do
   use Shifu.SessionCase, async: true
 
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Examples.KeepUnclear
+  alias Shifu.Plugins.DefaultLoop
 
   # Pays, checks the balance, and says what it was told last.
   defp model(_args, %{session: %{assigns: %{messages: messages}}}) do

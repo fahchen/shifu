@@ -1,9 +1,11 @@
 defmodule Shifu.Plugins.Model.EditedAnswerTest do
   use Shifu.SessionCase, async: true
 
-  alias Shifu.Plugins.DefaultLoop
+  import Shifu.ModelCase
+
   alias Shifu.Examples.Redactor
   alias Shifu.FakeService
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Plugins.Model.Anthropic
   alias Shifu.Plugins.Model.OpenAI.Responses
   alias Shifu.Toolbox
@@ -105,7 +107,10 @@ defmodule Shifu.Plugins.Model.EditedAnswerTest do
     :ok = send_and_wait(session, "m1", "go")
     await(fn -> model_failed?(context) end)
 
-    assert %{outcome: :result_denied, value: %{was: :ok, reason: {:changed_after, Shifu.Plugins.Model}}} =
+    assert %{
+             outcome: :result_denied,
+             value: %{was: :ok, reason: {:changed_after, Shifu.Plugins.Model}}
+           } =
              Enum.at(entries(context), 3).data
 
     refute written(context) =~ "sk-1"
@@ -122,7 +127,12 @@ defmodule Shifu.Plugins.Model.EditedAnswerTest do
 
     mine = %{native: %{made_with: "steel"}}
     toolbox = %{"model" => [run: model], "lookup" => [run: fn _args, _context -> {:ok, mine} end]}
-    plugins = [{Shifu.Plugins.Model, provider: {Anthropic, base_url: @url}}, DefaultLoop]
+
+    plugins = [
+      {Shifu.Plugins.Model, retry_delay: 0, provider: {Anthropic, base_url: @url}},
+      DefaultLoop
+    ]
+
     session = start(context, plugins: plugins, toolbox: toolbox, tools: %{"model" => Toolbox})
 
     :ok = send_and_wait(session, "m1", "go")
@@ -161,7 +171,10 @@ defmodule Shifu.Plugins.Model.EditedAnswerTest do
     plugins =
       Enum.map(
         plugins,
-        &if(&1 == context.provider, do: {Shifu.Plugins.Model, provider: provider}, else: &1)
+        &if(&1 == context.provider,
+          do: {Shifu.Plugins.Model, retry_delay: 0, provider: provider},
+          else: &1
+        )
       )
 
     start(context,

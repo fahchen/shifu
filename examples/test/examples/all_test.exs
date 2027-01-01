@@ -1,13 +1,13 @@
 defmodule Shifu.Examples.AllTest do
   use Shifu.ExampleCase, async: true
 
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Examples.Approval
   alias Shifu.Examples.AutoLint
   alias Shifu.Examples.BackgroundTests
   alias Shifu.Examples.Backup
   alias Shifu.Examples.Pause
   alias Shifu.Examples.SlackBridge
+  alias Shifu.Plugins.DefaultLoop
 
   defmodule Silent do
     @moduledoc false

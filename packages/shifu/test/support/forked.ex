@@ -7,9 +7,9 @@ defmodule Shifu.Forked do
   Anything else is answered with `"done: "` and itself.
   """
 
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Kernel.Lines
+  alias Shifu.SmallLoop
   alias Shifu.Tape
 
   @doc "A `\"model\"` tool that reports to `test`."
@@ -30,9 +30,9 @@ defmodule Shifu.Forked do
   @spec toolbox(pid(), map()) :: map()
   def toolbox(test, tools \\ %{}), do: Map.merge(%{"model" => model(test)}, tools)
 
-  @doc "The default loop, which is all the plugins these tests need."
+  @doc "A small loop, which is all the plugins these tests need."
   @spec plugins() :: [Shifu.Plugin.spec()]
-  def plugins, do: [DefaultLoop]
+  def plugins, do: [SmallLoop]
 
   @doc "All of the Tape, in one order."
   @spec tape(map()) :: [Entry.t()]

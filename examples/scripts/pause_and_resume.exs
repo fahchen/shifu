@@ -21,11 +21,11 @@ defmodule Shifu.Examples.DemoModel do
   end
 end
 
-alias Shifu.Plugins.DefaultLoop
 alias Shifu.Entry
 alias Shifu.Examples.DemoModel
 alias Shifu.Examples.Pause
 alias Shifu.Examples.PrintTape
+alias Shifu.Plugins.DefaultLoop
 alias Shifu.Tape
 
 {:ok, server} = Tape.Memory.start_link([])

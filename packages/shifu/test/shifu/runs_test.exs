@@ -3,10 +3,10 @@ defmodule Shifu.RunsTest do
 
   use Shifu.SessionCase, async: true
 
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.FaultyTape
   alias Shifu.Plugin
+  alias Shifu.SmallLoop
   alias Shifu.Toolbox
 
   defmodule Loop do
@@ -33,7 +33,7 @@ defmodule Shifu.RunsTest do
       Agent.get_and_update(answers, &{hd(&1), tl(&1)})
     end
 
-    [run: run, output_schema: DefaultLoop.answer_schema()]
+    [run: run]
   end
 
   defp says(text), do: {:ok, %{text: text}}
@@ -59,7 +59,7 @@ defmodule Shifu.RunsTest do
   test "a tool takes two Runs, and the line is idle once, after both", context do
     toolbox = %{"model" => model([asks_for("read"), says("done")])}
     toolbox = Map.put(toolbox, "read", run: fn _args, _context -> {:ok, "text"} end)
-    session = start(context, plugins: [DefaultLoop], toolbox: toolbox)
+    session = start(context, plugins: [SmallLoop], toolbox: toolbox)
     :ok = Shifu.subscribe(session)
     :ok = send_and_wait(session, "m1", "read it")
     idle()
@@ -89,7 +89,7 @@ defmodule Shifu.RunsTest do
   test "a call of the application has a Run of its own, which doesn't ask the model", context do
     toolbox = %{"model" => model([says("done")])}
     toolbox = Map.put(toolbox, "sync", run: fn _args, _context -> {:ok, "synced"} end)
-    session = start(context, plugins: [DefaultLoop], toolbox: toolbox)
+    session = start(context, plugins: [SmallLoop], toolbox: toolbox)
     :ok = Shifu.subscribe(session)
     assert push_and_wait(session, {:call, "sync", %{}}, id: "c1") == :ok
     idle()
@@ -116,7 +116,7 @@ defmodule Shifu.RunsTest do
 
   test "an input that comes while the model is asked is for the next Run", context do
     toolbox = %{"model" => [run: hangs()]}
-    session = start(context, plugins: [DefaultLoop], toolbox: toolbox)
+    session = start(context, plugins: [SmallLoop], toolbox: toolbox)
     :ok = Shifu.subscribe(session)
     :ok = send_and_wait(session, "m1", "hi")
     assert_receive {:running, _id, first}
@@ -133,14 +133,14 @@ defmodule Shifu.RunsTest do
 
   test "a request that fails ends the Run, and the line is idle", context do
     toolbox = %{"model" => model([{:error, {:no_retry, :down}}, says("done")])}
-    session = start(context, plugins: [DefaultLoop], toolbox: toolbox)
+    session = start(context, plugins: [SmallLoop], toolbox: toolbox)
     :ok = Shifu.subscribe(session)
     :ok = send_and_wait(session, "m1", "hi")
     idle()
     failed = {:failed, {:model_failed, {:no_retry, :down}}}
     assert runs(context) == [{:model, true, failed}]
 
-    :ok = Shifu.append(session, "r1", DefaultLoop.retry_model())
+    :ok = send_and_wait(session, "m2", "again")
     idle()
     assert runs(context) == [{:model, true, failed}, {:model, true, @done}]
   end
@@ -227,7 +227,7 @@ defmodule Shifu.RunsTest do
   test "what was left to do after a Run is done after a restart", context do
     toolbox = %{"model" => model([asks_for("read"), says("done")])}
     toolbox = Map.put(toolbox, "read", run: fn _args, _context -> {:ok, "text"} end)
-    opts = [plugins: [DefaultLoop], toolbox: toolbox]
+    opts = [plugins: [SmallLoop], toolbox: toolbox]
     session = start(context, opts)
 
     # The first is the input, then the request and the answer, the call and its result.

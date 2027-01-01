@@ -10,14 +10,14 @@ defmodule Shifu.LineAsMainTest do
 
   use ExUnit.Case, async: true
 
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Examples.Compaction
   alias Shifu.Fold
-  alias Shifu.Plugins.Forking
   alias Shifu.LinesTape
-  alias Shifu.Plugins.Model.Conversation
   alias Shifu.Plugin
+  alias Shifu.Plugins.DefaultLoop
+  alias Shifu.Plugins.Forking
+  alias Shifu.Plugins.Model.Conversation
   alias Shifu.Session
 
   @start {"main", 0}

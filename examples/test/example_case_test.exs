@@ -1,8 +1,8 @@
 defmodule Shifu.ExampleCaseTest do
   use Shifu.ExampleCase, async: true
 
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Examples.Redactor
+  alias Shifu.Plugins.DefaultLoop
 
   def others, do: ["something else"]
 

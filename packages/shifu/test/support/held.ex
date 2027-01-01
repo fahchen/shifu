@@ -34,9 +34,8 @@ defmodule Shifu.Held do
   def name(other), do: other
 
   @doc "The pid behind a name, for who sends it a message."
-  @spec pid(pid() | {:via, module(), pos_integer()}) :: pid()
+  @spec pid({:via, module(), pos_integer()}) :: pid()
   def pid({:via, __MODULE__, number}), do: fetch(number)
-  def pid(pid) when is_pid(pid), do: pid
 
   @doc false
   # What `GenServer` asks of the module of a `:via` name.

@@ -1,8 +1,8 @@
 defmodule Shifu.Examples.BackupTest do
   use Shifu.ExampleCase, async: true
 
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Examples.Backup
+  alias Shifu.Plugins.DefaultLoop
 
   @scenarios %{
     "two edits" => [plan: [["edit_file"], ["edit_file"]]],

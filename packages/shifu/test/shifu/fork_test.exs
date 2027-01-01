@@ -6,15 +6,11 @@ defmodule Shifu.ForkTest do
   import Shifu.Forked
 
   alias Shifu.Entry
-  alias Shifu.Examples.AutoLint
-  alias Shifu.Examples.Budget
-  alias Shifu.Examples.SlackBridge
   alias Shifu.FaultyTape
   alias Shifu.Forked
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.Queue
-  alias Shifu.Plugins.Secrets
   alias Shifu.Starting
   alias Shifu.Toolbox
 
@@ -36,20 +32,6 @@ defmodule Shifu.ForkTest do
 
     def apply_entry(session, _entry), do: session
   end
-
-  defmodule Slack do
-    @moduledoc false
-    def listen(_test), do: :ok
-
-    def post(test, text) do
-      send(Shifu.Held.pid(test), {:posted, text})
-      {:ok, nil}
-    end
-  end
-
-  @token "made-up-token-of-a-fork"
-
-  def secret, do: {:ok, @token}
 
   setup do
     test = self()
@@ -626,139 +608,6 @@ defmodule Shifu.ForkTest do
     monitor = Process.monitor(shared)
     assert Shifu.remove_plugin(session, Starting) == :ok
     assert_receive {:DOWN, ^monitor, :process, ^shared, _reason}
-  end
-
-  test "each line takes out the secrets that it has read", context do
-    echo = fn _args, context ->
-      {:ok, value} = Secrets.fetch(context, Secrets.secret("token"))
-      send(context.session.assigns.test, {:read, context.line, Secrets.redact(context, value)})
-      {:ok, "it is #{value}"}
-    end
-
-    context = %{context | toolbox: Map.put(context.toolbox, "echo", run: echo)}
-    session = open(context, plugins: [{Secrets, secrets: %{"token" => &__MODULE__.secret/0}}])
-    :ok = Shifu.assign(session, :test, context.owner)
-    {_tool, _held, first} = running(context, session, "a")
-
-    :ok = push_and_wait(session, {:call, "echo", %{}}, id: "c1", line: first)
-
-    assert_receive {:read, ^first, "[secret:token]"}
-    :ok = push_and_wait(session, {:call, "echo", %{}}, id: "c2", line: first)
-    assert_receive {:read, ^first, "[secret:token]"}
-
-    assert await(fn ->
-             Enum.find_value(line(context, first), fn
-               %{type: :call_finished, data: %{value: "it is " <> value}} -> value
-               _other -> nil
-             end)
-           end) == "[secret:token]"
-
-    refute inspect(tape(context), limit: :infinity, printable_limit: :infinity) =~ @token
-  end
-
-  test "a secret that a call has read is taken out of it after a fork has left it", context do
-    test = context.owner
-
-    late = fn _args, context ->
-      {:ok, value} = Secrets.fetch(context, Secrets.secret("token"))
-      send(test, {:holding, self(), context.call_id})
-      receive(do: (:go_on -> {:ok, "it is #{value}"}))
-    end
-
-    context = %{context | toolbox: Map.put(context.toolbox, "late", run: late)}
-    session = open(context, plugins: [{Secrets, secrets: %{"token" => &__MODULE__.secret/0}}])
-    :ok = push_and_wait(session, {:call, "late", %{}}, id: "c1", background: true)
-    assert_receive {:holding, call, id}
-
-    {_tool, _held, first} = running(context, session, "a")
-    left = Entry.call_finished(id, :cancelled, :forked).data
-    assert Enum.any?(line(context, first), &(&1.data == left))
-
-    send(call, :go_on)
-
-    result =
-      await(fn ->
-        Enum.find(line(context, "main"), &match?(%{data: %{call_id: ^id, outcome: _outcome}}, &1))
-      end)
-
-    assert result.data.value == "it is [secret:token]"
-    refute inspect(tape(context), limit: :infinity, printable_limit: :infinity) =~ @token
-  end
-
-  test "a budget counts the calls of all lines", context do
-    session = open(context, plugins: [{Budget, max: 1}])
-    {_tool, _held, _first} = running(context, session, "a")
-    :ok = fork_and_wait(session, "wait b", id: "b", from: {"main", 0})
-    second = await(fn -> name(context, "b") end)
-
-    assert await(fn ->
-             match?(%{held: [%{reason: :over_budget}]}, status(session, second))
-           end)
-
-    refute_received {:waiting, "b", _pid, _context}
-  end
-
-  # The fork cancels the call for itself, which says nothing about it on the main line.
-  test "a lint isn't done for AutoLint because a fork leaves it", context do
-    context = put_in(context.toolbox["lint"], held(context.owner, "lint"))
-    context = put_in(context.toolbox["edit_file"], run: fn _args, _context -> {:ok, "done"} end)
-    session = open(context, plugins: [AutoLint], tools: %{"lint" => Toolbox})
-    :ok = push_and_wait(session, {:call, "edit_file", %{}}, id: "c1")
-    {lint, %{call_id: call}} = waiting("lint")
-
-    {tool, _held, first} = running(context, session, "a")
-    left = Entry.call_finished(call, :cancelled, :forked).data
-    assert Enum.any?(line(context, first), &(&1.data == left))
-    rest(context)
-    assert Shifu.status(session).assigns.lint == :stale
-    send(lint, {:return, {:ok, []}})
-    await(fn -> Shifu.status(session).assigns.lint == :ok end)
-    # The fork takes up what the main line has written with its next entry.
-    :ok = Shifu.append(session, "n1", Entry.custom_recorded("note", nil), line: first)
-    assert status(session, first).assigns.lint == :ok
-
-    send(tool, {:say, "a"})
-    ended(context, "a")
-    at_rest(context, session)
-    # Neither line has started another one.
-    assert [%{line: "main"}] =
-             for(%{type: :call_requested, data: %{tool: "lint"}} = e <- tape(context), do: e)
-  end
-
-  test "the Slack bridge doesn't post what a fork answers", context do
-    session = open(context, plugins: [{SlackBridge, channel: context.owner, slack: Slack}])
-    :ok = fork_and_wait(session, "try", id: "a", meta: %{wake: false})
-    ended(context, "a")
-    at_rest(context, session)
-
-    refute Enum.any?(
-             tape(context),
-             &match?(%{type: :call_requested, data: %{tool: "slack_post"}}, &1)
-           )
-  end
-
-  test "a fork can be opened after the Slack bridge has posted, and posts nothing", context do
-    bridge = {SlackBridge, channel: context.owner, slack: Slack}
-    session = open(context, plugins: [bridge])
-    :ok = send_and_wait(session, "m1", "hi")
-    assert_receive {:posted, "done: \"hi\""}
-    at_rest(context, session)
-
-    :ok = fork_and_wait(session, "try", id: "a", meta: %{wake: false})
-    assert ended(context, "a") == {:ok, "done: \"try\""}
-    at_rest(context, session)
-    assert %{broken: []} = Shifu.status(session)
-    refute_received {:posted, _text}
-
-    assert [%{line: "main"}] =
-             for(
-               %{type: :call_requested, data: %{tool: "slack_post"}} = e <- tape(context),
-               do: e
-             )
-
-    # The main line goes on posting.
-    :ok = send_and_wait(session, "m2", "bye")
-    assert_receive {:posted, "done: \"bye\""}
   end
 
   test "a status doesn't wait long for a fork that doesn't answer", context do

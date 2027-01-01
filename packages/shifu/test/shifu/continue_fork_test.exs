@@ -3,15 +3,15 @@ defmodule Shifu.ContinueForkTest do
 
   use Shifu.SessionCase, async: true
 
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.FaultyTape
   alias Shifu.Forked
-  alias Shifu.Plugins.Forking
   alias Shifu.Held
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.Queue
+  alias Shifu.SmallForking
+  alias Shifu.SmallLoop
   alias Shifu.Starting
 
   defmodule Gatekeeper do
@@ -51,7 +51,7 @@ defmodule Shifu.ContinueForkTest do
     end
 
     toolbox = %{"model" => [run: model], "tests" => [run: tests, background: true]}
-    on_exit(fn -> assert Shifu.Invariants.forks(Forked.tape(context)) == [] end)
+    on_exit(fn -> assert Shifu.ForkRules.problems(Forked.tape(context)) == [] end)
     Map.merge(context, %{plan: plan, toolbox: toolbox})
   end
 
@@ -61,7 +61,7 @@ defmodule Shifu.ContinueForkTest do
     do: {:ok, %{text: nil, tools: for({name, args} <- tools, do: %{name: name, args: args})}}
 
   defp options(context, plugins),
-    do: [plugins: plugins ++ [Forking, DefaultLoop], toolbox: context.toolbox]
+    do: [plugins: plugins ++ [SmallForking, SmallLoop], toolbox: context.toolbox]
 
   defp open(context, plugins \\ []), do: start(context, options(context, plugins))
 
@@ -552,7 +552,7 @@ defmodule Shifu.ContinueForkTest do
     end
 
     defp after_loss(note),
-      do: if(note =~ "calls lost on restart", do: "test again", else: "nothing")
+      do: if(note =~ "lost: [", do: "test again", else: "nothing")
   end
 
   describe "a rewind" do
@@ -672,7 +672,7 @@ defmodule Shifu.ContinueForkTest do
     breaks = Held.name({Breaks, on_crash: :fail_run, init: init})
     toolbox = {Shifu.Toolbox, tools: context.toolbox}
     session = open(context)
-    line = idle(context, session, "a", plugins: Held.name([breaks, toolbox, DefaultLoop]))
+    line = idle(context, session, "a", plugins: Held.name([breaks, toolbox, SmallLoop]))
     :ok = Shifu.close_session(context.id)
     Agent.update(broken, fn _works -> true end)
     session = again(context)
@@ -875,7 +875,7 @@ defmodule Shifu.ContinueForkTest do
     test "a fork is stopped while its plugins start, and never opens its line", context do
       session = open(context)
       slow = {Starting, fun: Starting.waits(self())}
-      plugins = Held.name([slow, {Shifu.Toolbox, tools: context.toolbox}, DefaultLoop])
+      plugins = Held.name([slow, {Shifu.Toolbox, tools: context.toolbox}, SmallLoop])
       :ok = fork_and_wait(session, "a", id: "a", plugins: plugins)
       assert_receive {:starting, child}
       line = Forked.name(context, "a")
@@ -1373,7 +1373,7 @@ defmodule Shifu.ContinueForkTest do
   end
 
   test "has the tools only with the plugin that brings them", context do
-    session = start(context, plugins: [DefaultLoop], toolbox: context.toolbox)
+    session = start(context, plugins: [SmallLoop], toolbox: context.toolbox)
     refute is_map_key(rest(context).runtime.kernel.session.tools, "continue_fork")
     assert Shifu.close_fork(session, "5") == {:error, {:no_such_line, "5"}}
   end

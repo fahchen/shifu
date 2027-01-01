@@ -6,12 +6,14 @@ defmodule Shifu.RandomKillTest do
 
   use Shifu.SessionCase, async: true
 
+  import Shifu.ModelCase
+
   # Excluded to see what the other tests cover by themselves.
   @moduletag :random
 
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Kernel.Names
+  alias Shifu.Plugins.DefaultLoop
 
   # One call for each input that has none yet, and the end of a Run.
   defmodule Recorder do
@@ -151,7 +153,7 @@ defmodule Shifu.RandomKillTest do
       assert told == [id], message
     end
 
-    assert Shifu.Invariants.forks(entries) == [], message
+    assert Shifu.ForkRules.problems(entries) == [], message
 
     # Each call of each line ends once.
     for {_name, line} <- lines do

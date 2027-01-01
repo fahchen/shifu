@@ -13,7 +13,6 @@ defmodule Shifu.SessionCase do
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.Queue
   alias Shifu.Kernel.Runtime
-  alias Shifu.Plugins.Model
   alias Shifu.Plugin
   alias Shifu.Session
   alias Shifu.StaysOpen
@@ -83,7 +82,7 @@ defmodule Shifu.SessionCase do
     {run, opts} = Keyword.pop(opts, :run)
     plugins = Enum.concat(plugins, [{Toolbox, tools: toolbox}])
     plugins = if run == :stays_open, do: Enum.concat(plugins, [StaysOpen]), else: plugins
-    plugins = Held.name(without_delay(plugins))
+    plugins = Held.name(plugins)
     # Tests don't wait as long as an application does.
     defaults = [id: context.id, tape: context.storage, plugin_restart_delay: 20]
     Keyword.merge(defaults, [plugins: plugins] ++ opts)
@@ -197,15 +196,6 @@ defmodule Shifu.SessionCase do
       {:ok, ref} = Shifu.fork(session, text, opts)
       Shifu.await_reply(ref, 3_000)
     end
-  end
-
-  @doc "The plugins, with a model that sends a failed request again at once by default."
-  @spec without_delay([Shifu.Plugin.spec()]) :: [Shifu.Plugin.spec()]
-  def without_delay(plugins) do
-    Enum.map(plugins, fn
-      {Model, opts} -> {Model, Keyword.put_new(opts, :retry_delay, 0)}
-      other -> other
-    end)
   end
 
   @doc "Starts the Session again after it broke. Its names may still be taken for a moment."
@@ -519,15 +509,6 @@ defmodule Shifu.SessionCase do
     end)
 
     :ok
-  end
-
-  @doc "Whether the main line has ended its last Run because the request to the model failed."
-  @spec model_failed?(map()) :: boolean()
-  def model_failed?(context) do
-    match?(
-      %{type: :run_finished, data: %{status: :failed, reason: {:model_failed, _why}}},
-      context |> entries() |> Enum.filter(&(&1.line == "main")) |> List.last()
-    )
   end
 
   @doc "Entries, or their types, without the start and the end of each Run."

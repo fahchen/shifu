@@ -3,9 +3,9 @@ defmodule Shifu.Plugins.SecretsTest do
 
   import ExUnit.CaptureLog
 
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Kernel.Names
+  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Plugins.Secrets
   alias Shifu.Tape
 
@@ -469,7 +469,10 @@ defmodule Shifu.Plugins.SecretsTest do
       # What the source links to logs for itself, so only the Tape is looked at.
       context = %{context | id: "#{context.id} linked"}
       context = %{context | tape: Tape.new(context.id, context.storage)}
-      session = session(context, [secrets: %{"a" => {Vault, vault(linked)}}], [Secrets.secret("a")])
+
+      session =
+        session(context, [secrets: %{"a" => {Vault, vault(linked)}}], [Secrets.secret("a")])
+
       open_issue(session)
       assert_receive {:fetched, [error: {:secret_unavailable, "a"}]}
       finished({"main", 3})
@@ -584,7 +587,10 @@ defmodule Shifu.Plugins.SecretsTest do
     test "a call reads there as well, and the Run doesn't wait", context do
       vault = vault(gives("made-up-slow"))
       loop = {Guard, propose: fn _session -> :pass end}
-      session = session(context, [secrets: %{"a" => {Vault, vault}}], [Secrets.secret("a")], [loop])
+
+      session =
+        session(context, [secrets: %{"a" => {Vault, vault}}], [Secrets.secret("a")], [loop])
+
       change(vault, hangs(self()))
 
       open_issue(session, "c1", background: true)

@@ -5,6 +5,7 @@ defmodule Shifu.Plugins.SecretsRedactTest do
 
   alias Shifu.Entry
   alias Shifu.Kernel.Names
+  alias Shifu.Plugins.Model.Native
   alias Shifu.Plugins.Secrets
   alias Shifu.Plugins.Secrets.Redaction
   alias Shifu.Tape
@@ -215,12 +216,12 @@ defmodule Shifu.Plugins.SecretsRedactTest do
       @impl Shifu.Plugins.Model.Provider
       def request(_request, _emit, text) do
         answer = %{text: "it is " <> text, tools: [], reasoning: text}
-        {:ok, Shifu.Plugins.Model.Native.put(answer, :test, [%{"said" => text}])}
+        {:ok, Native.put(answer, :test, [%{"said" => text}])}
       end
     end
 
     test "of the answer of the model, which isn't refused for it", context do
-      model = {Shifu.Plugins.Model, provider: {Echoes, env: @env}}
+      model = {Shifu.Plugins.Model, retry_delay: 0, provider: {Echoes, env: @env}}
       session = session(context, %{"hold" => holding(self())}, more: [model])
       call(session, "hold", "c1", background: true)
       assert_receive {:holding, held}

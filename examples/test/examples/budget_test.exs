@@ -4,13 +4,13 @@ defmodule Shifu.Examples.BudgetTest do
   import Shifu.ExampleCase, only: [break_everywhere: 2]
 
   alias Shifu.BuildService
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Examples.Approval
   alias Shifu.Examples.AutoLint
   alias Shifu.Examples.BackgroundTests
   alias Shifu.Examples.Budget
   alias Shifu.Examples.Builds
+  alias Shifu.Plugins.DefaultLoop
 
   defmodule Generous do
     @moduledoc false

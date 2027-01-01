@@ -30,7 +30,7 @@ defmodule Shifu.MergeTest do
   end
 
   defp open(context, plugins \\ []) do
-    plugins = Enum.concat(plugins, [Shifu.Plugins.DefaultLoop])
+    plugins = Enum.concat(plugins, [Shifu.SmallLoop])
     start(context, plugins: plugins, toolbox: context.toolbox)
   end
 

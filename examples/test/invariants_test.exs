@@ -3,7 +3,6 @@ defmodule Shifu.InvariantsTest do
 
   import Shifu.Entry
 
-  alias Shifu.Plugins.DefaultLoop
   alias Shifu.Examples.Approval
   alias Shifu.Examples.AutoLint
   alias Shifu.Examples.BackgroundTests
@@ -13,6 +12,7 @@ defmodule Shifu.InvariantsTest do
   alias Shifu.Examples.Redactor
   alias Shifu.Examples.SlackBridge
   alias Shifu.Invariants
+  alias Shifu.Plugins.DefaultLoop
 
   @rest %{held: [], calls: %{}, broken: [], run: nil}
 
@@ -137,25 +137,6 @@ defmodule Shifu.InvariantsTest do
     assert check(Enum.concat(tape, [ok(2), done(5)])) == []
     assert "a Run ends before its calls (7)" in check(Enum.concat(tape, [done(5)]))
     assert "a call is moved twice (2)" in check(Enum.concat(tape, [awaited, ok(2), done(5)]))
-  end
-
-  test "of forks" do
-    own = fn entries ->
-      for {entry, number} <- Enum.with_index(entries, 1),
-          do: put_position(entry, {"2", number}, DateTime.utc_now())
-    end
-
-    call = {"main", 2}
-    reported = fork_reported("2", :ok, nil, calls: [call])
-    closed = fork_closed(:closed)
-
-    assert Invariants.forks(own.([fork_started({"main", 1}), reported, closed])) == []
-
-    assert ["the fork 2 answers a call twice"] =
-             Invariants.forks(own.([reported, reported]))
-
-    assert ["something comes after the fork 2 was closed"] =
-             Invariants.forks(own.([closed, closed]))
   end
 
   test "of the tools" do
