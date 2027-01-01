@@ -119,14 +119,26 @@ defmodule Shifu.Plugins.Model do
   alias Shifu.Plugins.Model.References
   alias Shifu.Tool
 
-  @defaults [
-    provider: nil,
-    system: nil,
-    request_timeout: :infinity,
-    max_retries: 3,
-    retry_delay: 2_000,
-    max_retry_delay: 60_000
-  ]
+  @schema NimbleOptions.new!(
+            provider: [
+              required: true,
+              type: {:custom, __MODULE__, :provider, []},
+              redact: true
+            ],
+            system: [
+              type: {:or, [nil, :string, {:fun, 1}]},
+              default: nil,
+              redact: true
+            ],
+            request_timeout: [
+              type: {:or, [:pos_integer, {:in, [:infinity]}]},
+              default: :infinity,
+              redact: true
+            ],
+            max_retries: [type: :non_neg_integer, default: 3, redact: true],
+            retry_delay: [type: :non_neg_integer, default: 2_000, redact: true],
+            max_retry_delay: [type: :non_neg_integer, default: 60_000, redact: true]
+          )
 
   @type option ::
           {:provider, module() | {module(), keyword()}}
@@ -215,55 +227,21 @@ defmodule Shifu.Plugins.Model do
 
   # Only names go into the message. The values may be secret.
   defp check(opts) do
-    unknown = Keyword.keys(opts) -- Keyword.keys(@defaults)
-
-    if unknown != [],
-      do: raise(ArgumentError, "unknown options for the model: #{inspect(unknown)}")
-
-    if opts[:provider] == nil, do: raise(ArgumentError, "the model needs a :provider")
-    opts = @defaults |> Keyword.merge(opts) |> Map.new()
-    check_types!(opts)
-    opts
+    case NimbleOptions.validate(opts, @schema) do
+      {:ok, opts} -> Map.new(opts)
+      {:error, error} -> raise ArgumentError, Exception.message(error)
+    end
   end
 
-  defp check_types!(opts) do
-    check_provider!(opts.provider)
-    check_system!(opts.system)
-    check_timeout!(opts.request_timeout)
-    check_count!(opts.max_retries, ":max_retries")
-    check_count!(opts.retry_delay, ":retry_delay")
-    check_count!(opts.max_retry_delay, ":max_retry_delay")
-  end
+  @doc false
+  @spec provider(term()) :: {:ok, module() | {module(), keyword()}} | {:error, String.t()}
+  def provider(module) when is_atom(module) and not is_nil(module), do: {:ok, module}
 
-  defp check_provider!(provider) do
-    unless provider?(provider),
-      do: raise(ArgumentError, ":provider has to be a module or {module, options}")
-  end
+  def provider({module, opts})
+      when is_atom(module) and not is_nil(module) and is_list(opts),
+      do: {:ok, {module, opts}}
 
-  defp check_system!(system) do
-    unless is_nil(system) or is_binary(system) or is_function(system, 1),
-      do: raise(ArgumentError, ":system has to be a string or a function of the Session")
-  end
-
-  defp check_timeout!(timeout) do
-    unless timeout?(timeout),
-      do: raise(ArgumentError, ":request_timeout has to be :infinity or a positive integer")
-  end
-
-  defp check_count!(count, option) do
-    unless is_integer(count) and count >= 0,
-      do: raise(ArgumentError, "#{option} has to be a non-negative integer")
-  end
-
-  defp provider?(module) when is_atom(module) and not is_nil(module), do: true
-
-  defp provider?({module, opts}) when is_atom(module) and not is_nil(module) and is_list(opts),
-    do: true
-
-  defp provider?(_provider), do: false
-
-  defp timeout?(:infinity), do: true
-  defp timeout?(timeout), do: is_integer(timeout) and timeout > 0
+  def provider(_provider), do: {:error, "expected a module or {module, options}"}
 
   defp request(params, session, system) do
     %{

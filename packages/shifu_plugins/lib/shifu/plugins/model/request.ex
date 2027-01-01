@@ -8,7 +8,12 @@ defmodule Shifu.Plugins.Model.Request do
   alias Shifu.Plugins.Model.SSE
   alias Shifu.Tool
 
-  @defaults [base_url: nil, api_key: nil, headers: [], req_options: []]
+  @schema [
+    base_url: [required: true, type: {:custom, __MODULE__, :base_url, []}, redact: true],
+    api_key: [type: {:or, [nil, {:fun, 0}]}, default: nil, redact: true],
+    headers: [type: {:custom, __MODULE__, :headers, []}, default: [], redact: true],
+    req_options: [type: :any, default: [], redact: true]
+  ]
   @max_error 2_000
   # Headers that are for a key, whatever its value.
   @auth ~w(authorization x-api-key api-key x-goog-api-key proxy-authorization cookie)
@@ -38,37 +43,43 @@ defmodule Shifu.Plugins.Model.Request do
   ]
 
   @spec init(keyword(), module(), keyword()) :: map()
-  def init(opts, module, extra_defaults \\ []) do
-    defaults = Keyword.merge(@defaults, extra_defaults)
-    unknown = Keyword.keys(opts) -- Keyword.keys(defaults)
-    opts = defaults |> Keyword.merge(opts) |> Map.new()
+  def init(opts, module, extra \\ []) do
+    schema = NimbleOptions.new!(@schema ++ extra)
 
-    cond do
-      unknown != [] ->
-        raise ArgumentError, "unknown options for #{inspect(module)}: #{inspect(unknown)}"
+    opts =
+      case NimbleOptions.validate(opts, schema) do
+        {:ok, opts} -> Map.new(opts)
+        {:error, error} -> raise ArgumentError, "#{inspect(module)}: #{Exception.message(error)}"
+      end
 
-      not (is_binary(opts.base_url) and opts.base_url =~ ~r{\Ahttps?://}) ->
-        raise ArgumentError, "#{inspect(module)} needs a :base_url with http:// or https://"
+    case written_auth(opts.headers) do
+      nil ->
+        :ok
 
-      opts.api_key != nil and not is_function(opts.api_key, 0) ->
-        raise ArgumentError, ":api_key has to be a function that returns the key"
-
-      not headers?(opts.headers) ->
-        raise ArgumentError, ":headers has to be a list or a function that returns the headers"
-
-      (header = written_auth(opts.headers)) != nil ->
+      header ->
         raise ArgumentError,
               "the header #{inspect(header)} may not be written in :headers: use " <>
                 "Shifu.Plugins.Secrets.secret/1 with Shifu.Plugins.Model, or a function for all headers"
-
-      true ->
-        _request = HTTP.new(opts.req_options)
-        opts
     end
+
+    _request = HTTP.new(opts.req_options)
+    opts
   end
 
-  defp headers?(headers) when is_function(headers, 0) or is_list(headers), do: true
-  defp headers?(_headers), do: false
+  @doc false
+  @spec base_url(term()) :: {:ok, String.t()} | {:error, String.t()}
+  def base_url(url) when is_binary(url) do
+    if url =~ ~r{\Ahttps?://},
+      do: {:ok, url},
+      else: {:error, "expected a URL with http:// or https://"}
+  end
+
+  def base_url(_url), do: {:error, "expected a URL with http:// or https://"}
+
+  @doc false
+  @spec headers(term()) :: {:ok, list() | (-> term())} | {:error, String.t()}
+  def headers(headers) when is_function(headers, 0) or is_list(headers), do: {:ok, headers}
+  def headers(_headers), do: {:error, "expected a list or a function that returns the headers"}
 
   # The name of one, and never its value: the message goes to the log.
   defp written_auth(headers) when is_function(headers), do: nil

@@ -86,27 +86,25 @@ defmodule Shifu.Plugins.ModelTest do
       error =
         assert_raise ArgumentError, fn -> Model.tool(provider: Provider, api_key: "secret") end
 
-      assert error.message == "unknown options for the model: [:api_key]"
-      assert_raise ArgumentError, "the model needs a :provider", fn -> Model.tool([]) end
+      assert error.message =~ ":api_key"
+      refute error.message =~ "secret"
+      error = assert_raise ArgumentError, fn -> Model.tool([]) end
+      assert error.message =~ ":provider"
     end
 
     test "refuses options of the wrong type, and names only the option" do
-      for {opts, message} <- [
-            {[provider: "OpenAI"], ":provider has to be a module or {module, options}"},
-            {[provider: {Provider, %{}}], ":provider has to be a module or {module, options}"},
-            {[provider: Provider, system: 1],
-             ":system has to be a string or a function of the Session"},
-            {[provider: Provider, request_timeout: 0],
-             ":request_timeout has to be :infinity or a positive integer"},
-            {[provider: Provider, max_retries: -1],
-             ":max_retries has to be a non-negative integer"},
-            {[provider: Provider, retry_delay: "2"],
-             ":retry_delay has to be a non-negative integer"},
-            {[provider: Provider, max_retry_delay: 1.5],
-             ":max_retry_delay has to be a non-negative integer"}
+      for {opts, option, value} <- [
+            {[provider: "OpenAI"], ":provider", "OpenAI"},
+            {[provider: {Provider, %{}}], ":provider", nil},
+            {[provider: Provider, system: 1], ":system", nil},
+            {[provider: Provider, request_timeout: 0], ":request_timeout", nil},
+            {[provider: Provider, max_retries: -1], ":max_retries", nil},
+            {[provider: Provider, retry_delay: "2"], ":retry_delay", "2"},
+            {[provider: Provider, max_retry_delay: 1.5], ":max_retry_delay", nil}
           ] do
         error = assert_raise ArgumentError, fn -> Model.tool(opts) end
-        assert error.message == message
+        assert error.message =~ option
+        if value, do: refute(error.message =~ value)
       end
     end
   end
@@ -127,13 +125,16 @@ defmodule Shifu.Plugins.ModelTest do
     end
 
     test "the default loop refuses options of the wrong type" do
-      assert_raise ArgumentError, ":model_params has to be a map", fn ->
-        DefaultLoop.init(self(), model_params: [])
-      end
+      error =
+        assert_raise ArgumentError, fn -> DefaultLoop.init(self(), model_params: []) end
 
-      assert_raise ArgumentError, ":max_repeats has to be a non-negative integer", fn ->
-        DefaultLoop.init(self(), max_repeats: "3")
-      end
+      assert error.message =~ ":model_params"
+
+      error =
+        assert_raise ArgumentError, fn -> DefaultLoop.init(self(), max_repeats: "3") end
+
+      assert error.message =~ ":max_repeats"
+      refute error.message =~ "3"
     end
   end
 

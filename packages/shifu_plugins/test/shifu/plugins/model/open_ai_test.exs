@@ -305,16 +305,19 @@ defmodule Shifu.Plugins.Model.OpenAITest do
   test "init/1 refuses wrong options without showing their values" do
     url = [base_url: "http://localhost:1"]
 
-    for {opts, message} <- [
-          {[], "Shifu.Plugins.Model.OpenAI needs a :base_url with http:// or https://"},
-          {[key: @key] ++ url, "unknown options for Shifu.Plugins.Model.OpenAI: [:key]"},
-          {[api_key: @key] ++ url, ":api_key has to be a function that returns the key"},
-          {[{:headers, "x-token"} | url],
-           ":headers has to be a list or a function that returns the headers"},
-          {[{:headers, fn _opts -> [] end} | url],
-           ":headers has to be a list or a function that returns the headers"}
-        ],
-        do: assert_raise(ArgumentError, message, fn -> OpenAI.init(opts) end)
+    for {opts, option, hidden} <- [
+          {[], ":base_url", nil},
+          {[key: @key] ++ url, ":key", @key},
+          {[api_key: @key] ++ url, ":api_key", @key},
+          {[base_url: "ftp://localhost"], ":base_url", "ftp://localhost"},
+          {[base_url: :localhost], ":base_url", nil},
+          {[{:headers, "x-token"} | url], ":headers", "x-token"},
+          {[{:headers, fn _opts -> [] end} | url], ":headers", nil}
+        ] do
+      error = assert_raise ArgumentError, fn -> OpenAI.init(opts) end
+      assert error.message =~ option
+      if hidden, do: refute(error.message =~ hidden)
+    end
   end
 
   defp request(request, service, opts \\ []) do

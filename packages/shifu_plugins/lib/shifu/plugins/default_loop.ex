@@ -139,10 +139,14 @@ defmodule Shifu.Plugins.DefaultLoop do
   @retry_model "retry_model"
   @compacted "compacted"
 
-  @defaults [
-    model_params: %{},
-    max_repeats: 3
-  ]
+  @schema NimbleOptions.new!(
+            model_params: [
+              type: {:custom, __MODULE__, :model_params, []},
+              default: %{},
+              redact: true
+            ],
+            max_repeats: [type: :non_neg_integer, default: 3, redact: true]
+          )
 
   @answer_schema %{
     type: "object",
@@ -285,8 +289,11 @@ defmodule Shifu.Plugins.DefaultLoop do
   #               one succeeded
   @impl Shifu.Plugin
   def init(_thread, opts) do
-    opts = opts |> Keyword.validate!(@defaults) |> Map.new()
-    check!(opts)
+    opts =
+      case NimbleOptions.validate(opts, @schema) do
+        {:ok, opts} -> Map.new(opts)
+        {:error, error} -> raise ArgumentError, Exception.message(error)
+      end
 
     private = %{
       opts: opts,
@@ -302,12 +309,10 @@ defmodule Shifu.Plugins.DefaultLoop do
     %{private: private, required_tools: [@model]}
   end
 
-  defp check!(%{model_params: params, max_repeats: repeats}) do
-    if not is_map(params), do: raise(ArgumentError, ":model_params has to be a map")
-
-    if not (is_integer(repeats) and repeats >= 0),
-      do: raise(ArgumentError, ":max_repeats has to be a non-negative integer")
-  end
+  @doc false
+  @spec model_params(term()) :: {:ok, map()} | {:error, String.t()}
+  def model_params(params) when is_map(params), do: {:ok, params}
+  def model_params(_params), do: {:error, "expected a map"}
 
   # The answer of the model has both keys, for everybody who reads it.
   @impl Shifu.Plugin

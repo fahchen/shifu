@@ -113,11 +113,12 @@ defmodule Shifu.Plugins.Model.AnthropicTest do
   end
 
   test "validates provider options and omits an explicitly nil max_tokens" do
-    for opts <- [
-          [base_url: @url, anthropic_version: ""],
-          [base_url: @url, max_tokens: 0]
+    for {opts, option} <- [
+          {[base_url: @url, anthropic_version: ""], ":anthropic_version"},
+          {[base_url: @url, max_tokens: 0], ":max_tokens"}
         ] do
-      assert_raise ArgumentError, fn -> Anthropic.init(opts) end
+      error = assert_raise ArgumentError, fn -> Anthropic.init(opts) end
+      assert error.message =~ option
     end
 
     body = body(%{params: %{model: "claude", max_tokens: nil}})

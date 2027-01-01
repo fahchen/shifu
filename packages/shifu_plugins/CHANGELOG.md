@@ -31,8 +31,8 @@ The first version. Nothing is released yet.
   needs `:max_retries` and `:resend` for the same. A `Shifu.Plugins.Model.Provider` gets the
   conversation as `:messages`. An error body of the service is kept only up to 8,000 bytes.
   A key that the service repeats is taken out as it is, and as it looks printed, encoded as
-  JSON or put into a URL. Options of the wrong type make `init` crash, and the error names
-  the option.
+  JSON or put into a URL.   Options of the wrong type make `init` crash, and the error names
+  the option and not its value.
 - **`Shifu.Plugins.Files`.** The model can read, create and change text files below a directory.
   No path and no symbolic link leads out of it, and `.env` files are off limits. A file that
   is read, created or edited may be at most `:max_bytes`.
