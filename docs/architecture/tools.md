@@ -62,6 +62,8 @@ context.emit          # 先给人看一段输出，不写 Tape
 
 工具跑到一半，还要跑另一个工具时，用 `Shifu.Tool.call(context, tool, args)`。它是一次真的调用：问插件、写进 Tape、能停止。它不排队，马上跑，和发起它的调用属于同一个 Run，`source` 是 `{:call, 发起它的调用 ID}`。返回的是那次调用的结局。插件自带的进程用 `Shifu.Plugin.call_now(thread, tool, args)`，没有 Run 时开一个 `:call` 的 Run。（提案）
 
+发起它的调用结束、重试或要求 rewind 时，它还没结束，就停掉，记 `cancelled`。（已定）
+
 ## 参数和结果的检查
 
 内核用 JSV 对照 JSON Schema 检查，每一次尝试的结果都查。（已定，[TDR-0020](../tdr/tools/TDR-0020-json-schema-checked-by-the-kernel.md)）
