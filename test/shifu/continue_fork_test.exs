@@ -1164,7 +1164,7 @@ defmodule Shifu.ContinueForkTest do
       {:ok, _ref} = Shifu.push(session, {:user, "c"}, id: "m2", line: inner)
       model = waiting("c")
       # Both still have the plugin on their lists, and the main line has ended what they shared.
-      assert %{Starting => :running} = Shifu.status(session, line: outer).plugins
+      await(fn -> match?(%{Starting => :running}, Shifu.status(session, line: outer).plugins) end)
       assert %{Starting => :no_processes} = Shifu.status(session, line: inner).plugins
       send(model, {:say, "did c"})
       said(context, inner, "did c")
