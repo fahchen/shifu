@@ -362,7 +362,7 @@ defmodule Shifu.DefaultLoop do
   def apply_entry(session, %{type: :call_deferred, data: data} = entry) do
     call = session.calls[data.call_id]
 
-    if hidden?(call) or forked_by_others?(call) do
+    if hidden?(call) or forked_by_others?(call) or knows?(session, call, data.meta) do
       session
     else
       session = reply(session, entry, call, {:running, data.meta[:note]})
@@ -637,6 +637,12 @@ defmodule Shifu.DefaultLoop do
   # metadata.
   defp hidden?(%Call{source: {:call, _holder}}), do: true
   defp hidden?(call), do: call.meta[:message] == false and not asked_by_model?(call)
+
+  # It was in the background before, and there is nothing new to say about it.
+  defp knows?(session, %{source: source}, meta) do
+    told? = &match?(%{role: :tool, source: ^source, content: {:running, _note}}, &1)
+    meta[:note] == nil and Enum.any?(messages(session), told?)
+  end
 
   # The model goes on as soon as it hears that its own call is in the background.
   defp quiet_note?(call), do: not wakes?(call) and not asked_by_model?(call)

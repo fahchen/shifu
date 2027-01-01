@@ -151,4 +151,40 @@ defmodule Shifu.ForegroundTest do
     await(fn -> Forked.outcome(context, "a") == {:ok, "found it"} end)
     await_idle(context)
   end
+
+  test "the model hears once that its call is in the background", context do
+    test = self()
+
+    model = fn _args, %{session: %{assigns: %{messages: messages}}} ->
+      send(test, {:asked, messages})
+      asks? = match?([_input], messages)
+      tools = if asks?, do: [%{name: "deploy", args: %{}}], else: []
+      {:ok, %{text: if(asks?, do: nil, else: "ok"), tools: tools}}
+    end
+
+    toolbox = %{"deploy" => [run: waits(test), background: true], "model" => [run: model]}
+    session = start(context, toolbox: toolbox, plugins: [DefaultLoop])
+    :ok = send_and_wait(session, "m1", "deploy it")
+    assert_receive {:running, id, task}
+    assert_receive {:asked, [_input]}
+    assert_receive {:asked, told}
+    await_idle(context)
+
+    assert Shifu.foreground(session, id) == :ok
+    assert Shifu.background(session, id) == :ok
+    await_idle(context)
+    refute_received {:asked, _messages}
+    assert length(Shifu.status(session).assigns.messages) == length(told) + 1
+
+    # That is news.
+    assert Shifu.foreground(session, id) == :ok
+    assert Shifu.background(session, id, %{note: "halfway"}) == :ok
+    assert_receive {:asked, _messages}
+    await_idle(context)
+
+    send(task, {:done, "up"})
+    assert_receive {:asked, messages}
+    assert %{content: {:ok, "up"}} = List.last(messages)
+    await_idle(context)
+  end
 end
