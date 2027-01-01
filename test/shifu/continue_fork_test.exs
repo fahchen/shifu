@@ -521,6 +521,27 @@ defmodule Shifu.ContinueForkTest do
       do: await(fn -> with [] <- types(context, line, :fork_closed), do: nil end)
   end
 
+  test "a fork that takes over a blank one it has opened isn't opened again", context do
+    session = open(context)
+    line = idle(context, session, "a")
+    :ok = fork_and_wait(session, "b", id: "b", line: line, from: {"main", 0})
+    below = await(fn -> Enum.find(Map.keys(Shifu.status(session).forks), &(&1 != line)) end)
+    await(fn -> types(context, line, :call_finished) |> Enum.any?(&(&1.data.outcome == :ok)) end)
+    await(fn -> match?([_first, _second], own_reports(context, line)) end)
+    [last | _earlier] = context |> Forked.line(below) |> Enum.reverse()
+
+    assert Shifu.rewind(session, "r1", Entry.position(last), line: line) == :ok
+    assert push(session, line, "m2", "c") == :ok
+    said(context, line, "ok")
+    await(fn -> match?([_first, _second, _third], own_reports(context, line)) end)
+
+    assert [%{number: 1}] = types(context, line, :fork_started)
+    assert ["b", "ok", "c", "ok"] = texts(Shifu.status(session, line: line).assigns.messages)
+  end
+
+  defp own_reports(context, line),
+    do: for(%{data: %{fork: ^line}} = entry <- types(context, line, :fork_reported), do: entry)
+
   test "an idle fork doesn't hold up a change of plugins, and takes the new ones", context do
     child = Held.name({Starting, fun: fn -> Agent.start_link(fn -> nil end) end})
     session = open(context, [child])
@@ -648,6 +669,32 @@ defmodule Shifu.ContinueForkTest do
       send(child, :go_on)
       assert await(fn -> Forked.outcome(context, "a") end) == {:cancelled, nil}
       assert Forked.line(context, line) == []
+    end
+
+    test "a fork is stopped before it has its text, and goes back no further than that",
+         context do
+      session = open(context)
+      :ok = send_and_wait(session, "m1", "hi")
+      before = over(context, session) |> then(&{"main", &1.number - 1})
+      hold(context, "#{elem(before, 1) + 3}")
+      :ok = fork_and_wait(session, "a", id: "a", meta: %{wake: false})
+      writer = holding()
+      line = Forked.name(context, "a")
+      fork = thread_of(context, line)
+      assert Shifu.stop(session, "s1", Lines.opening(line)) == :ok
+      await_mail(fork, 1)
+      send(writer, :go_on)
+      assert await(fn -> Forked.outcome(context, "a") end) == {:cancelled, nil}
+      assert types(context, line, :input_received) == []
+      over(context, session)
+
+      assert Shifu.rewind(session, "r1", before, line: line) ==
+               {:error, {:no_such_position, before}}
+
+      assert push(session, line, "m2", "b") == :ok
+      await(fn -> match?([_stopped, _went_on], types(context, line, :fork_reported)) end)
+      assert [%{number: 1}] = types(context, line, :fork_started)
+      assert [%{data: %{input_id: "m2"}}] = types(context, line, :input_received)
     end
 
     test "a fork is to be closed while the storage is down", context do

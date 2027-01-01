@@ -607,14 +607,16 @@ defmodule Shifu.Kernel.Thread do
   end
 
   # A fork that isn't opened yet has no list on the Tape.
-  defp conclude(%{answered?: true, runtime: %{list: {data, base}, kernel: kernel}} = thread)
-       when thread.fork == nil or kernel.forked_at != nil do
-    case kernel.session.configured do
-      on_tape when on_tape in [data, base] ->
+  defp conclude(%{answered?: true, runtime: %{list: {data, base}, kernel: kernel}} = thread) do
+    cond do
+      thread.fork != nil and unopened?(thread) ->
+        thread
+
+      kernel.session.configured in [data, base] ->
         thread
 
       # One that was written after the list was read.
-      _another ->
+      true ->
         thread = update(%{thread | answered?: false}, &%{&1 | starting?: true})
         coordinate(thread, &LinePlugins.outdated/1)
     end
@@ -657,13 +659,13 @@ defmodule Shifu.Kernel.Thread do
   # What a fork does of its own accord: open its line, have what it is told wait for its
   # first Run, and report once it is done. All else goes as on the main line.
   defp carry_on(%{fork: %{}, given_up?: false, runtime: %{starting?: false}} = thread) do
-    %{runtime: %{kernel: %{forked_at: forked_at}} = runtime, word: word, close: close} = thread
+    %{runtime: runtime, word: word, close: close} = thread
 
     cond do
       closed?(thread) -> refuse_all(thread)
       # Something is on its way.
       runtime.advancing? -> thread
-      forked_at == nil -> open(thread)
+      unopened?(thread) -> open(thread)
       word != nil or close != nil -> wind_down(thread)
       untold?(thread) -> tell(arm(thread))
       at_work?(thread) -> report_if_done(arm(thread))

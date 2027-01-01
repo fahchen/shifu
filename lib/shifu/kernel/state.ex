@@ -7,7 +7,6 @@ defmodule Shifu.Kernel.State do
     * `lines` - how the lines of the Tape are to each other, as of that entry
     * `skipped` - the last crash of each plugin with `on_crash: :skip` that broke with
       every try. They are not called any more until the line is started again.
-    * `forked_at` - when the line was opened, if it is a fork
     * `last_input` - the position of the last input on the path, without those that a
       rewind has left
     * `last_run` - how the last Run of the line ended
@@ -35,7 +34,6 @@ defmodule Shifu.Kernel.State do
     field :session, Session.t(), enforce: true
     field :lines, Lines.t(), default: %Lines{}
     field :skipped, %{optional(Plugin.id()) => PluginCrash.t()}, default: %{}
-    field :forked_at, DateTime.t()
     field :last_input, Entry.position()
     field :last_run, {Entry.status(), reason :: term()}
     field :lost, [Entry.call_id()], default: []
@@ -85,7 +83,7 @@ defmodule Shifu.Kernel.State do
         %__MODULE__{session: %{line: line}} = state,
         %Entry{type: :fork_started, line: line} = entry
       ),
-      do: %{state | forked_at: entry.written_at, work_since: entry.written_at}
+      do: %{state | work_since: entry.written_at}
 
   def note(
         %__MODULE__{session: %{line: line}, work_since: nil} = state,

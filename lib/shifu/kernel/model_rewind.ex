@@ -31,6 +31,8 @@ defmodule Shifu.Kernel.ModelRewind do
   alias Shifu.Plugin
   alias Shifu.Session
 
+  @main Lines.main()
+
   @typedoc "Where to go back to, and what to say there."
   @type wanted :: {:rewind, Entry.from() | :last_input, String.t()}
 
@@ -207,14 +209,17 @@ defmodule Shifu.Kernel.ModelRewind do
   defp on_path?(%{kernel: %{lines: lines, session: session} = kernel}, to),
     do: Lines.on_path?(lines, Lines.tip(lines, session.line), to) and not before_told?(kernel, to)
 
-  @doc "Whether a position is from before a fork was told what it is for. The main line has none."
+  @doc """
+  Whether a position is from before a fork was told what it is for, or from before it was
+  opened if it was stopped before that. The main line has none.
+  """
   @spec before_told?(State.t(), Entry.from()) :: boolean()
-  def before_told?(%State{session: %{line: line} = session, lines: lines}, to) do
-    told =
-      if line != Lines.main(),
-        do: session.ids[{:input_received, {:shifu_fork, Lines.opening(line)}}]
+  def before_told?(%State{session: %{line: @main}}, _to), do: false
 
-    told != nil and Lines.on_path?(lines, told, to) and told != to
+  def before_told?(%State{session: %{line: line} = session, lines: lines}, to) do
+    told = session.ids[{:input_received, {:shifu_fork, Lines.opening(line)}}]
+    first = told || {line, 1}
+    Lines.on_path?(lines, first, to) and first != to
   end
 
   defp wants?(%{calls: %{open: open}}, id),
