@@ -10,11 +10,12 @@ Read the file before you begin with the stage. To review code, read all three.
 - **Implement**, code in `lib/` or `examples/`: `docs/agents/implement.md`
 - **Test**, a test that you write or change, or one that fails: `docs/agents/test.md`
 
-Claude Code loads these files by itself, through the links in `.claude/rules/`: the plan rules at
-the start, the others when a file that matches their `paths` is read or written. A change made in
-the shell, such as with `sed -i` or a script, doesn't load them. So change code with the Edit and
-Write tools, and read the file yourself if its rules aren't in the context, for example when a
-test fails before you have opened it.
+Claude Code loads these files by itself, through the links in `.claude/rules/`, and Codex through
+the hook in `.codex/hooks.json`: the plan rules at the start, the others when a file that matches
+their `paths` is read or written. In Claude Code, a change made in the shell, such as with `sed -i`
+or a script, doesn't load them, so change code with the Edit and Write tools. Read the file
+yourself if its rules aren't in the context, for example when a test fails before you have opened
+it, or in another agent.
 
 A rule is about a kind of mistake, not about one that was made, and can be understood without
 knowing what led to it.
