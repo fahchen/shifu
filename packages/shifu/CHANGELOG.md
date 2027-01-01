@@ -170,7 +170,10 @@ The first version. Nothing is released yet.
   `{:plugin_processes_failed, plugin, reason}`.
 - **Errors and logs name what is wrong and don't show it.** An option that is wrong is
   `{:invalid_option, option}` or `{:invalid_option, plugin, option}`, without its value, and a
-  callback that returned what it may not breaks with `:invalid_answer`.
+  callback that returned what it may not breaks with `:invalid_answer`. Of an exception only the
+  message is shown, also if it comes from a storage or from a process that a plugin calls. Of
+  what was thrown, or is the reason of an exit, only the atoms are, such as `{:bad, ...}`, on
+  the Tape too.
 - **Tools.** A `Shifu.Tool` is a function with a JSON Schema for its arguments and results,
   which the kernel checks. It can show output while it runs, and set values in `assigns`. One
   that crashes takes along what it was linked to. Its `idempotency_key` has the line and the

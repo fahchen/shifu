@@ -1049,7 +1049,7 @@ defmodule Shifu.Kernel.Thread do
 
   defp give_up(%{runtime: %{line: line} = runtime} = thread, reason) do
     session_id = Runtime.session_id(runtime)
-    Logger.error("the shifu Session #{session_id} is given up: #{inspect(reason)}")
+    Logger.error("the shifu Session #{session_id} is given up: #{Crash.shown(reason)}")
     _runtime = Runtime.announce(runtime, line, {:session_failed, reason})
     :ok = SessionSupervisor.give_up(session_id, thread.waiter, reason)
     %{thread | given_up?: true}

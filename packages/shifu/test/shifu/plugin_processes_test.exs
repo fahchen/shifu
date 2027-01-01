@@ -258,6 +258,19 @@ defmodule Shifu.PluginProcessesTest do
     assert Process.alive?(pid)
   end
 
+  test "that don't start with an exception show only its message", context do
+    start = fn -> {:error, %Shifu.Whisper{seen: "whisper of a child"}} end
+
+    log =
+      capture_log(fn ->
+        session = start(context, plugins: [{Starting, fun: start}])
+        now(session, %{Starting => :stopped})
+      end)
+
+    assert log =~ "#{inspect(Starting)}, ** (Shifu.Whisper) it broke}"
+    refute log =~ "whisper of a child"
+  end
+
   test "that don't start say why, but no options", context do
     # No clause takes that, and the stacktrace shows the arguments.
     wrong = fn -> :lists.nth(0, ["whisper of a child"]) end
@@ -269,7 +282,8 @@ defmodule Shifu.PluginProcessesTest do
       end)
 
     assert log =~ "#{context.id}: {:plugin_processes_failed, #{inspect(Starting)}, "
-    assert log =~ ":function_clause"
+    assert log =~ "** (FunctionClauseError)"
+    assert log =~ ":lists.nth/2\n"
     refute log =~ "whisper of a child"
   end
 

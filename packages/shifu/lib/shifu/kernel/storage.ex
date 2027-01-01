@@ -60,7 +60,8 @@ defmodule Shifu.Kernel.Storage do
   end
 
   defp warn_unusable(tape, reason),
-    do: Logger.warning("shifu can't use the snapshot of #{tape.session_id}: #{inspect(reason)}")
+    do:
+      Logger.warning("shifu can't use the snapshot of #{tape.session_id}: #{Crash.shown(reason)}")
 
   # Up to which number of the main line the first snapshot to look at may go. A fork has
   # nothing of the main line after the call that it is from.

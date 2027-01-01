@@ -2,6 +2,7 @@ defmodule Shifu.Kernel.CrashTest do
   use ExUnit.Case, async: true
 
   alias Shifu.Kernel.Crash
+  alias Shifu.Whisper
 
   @location [file: ~c"lib/a.ex", line: 1]
   @stacktrace [{Enum, :map, ["secret", 1], @location}, {A, :b, 2, @location}]
@@ -24,6 +25,56 @@ defmodule Shifu.Kernel.CrashTest do
 
     assert Crash.text(:error, oops, @stacktrace) == "** (RuntimeError) oops"
     assert Crash.text(:throw, :oops) == "** (throw) :oops"
+  end
+
+  test "a text has the message of an exception and names, and no values" do
+    broken = %Whisper{seen: "whisper"}
+
+    for {kind, reason, text} <- [
+          {:throw, {:bad, "whisper"}, "** (throw) {:bad, ...}"},
+          {:throw, %{token: "whisper"}, "** (throw) ..."},
+          {:throw, 4711, "** (throw) ..."},
+          {:error, {:bad, "whisper"}, "** (ErlangError) {:bad, ...}"},
+          {:exit, {{broken, @stacktrace}, {GenServer, :call, 3}},
+           "exited in GenServer.call/3: ** (Shifu.Whisper) it broke"},
+          {:exit, {broken, []}, "** (Shifu.Whisper) it broke"},
+          {:exit, {{:bad, "whisper"}, @stacktrace}, "** (ErlangError) {:bad, ...}"},
+          {:exit, {:shutdown, {:failed_to_start_child, "whisper", {:EXIT, {:bad, ~c"whisper"}}}},
+           "shutdown: failed to start child: ...: {:bad, ...}"},
+          {:exit, "whisper", "..."}
+        ],
+        do: assert(Crash.text(kind, reason) == text)
+  end
+
+  test "what is shown of a term says where the Tape is wrong, and shows no values" do
+    broken = %Whisper{seen: "whisper"}
+
+    for {term, shown} <- [
+          {{:corrupt, {"main", 3}}, ~s({:corrupt, {"main", 3}})},
+          {{:unknown_version, {"main", 3}, 9}, ~s({:unknown_version, {"main", 3}, 9})},
+          {{:corrupt, "whisper"}, "{:corrupt, ...}"},
+          {{:error, broken}, "{:error, ** (Shifu.Whisper) it broke}"},
+          {{:exit, {:timeout, {GenServer, :call, 3}}},
+           "{:exit, exited in GenServer.call/3: time out}"},
+          {{:bad, {broken, @stacktrace}}, "{:bad, ** (Shifu.Whisper) it broke}"},
+          {["whisper"], "..."}
+        ],
+        do: assert(Crash.shown(term) == shown)
+  end
+
+  test "the stacktrace is found wherever it is in a reason, and has no arguments" do
+    trace = [{Enum, :map, 2, @location}, {A, :b, 2, @location}]
+    broke = {:oops, @stacktrace}
+
+    for reason <- [
+          broke,
+          {:exit, {broke, {GenServer, :call, 3}}},
+          {:shutdown, {:failed_to_start_child, 1, {:EXIT, broke}}}
+        ],
+        do: assert(Crash.stacktrace(reason) == trace)
+
+    assert Crash.stacktrace(:killed) == []
+    assert Crash.stacktrace({:oops, {"whisper", 1, 2}}) == []
   end
 
   test "nothing is left of arguments" do

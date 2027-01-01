@@ -11,6 +11,7 @@ defmodule Shifu.SessionProcessTest do
   alias Shifu.Kernel.Subscribers
   alias Shifu.PluginCrash
   alias Shifu.Tape
+  alias Shifu.Whisper
 
   defmodule First do
     use Shifu.Scripted
@@ -29,13 +30,6 @@ defmodule Shifu.SessionProcessTest do
     use Shifu.Plugin
 
     def propose(_session), do: :pass
-  end
-
-  defmodule Broken do
-    defexception [:seen]
-
-    @impl Exception
-    def message(_error), do: "it broke"
   end
 
   defmodule Echo do
@@ -331,7 +325,12 @@ defmodule Shifu.SessionProcessTest do
 
       for {step, said} <- [
             {fn _session -> {:ok, whisper} end, ":invalid_answer"},
-            {fn _session -> raise Broken, seen: whisper end, "it broke"}
+            {fn _session -> raise Whisper, seen: whisper end, "it broke"},
+            # As from a call to a process of its own that raises.
+            {fn _session ->
+               exit({{%Whisper{seen: whisper}, []}, {GenServer, :call, [self(), whisper, 5_000]}})
+             end, "exited in GenServer.call/3: ** (#{inspect(Whisper)}) it broke"},
+            {fn _session -> throw({:bad, whisper}) end, "** (throw) {:bad, ...}"}
           ] do
         context = %{context | id: "#{context.id} #{said}"}
 
