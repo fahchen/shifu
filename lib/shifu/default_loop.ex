@@ -643,12 +643,19 @@ defmodule Shifu.DefaultLoop do
   defp wakes?(%Call{meta: meta}), do: meta[:wake] != false
 
   defp reply(session, entry, call, content),
-    do: reply(session, entry, call, content, note(content))
+    do: reply(session, entry, call, content, note(content, entry.data.meta[:lost]))
 
   defp reply(session, entry, %{tool: name, source: source}, content, note) do
     message = %{role: :tool, source: source, name: name, content: content, note: note}
     say(session, entry, message)
   end
+
+  defp note(content, lost) when is_list(lost) and lost != [] do
+    warning = "Background calls lost on restart: #{inspect(lost)}. #{@look_first}"
+    [note(content), warning] |> Enum.reject(&is_nil/1) |> Enum.join(" ")
+  end
+
+  defp note(content, _lost), do: note(content)
 
   defp note({:running, _note}), do: "It goes on in the background. Its result comes later."
 

@@ -383,6 +383,23 @@ defmodule Shifu.DefaultLoopTest do
       assert next_run(s) == :run
       assert %{source: SomePlugin, name: "lint"} = List.last(s.assigns.messages)
     end
+
+    test "a fork reports background calls lost on restart", %{session: s} do
+      fork = Entry.fork_requested(%{text: "check"}, source: {{"main", 4}, 1})
+      lost = [{"5", 7}, {"5", 9}]
+
+      for {outcome, value} <- [{:ok, "checked"}, {:error, :timeout}] do
+        result = Entry.call_finished({"main", 5}, outcome, value, %{lost: lost})
+        session = fold(s, [answer({"main", 3}, nil, [{"fork", %{}}]), fork, result])
+        message = List.last(session.assigns.messages)
+
+        assert message.content == {outcome, value}
+        assert message.note =~ "Background calls lost on restart: #{inspect(lost)}."
+        assert message.note =~ "Look before you do it again."
+
+        if outcome == :error, do: assert(message.note =~ "It took too long")
+      end
+    end
   end
 
   describe "a tool that fails" do
