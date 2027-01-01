@@ -120,7 +120,9 @@ defmodule Shifu.Kernel.Runtime do
       * `own_run` - the open Run, if this process has started it or had it go on. Any other
         was cut off with a process before this one.
       * `run` - the process of the open Run and its monitor, `nil` until that has something to
-        do, `:broken` until the Run goes on without it
+        do, `{:broken, pid}` until the Run goes on without it
+      * `background` - the permanent background Run and its monitor
+      * `background_crashes` - when that Run broke in the last five seconds
       * `wake` - a timer, until plugins are asked again because one wanted that
       * `idle` - why nothing was written the last time plugins were asked
       * `steps` - proposals since the last message
@@ -171,7 +173,9 @@ defmodule Shifu.Kernel.Runtime do
     field :asked, :queue.queue(Job.t()), default: :queue.new()
     field :group, Groups.t()
     field :own_run, Entry.position()
-    field :run, {pid(), reference()} | :broken
+    field :run, {pid(), reference()} | {:broken, pid()}
+    field :background, {pid(), reference()}
+    field :background_crashes, [integer()], default: []
     field :wake, reference()
     field :snapshot_at, non_neg_integer(), default: 0
     field :idle, Group.idle(), default: @idle
@@ -856,6 +860,12 @@ defmodule Shifu.Kernel.Runtime do
   defp run_changed(runtime, %{type: :run_restarted, data: %{run: run, again: again}}),
     do: %{runtime | own_run: run, run: nil, calls: Calls.again(runtime.calls, again)}
 
+  defp run_changed(runtime, %{type: :call_deferred, data: %{call_id: id}}),
+    do: transfer(runtime, id, :background)
+
+  defp run_changed(runtime, %{type: :call_awaited, data: %{call_id: id}}),
+    do: transfer(runtime, id, :foreground)
+
   defp run_changed(runtime, %{type: :run_finished}),
     do: %{end_run(runtime) | failed: nil, own_run: nil, queue: Queue.give_back(runtime.queue)}
 
@@ -868,16 +878,53 @@ defmodule Shifu.Kernel.Runtime do
 
   defp run_changed(runtime, _entry), do: runtime
 
+  # A move and the end of the former Run may be in the same group.
+  defp transfer(runtime, id, mode) do
+    case runtime.calls.open do
+      %{^id => %{status: :running, plugin: {_pid, _plugin}}} ->
+        {pid, runtime} = with_run(runtime, mode)
+        :ok = Calls.transfer(runtime.calls, id, {pid, mode})
+        runtime
+
+      _not_running ->
+        runtime
+    end
+  end
+
   @doc """
   The process of the open Run, which is started if there is none yet. Exits if its supervisor
   isn't there.
   """
-  @spec with_run(t()) :: {pid(), t()}
-  def with_run(%__MODULE__{run: {pid, _monitor}} = runtime), do: {pid, runtime}
+  @spec with_run(t(), :foreground | :background) :: {pid(), t()}
+  def with_run(%__MODULE__{run: {:broken, pid}} = runtime, :foreground), do: {pid, runtime}
 
-  def with_run(%__MODULE__{run: nil} = runtime) do
+  def with_run(%__MODULE__{run: {pid, _monitor}} = runtime, :foreground), do: {pid, runtime}
+
+  def with_run(%__MODULE__{background: {pid, _monitor}} = runtime, :background),
+    do: {pid, runtime}
+
+  def with_run(%__MODULE__{run: nil} = runtime, :foreground) do
     {:ok, pid} = Run.start(Names.via({:workers, line(runtime)}), self())
     {pid, %{runtime | run: {pid, Process.monitor(pid)}}}
+  end
+
+  def with_run(%__MODULE__{background: nil} = runtime, :background) do
+    {:ok, pid} = Run.start(Names.via({:workers, line(runtime)}), self())
+    {pid, %{runtime | background: {pid, Process.monitor(pid)}}}
+  end
+
+  @doc "Whether the open Run has a process that works, as far as anybody can know."
+  @spec run_alive?(t()) :: boolean()
+  def run_alive?(%__MODULE__{run: {pid, _monitor}}) when is_pid(pid), do: Process.alive?(pid)
+  def run_alive?(%__MODULE__{}), do: false
+
+  @doc "Keeps the background Run alive, also when there is nothing to do."
+  @spec open_background(t()) :: t()
+  def open_background(%__MODULE__{} = runtime) do
+    {_pid, runtime} = with_run(runtime, :background)
+    runtime
+  catch
+    :exit, _not_there -> try_again(runtime)
   end
 
   @doc """
@@ -886,20 +933,31 @@ defmodule Shifu.Kernel.Runtime do
   """
   @spec run_broke(t(), pid()) :: t()
   def run_broke(%__MODULE__{run: {pid, _monitor}} = runtime, pid) do
-    runtime =
-      case runtime.group do
-        %{by: {^pid, _ref}} = group -> Groups.drop(%{runtime | group: %{group | by: nil}})
-        _nothing_of_it -> runtime
-      end
-
-    advance(%{runtime | run: :broken})
+    runtime = drop_group(runtime, pid)
+    advance(%{runtime | run: {:broken, pid}})
   end
 
   def run_broke(%__MODULE__{} = runtime, _another), do: runtime
 
+  @doc "The background Run broke. The open foreground Run is unaffected."
+  @spec background_broke(t(), pid()) :: t()
+  def background_broke(%__MODULE__{background: {pid, _monitor}} = runtime, pid) do
+    now = System.monotonic_time(:millisecond)
+    crashes = [now | Enum.filter(runtime.background_crashes, &(now - &1 < 5_000))]
+    runtime = drop_group(runtime, pid)
+    advance(%{runtime | background: nil, background_crashes: crashes})
+  end
+
+  defp drop_group(runtime, pid) do
+    case runtime.group do
+      %{by: {^pid, _ref}} = group -> Groups.drop(%{runtime | group: %{group | by: nil}})
+      _nothing_of_it -> runtime
+    end
+  end
+
   @doc "Ends the process of the Run, which has nothing more to do."
   @spec end_run(t()) :: t()
-  def end_run(%__MODULE__{run: none} = runtime) when none in [nil, :broken],
+  def end_run(%__MODULE__{run: run} = runtime) when run == nil or elem(run, 0) == :broken,
     do: %{runtime | run: nil}
 
   def end_run(%__MODULE__{run: {pid, monitor}} = runtime) do
@@ -1151,7 +1209,7 @@ defmodule Shifu.Kernel.Runtime do
 
   defp resends?(%{kernel: %{config: config, session: %{calls: calls}}}) do
     Enum.any?(calls, fn {_id, call} ->
-      call.outcome == nil and call.mode == :foreground and Config.again?(config, call, true)
+      call.outcome == nil and Config.again?(config, call, true)
     end)
   end
 

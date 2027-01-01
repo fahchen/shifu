@@ -321,6 +321,41 @@ defmodule Shifu.SecretsRedactTest do
       assert result_of(context, "after").value == @token
     end
 
+    test "a read follows its call into the foreground and counts until idle", context do
+      test = self()
+      loop = {Scripted, propose: fn _session -> :pass end}
+
+      other =
+        tool(fn _args, _context ->
+          send(test, {:other, self()})
+          receive do: (:go_on -> :ok)
+        end)
+
+      toolbox = %{"hold" => holding(test), "other" => other, "say" => saying(@token)}
+      session = session(context, toolbox, more: [loop])
+      call(session, "hold", "c1", background: true)
+      assert_receive {:holding, held}
+      run_over(session)
+      [{id, _call}] = Map.to_list(Shifu.status(session).calls)
+
+      call(session, "other", "c2")
+      assert_receive {:other, other}
+      :ok = Shifu.foreground(session, id)
+      send(held, :go_on)
+      assert result_of(context, "c1").value == @placeholder
+
+      call(session, "say", "meanwhile")
+      assert result_of(context, "meanwhile").value == @placeholder
+      assert map_size(kept(context)) == 1
+
+      send(other, :go_on)
+      run_over(session)
+      await(fn -> kept(context) == %{} end)
+
+      call(session, "say", "after")
+      assert result_of(context, "after").value == @token
+    end
+
     test "also for a call that is moved there after it has read", context do
       loop = {Scripted, propose: fn _session -> :pass end}
       session = session(context, %{"hold" => holding(self())}, more: [loop])

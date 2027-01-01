@@ -3,7 +3,7 @@ defmodule Shifu.Kernel.Groups do
   Has the jobs of a line done, one at a time, see `Shifu.Kernel.Job`.
 
   A job asks plugins, or reads the Tape, so the thread hands it to another process: that of
-  the Run for what belongs to the open one, otherwise a task. That process waits for the
+  a Run for what belongs to it, otherwise a task. That process waits for the
   answers of plugins, and the thread for no one. It goes on with its messages, and hears
   through `news/2` what came of the job. As there is only one, nothing changes the state
   that a job was given but what nobody can prevent, such as a stop. Then the job is dropped,
@@ -98,8 +98,8 @@ defmodule Shifu.Kernel.Groups do
         task = Task.Supervisor.async_nolink(workers(runtime), fun)
         %{runtime | group: %__MODULE__{job: job, by: task}}
 
-      :run ->
-        {pid, runtime} = Runtime.with_run(runtime)
+      mode ->
+        {pid, runtime} = Runtime.with_run(runtime, mode)
         %{runtime | group: %__MODULE__{job: job, by: {pid, Run.work(pid, fun)}}}
     end
   catch
@@ -108,14 +108,18 @@ defmodule Shifu.Kernel.Groups do
   end
 
   defp doer(%{kernel: %{session: session}}, job) do
-    foreground? =
+    mode =
       case Job.call_id(job) do
-        nil -> job.about == :look
+        nil -> if(job.about == :look, do: :foreground)
         # It may be over: a rewind is asked for again if the Tape failed meanwhile.
-        id -> match?(%{^id => %{mode: :foreground}}, session.calls)
+        id -> with(%{mode: mode} <- session.calls[id], do: mode)
       end
 
-    if foreground? and match?(%{stopping: false}, session.run), do: :run, else: :task
+    cond do
+      mode == :background -> :background
+      mode == :foreground and match?(%{stopping: false}, session.run) -> :foreground
+      true -> :task
+    end
   end
 
   defp workers(runtime), do: Names.via({:workers, Runtime.line(runtime)})

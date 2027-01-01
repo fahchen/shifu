@@ -293,6 +293,12 @@ defmodule Shifu.Session do
     end)
   end
 
+  defp update(session, _at, :call_awaited, data) do
+    update_call(session, data.call_id, fn call ->
+      %{call | mode: :foreground, meta: Map.merge(call.meta, data.meta)}
+    end)
+  end
+
   # Nobody waits any more for what it has asked for from inside.
   defp update(session, _at, :call_finished, data) do
     session

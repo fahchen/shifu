@@ -329,7 +329,7 @@ defmodule Shifu.Kernel.Thread do
 
   def handle_cast({:plugin, _pid, _plugin, {:result, id, outcome}}, thread) do
     thread = message(thread, &CallFlow.result(&1, id, outcome))
-    {:noreply, thread |> end_in_background(id, outcome) |> settle()}
+    {:noreply, thread |> end_beside(id, outcome) |> settle()}
   end
 
   def handle_cast({:fork, pid, outcome}, thread),
@@ -456,15 +456,16 @@ defmodule Shifu.Kernel.Thread do
     Enum.reduce(steps, thread, &if(still?(&2), do: &1.(&2), else: &2))
   end
 
-  defp still?(%{runtime: %{group: nil, run: run} = runtime}) when run != :broken,
-    do: Runtime.current?(runtime)
+  defp still?(%{runtime: %{group: nil, run: run} = runtime})
+       when run == nil or elem(run, 0) != :broken,
+       do: Runtime.current?(runtime)
 
   defp still?(_thread), do: false
 
   defp end_left(thread), do: stop_all(thread, ModelRewind.left(thread.runtime))
 
   # Nothing else goes on until the Run does.
-  defp restart_run(%{runtime: %{group: nil, run: :broken}} = thread),
+  defp restart_run(%{runtime: %{group: nil, run: {:broken, _pid}}} = thread),
     do: update(thread, &Runtime.if_current(&1, fn runtime -> CallFlow.restart(runtime) end))
 
   defp restart_run(thread), do: thread
@@ -655,22 +656,25 @@ defmodule Shifu.Kernel.Thread do
   # Whatever has come meanwhile is refused, so it reports before that has its turn. If it isn't
   # written, `carry_on/1` tries again once the Tape works.
   defp write_report(thread, {outcome, value}) do
-    entry = Entry.fork_reported(thread.runtime.line, outcome, value)
+    meta = %{lost: Enum.reverse(thread.runtime.kernel.lost)}
+    entry = Entry.fork_reported(thread.runtime.line, outcome, value, meta)
     thread = message(thread, &elem(Runtime.force(&1, [entry]), 1))
-    if still?(thread), do: report(thread, {outcome, value}), else: thread
+    if still?(thread), do: report(thread, {outcome, value, meta}), else: thread
   end
 
-  defp report(thread, {kind, value} = outcome) do
+  defp report(thread, {kind, value}), do: report(thread, {kind, value, %{}})
+
+  defp report(thread, {kind, value, meta}) do
     line = Runtime.line(thread.runtime)
 
     with supervisor when supervisor != nil <- Names.whereis({:session, line}) do
-      report = {:fork, supervisor, {kind, value, []}}
+      report = {:fork, supervisor, {kind, value, meta}}
       :ok = GenServer.cast(Names.via({:thread, thread.fork.parent}), report)
     end
 
     # It won't start a call, so it holds no processes of the line it is from.
     coordinate(
-      %{update(thread, &Runtime.refuse_pushed/1) | reported: outcome},
+      %{update(thread, &Runtime.refuse_pushed/1) | reported: {kind, value}},
       &LinePlugins.done/1
     )
   end
@@ -716,15 +720,16 @@ defmodule Shifu.Kernel.Thread do
     stop_all(thread, Session.inside(session, id))
   end
 
-  # The Run broke. What was in its foreground has ended with it, and the rest would go on
-  # beside what the call asks for once it runs again.
-  defp end_in_background(thread, id, {:interrupted, _failures, []}) do
+  # The Run of a call broke. What the call has asked for would go on beside what it asks for once
+  # it runs again. In the foreground that has ended with the Run as well.
+  defp end_beside(thread, id, {:interrupted, _failures, []}) do
     session = Runtime.session(thread.runtime)
-    inside = Session.inside(session, id)
-    stop_all(thread, Enum.filter(inside, &(session.calls[&1].mode == :background)))
+    waits? = match?(%{^id => %{status: :interrupted}}, thread.runtime.calls.open)
+    beside? = &(not waits? or session.calls[&1].mode == :background)
+    stop_all(thread, Enum.filter(Session.inside(session, id), beside?))
   end
 
-  defp end_in_background(thread, _id, _outcome), do: thread
+  defp end_beside(thread, _id, _outcome), do: thread
 
   # A stop doesn't wait for a job.
   defp stop_now(thread, entry, ref),
@@ -838,6 +843,12 @@ defmodule Shifu.Kernel.Thread do
        ),
        do: ask(thread, {:run, pid})
 
+  defp info(
+         %{runtime: %{background: {pid, monitor}}} = thread,
+         {:DOWN, monitor, :process, pid, _reason}
+       ),
+       do: ask(thread, {:background, pid})
+
   # It may have been a follower.
   defp info(thread, {:DOWN, monitor, :process, pid, reason}) do
     thread = update(thread, &%{&1 | news: News.unsubscribe(&1.news, pid)})
@@ -861,6 +872,14 @@ defmodule Shifu.Kernel.Thread do
 
   defp broke(thread, {:run, pid}),
     do: thread |> message(&Runtime.run_broke(&1, pid)) |> settle()
+
+  defp broke(thread, {:background, pid}) do
+    thread = message(thread, &Runtime.background_broke(&1, pid))
+
+    if length(thread.runtime.background_crashes) > 5,
+      do: happened(thread, {:give_up, :background_run_crashed}),
+      else: settle(thread)
+  end
 
   # This process is the last one of the line to end. If the Session closes, that is written, so
   # that nobody takes it for a crash. One that is given up isn't closed.
@@ -1192,11 +1211,23 @@ defmodule Shifu.Kernel.Thread do
   # Gets ready if nothing is missing.
   defp ready(%{runtime: %{starting?: true} = runtime, answered?: true} = thread) do
     if Runtime.current?(runtime) and not LinePlugins.starting?(thread.plugins),
-      do: update(thread, &Runtime.advance(%{&1 | starting?: false})),
+      do: update(thread, &open_background/1),
       else: thread
   end
 
+  defp ready(
+         %{runtime: %{starting?: false, background: nil}, reported: nil, given_up?: false} =
+           thread
+       ),
+       do: update(thread, &Runtime.open_background/1)
+
   defp ready(thread), do: thread
+
+  # Its supervisor may not be there, and then it is tried again.
+  defp open_background(runtime) do
+    runtime = Runtime.open_background(runtime)
+    if runtime.background, do: Runtime.advance(%{runtime | starting?: false}), else: runtime
+  end
 
   defp unhold(%{runtime: %{holding?: true}} = thread) do
     thread = hold(thread)

@@ -131,7 +131,7 @@ defmodule Shifu.RestartTest do
       toolbox = plugin(context, Shifu.Toolbox)
       :ok = :sys.suspend(toolbox)
       Process.exit(run, :kill)
-      await(fn -> :sys.get_state(thread(context)).runtime.run == :broken end)
+      await(fn -> :sys.get_state(thread(context)).runtime.run == {:broken, run} end)
       assert Shifu.stop(session, "s1", if(@target == :run, do: :run, else: id)) == :ok
       :ok = :sys.resume(toolbox)
       await(fn -> :run_finished in types(context) end)
@@ -292,7 +292,7 @@ defmodule Shifu.RestartTest do
     refute_received {:runs, _id, _pid}
   end
 
-  test "but not with a call that has just moved to the background", context do
+  test "and a call that has just moved to the background runs again there", context do
     test = self()
 
     check = fn
@@ -322,8 +322,12 @@ defmodule Shifu.RestartTest do
     await_mail(line, 3)
     :ok = :sys.resume(line)
     assert Task.await(moved) == :ok
-    await(fn -> [{id, :unknown, :lost}] == outcomes(context) end)
-    refute_received {:runs, _id, _pid}
+    assert_receive {:runs, ^id, _pid}
+    assert Shifu.call_state(session, id) == {:ok, :running}
+
+    await(fn ->
+      match?(%{run: nil, calls: %{^id => %{mode: :background}}}, Shifu.status(session))
+    end)
   end
 
   test "after something else had the thread end", context do

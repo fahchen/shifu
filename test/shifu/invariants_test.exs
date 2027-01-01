@@ -127,6 +127,18 @@ defmodule Shifu.InvariantsTest do
     assert "a position is missing (0)" in result
   end
 
+  test "a call can move between Runs more than once" do
+    call = call_requested("deploy", %{}, source: {:app, "c1"}, background: true)
+    deferred = call_deferred({"main", 2})
+    awaited = call_awaited({"main", 2})
+    tape = [run(:call), call, deferred, done(1), run(:call), awaited]
+
+    assert check(tape ++ [deferred, done(5), ok(2)]) == []
+    assert check(tape ++ [ok(2), done(5)]) == []
+    assert "a Run ends before its calls (7)" in check(tape ++ [done(5)])
+    assert "a call is moved twice (2)" in check(tape ++ [awaited, ok(2), done(5)])
+  end
+
   test "of the tools" do
     entries = [
       tool("deploy", 9),

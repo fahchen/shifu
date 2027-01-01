@@ -111,6 +111,25 @@ defmodule Shifu.SessionTest do
       assert Session.prune(recorded, entry).calls == %{}
     end
 
+    test "that move to the foreground belong to the new Run" do
+      id = {"main", 2}
+
+      session =
+        fold([
+          run(),
+          Entry.call_requested("tests", %{}, wake: false),
+          Entry.call_deferred(id, %{note: "running"}),
+          ended(),
+          run(:call),
+          Entry.call_awaited(id, %{note: "waiting"})
+        ])
+
+      assert %Call{mode: :foreground, meta: %{wake: false, note: "waiting"}} = session.calls[id]
+
+      session = add(session, Entry.stop_requested(:run))
+      assert session.calls[id].stopping
+    end
+
     test "can't be finished without having been requested" do
       assert_raise KeyError, fn -> fold([input(), finished(7)]) end
     end

@@ -44,6 +44,28 @@ defmodule Shifu.Kernel.RulesTest do
     assert Rules.check(stopped, Entry.call_deferred({"main", 3})) == {:error, :stopping}
   end
 
+  test "only an open background call joins a Run that isn't stopping" do
+    entry = Entry.call_awaited({"main", 4})
+    assert Rules.check(session(), entry) == :ok
+    assert Rules.check(session(), Entry.call_awaited({"main", 3})) == {:error, :in_foreground}
+    assert Rules.check(session(), Entry.call_awaited({"main", 5})) == {:error, :not_open}
+
+    stopped = session([Entry.stop_requested({"main", 4})])
+    assert Rules.check(stopped, entry) == {:error, :stopping}
+
+    stopping = session([Entry.stop_requested(:run)])
+    assert Rules.check(stopping, entry) == {:error, :stopping}
+    assert Rules.check(stopping, Entry.call_awaited({"main", 3})) == {:error, :stopping}
+
+    idle =
+      session([
+        Entry.call_finished({"main", 3}, :ok, nil),
+        Entry.run_finished({"main", 1}, :completed)
+      ])
+
+    assert Rules.check(idle, entry) == {:error, :no_run}
+  end
+
   test "one call can be stopped once, the Run any time" do
     assert Rules.check(session(), Entry.stop_requested({"main", 3})) == :ok
     assert Rules.check(session(), Entry.stop_requested({"main", 4})) == :ok

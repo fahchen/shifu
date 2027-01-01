@@ -51,11 +51,11 @@ defmodule Shifu.Kernel.Group do
 
   @doc """
   Takes an entry that came from outside. An input or a call opens a Run if there is none, of
-  that `kind`.
+  that `kind`. A move to the foreground opens a Run of kind `:call` if there is none.
 
   That is an input, a call or another entry of the application, a move to the
-  background, or the result of a call, with the values that the tool has `added` for
-  `assigns`. Plugins are asked about it. A stop goes through
+  background or foreground, or the result of a call, with the values that the tool
+  has `added` for `assigns`. Plugins are asked about it. A stop goes through
   `Shifu.Kernel.Runtime.force/2` instead.
   """
   @spec take(Draft.t(), Entry.t(), [Entry.t()], Entry.kind()) :: {:ok | refusal(), Draft.t()}
@@ -77,6 +77,16 @@ defmodule Shifu.Kernel.Group do
     if Session.find_duplicate(session, entry) != nil or Session.background?(session, entry),
       do: {:ok, draft},
       else: Draft.open_run(draft, kind)
+  end
+
+  defp open_for(
+         %{state: %{session: %{run: nil, calls: calls}}} = draft,
+         %{type: :call_awaited, data: %{call_id: id}},
+         _kind
+       ) do
+    if match?(%{^id => %{mode: :background, outcome: nil, stopping: false}}, calls),
+      do: Draft.open_run(draft, :call),
+      else: {:ok, draft}
   end
 
   defp open_for(draft, _entry, _kind), do: {:ok, draft}
@@ -186,17 +196,19 @@ defmodule Shifu.Kernel.Group do
          do: {:hold, %{plugin: PluginConfig.id(plugin), entry: entry, reason: reason}, draft}
   end
 
-  # What a call has asked for from inside moves to the background along with it, or none does.
+  # What a call has asked for from inside moves with it, or none does.
   defp put_all(draft, entry, added \\ [])
 
-  defp put_all(draft, %{type: :call_deferred, data: %{call_id: id}} = entry, added) do
+  defp put_all(draft, %{type: type, data: %{call_id: id}} = entry, added)
+       when type in [:call_deferred, :call_awaited] do
     with {:ok, moved} <- Gate.put(draft, entry, added) do
       session = moved.state.session
+      mode = if type == :call_deferred, do: :foreground, else: :background
 
       inner =
         for id <- Session.inside(session, id),
-            %{mode: :foreground, stopping: false} <- [session.calls[id]],
-            do: Entry.call_deferred(id)
+            %{mode: ^mode, stopping: false} <- [session.calls[id]],
+            do: %{entry | data: %{call_id: id, meta: %{}}}
 
       put_each(moved, inner)
     end
@@ -245,6 +257,7 @@ defmodule Shifu.Kernel.Group do
 
   defp owned(_entry, type, _plugin_id)
        when type in [
+              :call_awaited,
               :run_started,
               :run_restarted,
               :run_finished,

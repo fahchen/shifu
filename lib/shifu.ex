@@ -633,6 +633,18 @@ defmodule Shifu do
     do: ask(session, line(opts), {:background, call_id, meta})
 
   @doc """
+  Moves a background call to the foreground. It joins the open Run, or opens a
+  Run of kind `:call` that waits for the call without requesting the model.
+
+  The task keeps running, but now shares the fate of its Run: a stop or crash of
+  that Run ends it. Plugins may deny the move. A call that is already in the
+  foreground stays there; one that has ended or is being stopped is rejected.
+  """
+  @spec foreground(session(), Entry.call_id(), line: Entry.line()) :: reply()
+  def foreground(session, call_id, opts \\ []),
+    do: ask(session, line(opts), {:foreground, call_id})
+
+  @doc """
   Changes the time limit of a call that runs, in milliseconds or `:infinity`.
 
   It counts from when the call began, or the try that is going on: a tool that has run for

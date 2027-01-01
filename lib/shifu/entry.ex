@@ -29,6 +29,7 @@ defmodule Shifu.Entry do
   | `:input_received` | `input_id`, `source`, `content` |
   | `:call_requested` | `tool`, `args`, `background`, `source`, and `fork` if it opens a fork |
   | `:call_deferred` | `call_id` |
+  | `:call_awaited` | `call_id` |
   | `:call_finished` | `call_id`, `outcome`, `value` |
   | `:stop_requested` | `stop_id`, `target` |
   | `:assigns_changed` | `entry_id`, `by`, `assigns`, `beside` |
@@ -79,9 +80,13 @@ defmodule Shifu.Entry do
   what the application sends a rewind under, `nil` otherwise.
 
   `:fork_reported` is what the fork of that name has concluded with. The outcome of the
-  call that opened it is written after that, on the line of the call.
+  call that opened it is written after that, on the line of the call. Both carry the IDs
+  of the background calls lost since the fork's last Run in `meta.lost`. The kernel marks
+  each of these lost calls with `meta.restarted` in its `:call_finished` entry.
 
-  Only the kernel writes these four and the two of a Run, and no plugin is asked about them.
+  Only the kernel writes these four and the two ends of a Run, and no plugin is asked about them.
+  Only the kernel can write a `:call_awaited` entry, in response to an application's
+  request, which plugins can deny.
 
   Each entry has `meta` as well, a map for what isn't part of the content, such as
   the channel an input comes from. The kernel stores it and never interprets it, and
@@ -158,6 +163,7 @@ defmodule Shifu.Entry do
     :input_received,
     :call_requested,
     :call_deferred,
+    :call_awaited,
     :call_finished,
     :stop_requested,
     :assigns_changed,
@@ -207,6 +213,7 @@ defmodule Shifu.Entry do
           | :input_received
           | :call_requested
           | :call_deferred
+          | :call_awaited
           | :call_finished
           | :stop_requested
           | :assigns_changed
@@ -322,6 +329,11 @@ defmodule Shifu.Entry do
   def call_deferred(call_id, meta \\ %{}) when is_map(meta),
     do: new(:call_deferred, %{call_id: call_id, meta: meta})
 
+  @doc "The kernel takes a background call back into the foreground Run."
+  @spec call_awaited(call_id(), map()) :: t()
+  def call_awaited(call_id, meta \\ %{}) when is_map(meta),
+    do: new(:call_awaited, %{call_id: call_id, meta: meta})
+
   @doc "The one outcome of a call."
   @spec call_finished(call_id(), outcome(), term(), map()) :: t()
   def call_finished(call_id, outcome, value, meta \\ %{})
@@ -433,9 +445,9 @@ defmodule Shifu.Entry do
     do: new(:thread_rewound, %{from: from, rewind_id: rewind_id, meta: meta})
 
   @doc false
-  @spec fork_reported(line(), outcome(), term()) :: t()
-  def fork_reported(fork, outcome, value),
-    do: new(:fork_reported, %{fork: fork, outcome: outcome, value: value, meta: %{}})
+  @spec fork_reported(line(), outcome(), term(), map()) :: t()
+  def fork_reported(fork, outcome, value, meta \\ %{}) when is_map(meta),
+    do: new(:fork_reported, %{fork: fork, outcome: outcome, value: value, meta: meta})
 
   @doc """
   Whether `data` has a format that this version of Shifu knows.

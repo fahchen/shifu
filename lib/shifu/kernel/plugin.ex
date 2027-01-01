@@ -23,8 +23,8 @@ defmodule Shifu.Kernel.Plugin do
   waits for the answer: if that is gone, the callback is ended, and nobody hears of it. The
   line gets to know of each try that fails right away, not only of the last one.
 
-  A call that a Run waits for belongs to the process of that. If that is gone, the call is
-  ended, and the line hears that it was interrupted. Any other goes on.
+  Each call belongs to either the foreground or the background Run. If its Run is gone, the
+  call ends, and the line hears that it was interrupted. A move only changes the monitor.
 
   Only `init` belongs to nobody but the line, which has it asked and hears of the answer as
   of anything else. It has one try, because the line decides whether there is another.
@@ -99,13 +99,15 @@ defmodule Shifu.Kernel.Plugin do
   # By what an execution is known here: a call, a callback, or `init` with a configuration.
   @typep id :: Entry.call_id() | callback() | {:init, PluginConfig.t()}
 
+  @type run_owner :: {pid(), :foreground | :background}
+
   # A process as `init` names it, and as it was started.
   @typep child :: {term(), Supervisor.child_spec()}
 
   typed_structor do
     @typedoc """
       * `executions` - the calls and callbacks that go on, `init` among them
-      * `owners` - of the calls that end with somebody, a monitor of that process
+      * `owners` - the monitor and kind of the Run each call belongs to
       * `askers` - who waits for each callback, and a monitor of that process
       * `asked` - about those whose task is gone
       * `starting` - the task that starts processes, and the timer for all of it
@@ -118,7 +120,10 @@ defmodule Shifu.Kernel.Plugin do
     field :id, Plugin.id(), enforce: true
     field :owner, pid(), enforce: true
     field :executions, %{optional(id()) => Execution.t()}, default: %{}
-    field :owners, %{optional(Entry.call_id()) => reference()}, default: %{}
+
+    field :owners, %{optional(Entry.call_id()) => {reference(), :foreground | :background}},
+      default: %{}
+
     field :askers, %{optional(callback()) => {GenServer.from(), reference()}}, default: %{}
     field :asked, Closing.t(), enforce: true
     field :starting, {Task.t(), reference() | nil}
@@ -149,12 +154,12 @@ defmodule Shifu.Kernel.Plugin do
     do: GenServer.cast(pid, {:set_up, children, timeout})
 
   @doc "Has it run a call of a tool of the plugin, which ends if `owner` does."
-  @spec run(pid(), Execution.job(), owner :: pid() | nil) :: :ok
+  @spec run(pid(), Execution.job(), run_owner()) :: :ok
   def run(pid, job, owner), do: GenServer.cast(pid, {:run, job, owner})
 
-  @doc "Has a call go on whoever it belonged to until now."
-  @spec disown(pid(), Entry.call_id()) :: :ok
-  def disown(pid, id), do: GenServer.cast(pid, {:disown, id})
+  @doc "Has a call go on under another Run."
+  @spec transfer(pid(), Entry.call_id(), run_owner()) :: :ok
+  def transfer(pid, id, owner), do: GenServer.cast(pid, {:transfer, id, owner})
 
   @doc """
   Has it run a callback, a `Shifu.Kernel.Callback.job/4`, and waits for the answer or the crash
@@ -204,12 +209,15 @@ defmodule Shifu.Kernel.Plugin do
       else: {:noreply, execute(state, init_job(state, plugin))}
   end
 
-  def handle_cast({:run, job, nil}, state), do: {:noreply, execute(state, job)}
-
   def handle_cast({:run, job, owner}, state),
-    do: {:noreply, execute(put_in(state.owners[job.id], Process.monitor(owner)), job)}
+    do: {:noreply, execute(owned(state, job.id, owner), job)}
 
-  def handle_cast({:disown, id}, state), do: {:noreply, disowned(state, id)}
+  def handle_cast({:transfer, id, owner}, state) do
+    case state.executions do
+      %{^id => %{interrupted?: false}} -> {:noreply, owned(state, id, owner)}
+      _over -> {:noreply, state}
+    end
+  end
 
   # Calls that wait go on waiting: their tools have said for how long.
   def handle_cast(:retry_now, state) do
@@ -354,6 +362,13 @@ defmodule Shifu.Kernel.Plugin do
     end)
   end
 
+  defp broke(state, {:owner, id, monitor}, _reason) do
+    case state.owners do
+      %{^id => {^monitor, _mode}} -> went(state, id, Execution.interrupt(state.executions[id]))
+      _moved_or_over -> state
+    end
+  end
+
   defp broke(state, id, reason) do
     case state.executions do
       %{^id => execution} -> went(state, id, Execution.broke(execution, reason))
@@ -417,20 +432,32 @@ defmodule Shifu.Kernel.Plugin do
 
   defp asker_gone(_state, _message), do: :none
 
-  # If their supervisor has ended it, the call is being ended the same way, in its own time.
+  # Shutdown may come from the supervisor closing or from a Run that has broken.
   defp owner_gone(state, {:DOWN, monitor, :process, _pid, reason}) do
-    case Enum.find(state.owners, &(elem(&1, 1) == monitor)) do
-      nil -> :none
-      {id, _monitor} when reason == :shutdown -> disowned(state, id)
-      {id, _monitor} -> went(state, id, Execution.interrupt(state.executions[id]))
+    case Enum.find(state.owners, fn {_id, {ref, _mode}} -> ref == monitor end) do
+      nil ->
+        :none
+
+      {id, _owner} when reason == :shutdown ->
+        asked = Closing.ask(state.asked, {:session, key(state)}, {{:owner, id, monitor}, reason})
+        %{state | asked: asked}
+
+      {id, _owner} ->
+        went(state, id, Execution.interrupt(state.executions[id]))
     end
   end
 
   defp owner_gone(_state, _message), do: :none
 
+  defp owned(state, id, {pid, mode}) do
+    monitor = Process.monitor(pid)
+    state = disowned(state, id)
+    put_in(state.owners[id], {monitor, mode})
+  end
+
   defp disowned(state, id) do
-    {monitor, owners} = Map.pop(state.owners, id)
-    if monitor, do: Process.demonitor(monitor, [:flush])
+    {owner, owners} = Map.pop(state.owners, id)
+    with {monitor, _mode} <- owner, do: Process.demonitor(monitor, [:flush])
     %{state | owners: owners}
   end
 

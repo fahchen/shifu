@@ -57,7 +57,9 @@ defmodule Shifu.Kernel.Job do
   end
 
   @type request ::
-          {:take | :stop | :call_now, Entry.t()} | {:background, Entry.call_id(), meta :: map()}
+          {:take | :stop | :call_now, Entry.t()}
+          | {:background, Entry.call_id(), meta :: map()}
+          | {:foreground, Entry.call_id()}
 
   @type about ::
           {:push, Entry.t(), Entry.kind()}
@@ -142,6 +144,8 @@ defmodule Shifu.Kernel.Job do
   defp request({:background, id, meta}, draft),
     do: Group.take(draft, Entry.call_deferred(id, meta))
 
+  defp request({:foreground, id}, draft), do: Group.take(draft, Entry.call_awaited(id))
+
   # What was sent before is taken as it is: the name of a list may be gone by now.
   defp push(entry, kind, %{state: state} = draft, %{list: list}) do
     with nil <- Session.find_duplicate(state.session, entry),
@@ -197,6 +201,8 @@ defmodule Shifu.Kernel.Job do
   def refusal(_request, {:crash, %PluginCrash{} = crash}), do: {:error, crash}
   def refusal({:background, _id, _meta}, {:error, :in_background}), do: :ok
   def refusal({:background, _id, _meta}, {:error, violation}), do: {:rejected, violation}
+  def refusal({:foreground, _id}, {:error, :in_foreground}), do: :ok
+  def refusal({:foreground, _id}, {:error, violation}), do: {:rejected, violation}
   # The next Run can have it.
   def refusal(_request, {:error, violation}), do: {:error, violation}
 end

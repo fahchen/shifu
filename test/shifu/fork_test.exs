@@ -259,6 +259,80 @@ defmodule Shifu.ForkTest do
     passed_on_once(context, session, first, line(context, first))
   end
 
+  test "a fork reports the background calls lost after its last Run", context do
+    context =
+      update_in(context.toolbox["held"], &Keyword.merge(&1, background: true, max_retries: 2))
+
+    session = open(context)
+    :ok = fork_and_wait(session, "run held", id: "a")
+    {tool, held} = waiting("tool")
+    first = held.line
+    lost = held.call_id
+    await(fn -> match?(%{run: nil, state: :ready}, status(session, first)) end)
+    await(fn -> :sys.get_state(Shifu.thread(session, first)).runtime.idle? end)
+
+    at_rest(context, session)
+    assert Process.alive?(tool)
+    supervisor = Names.whereis({:session, context.id})
+    monitor = Process.monitor(supervisor)
+    Process.exit(supervisor, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^supervisor, :killed}
+
+    # Lose the answer to writing the report as well: its metadata must come from the Tape.
+    FaultyTape.after_group(context.faults, 1, fn -> :ok end)
+    test = self()
+
+    FaultyTape.break(
+      context.faults,
+      :append,
+      {:instead,
+       fn id, line, expected, entries, opts ->
+         assert [%{type: :fork_reported}] = entries
+         :ok = Shifu.Tape.Memory.append(id, line, expected, entries, opts)
+         send(test, :report_written)
+         Process.exit(self(), :kill)
+       end}
+    )
+
+    ^session = start_again(context, options(context))
+    assert_receive :report_written
+    assert {:ok, _conclusion} = ended(context, "a")
+
+    assert [%{data: %{outcome: :unknown, value: :restarted, meta: %{restarted: true}}}] =
+             for(
+               %{type: :call_finished, data: %{call_id: ^lost}} = entry <- line(context, first),
+               do: entry
+             )
+
+    assert %{type: :fork_reported, data: %{meta: %{lost: [^lost]}}} =
+             List.last(line(context, first))
+
+    assert [%{line: "main", data: %{meta: %{lost: [^lost]}}}] = outcomes_of(context, first)
+    refute_received {:waiting, "tool", _tool, _context}
+  end
+
+  test "an unknown outcome written by a tool isn't a call lost on restart", context do
+    context = update_in(context.toolbox["held"], &Keyword.put(&1, :background, true))
+    session = open(context)
+    :ok = fork_and_wait(session, "run held", id: "a")
+    {tool, held} = waiting("tool")
+
+    await(fn ->
+      Enum.any?(
+        line(context, held.line),
+        &match?(%{type: :run_finished, data: %{status: :completed}}, &1)
+      )
+    end)
+
+    send(tool, {:return, {:unknown, :restarted}})
+    assert {:ok, _conclusion} = ended(context, "a")
+
+    assert %{type: :fork_reported, data: %{meta: %{lost: []}}} =
+             List.last(line(context, held.line))
+
+    assert [%{line: "main", data: %{meta: %{lost: []}}}] = outcomes_of(context, held.line)
+  end
+
   test "what is sent to a fork that reads that it has reported is refused", context do
     {session, tool, first} = concluding(context)
     test = self()
@@ -738,7 +812,7 @@ defmodule Shifu.ForkTest do
   test "what a fork says that nobody waits for any more is nothing", context do
     session = open(context)
     before = at_rest(context, session)
-    GenServer.cast(Shifu.thread(session), {:fork, self(), {:ok, "late", []}})
+    GenServer.cast(Shifu.thread(session), {:fork, self(), {:ok, "late", %{}}})
     assert at_rest(context, session) == before
   end
 end

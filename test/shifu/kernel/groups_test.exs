@@ -66,6 +66,12 @@ defmodule Shifu.Kernel.GroupsTest do
     assert asked == runtime.asked
   end
 
+  test "the background Run waits for its supervisor if that is gone" do
+    runtime = runtime()
+    assert Runtime.open_background(runtime) == runtime
+    assert_receive :try_again
+  end
+
   test "a job whose task is ended is started again after a while" do
     runtime = in_a_task(fn -> Process.sleep(:infinity) end)
     Process.exit(runtime.group.by.pid, :kill)
@@ -128,11 +134,13 @@ defmodule Shifu.Kernel.GroupsTest do
       Process.exit(pid, :kill)
       assert_receive {:DOWN, ^monitor, :process, ^pid, :killed} = down
       assert Groups.news(at_work, down) == :none
-      assert %{run: :broken, group: nil, advancing?: true} = Runtime.run_broke(at_work, pid)
+
+      assert %{run: {:broken, ^pid}, group: nil, advancing?: true} =
+               Runtime.run_broke(at_work, pid)
 
       # What goes on beside it is not about it.
       beside = %{runtime | group: %Groups{job: asked(), by: nil}}
-      assert %{run: :broken, group: group} = Runtime.run_broke(beside, pid)
+      assert %{run: {:broken, ^pid}, group: group} = Runtime.run_broke(beside, pid)
       assert group == beside.group
       # One that is over by now.
       assert Runtime.run_broke(beside, self()) == beside
@@ -169,7 +177,7 @@ defmodule Shifu.Kernel.GroupsTest do
   end
 
   test "a fork that has concluded refuses what waits, and a stop" do
-    concluded = %{runtime().kernel | reported: {:ok, nil}}
+    concluded = %{runtime().kernel | reported: {:ok, nil, %{lost: []}}}
     runtime = %{runtime() | kernel: concluded, outdated?: false}
     pushed = Runtime.push(runtime, Entry.input_received("m1", "hi"), {self(), :pushed})
     assert %{queue: queue} = Runtime.refuse_pushed(pushed)

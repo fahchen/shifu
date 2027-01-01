@@ -11,6 +11,7 @@ defmodule Shifu.Kernel.State do
     * `last_input` - the position of the last input on the path, without those that a
       rewind has left
     * `last_run` - how the last Run of the line ended
+    * `lost` - background calls of a fork lost since its last Run ended, newest first
     * `restarts` - how often in a row Runs of the line were cut off by a crash
     * `closed?` - the Session was closed, and no Run has started or gone on since
     * `reported` - what a fork has concluded with, once that is on its line
@@ -37,9 +38,10 @@ defmodule Shifu.Kernel.State do
     field :forked_at, DateTime.t()
     field :last_input, Entry.position()
     field :last_run, {Entry.status(), reason :: term()}
+    field :lost, [Entry.call_id()], default: []
     field :restarts, non_neg_integer(), default: 0
     field :closed?, boolean(), default: false
-    field :reported, {Entry.outcome(), term()}
+    field :reported, {Entry.outcome(), term(), map()}
   end
 
   @typedoc "An entry to go on with, `{:off, entry}` if it is not on the path of the line."
@@ -95,8 +97,25 @@ defmodule Shifu.Kernel.State do
       do: %{
         state
         | last_run: {data.status, data.reason},
+          lost: [],
           restarts: if(data.status == :failed, do: state.restarts, else: 0)
       }
+
+  def note(
+        %__MODULE__{session: %{line: line}} = state,
+        %Entry{
+          type: :call_finished,
+          line: line,
+          data: %{
+            call_id: {line, _number} = id,
+            outcome: :unknown,
+            value: :restarted,
+            meta: %{restarted: true}
+          }
+        }
+      )
+      when line != "main",
+      do: %{state | lost: [id | state.lost]}
 
   def note(
         %__MODULE__{session: %{line: line}} = state,
@@ -113,7 +132,7 @@ defmodule Shifu.Kernel.State do
         %__MODULE__{session: %{line: line}} = state,
         %Entry{type: :fork_reported, line: line, data: %{fork: line} = data}
       ),
-      do: %{state | reported: {data.outcome, data.value}}
+      do: %{state | reported: {data.outcome, data.value, data.meta}}
 
   def note(%__MODULE__{} = state, %Entry{}), do: state
 
