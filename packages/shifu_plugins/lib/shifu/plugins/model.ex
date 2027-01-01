@@ -221,8 +221,49 @@ defmodule Shifu.Plugins.Model do
       do: raise(ArgumentError, "unknown options for the model: #{inspect(unknown)}")
 
     if opts[:provider] == nil, do: raise(ArgumentError, "the model needs a :provider")
-    @defaults |> Keyword.merge(opts) |> Map.new()
+    opts = @defaults |> Keyword.merge(opts) |> Map.new()
+    check_types!(opts)
+    opts
   end
+
+  defp check_types!(opts) do
+    check_provider!(opts.provider)
+    check_system!(opts.system)
+    check_timeout!(opts.request_timeout)
+    check_count!(opts.max_retries, ":max_retries")
+    check_count!(opts.retry_delay, ":retry_delay")
+    check_count!(opts.max_retry_delay, ":max_retry_delay")
+  end
+
+  defp check_provider!(provider) do
+    unless provider?(provider),
+      do: raise(ArgumentError, ":provider has to be a module or {module, options}")
+  end
+
+  defp check_system!(system) do
+    unless is_nil(system) or is_binary(system) or is_function(system, 1),
+      do: raise(ArgumentError, ":system has to be a string or a function of the Session")
+  end
+
+  defp check_timeout!(timeout) do
+    unless timeout?(timeout),
+      do: raise(ArgumentError, ":request_timeout has to be :infinity or a positive integer")
+  end
+
+  defp check_count!(count, option) do
+    unless is_integer(count) and count >= 0,
+      do: raise(ArgumentError, "#{option} has to be a non-negative integer")
+  end
+
+  defp provider?(module) when is_atom(module) and not is_nil(module), do: true
+
+  defp provider?({module, opts}) when is_atom(module) and not is_nil(module) and is_list(opts),
+    do: true
+
+  defp provider?(_provider), do: false
+
+  defp timeout?(:infinity), do: true
+  defp timeout?(timeout), do: is_integer(timeout) and timeout > 0
 
   defp request(params, session, system) do
     %{

@@ -89,6 +89,26 @@ defmodule Shifu.Plugins.ModelTest do
       assert error.message == "unknown options for the model: [:api_key]"
       assert_raise ArgumentError, "the model needs a :provider", fn -> Model.tool([]) end
     end
+
+    test "refuses options of the wrong type, and names only the option" do
+      for {opts, message} <- [
+            {[provider: "OpenAI"], ":provider has to be a module or {module, options}"},
+            {[provider: {Provider, %{}}], ":provider has to be a module or {module, options}"},
+            {[provider: Provider, system: 1],
+             ":system has to be a string or a function of the Session"},
+            {[provider: Provider, request_timeout: 0],
+             ":request_timeout has to be :infinity or a positive integer"},
+            {[provider: Provider, max_retries: -1],
+             ":max_retries has to be a non-negative integer"},
+            {[provider: Provider, retry_delay: "2"],
+             ":retry_delay has to be a non-negative integer"},
+            {[provider: Provider, max_retry_delay: 1.5],
+             ":max_retry_delay has to be a non-negative integer"}
+          ] do
+        error = assert_raise ArgumentError, fn -> Model.tool(opts) end
+        assert error.message == message
+      end
+    end
   end
 
   describe "as a plugin" do
@@ -104,6 +124,16 @@ defmodule Shifu.Plugins.ModelTest do
                parts = DefaultLoop.init(self(), model_params: %{})
 
       refute is_map_key(parts, :tools)
+    end
+
+    test "the default loop refuses options of the wrong type" do
+      assert_raise ArgumentError, ":model_params has to be a map", fn ->
+        DefaultLoop.init(self(), model_params: [])
+      end
+
+      assert_raise ArgumentError, ":max_repeats has to be a non-negative integer", fn ->
+        DefaultLoop.init(self(), max_repeats: "3")
+      end
     end
   end
 

@@ -28,7 +28,7 @@ defmodule Shifu.Plugins.DefaultLoop do
   ## Options
 
     * `:model_params` - a map sent as is with every model request, such as the
-      name of the model and its settings. The loop doesn't check it. It is set
+      name of the model and its settings. The loop doesn't check what is in it. It is set
       when the loop starts and stays the same for the Session. It is written to
       the Tape as the arguments of the call, so keep secrets out of it: they go
       in the options of the plugin that brings the tool `"model"`, such as
@@ -285,8 +285,11 @@ defmodule Shifu.Plugins.DefaultLoop do
   #               one succeeded
   @impl Shifu.Plugin
   def init(_thread, opts) do
+    opts = opts |> Keyword.validate!(@defaults) |> Map.new()
+    check!(opts)
+
     private = %{
-      opts: opts |> Keyword.validate!(@defaults) |> Map.new(),
+      opts: opts,
       todo: [],
       news: [],
       seen: @start,
@@ -297,6 +300,13 @@ defmodule Shifu.Plugins.DefaultLoop do
     }
 
     %{private: private, required_tools: [@model]}
+  end
+
+  defp check!(%{model_params: params, max_repeats: repeats}) do
+    if not is_map(params), do: raise(ArgumentError, ":model_params has to be a map")
+
+    if not (is_integer(repeats) and repeats >= 0),
+      do: raise(ArgumentError, ":max_repeats has to be a non-negative integer")
   end
 
   # The answer of the model has both keys, for everybody who reads it.

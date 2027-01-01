@@ -29,9 +29,13 @@ The first version. Nothing is released yet.
   `:retry_delay` and `:max_retry_delay`. That is one call with one outcome, and one that is cut
   off by a crash or a restart is sent again under its call ID. A `"model"` tool of your own
   needs `:max_retries` and `:resend` for the same. A `Shifu.Plugins.Model.Provider` gets the
-  conversation as `:messages`.
+  conversation as `:messages`. An error body of the service is kept only up to 8,000 bytes.
+  A key that the service repeats is taken out as it is, and as it looks printed, encoded as
+  JSON or put into a URL. Options of the wrong type make `init` crash, and the error names
+  the option.
 - **`Shifu.Plugins.Files`.** The model can read, create and change text files below a directory.
-  No path and no symbolic link leads out of it, and `.env` files are off limits.
+  No path and no symbolic link leads out of it, and `.env` files are off limits. A file that
+  is read, created or edited may be at most `:max_bytes`.
 - **`Shifu.Plugins.Bash`.** The model can run commands, and whoever follows the Session gets the
   output while they run, without secrets taken out of it. There is no sandbox, so
   `Shifu.Plugins.default/1` leaves it out. A stop, a time limit and a crash end the command and

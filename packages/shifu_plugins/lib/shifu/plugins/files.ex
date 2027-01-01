@@ -11,8 +11,8 @@ defmodule Shifu.Plugins.Files do
   ## Options
 
     * `:root` - the directory. Required.
-    * `:max_bytes` - how large a file may be to be read or edited, 100,000 by default. What is
-      read goes on the Tape and to the model.
+    * `:max_bytes` - how large a file may be to be read, created or edited, 100,000 by
+      default. What is read goes on the Tape and to the model.
 
   ## What it keeps the model from
 
@@ -42,7 +42,7 @@ defmodule Shifu.Plugins.Files do
           with {:ok, path} <- locate(root, args), do: read(path, max)
         end),
         tool("new_file", "Creates a file. Fails if it exists.", ["path", "content"], fn args ->
-          with {:ok, path} <- locate(root, args), do: new(path, args["content"])
+          with {:ok, path} <- locate(root, args), do: new(path, args["content"], max)
         end),
         tool(
           "edit_file",
@@ -100,8 +100,9 @@ defmodule Shifu.Plugins.Files do
     end
   end
 
-  defp new(path, content) do
-    with :ok <- File.mkdir_p(Path.dirname(path)),
+  defp new(path, content, max) do
+    with :ok <- sized(content, max),
+         :ok <- File.mkdir_p(Path.dirname(path)),
          :ok <- File.write(path, content, [:exclusive]),
          do: {:ok, "created"}
   end
@@ -118,6 +119,7 @@ defmodule Shifu.Plugins.Files do
     with {:ok, content} <- read(path, max),
          {:ok, %{mode: mode}} <- File.stat(path),
          [before, later] <- String.split(content, old),
+         :ok <- sized([before, new, later], max),
          :ok <- File.write(copy, [before, new, later], [:exclusive]),
          :ok <- File.chmod(copy, mode),
          :ok <- File.rename(copy, path) do
@@ -126,5 +128,10 @@ defmodule Shifu.Plugins.Files do
       {:error, reason} -> {:error, reason}
       parts -> {:error, "the text is there #{length(parts) - 1} times"}
     end
+  end
+
+  defp sized(content, max) do
+    size = IO.iodata_length(content)
+    if size <= max, do: :ok, else: {:error, "#{size} bytes are more than #{max}"}
   end
 end

@@ -113,6 +113,21 @@ defmodule Shifu.Plugins.FilesTest do
     assert read.(".", []) == {:error, "not a file"}
   end
 
+  test "creates and edits only up to a size", %{tmp_dir: dir} do
+    File.write!(Path.join(dir, "a"), "one")
+
+    assert use_tool(dir, "new_file", %{"path" => "b", "content" => "12345"}, max_bytes: 4) ==
+             {:error, "5 bytes are more than 4"}
+
+    refute File.exists?(Path.join(dir, "b"))
+
+    assert use_tool(dir, "edit_file", %{"path" => "a", "old" => "one", "new" => "12345"},
+             max_bytes: 4
+           ) == {:error, "5 bytes are more than 4"}
+
+    assert File.read!(Path.join(dir, "a")) == "one"
+  end
+
   test "no link leads out of the root or to a secret", %{tmp_dir: dir} do
     root = Path.join(dir, "root")
     File.mkdir_p!(Path.join(root, "lib"))

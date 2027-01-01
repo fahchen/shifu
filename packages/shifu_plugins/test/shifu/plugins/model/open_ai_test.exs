@@ -308,7 +308,11 @@ defmodule Shifu.Plugins.Model.OpenAITest do
     for {opts, message} <- [
           {[], "Shifu.Plugins.Model.OpenAI needs a :base_url with http:// or https://"},
           {[key: @key] ++ url, "unknown options for Shifu.Plugins.Model.OpenAI: [:key]"},
-          {[api_key: @key] ++ url, ":api_key has to be a function that returns the key"}
+          {[api_key: @key] ++ url, ":api_key has to be a function that returns the key"},
+          {[{:headers, "x-token"} | url],
+           ":headers has to be a list or a function that returns the headers"},
+          {[{:headers, fn _opts -> [] end} | url],
+           ":headers has to be a list or a function that returns the headers"}
         ],
         do: assert_raise(ArgumentError, message, fn -> OpenAI.init(opts) end)
   end

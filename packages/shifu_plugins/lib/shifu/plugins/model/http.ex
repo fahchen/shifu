@@ -29,6 +29,8 @@ defmodule Shifu.Plugins.Model.HTTP do
       `{:retry_after, milliseconds, {:http_status, status, body}}`.
     * `{:connection, reason}` - it couldn't connect, or the connection broke. That is also
       all there is to know if it breaks after the status, but before any of the body.
+
+  Of an error body only the first 8,000 bytes are kept. The rest is not read.
   """
 
   @defaults [
@@ -40,6 +42,8 @@ defmodule Shifu.Plugins.Model.HTTP do
   @wait [pool_timeout: :infinity]
 
   @soon_over [408, 409, 425, 429]
+  # Enough of an error body to say what went wrong, and no more.
+  @max_error_body 8_000
 
   @type error :: {:http_status, pos_integer(), body :: binary()} | {:connection, term()}
   @type reason ::
@@ -111,8 +115,16 @@ defmodule Shifu.Plugins.Model.HTTP do
 
   defp read({:data, piece}, {request, response}, _fun) do
     {acc, _seen} = kept(request)
-    response = %{response | body: [response.body | piece]}
-    {:cont, {keep(request, acc, response), response}}
+    body = [response.body | piece]
+    response = %{response | body: clip(body)}
+    next = if IO.iodata_length(body) > @max_error_body, do: :halt, else: :cont
+    {next, {keep(request, acc, response), response}}
+  end
+
+  defp clip(body) do
+    if IO.iodata_length(body) <= @max_error_body,
+      do: body,
+      else: body |> IO.iodata_to_binary() |> binary_part(0, @max_error_body)
   end
 
   defp give_up({request, error}) do
