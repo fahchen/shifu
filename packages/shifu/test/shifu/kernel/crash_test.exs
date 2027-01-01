@@ -79,8 +79,8 @@ defmodule Shifu.Kernel.CrashTest do
 
   test "nothing is left of arguments" do
     trace = [{Enum, :map, 2, @location}, {A, :b, 2, @location}]
-    assert Crash.without_args(@stacktrace) == trace
-    assert Crash.without_args([]) == []
+    assert Crash.calls(@stacktrace) == trace
+    assert Crash.calls([]) == []
     assert Crash.without_args(:killed) == :killed
     assert Crash.without_args({:badarg, @stacktrace}) == {:badarg, trace}
     # Of a supervisor.
@@ -97,5 +97,39 @@ defmodule Shifu.Kernel.CrashTest do
 
     assert Crash.without_args({late, @stacktrace}) ==
              {{:timeout, {GenServer, :call, 3}}, trace}
+  end
+
+  test "what only looks like a stacktrace or a call is data, and isn't shown" do
+    for data <- [
+          [{:user, "whisper", 1, "x"}],
+          [{:user, :name, 2, [file: "whisper"]}],
+          [{:user, :name, 2, [file: [?a | "whisper"]]}],
+          [{:user, :name, 2, [line: "whisper"]}],
+          [{:user, :name, 2, ["whisper"]}],
+          [{:user, :name, [1 | "whisper"], []}],
+          [{:user, :name, -1, []}],
+          [{A, :b, 2, @location} | "whisper"],
+          [{A, :b, 2, @location}, "whisper"]
+        ] do
+      assert Crash.text(:exit, {:bad, data}) == "{:bad, ...}"
+      assert Crash.shown({:bad, data}) == "{:bad, ...}"
+      assert Crash.stacktrace({:bad, data}) == []
+      assert Crash.without_args({:bad, data}) == {:bad, data}
+    end
+
+    for args <- [[1 | 2], -1, "whisper"] do
+      reason = {:bad, {:a, :b, args}}
+      assert Crash.text(:exit, reason) == "{:bad, {:a, :b, ...}}"
+      assert Crash.stacktrace(reason) == []
+      assert Crash.without_args(reason) == reason
+    end
+  end
+
+  test "a stacktrace may have functions without a name, and what is no call is left out" do
+    fun = fn -> nil end
+    trace = [{fun, ["secret"], @location}, {A, :b, ["secret"], file: "secret"}]
+    assert Crash.calls(trace) == [{fun, 1, @location}]
+    assert Crash.stacktrace({:oops, [hd(trace)]}) == [{fun, 1, @location}]
+    assert Crash.text(:error, :function_clause, trace) =~ "** (FunctionClauseError)"
   end
 end

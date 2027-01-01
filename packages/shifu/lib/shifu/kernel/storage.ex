@@ -291,7 +291,7 @@ defmodule Shifu.Kernel.Storage do
   catch
     # Without the arguments of a call: they are what is written.
     kind, reason ->
-      trace = Crash.without_args(__STACKTRACE__)
+      trace = Crash.calls(__STACKTRACE__)
       text = Crash.text(kind, reason, trace) <> "\n" <> Exception.format_stacktrace(trace)
       Logger.error("the storage of #{tape.session_id} broke: #{text}")
       {:error, {kind, Crash.without_args(reason)}}

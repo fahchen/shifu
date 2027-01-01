@@ -57,7 +57,7 @@ defmodule Shifu.Kernel.ToolCall do
     catch
       kind, reason ->
         text = Crash.text(kind, reason, __STACKTRACE__)
-        trace = Crash.without_args(__STACKTRACE__)
+        trace = Crash.calls(__STACKTRACE__)
 
         Logger.error(
           "the call #{inspect(context.call_id)} of #{context.session_id} broke: #{text}\n" <>

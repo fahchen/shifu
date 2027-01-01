@@ -9,6 +9,12 @@ defmodule Shifu.Kernel.Crash do
   that.
   """
 
+  # A list that is improper has no length, which fails the guard.
+  defguardp is_arity(args) when args in 0..255 or length(args) in 0..255
+
+  defguardp is_function_call(module, function, args)
+            when is_atom(module) and is_atom(function) and is_arity(args)
+
   @doc """
   Runs a function in a process that works on what a log mustn't show. If it breaks,
   the stacktrace, which goes to the log and to whoever waits for an answer, has
@@ -18,7 +24,7 @@ defmodule Shifu.Kernel.Crash do
   def private(fun) do
     fun.()
   catch
-    kind, reason -> :erlang.raise(kind, reason, without_args(__STACKTRACE__))
+    kind, reason -> :erlang.raise(kind, reason, calls(__STACKTRACE__))
   end
 
   @doc """
@@ -31,24 +37,18 @@ defmodule Shifu.Kernel.Crash do
   def text(:throw, value, _stacktrace), do: "** (throw) " <> shown(value)
 
   def text(:error, reason, stacktrace) do
-    case Exception.normalize(:error, reason, stacktrace) do
+    case Exception.normalize(:error, reason, Enum.filter(stacktrace, &call?/1)) do
       # No message that anybody wrote, only the value.
       %ErlangError{original: original} -> "** (ErlangError) " <> shown(original)
       error -> Exception.format_banner(:error, error)
     end
   end
 
-  # What a crash looks like to those who are linked to the process.
-  defp exit_text({reason, [{module, _function, _args, _location} | _callers] = stacktrace})
-       when is_atom(module),
-       do: text(:error, reason, stacktrace)
-
   defp exit_text({error, []}) when is_exception(error), do: text(:error, error)
 
   defp exit_text({reason, {module, function, args}})
-       when is_atom(module) and is_atom(function) and (is_list(args) or is_integer(args)) do
-    arity = if is_list(args), do: length(args), else: args
-    "exited in #{Exception.format_mfa(module, function, arity)}: #{exit_text(reason)}"
+       when is_function_call(module, function, args) do
+    "exited in #{Exception.format_mfa(module, function, arity(args))}: #{exit_text(reason)}"
   end
 
   defp exit_text({:shutdown, reason}), do: "shutdown: " <> exit_text(reason)
@@ -56,6 +56,10 @@ defmodule Shifu.Kernel.Crash do
 
   defp exit_text({:failed_to_start_child, id, reason}),
     do: "failed to start child: #{shown(id)}: #{exit_text(reason)}"
+
+  # What a crash looks like to those who are linked to the process.
+  defp exit_text({reason, calls} = pair),
+    do: if(stacktrace?(calls), do: text(:error, reason, calls), else: shown_parts(pair))
 
   defp exit_text(reason) when is_atom(reason), do: Exception.format_exit(reason)
   defp exit_text(reason), do: shown(reason)
@@ -77,54 +81,77 @@ defmodule Shifu.Kernel.Crash do
 
   def shown({:exit, reason}), do: "{:exit, #{exit_text(reason)}}"
 
-  def shown(tuple) when is_tuple(tuple) do
-    if stacktrace(tuple) == [],
-      do: "{#{tuple |> Tuple.to_list() |> Enum.map_join(", ", &shown/1)}}",
-      else: exit_text(tuple)
-  end
+  def shown(tuple) when is_tuple(tuple),
+    do: if(stacktrace(tuple) == [], do: shown_parts(tuple), else: exit_text(tuple))
 
   def shown(name) when is_atom(name) or is_pid(name), do: inspect(name)
   def shown(_value), do: "..."
 
+  defp shown_parts(tuple),
+    do: "{#{tuple |> Tuple.to_list() |> Enum.map_join(", ", &shown/1)}}"
+
   @doc "The stacktrace in the reason of an exit, without arguments, or an empty one."
   @spec stacktrace(term()) :: Exception.stacktrace()
-  def stacktrace({_reason, [{module, _function, _args, _location} | _callers] = stacktrace})
-      when is_atom(module),
-      do: without_args(stacktrace)
-
   def stacktrace({kind, reason}) when kind in [:exit, :shutdown, :EXIT], do: stacktrace(reason)
+  def stacktrace({:failed_to_start_child, _id, reason}), do: stacktrace(reason)
 
   def stacktrace({reason, {module, function, args}})
-      when is_atom(module) and is_atom(function) and (is_list(args) or is_integer(args)),
+      when is_function_call(module, function, args),
       do: stacktrace(reason)
 
-  def stacktrace({:failed_to_start_child, _id, reason}), do: stacktrace(reason)
+  def stacktrace({_reason, calls}), do: if(stacktrace?(calls), do: calls(calls), else: [])
   def stacktrace(_other), do: []
 
-  @doc "A stacktrace, or the reason of an exit, with numbers in place of arguments."
-  @spec without_args(term()) :: term()
-  def without_args([{module, _function, _args, _location} | _callers] = stacktrace)
-      when is_atom(module),
-      do: Enum.map(stacktrace, &number/1)
+  @doc """
+  The calls of a stacktrace that Erlang gives, with numbers in place of arguments. Code can
+  raise with one that it has made up, so what is no call is left out.
+  """
+  @spec calls(Exception.stacktrace()) :: Exception.stacktrace()
+  def calls(stacktrace), do: for(call <- stacktrace, call?(call), do: number(call))
 
+  @doc "The reason of an exit, with numbers in place of arguments."
+  @spec without_args(term()) :: term()
   # Why a supervisor couldn't start a process.
   def without_args({:EXIT, reason}), do: {:EXIT, without_args(reason)}
 
   def without_args({:failed_to_start_child, id, reason}),
     do: {:failed_to_start_child, id, without_args(reason)}
 
-  def without_args({reason, {module, function, args}}) when is_atom(module) and is_list(args),
-    do: {without_args(reason), {module, function, length(args)}}
-
-  def without_args({reason, [_call | _callers] = stacktrace}),
-    do: {without_args(reason), without_args(stacktrace)}
-
   def without_args({:shutdown, reason}), do: {:shutdown, without_args(reason)}
+
+  def without_args({reason, {module, function, args}})
+      when is_function_call(module, function, args),
+      do: {without_args(reason), {module, function, arity(args)}}
+
+  def without_args({reason, calls} = pair),
+    do: if(stacktrace?(calls), do: {without_args(reason), calls(calls)}, else: pair)
 
   def without_args(other), do: other
 
-  defp number({module, function, args, location}) when is_list(args),
-    do: {module, function, length(args), location}
+  # Ordinary data may look like a stacktrace at first sight. To take it for one shows it, or
+  # breaks whoever formats it.
+  defp stacktrace?([_call | _callers] = list),
+    do: not List.improper?(list) and Enum.all?(list, &call?/1)
 
-  defp number(call), do: call
+  defp stacktrace?(_other), do: false
+
+  defp call?({module, function, args, location})
+       when is_function_call(module, function, args),
+       do: location?(location)
+
+  defp call?({fun, args, location}) when is_function(fun) and is_arity(args),
+    do: location?(location)
+
+  defp call?(_other), do: false
+
+  defp location?(location) do
+    Keyword.keyword?(location) and :io_lib.char_list(Keyword.get(location, :file, [])) and
+      is_integer(Keyword.get(location, :line, 0))
+  end
+
+  defp number({module, function, args, location}), do: {module, function, arity(args), location}
+  defp number({fun, args, location}), do: {fun, arity(args), location}
+
+  defp arity(args) when is_list(args), do: length(args)
+  defp arity(arity), do: arity
 end
