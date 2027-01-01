@@ -675,7 +675,8 @@ defmodule Shifu do
 
   The task keeps running, but now shares the fate of its Run: a stop or crash of
   that Run ends it. Plugins may deny the move. A call that is already in the
-  foreground stays there; one that has ended or is being stopped is rejected.
+  foreground stays there; one that has ended or is being stopped is rejected. While the
+  open Run is being stopped the answer is `{:error, :run_stopping}`, so try again after that.
   """
   @spec foreground(session(), Entry.call_id(), line: Entry.line()) :: reply()
   def foreground(session, call_id, opts \\ []),

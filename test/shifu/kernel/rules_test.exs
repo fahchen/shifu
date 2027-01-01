@@ -54,7 +54,7 @@ defmodule Shifu.Kernel.RulesTest do
     assert Rules.check(stopped, entry) == {:error, :stopping}
 
     stopping = session([Entry.stop_requested(:run)])
-    assert Rules.check(stopping, entry) == {:error, :stopping}
+    assert Rules.check(stopping, entry) == {:error, :run_stopping}
     assert Rules.check(stopping, Entry.call_awaited({"main", 3})) == {:error, :stopping}
 
     idle =

@@ -15,6 +15,7 @@ defmodule Shifu.Kernel.Rules do
 
     * `{:duplicate, position}` - it is on the Tape already
     * `:stopping` - the Run or the call is being stopped
+    * `:run_stopping` - the Run that is to wait for the call is being stopped
     * `:not_open` - there is no such call, or it is finished
     * `:in_background` - the call is in the background already
     * `:in_foreground` - the call is in the foreground already
@@ -25,6 +26,7 @@ defmodule Shifu.Kernel.Rules do
   @type violation ::
           {:duplicate, Entry.position()}
           | :stopping
+          | :run_stopping
           | :not_open
           | :in_background
           | :in_foreground
@@ -149,7 +151,7 @@ defmodule Shifu.Kernel.Rules do
   defp check(_session, _type, _data), do: :ok
 
   defp may_await(%{run: nil}), do: {:error, :no_run}
-  defp may_await(%{run: %{stopping: true}}), do: {:error, :stopping}
+  defp may_await(%{run: %{stopping: true}}), do: {:error, :run_stopping}
   defp may_await(_session), do: :ok
 
   defp open_call(session, call_id) do

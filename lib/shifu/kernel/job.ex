@@ -209,6 +209,8 @@ defmodule Shifu.Kernel.Job do
   def refusal({:background, _id, _meta}, {:error, :in_background}), do: :ok
   def refusal({:background, _id, _meta}, {:error, violation}), do: {:rejected, violation}
   def refusal({:foreground, _id}, {:error, :in_foreground}), do: :ok
+  # The next Run can wait for it.
+  def refusal({:foreground, _id}, {:error, :run_stopping} = error), do: error
   def refusal({:foreground, _id}, {:error, violation}), do: {:rejected, violation}
   # The next Run can have it.
   def refusal(_request, {:error, violation}), do: {:error, violation}

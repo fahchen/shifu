@@ -187,4 +187,26 @@ defmodule Shifu.ForegroundTest do
     assert %{content: {:ok, "up"}} = List.last(messages)
     await_idle(context)
   end
+
+  test "a Run that is being stopped takes no call, and the next one does", context do
+    test = self()
+    toolbox = Forked.toolbox(test, %{"deploy" => [run: waits(test)]})
+    session = start(context, toolbox: toolbox, plugins: Forked.plugins())
+    {id, task} = background_call(session, "deploy")
+    :ok = fork_and_wait(session, "wait here", id: "a", background: false)
+    assert_receive {:waiting, "here", _model, _context}
+    line = Forked.name(context, "a")
+    fork = Shifu.thread(session, line)
+    :ok = :sys.suspend(fork)
+
+    # It waits for the fork to stop.
+    assert Shifu.stop(session, "s1", :run) == :ok
+    assert Shifu.foreground(session, id) == {:error, :run_stopping}
+    :ok = :sys.resume(fork)
+    await_idle(context)
+
+    assert Shifu.foreground(session, id) == :ok
+    send(task, {:done, "up"})
+    await_idle(context)
+  end
 end
