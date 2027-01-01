@@ -396,8 +396,11 @@ defmodule Shifu.Kernel.Plugin do
     put_in(state.executions[id], execution)
   end
 
+  # If the supervisor of the tasks is what ended a callback, whoever asked for that ends with
+  # it, maybe a moment later. A call has nobody like that, so it is over unless all ends.
   defp went(state, id, {:gone, reason, execution}) do
-    state = %{state | asked: Closing.ask(state.asked, key(state), {id, reason})}
+    part = if match?({:callback, _ref}, id), do: :workers, else: :session
+    state = %{state | asked: Closing.ask(state.asked, {part, key(state)}, {id, reason})}
     put_in(state.executions[id], execution)
   end
 

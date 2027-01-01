@@ -849,8 +849,10 @@ defmodule Shifu.Kernel.Thread do
 
   defp info(thread, message), do: news(thread, message)
 
-  defp ask(thread, label),
-    do: %{thread | asked: Closing.ask(thread.asked, Runtime.line(thread.runtime), label)}
+  defp ask(thread, label) do
+    session = {:session, Runtime.line(thread.runtime)}
+    %{thread | asked: Closing.ask(thread.asked, session, label)}
+  end
 
   defp broke(thread, {:lost, loss}), do: coordinate(thread, &LinePlugins.broke(&1, loss))
 

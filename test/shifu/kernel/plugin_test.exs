@@ -600,7 +600,8 @@ defmodule Shifu.Kernel.PluginTest do
       now(session, %{Brings => :no_processes})
 
       :sys.replace_state(thread(context), fn thread ->
-        asked = Closing.ask(thread.asked, {context.id, "nobody"}, {:lost, :whatever})
+        nobody = {:session, {context.id, "nobody"}}
+        asked = Closing.ask(thread.asked, nobody, {:lost, :whatever})
         %{thread | asked: asked}
       end)
 
@@ -778,17 +779,44 @@ defmodule Shifu.Kernel.PluginTest do
 
     # As if the supervisor of all tasks was gone, with the one that asks.
     test "blames nobody if whoever asked for it is gone as well", context do
-      %{asked: plugin} = context
-      closing = Names.whereis({:session, {context.id, "asked"}})
-      :ok = :sys.suspend(closing)
+      %{asked: plugin, workers: closing} = context
       asker = ask(plugin, tries(self()))
-      Process.exit(trying(), :kill)
+      task = trying()
+      :ok = :sys.suspend(closing)
+      Process.exit(task, :kill)
       await(fn -> :gen_server.reqids_size(:sys.get_state(plugin).asked) == 1 end)
       _none = Task.shutdown(asker, :brutal_kill)
       await(fn -> idle?(plugin) end)
 
       :ok = :sys.resume(closing)
       await(fn -> :gen_server.reqids_size(:sys.get_state(plugin).asked) == 0 end)
+      refute_received {:"$gen_cast", _news}
+    end
+
+    # Whoever asks is ended with it, but may hear of that later than the callback.
+    test "blames nobody while the supervisor of all tasks ends", context do
+      %{asked: plugin, workers: workers} = context
+      test = self()
+
+      # The supervisor takes as long to end as this one.
+      {:ok, slow} =
+        Task.Supervisor.start_child(workers, fn ->
+          Process.flag(:trap_exit, true)
+          send(test, :traps)
+          receive(do: (:end -> :ok))
+        end)
+
+      assert_receive :traps
+      asker = ask(plugin, tries(test))
+      task = trying()
+      stopping = Task.async(fn -> Supervisor.stop(workers, :shutdown) end)
+      gone(task)
+      refute_receive {:"$gen_cast", _news}, 50
+
+      _none = Task.shutdown(asker, :brutal_kill)
+      await(fn -> idle?(plugin) end)
+      send(slow, :end)
+      assert Task.await(stopping) == :ok
       refute_received {:"$gen_cast", _news}
     end
 
