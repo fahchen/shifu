@@ -94,3 +94,31 @@ of the bug.
 
 **Good:** Without the fix: "waited too long", and the bug is that it hangs.
 **Bad:** Without the fix: "1 failed", and nobody read the message.
+
+## Break the code to check the test
+
+**Rule:** Once a test passes, check it with a mutant: change the code that it is about so that
+it does the wrong thing, such as a condition turned around or a step left out, and run the
+test. If it still passes, it is a tautology: have it assert what the code has to bring about,
+or delete it. Then undo the mutant. Take what you expect from the spec, not from the code
+under test, and don't have the test do itself what the code should do.
+
+**Why:** The coverage says that a line ran, not that anybody would notice if it was wrong. A
+test that can't fail protects nothing, and looks as if it did.
+
+**Good:** the fork has to end because of `close_fork`. Without the line that stops it, this fails.
+```elixir
+assert Shifu.close_fork(session, line) == :ok
+assert_receive {:DOWN, ^monitor, :process, _pid, _reason}
+```
+
+**Bad:** the test ends the fork itself, so this passes whatever `close_fork` does to it.
+```elixir
+Process.exit(fork, :kill)
+assert_receive {:DOWN, ^monitor, :process, _pid, _reason}
+```
+
+**Bad:** the code under test says what is expected.
+```elixir
+assert Lines.child(call) == Lines.child(call)
+```
