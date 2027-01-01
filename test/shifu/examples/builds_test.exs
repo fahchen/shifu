@@ -5,6 +5,7 @@ defmodule Shifu.Examples.BuildsTest do
   alias Shifu.DefaultLoop
   alias Shifu.Entry
   alias Shifu.Examples.Builds
+  alias Shifu.Examples.Builds.Watcher
   alias Shifu.FaultyTape
   alias Shifu.Kernel.Names
 
@@ -213,6 +214,16 @@ defmodule Shifu.Examples.BuildsTest do
     :ok = BuildService.finish(context.service, 1, "green")
     idle(context, 2)
     assert results(context) == ["Build 1 is over: green"]
+  end
+
+  # That of the Session mostly ends with the thread, before it hears of that.
+  test "a watcher follows the thread again after that broke", context do
+    opts = [thread: Shifu.thread(context.id), service: {BuildService, context.service}]
+    watcher = start_supervised!({Watcher, opts})
+    followed = fn -> :sys.get_state(watcher).monitor end
+    before = await(followed)
+    Process.exit(thread(context), :kill)
+    await(fn -> followed.() != before end)
   end
 
   test "a watcher that can't pass on a result crashes, and the next one does", context do
