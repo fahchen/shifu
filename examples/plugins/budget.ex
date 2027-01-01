@@ -18,7 +18,7 @@ defmodule Shifu.Examples.Budget do
   that for a yes:
 
       :ok = Shifu.append(session, {:budget, id}, Entry.custom_recorded("budget_reset", nil))
-      {:ok, ref} = Shifu.send_input(session, id, text)
+      {:ok, ref} = Shifu.push(session, {:user, text}, id: id)
 
   A request that `Shifu.Model` sends again because it failed is still the same call, and
   counts once: no plugin hears of those tries. How many there may be is its `:max_retries`,
@@ -58,6 +58,10 @@ defmodule Shifu.Examples.Budget do
       session
     end
   end
+
+  # Those that were cut off with the Run have no entry of their own.
+  def apply_entry(session, %{type: type} = entry) when type in [:run_restarted, :run_finished],
+    do: entry |> lost_calls(session) |> Enum.reduce(session, &apply_entry(&2, &1))
 
   # The call was open where a line goes on from. If something becomes of
   # it, that is another entry.

@@ -13,6 +13,10 @@ defmodule Shifu.Examples.Guard do
   def check_entry(_session, %{type: :call_finished, data: data}), do: check(data.value)
   def check_entry(_session, %{type: :assigns_changed, data: data}), do: check(data.assigns)
 
-  defp check(term),
-    do: if(inspect(term) =~ "secret", do: {:deny, "it has a password in it"}, else: :ok)
+  # All of it: by default the end of a long text is left out.
+  defp check(term) do
+    if inspect(term, limit: :infinity, printable_limit: :infinity) =~ "secret",
+      do: {:deny, "it has a password in it"},
+      else: :ok
+  end
 end

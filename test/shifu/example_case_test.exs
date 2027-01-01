@@ -2,12 +2,18 @@ defmodule Shifu.ExampleCaseTest do
   use Shifu.ExampleCase, async: true
 
   alias Shifu.DefaultLoop
-  alias Shifu.Examples.AutoLint
+  alias Shifu.Examples.Redactor
+
+  def others, do: ["something else"]
 
   test "tells what is wrong, and when" do
-    # The loop goes last, or it ends the Run before others get their turn.
-    problems = break_everywhere([DefaultLoop, AutoLint], plan: [["edit_file"]])
-    assert {:nothing, "a change is never linted (9)", tape} = List.keyfind(problems, :nothing, 0)
-    assert tape =~ "9 run_finished %{meta: %{}, reason: :done}"
+    # The Redactor doesn't know the secret that the tools return.
+    plugins = [{Redactor, secrets: {__MODULE__, :others, []}}, DefaultLoop]
+
+    assert [{_break, "a secret is on the Tape (" <> at, tape} | _more] =
+             break_everywhere(plugins, plan: [["search"]], secrets: 3)
+
+    assert {number, ")"} = Integer.parse(at)
+    assert tape =~ ~r/^#{number} call_finished .*secret/m
   end
 end

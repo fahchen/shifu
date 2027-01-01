@@ -6,8 +6,8 @@ defmodule Shifu.Kernel.ModelRewind do
   The result of such a call waits until the other calls of the Run have ended.
   Then the line is looked at where it goes back to, and the plugins there are got
   ready, as for `Shifu.rewind/3`. One group is written: the
-  outcome of the call, on the part that is left, `:thread_rewound`, the calls open at
-  that point as cancelled, and the text as an input. The Run goes on.
+  outcome of the call and the end of the Run, on the part that is left, `:thread_rewound`,
+  what is open at that point as cancelled, and the next Run with the text as its input.
 
   Unlike a stop, this is something plugins have a say in. They are asked about the
   outcome and the text, with the Session as it is before going back: it still
@@ -15,83 +15,73 @@ defmodule Shifu.Kernel.ModelRewind do
 
   If it can't be done, nothing goes back, and the call fails with the reason.
 
-  An input that the model hasn't seen is never left behind: with one, the reason
-  is `:new_input`. Those on the Tape are found when the rewind begins, and
-  `new_input?` of the runtime says whether one was written since.
+  No input is left behind that the model hasn't seen: those wait for the next Run.
   """
 
   alias Shifu.Entry
   alias Shifu.Kernel.Calls
   alias Shifu.Kernel.Draft
   alias Shifu.Kernel.Gate
-  alias Shifu.Kernel.Groups
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.OpenCall
   alias Shifu.Kernel.Runtime
   alias Shifu.Kernel.Setup
   alias Shifu.Kernel.State
+  alias Shifu.Kernel.Storage
   alias Shifu.Plugin
   alias Shifu.Session
-
-  # Who has a say in the two entries.
-  @asked [:prepare_entry, :revise_entry, :check_entry, :apply_entry]
 
   @typedoc "Where to go back to, and what to say there."
   @type wanted :: {:rewind, Entry.from() | :last_input, String.t()}
 
-  @doc "Whether an input is the text a rewind has left."
-  @spec input?(term()) :: boolean()
-  def input?({:rewind, _call_id}), do: true
-  def input?(_input_id), do: false
-
-  @doc "Whether an entry is an input that no rewind has left."
-  @spec from_outside?(Entry.t()) :: boolean()
-  def from_outside?(%Entry{type: :input_received, data: %{input_id: id}}), do: not input?(id)
-  def from_outside?(%Entry{}), do: false
-
   @doc """
-  Takes the result of a call that wants to go back, and `then` what comes after it.
+  Whether the rewind of a call that has ended with one can start now. It has to `:wait` for
+  the other calls of the Run.
   """
-  @spec due(Runtime.t(), OpenCall.t(), (Runtime.t() -> Runtime.t())) :: Runtime.t()
-  def due(%Runtime{rewinding: id} = runtime, %OpenCall{id: id}, then), do: then.(runtime)
+  @spec due(Runtime.t(), OpenCall.t()) :: :go | :wait | {:error, term()}
+  def due(%Runtime{rewinding: id}, %OpenCall{id: id}), do: :wait
+  def due(%Runtime{} = runtime, %OpenCall{id: id} = open), do: may_go(runtime, id, wanted(open))
 
-  def due(%Runtime{} = runtime, %OpenCall{id: id, result: {_entry, wanted}}, then) do
-    case may_go(runtime, id, wanted) do
-      :go -> look(%{runtime | rewinding: id}, id, wanted, then)
-      :wait -> then.(look_again(runtime, id))
-      {:error, reason} -> then.(fail(runtime, id, reason))
-    end
-  end
+  @doc "What a call has ended with, if it is a rewind, `nil` otherwise."
+  @spec wanted(OpenCall.t()) :: wanted() | nil
+  def wanted(%OpenCall{result: {_entry, {:rewind, _to, _text} = wanted}}), do: wanted
+  def wanted(%OpenCall{}), do: nil
 
   # Whether the rewind of a call can start now.
   defp may_go(runtime, id, {:rewind, to, _text}) do
     session = runtime.kernel.session
     call = session.calls[id]
     others = for {other, %{outcome: nil} = open} <- session.calls, other != id, do: {other, open}
+    inside = Session.inside(session, id)
 
     cond do
       call.stopping or Plugin.stopping?(session) -> {:error, :stopped}
       call.mode == :background -> {:error, :in_background}
-      busy?(runtime, id, others) -> {:error, :busy}
+      busy?(runtime, id, call, Enum.reject(others, &(elem(&1, 0) in inside))) -> {:error, :busy}
       others != [] -> :wait
       not on_path?(runtime, to) -> {:error, {:no_such_position, to}}
       true -> :go
     end
   end
 
-  # A later rewind that is here already fails on the next look, which nothing else
-  # may bring about: a result that just came in is the only one that is written.
-  defp look_again(runtime, id) do
-    if Enum.any?(runtime.calls.open, fn {other, _open} ->
-         other > id and wants?(runtime, other)
-       end),
-       do: Runtime.advance(runtime),
-       else: runtime
+  @doc """
+  What calls that wait for their rewind have asked for from inside and left. It has to be
+  stopped, as nothing goes back before it has ended.
+  """
+  @spec left(Runtime.t()) :: [Entry.call_id()]
+  def left(%Runtime{calls: %{open: open}, kernel: %{session: session}} = runtime) do
+    for id <- Enum.sort(Map.keys(open)),
+        wants?(runtime, id),
+        inner <- Session.inside(session, id),
+        not session.calls[inner].stopping,
+        do: inner
   end
 
   # What doesn't end by itself before the Run goes on, a fork, and the first of
-  # several rewinds goes before the others.
-  defp busy?(runtime, id, others) do
+  # several rewinds goes before the others. Whoever asked for one from inside waits for it.
+  defp busy?(_runtime, _id, %{source: {:call, _holder}}, _others), do: true
+
+  defp busy?(runtime, id, _call, others) do
     Enum.any?(others, fn {other, open} ->
       open.mode == :background or open.fork or (other < id and wants?(runtime, other))
     end)
@@ -103,102 +93,69 @@ defmodule Shifu.Kernel.ModelRewind do
     # Nothing to do if the call, or the whole state, is gone meanwhile.
     do: if(wants?(runtime, id), do: fail(runtime, id, reason), else: runtime)
 
+  @doc "Finds out what the line has where a call goes back to, for a job."
+  @spec target(Shifu.Kernel.Job.context(), State.t(), wanted()) ::
+          {:ok, map()} | {:error, term()}
+  def target(_context, %State{last_input: nil}, {:rewind, :last_input, _text}),
+    do: {:error, :no_input}
+
+  def target(%{tape: tape, initial: initial}, %State{last_input: last}, {:rewind, to, _text}),
+    do: Storage.target(tape, initial, if(to == :last_input, do: last, else: to))
+
+  @doc "Goes on once it is known what the line has at the position it goes back to."
+  @spec looked(Runtime.t(), Entry.call_id(), wanted(), map()) :: Runtime.t()
+  def looked(%Runtime{} = runtime, id, {:rewind, _to, text}, target) do
+    rewound = Entry.thread_rewound(target.from, nil)
+    meta = %{rewound_to: target.from}
+    input = Entry.input_received({:rewind, id}, text, source: "rewind", meta: meta)
+    rewind = Map.merge(target, %{entry: rewound, proof: input})
+    %{runtime | asking: {{{:call, id}, rewind}, target.list}}
+  end
+
   @doc """
-  Writes the group, once the plugins that come back are ready. See
-  `Shifu.Kernel.Runtime.change/3`.
-
-  A fork doesn't change the plugins, which are those of the main line, so its
-  rewind is written without asking for any: `:kept`.
+  Writes what came of `group/4`. For a refusal the change of the plugins is what is noted as
+  refused, or whoever waits hears it: a fork has no such change.
   """
-  @spec write(Runtime.t(), Runtime.from(), Setup.t() | :kept) :: Runtime.t()
-  def write(%Runtime{} = runtime, {{:call, id}, rewind} = from, :kept) do
-    refused = &answer(&1, from, &2)
-    ask(runtime, id, rewind, rewind.list, refused, fn _runtime -> true end)
-  end
-
-  def write(%Runtime{} = runtime, {{:call, id}, rewind} = from, %Setup{} = setup) do
-    runtime = %{runtime | change: %{from: from, setup: setup, refused: nil}}
-
+  @spec go_back(Runtime.t(), Runtime.from(), term(), Draft.t()) :: Runtime.t()
+  def go_back(%Runtime{change: change} = runtime, from, answer, draft) do
     # Not if the plugins had to start over meanwhile.
-    ask(runtime, id, rewind, setup.data, &Runtime.refuse/2, fn runtime ->
-      runtime.change != nil and runtime.kernel.session.configured == setup.base
-    end)
+    holds? = change == nil or runtime.kernel.session.configured == change.setup.base
+
+    case answer do
+      {kind, reason} when kind in [:error, :crash] ->
+        if change == nil, do: :ok = Runtime.reply(from, {:error, reason})
+        Runtime.refuse(runtime, reason)
+
+      _written when not holds? ->
+        Runtime.advance(%{runtime | rewinding: nil})
+
+      {:group, entries} ->
+        Runtime.go_back(runtime, entries)
+
+      # Only what became of the call is written.
+      :instead ->
+        %{runtime | rewinding: nil} |> Runtime.write(draft) |> elem(1)
+    end
   end
 
-  # A fork has asked nobody, so there is no change to note this on.
-  defp answer(runtime, from, reason) do
-    :ok = Runtime.reply(runtime, from, {:error, reason})
-    runtime
-  end
+  @doc """
+  Computes the group, once the plugins that come back are ready, for a job. A fork doesn't
+  change the plugins, so for it `setup` is `:kept`.
 
-  # Asks the plugins about the two entries, and writes what came of that if it still
-  # holds then.
-  defp ask(runtime, id, rewind, list, refused, holds?) do
-    job = &group(&1, id, rewind, list, runtime.new_input?)
-
-    Groups.run(runtime, @asked, job, fn
-      {:stuck, reason, runtime} ->
-        refused.(runtime, reason)
-
-      {{kind, reason}, _draft, runtime} when kind in [:error, :crash] ->
-        refused.(runtime, reason)
-
-      {answer, draft, runtime} ->
-        if holds?.(runtime),
-          do: put(runtime, answer, draft),
-          else: Runtime.advance(%{runtime | rewinding: nil})
-    end)
-  end
-
-  defp put(runtime, {:group, entries}, _draft), do: Runtime.go_back(runtime, entries)
-
-  # Nothing goes back: only what became of the call is written.
-  defp put(runtime, :instead, draft),
-    do: Runtime.write(%{runtime | rewinding: nil}, draft, &elem(&1, 1))
-
-  defp look(runtime, id, {:rewind, to, text}, then) do
-    Runtime.inputs(%{runtime | new_input?: false}, id, fn
-      {:ok, _last, true}, runtime ->
-        then.(fail(runtime, id, :new_input))
-
-      {:ok, nil, _new?}, runtime when to == :last_input ->
-        then.(fail(runtime, id, :no_input))
-
-      {:ok, last, _new?}, runtime ->
-        position = if to == :last_input, do: last, else: to
-        look_at(runtime, id, position, text, then)
-
-      {:error, reason}, runtime ->
-        then.(fail(runtime, id, reason))
-    end)
-  end
-
-  defp look_at(runtime, id, position, text, then) do
-    Runtime.target(runtime, position, fn
-      {:ok, target}, runtime ->
-        rewound = Entry.thread_rewound(target.from, nil)
-        input = Entry.input_received({:rewind, id}, text, %{rewound_to: target.from})
-        rewind = Map.merge(target, %{entry: rewound, proof: input})
-        then.(%{runtime | asking: {{{:call, id}, rewind}, target.list}})
-
-      {:error, reason}, runtime ->
-        then.(fail(runtime, id, reason))
-    end)
-  end
-
-  defp group(
-         %Draft{state: %State{session: session}} = draft,
-         id,
-         rewind,
-         list,
-         new_input?
-       ) do
+  With `{:group, entries}` those are written in place of the draft: the line goes on from
+  elsewhere. With `:instead` nothing goes back, and the draft has what became of the call.
+  """
+  @spec group(Draft.t(), Entry.call_id(), map(), Setup.t() | :kept) ::
+          {{:group, [Entry.t(), ...]} | :instead | {:error | :crash, term()}, Draft.t()}
+  def group(%Draft{state: %State{session: session}} = draft, id, rewind, setup) do
+    list = if setup == :kept, do: rewind.list, else: setup.data
     outcome = Entry.call_finished(id, :ok, %{rewound_to: rewind.entry.data.from})
 
-    with :ok <- ready(session, id, new_input?),
+    with :ok <- ready(session, id),
          {:ok, left} <- Gate.put(draft, outcome),
          # A plugin may deny the result.
          true <- Enum.any?(left.entries, &match?(%{data: %{call_id: ^id, outcome: :ok}}, &1)),
+         {:ok, left} <- Draft.put(left, Entry.run_finished(session.run.id, :completed)),
          {:ok, said} <- Gate.put(left, rewind.proof) do
       {{:group, assemble(left, said, rewind, list)}, draft}
     else
@@ -220,9 +177,8 @@ defmodule Shifu.Kernel.ModelRewind do
   # moves back by what comes between.
   defp assemble(left, said, rewind, list) do
     before = Draft.entries(left)
-    cancelled = for call <- rewind.calls, do: Entry.call_finished(call, :cancelled, :rewound)
-    changed = if rewind.list == list, do: [], else: [Entry.plugins_changed(list)]
-    between = Enum.concat([[rewind.entry], cancelled, changed])
+    next = [Entry.run_started(:model, false)]
+    between = Enum.concat(Runtime.group(rewind, list, :rewound), next)
 
     said = said |> Draft.entries() |> Enum.drop(length(before))
     Enum.concat([before, between, Enum.map(said, &shift(&1, length(between)))])
@@ -234,12 +190,11 @@ defmodule Shifu.Kernel.ModelRewind do
   defp shift(entry, _by), do: entry
 
   # Something may have happened while the plugins were asked.
-  defp ready(%Session{calls: calls} = session, id, new_input?) do
+  defp ready(%Session{calls: calls} = session, id) do
     open = for {other, %{outcome: nil}} <- calls, do: other
 
     cond do
       Plugin.stopping?(session) or match?(%{stopping: true}, calls[id]) -> {:error, :stopped}
-      new_input? -> {:error, :new_input}
       open == [id] -> :ok
       true -> {:error, :busy}
     end
@@ -256,11 +211,12 @@ defmodule Shifu.Kernel.ModelRewind do
       (told == nil or not Session.later?(session, told, to))
   end
 
-  defp wants?(runtime, id),
-    do: match?(%{^id => %{result: {_entry, {:rewind, _to, _text}}}}, runtime.calls.open)
+  defp wants?(%{calls: %{open: open}}, id),
+    do: is_map_key(open, id) and wanted(open[id]) != nil
 
-  # Its result is written like any other, at its turn.
-  defp fail(runtime, id, reason) do
+  @doc "Has the call fail, whose result is written like any other then, at its turn."
+  @spec fail(Runtime.t(), Entry.call_id(), term()) :: Runtime.t()
+  def fail(%Runtime{} = runtime, id, reason) do
     open = %{runtime.calls.open[id] | result: {Entry.call_finished(id, :error, reason), []}}
     Runtime.advance(%{runtime | calls: Calls.put(runtime.calls, open), rewinding: nil})
   end

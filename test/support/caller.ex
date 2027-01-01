@@ -1,7 +1,7 @@
 defmodule Shifu.Caller do
   @moduledoc """
   A small loop for tests. It proposes the calls in its option `:calls` once in
-  every Run, waits for the foreground, and finishes the Run.
+  every Run, and waits for the foreground.
   """
 
   use Shifu.Plugin
@@ -28,7 +28,7 @@ defmodule Shifu.Caller do
     cond do
       left != [] -> {:ok, left}
       busy?(session) -> {:wait, :calls}
-      true -> {:ok, [run_finished()]}
+      true -> :pass
     end
   end
 end

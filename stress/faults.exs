@@ -22,21 +22,17 @@ defmodule Stress.Faults do
   alias Shifu.Kernel.Names
   alias Stress.Workload
 
-  # The first three are of the Session, each line has the others.
-  @of_session [:session, :agent, :tape_writer]
-
-  @kinds @of_session ++
-           [
-             :branch_supervisor,
-             :branches,
-             :branch,
-             :plugins,
-             :plugin,
-             :plugin_children,
-             :child,
-             :workers,
-             :task
-           ]
+  @kinds [
+    :session,
+    :forks,
+    :thread,
+    :plugins,
+    :plugin,
+    :plugin_children,
+    :child,
+    :workers,
+    :task
+  ]
 
   @spec main([String.t()]) :: :ok
   def main(argv) do
@@ -83,7 +79,7 @@ defmodule Stress.Faults do
       :rand.uniform(2 * spec.options.kill_every) ->
         kind = Enum.random(@kinds)
 
-        line = if kind in @of_session, do: spec.id, else: line(spec.id)
+        line = line(spec.id)
 
         with pid when pid != nil <- find(kind, line) do
           Process.exit(pid, :kill)
@@ -97,7 +93,7 @@ defmodule Stress.Faults do
 
   # The main line, or half of the time one of the forks.
   defp line(id) do
-    match = [{{{:branch_supervisor, {id, :"$1"}}, :_, :_}, [], [:"$1"]}]
+    match = [{{{:session, {id, :"$1"}}, :_, :_}, [], [:"$1"]}]
 
     case Registry.select(Shifu.Registry, match) do
       [] -> id

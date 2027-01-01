@@ -39,7 +39,8 @@ defmodule Shifu.Examples.Files do
   @impl Shifu.Plugin
   def check_entry(_session, %{type: :call_requested, data: %{tool: tool, args: args}})
       when tool in @tools do
-    parts = Path.split(args["path"])
+    # Some file systems take `.ENV` for the same file.
+    parts = args["path"] |> String.downcase() |> Path.split()
 
     cond do
       ".." in parts or Path.type(args["path"]) != :relative -> {:deny, "outside of the project"}
@@ -68,8 +69,10 @@ defmodule Shifu.Examples.Files do
   # Writes a copy first, so there is never half a file.
   defp edit(path, old, new) do
     with {:ok, content} <- File.read(path),
+         {:ok, %{mode: mode}} <- File.stat(path),
          [before, later] <- String.split(content, old),
          :ok <- File.write(path <> ".new", [before, new, later]),
+         :ok <- File.chmod(path <> ".new", mode),
          :ok <- File.rename(path <> ".new", path) do
       {:ok, "edited"}
     else

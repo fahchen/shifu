@@ -236,6 +236,20 @@ defmodule Shifu.Model.OpenAITest do
       assert String.length(text) == 2_000
     end
 
+    test "is arguments that can't be read, without what they were" do
+      function = %{"name" => "f", "arguments" => ~s({"path": "customers.txt")}
+      call = %{"index" => 0, "id" => "c1", "function" => function}
+      choice = %{"delta" => %{"tool_calls" => [call]}, "finish_reason" => "tool_calls"}
+      event = "data: #{JSON.encode!(%{"choices" => [choice]})}\n\n"
+
+      for ending <- [{:send, @done}, {:error, :closed}] do
+        service = FakeService.start([[@events, {:send, event}, ending]])
+
+        assert request(%{}, service) ==
+                 {:error, {:invalid_tool_call, "f", "arguments are not a JSON object"}}
+      end
+    end
+
     test "leaves a placeholder for a key alone" do
       service = FakeService.start([[{:response, 404, []}, {:send, "try ollama pull"}]])
 

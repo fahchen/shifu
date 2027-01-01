@@ -105,7 +105,7 @@ Run 怎样开始和结束、消息怎样排队，见 [Run 和输入](runs.md)。
 4. 都试过一次，`Thread` 开 background Run（提案），从 `:starting` 变成 `:ready`，开始处理排队的消息。（已定）
 
 - **就绪之前。** 发来的输入先排队，`status` 和停止一直能用。（已定）
-- **`start_session` 等到问完所有的 `init`。** 有一个失败，就返回那个错误，Session 不启动。不等插件自带的进程。（已定）等的是调用它的进程，不是监督树，所以慢的插件挡不住别的 Session。
+- **`start_session` 等到问完所有的 `init`。** 有一个失败，就返回那个错误，Session 不启动。不等插件自带的进程。（已定）等的是调用它的进程，不是监督树，所以慢的插件挡不住别的 Session。同一个 ID 的上一个被强行杀掉时，留下的进程也由它来等，每个最多等 `leftover_timeout`，默认 5 秒，见 [TDR-0054](../tdr/architecture/TDR-0054-isolate-by-session-id.md)。（已定）
 - **插件自带的进程起不来，** 只停这个插件的进程，记 `:stopped`，通知应用，不挡住别的。它们一共最多用 `init_timeout`，默认 30 秒。（已定）
 - **自带的进程在启动时不能等 Session 的回答，** 两边会互相等。放到它的 `handle_continue` 里。（已定）
 - **运行时加、改、去掉插件，也由 `Thread` 来做，** 见[运行时改](plugin-list.md#运行时改)。（已定）
@@ -139,7 +139,7 @@ Run 怎样开始和结束、消息怎样排队，见 [Run 和输入](runs.md)。
 | 什么坏了 | 结果 |
 | --- | --- |
 | `Task` | `Plugin` 收到 `:DOWN`，按[失败和重试](#失败和重试)再试或放弃（已定） |
-| `Plugin` | `Thread` 重启它，最多再试 5 次，间隔和回调一样（已定）。它启动的 Task 全部结束，前台和后台的都一样，只限这条线上的这个插件（已定）。自带的进程一起停，等着的 Run 收到失败（提案） |
+| `Plugin` | `Thread` 重启它，最多再试 5 次，每次隔一样久，由 `:plugin_restart_delay` 定，默认 1 秒（已定）。它启动的 Task 全部结束，前台和后台的都一样，只限这条线上的这个插件（已定）。自带的进程一起停，等着的 Run 收到失败（提案） |
 | 插件自带的一个进程 | 按它自己写的方式重启。5 秒内超过 3 次就放弃，记 `:stopped`，通知应用（已定） |
 | 前台的 `Run` | 各个 `Plugin` 结束属于它的 Task，后台的不受影响。`Thread` 写 `run_restarted`，让同一个 Run [接着跑](runs.md#崩溃以后接着跑)（已定） |
 | background Run | 各个 `Plugin` 结束属于它的 Task，也就是所有后台的，前台的不受影响（已定）。`Thread` 马上重新开一个（提案） |
@@ -164,7 +164,7 @@ Run 怎样开始和结束、消息怎样排队，见 [Run 和输入](runs.md)。
 | 读写不了 Tape | `Thread` | 连续坏满 1 分钟 | 放弃整个 Session |
 | 回调 | 它的 `Plugin` | 再试 5 次，约 6 秒 | 跳过插件，或让 Run 失败 |
 | 工具 | 它的 `Plugin` | 工具写的 `max_retries`，默认 0 | 错误就是结局 |
-| `Plugin` 崩溃，或启动以后 `init` 出错 | `Thread` | 再试 5 次，约 6 秒 | 照插件的标记：不带它接着跑，或放弃这条线 |
+| `Plugin` 崩溃，或启动以后 `init` 出错 | `Thread` | 再试 5 次，每次隔 `:plugin_restart_delay`，默认共约 5 秒 | 照插件的标记：不带它接着跑，或放弃这条线 |
 | 插件自带的进程 | 它的 `PluginChildren` | 5 秒内超过 3 次 | 记 `:stopped`，通知应用 |
 | fork 开不起来 | 不再试 | | 开它的调用记 `error` 和原因 |
 | 前台的 Run 崩溃，或被 `Thread` 的崩溃打断 | `Thread`，马上 | 连续 5 次，跑完一个 Run，或被停止，才清零 | Run 记 `:crashed`，空闲，等新的输入 |

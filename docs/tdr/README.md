@@ -16,6 +16,7 @@
 | [TDR-0041](architecture/TDR-0041-every-retry-has-a-limit.md) | 每种重试都有上限，到了就往上交 | 2026-12-28 |
 | [TDR-0042](architecture/TDR-0042-give-up-the-session-and-tell.md) | 放弃的 Session 由应用再启动，停下时要让应用知道 | 2026-12-28 |
 | [TDR-0044](architecture/TDR-0044-one-thread-per-line.md) | 一条线一个 Thread，协调、保存状态和写 Tape 合在一起 | 2026-12-31 |
+| [TDR-0054](architecture/TDR-0054-isolate-by-session-id.md) | Session 之间用 ID 隔离，等旧进程不占用共用的 supervisor | 2027-01-01 |
 
 ## Tape
 

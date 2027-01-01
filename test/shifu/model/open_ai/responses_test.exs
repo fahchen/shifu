@@ -375,7 +375,7 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
     assert request(%{}, FakeService.start([[@events]])) == {:error, :not_a_stream}
   end
 
-  test "rejects malformed function calls and redacts their arguments" do
+  test "rejects malformed function calls, and doesn't tell their arguments" do
     for item <- [
           %{"type" => "function_call", "name" => "search", "arguments" => "{}"},
           %{
@@ -393,8 +393,9 @@ defmodule Shifu.Model.OpenAI.ResponsesTest do
         ] do
       done = %{"type" => "response.completed", "response" => %{"output" => [item]}}
       result = answer_to([done], api_key: fn -> @key end)
-      assert match?({:error, {:invalid_tool_call, _name, _arguments}}, result)
+      assert match?({:error, {:invalid_tool_call, _name, _why}}, result)
       refute inspect(result) =~ @key
+      refute inspect(result) =~ "not-json"
     end
 
     calls = [

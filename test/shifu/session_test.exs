@@ -20,6 +20,8 @@ defmodule Shifu.SessionTest do
   end
 
   defp input(id \\ nil), do: Entry.input_received(id, "hi")
+  defp run(kind \\ :model), do: Entry.run_started(kind, true)
+  defp ended(status \\ :completed), do: Entry.run_finished({"main", 1}, status)
   defp call(name), do: Entry.call_requested(name, %{})
 
   defp finished(number, outcome \\ :ok),
@@ -40,20 +42,17 @@ defmodule Shifu.SessionTest do
   end
 
   describe "a Run" do
-    test "opens with the first input and closes with run_finished" do
-      session = fold([input()])
-      assert session.run == %Run{started_at: {"main", 1}, stopped_at: nil}
+    test "is open from its first entry to its last" do
+      session = fold([run()])
+      assert session.run == %Run{id: {"main", 1}, kind: :model, stopping: false}
+      assert add(session, input()).run == session.run
 
-      session = add(session, input())
-      assert session.run.started_at == {"main", 1}
-
-      session = add(session, Entry.run_finished(:done))
-      assert session.run == nil
-      assert session.number == 3
+      assert add(session, ended()).run == nil
+      assert fold([run(), ended(), run(:call)]).run == %Run{id: {"main", 3}, kind: :call}
     end
 
-    test "opens with a call when there is no input" do
-      assert fold([call("model")]).run.started_at == {"main", 1}
+    test "is not opened by an input" do
+      assert fold([input()]).run == nil
     end
 
     test "is not opened by a stop or a custom entry" do
@@ -86,19 +85,19 @@ defmodule Shifu.SessionTest do
     end
 
     test "that are finished stay until the Run is" do
-      session = fold([input(), call("lint"), finished(2)])
+      session = fold([run(), call("lint"), finished(2)])
       assert session.calls[{"main", 2}].outcome == :ok
 
-      assert add(session, Entry.run_finished(:done)).calls == %{}
+      assert add(session, ended()).calls == %{}
     end
 
     test "in the background outlive the Run, and are dropped once finished" do
       session =
         fold([
-          input(),
+          run(),
           Entry.call_requested("tests", %{}, wake: false),
           Entry.call_deferred({"main", 2}, %{note: "running"}),
-          Entry.run_finished(:done)
+          ended()
         ])
 
       assert session.run == nil
@@ -121,7 +120,7 @@ defmodule Shifu.SessionTest do
     test "of the Run covers its unfinished foreground calls only" do
       session =
         fold([
-          input(),
+          run(),
           call("lint"),
           call("tests"),
           call("ticket"),
@@ -137,51 +136,27 @@ defmodule Shifu.SessionTest do
     end
 
     test "of one call leaves the Run alone" do
-      session = fold([input(), call("tests"), Entry.stop_requested({"main", 2}, "x1")])
+      session = fold([run(), call("tests"), Entry.stop_requested({"main", 2}, "x1")])
 
       refute Plugin.stopping?(session)
       assert session.calls[{"main", 2}].stopping
     end
 
-    test "leaves later input to the next Run" do
-      session =
-        fold([
-          input(),
-          call("tests"),
-          Entry.stop_requested(:run, "x1"),
-          input(),
-          input(),
-          finished(2, :cancelled)
-        ])
+    test "of the Run ends with it, also what has come meanwhile" do
+      session = fold([run(), call("tests"), Entry.stop_requested(:run, "x1"), input()])
+      assert session.run == %Run{id: {"main", 1}, kind: :model, stopping: true}
 
-      assert session.run == %Run{started_at: {"main", 4}, stopped_at: {"main", 3}}
-
-      session = add(session, Entry.run_finished(:stopped))
-      assert session.run == %Run{started_at: {"main", 4}, stopped_at: nil}
-      assert session.calls == %{}
-    end
-
-    test "also covers input that waits for the next Run" do
-      session =
-        fold([
-          input(),
-          Entry.stop_requested(:run, "x1"),
-          input(),
-          Entry.stop_requested(:run, "x2")
-        ])
-
-      assert add(session, Entry.run_finished(:stopped)).run == nil
-
-      # Until the next input.
-      session = session |> add(input()) |> add(Entry.run_finished(:stopped))
-      assert session.run == %Run{started_at: {"main", 5}}
+      session = session |> add(finished(2, :cancelled)) |> add(ended(:cancelled))
+      assert %{run: nil, calls: calls} = session
+      assert calls == %{}
+      refute Plugin.stopping?(add(session, run()))
     end
 
     test "without a Run changes nothing" do
       session = fold([Entry.stop_requested(:run, "x1")])
       assert session.run == nil
       refute Plugin.stopping?(session)
-      assert add(session, input()).run == %Run{started_at: {"main", 2}}
+      refute Plugin.stopping?(add(session, run()))
     end
   end
 
@@ -277,7 +252,7 @@ defmodule Shifu.SessionTest do
 
     defp of_the_fork do
       on_line("4", [
-        {:on, {"main", 1}, input("m1")},
+        {:on, {"main", 1}, run()},
         {:on, {"main", 2}, call("lint")},
         {:off, {"main", 3}, input("m3")},
         {:off, {"main", 4}, call("fork")},
@@ -290,7 +265,7 @@ defmodule Shifu.SessionTest do
       session = of_the_fork()
       assert %{line: "4", number: 2, path: [{"4", 1, 2}, {"main", 1, 2}]} = session
       assert Map.keys(session.calls) == [{"main", 2}]
-      assert session.run.started_at == {"main", 1}
+      assert session.run.id == {"main", 1}
     end
 
     test "has only the IDs that were sent to the line itself" do
@@ -357,41 +332,13 @@ defmodule Shifu.SessionTest do
       session =
         on_line("4", [
           {:on, {"main", 1}, Entry.custom_recorded("n", 1)},
-          {:on, {"main", 2}, input("m1")},
+          {:on, {"main", 2}, run()},
           {:on, {"4", 1}, Entry.fork_started({"main", 2})},
           {:on, {"4", 2}, Entry.stop_requested(:run, "x1")},
-          {:on, {"4", 3}, Entry.run_finished(:stopped)}
+          {:on, {"4", 3}, Entry.run_finished({"main", 2}, :cancelled, :stopped)}
         ])
 
       assert session.run == nil
     end
-  end
-
-  test "a stop for everything covers the calls in the background, and no finished one" do
-    session =
-      fold([
-        input(),
-        call("lint"),
-        call("tests"),
-        finished(2),
-        Entry.call_deferred({"main", 3}),
-        Entry.stop_all()
-      ])
-
-    assert session.run.stopped_at == {"main", 6}
-
-    assert Map.new(session.calls, fn {id, call} -> {id, call.stopping} end) ==
-             %{{"main", 2} => false, {"main", 3} => true}
-
-    # The Run may be over by then.
-    idle =
-      fold([
-        call("tests"),
-        Entry.call_deferred({"main", 1}),
-        Entry.run_finished(:done),
-        Entry.stop_all()
-      ])
-
-    assert %{run: nil, calls: %{{"main", 1} => %{stopping: true}}} = idle
   end
 end

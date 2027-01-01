@@ -45,8 +45,9 @@ defmodule Shifu.Kernel.PluginTest do
   end
 
   # Doesn't wait until the processes are there.
-  defp open(context, plugins) do
-    opts = [id: context.id, tape: context.storage, plugins: Held.name(plugins)]
+  defp open(context, plugins, extra \\ []) do
+    opts = [id: context.id, tape: context.storage, plugin_restart_delay: 20]
+    opts = Keyword.merge(opts, [plugins: Held.name(plugins)] ++ extra)
     {:ok, session} = Shifu.start_session(opts)
     :ok = Shifu.subscribe(session)
     session
@@ -57,7 +58,7 @@ defmodule Shifu.Kernel.PluginTest do
   end
 
   defp failed(plugin) do
-    assert_receive {:shifu, _id, {:notice, {:plugin_processes_failed, ^plugin, reason}}}
+    assert_receive {:shifu, _id, {:notice, {:plugin_processes_failed, ^plugin, reason}}}, 500
     reason
   end
 
@@ -196,7 +197,7 @@ defmodule Shifu.Kernel.PluginTest do
       # A change waits until all of them are there, but the end of the process doesn't.
       :ok = Plugin.stop(plugin(context, Brings))
       gone(supervisor)
-      assert_receive {:starting, :hangs, again}, 2_000
+      assert_receive {:starting, :hangs, again}
       send(again, :go_on)
       now(session, %{Brings => :running})
     end
@@ -207,7 +208,7 @@ defmodule Shifu.Kernel.PluginTest do
       assert_receive {:starting, :hangs, supervisor}
       Process.exit(plugin(context, Brings), :kill)
       gone(supervisor)
-      assert_receive {:starting, :hangs, again}, 2_000
+      assert_receive {:starting, :hangs, again}
       send(again, :go_on)
       now(session, %{Brings => :running, {Brings, :later} => :running})
     end
@@ -279,7 +280,7 @@ defmodule Shifu.Kernel.PluginTest do
     end
 
     defp which(context, session, id) do
-      :ok = Shifu.call(session, "which", %{}, id: id)
+      :ok = push_and_wait(session, {:call, "which", %{}}, id: id)
 
       await(fn ->
         Enum.find_value(entries(context), &(&1.type == :call_finished and &1.data.value))
@@ -294,7 +295,7 @@ defmodule Shifu.Kernel.PluginTest do
       assert_received {:init, 1}
       before = System.monotonic_time(:millisecond)
       _next = crash_plugin(context, Tells)
-      assert System.monotonic_time(:millisecond) - before >= 200
+      assert System.monotonic_time(:millisecond) - before >= 20
 
       assert which(context, session, "c1") == 1
       refute_received {:init, _again}
@@ -326,11 +327,12 @@ defmodule Shifu.Kernel.PluginTest do
     test "that breaks six times in a row is given up, and the line goes on without it", context do
       child = {Child, {1, &right/1, &runs/1}}
       plugins = [{Brings, children: [child]}, {Tells, init: counted(self())}]
-      session = open(context, plugins)
+      session = open(context, plugins, plugin_restart_delay: 50)
       now(session, %{Brings => :running})
       started = System.monotonic_time(:millisecond)
       for _time <- 1..5, do: crash_plugin_slowly(context, Brings)
-      assert System.monotonic_time(:millisecond) - started >= 6_200
+      # Each pause is as long as the first. Twice as long each time, it would be 1550.
+      assert (System.monotonic_time(:millisecond) - started) in 250..1_400
       assert {:plugin_failed, Brings} not in notices()
       now(session, %{Brings => :running})
       Process.exit(plugin(context, Brings), :kill)
@@ -351,7 +353,7 @@ defmodule Shifu.Kernel.PluginTest do
       await(fn -> match?(%{broken: []}, Shifu.status(session)) end)
     end
 
-    # The pauses get longer than what `await` has patience for by itself.
+    # A pause may be longer than what `await` has patience for by itself.
     defp crash_plugin_slowly(context, id) do
       pid = plugin(context, id)
       Process.exit(pid, :kill)
@@ -365,22 +367,22 @@ defmodule Shifu.Kernel.PluginTest do
       :ok = last_try(context, Brings)
       Process.exit(plugin(context, Brings), :kill)
       failed = {:session_failed, {:plugin_crashed, Brings}}
-      assert_receive {:shifu, ^session, {:notice, ^failed}}, 2_000
-      assert_receive {:DOWN, ^ref, :process, _pid, :shutdown}, 2_000
+      assert_receive {:shifu, ^session, {:notice, ^failed}}
+      assert_receive {:DOWN, ^ref, :process, _pid, :shutdown}
     end
 
     test "that has run for a while begins to count anew", context do
       _session = open(context, [{Brings, children: []}])
       _state = rest(context)
       # As if it was back for longer than 15 seconds.
-      :sys.replace_state(branch(context), fn branch ->
-        put_in(branch.plugins.crashes[Brings], {5, System.monotonic_time(:millisecond) - 15_001})
+      :sys.replace_state(thread(context), fn thread ->
+        put_in(thread.plugins.crashes[Brings], {5, System.monotonic_time(:millisecond) - 15_001})
       end)
 
       _next = crash_plugin(context, Brings)
 
       await(fn ->
-        match?(%{Brings => {1, _since}}, :sys.get_state(branch(context)).plugins.crashes)
+        match?(%{Brings => {1, _since}}, :sys.get_state(thread(context)).plugins.crashes)
       end)
     end
 
@@ -392,12 +394,13 @@ defmodule Shifu.Kernel.PluginTest do
         receive(do: (:go_on -> %{}))
       end
 
-      opts = [id: context.id, tape: context.storage, plugins: Held.name([{Tells, init: init}])]
+      opts = [id: context.id, tape: context.storage, plugin_restart_delay: 20]
+      opts = [plugins: Held.name([{Tells, init: init}])] ++ opts
       starting = Task.async(fn -> Shifu.start_session(opts) end)
       assert_receive {:init, first}
       Process.exit(plugin(context, Tells), :kill)
       gone(first)
-      assert_receive {:init, second}, 2_000
+      assert_receive {:init, second}
       send(second, :go_on)
       assert {:ok, _session} = Task.await(starting)
     end
@@ -405,7 +408,7 @@ defmodule Shifu.Kernel.PluginTest do
     test "is started again only once it is clear that the line isn't closing", context do
       session = open(context, [{Brings, children: []}])
       _state = rest(context)
-      supervisor = Names.whereis({:branch_supervisor, context.id})
+      supervisor = Names.whereis({:session, context.id})
       :ok = :sys.suspend(supervisor)
       pid = plugin(context, Brings)
       Process.exit(pid, :kill)
@@ -435,7 +438,7 @@ defmodule Shifu.Kernel.PluginTest do
       {:ok, pid} = DynamicSupervisor.start_child(plugins, {Plugin, arg})
 
       await(fn ->
-        match?(%{Brings => {:starting, _}}, :sys.get_state(branch(context)).plugins.processes)
+        match?(%{Brings => {:starting, _}}, :sys.get_state(thread(context)).plugins.processes)
       end)
 
       :ok = Plugin.stop(pid)
@@ -445,13 +448,13 @@ defmodule Shifu.Kernel.PluginTest do
 
     # Asks its supervisor whether the line is closing, which doesn't answer yet.
     defp held_back(context) do
-      supervisor = Names.whereis({:branch_supervisor, context.id})
+      supervisor = Names.whereis({:session, context.id})
       :ok = :sys.suspend(supervisor)
       supervisor
     end
 
     defp in_question(context),
-      do: await(fn -> :gen_server.reqids_size(:sys.get_state(branch(context)).asked) > 0 end)
+      do: await(fn -> :gen_server.reqids_size(:sys.get_state(thread(context)).asked) > 0 end)
 
     test "may be gone when it is removed", context do
       session = open(context, [{Brings, children: []}, {Brings, as: :b, children: []}])
@@ -462,17 +465,38 @@ defmodule Shifu.Kernel.PluginTest do
       assert Shifu.remove_plugin(session, Brings) == :ok
 
       await(fn ->
-        match?(%{Brings => {:leaving, _}}, :sys.get_state(branch(context)).plugins.processes)
+        match?(%{Brings => {:leaving, _}}, :sys.get_state(thread(context)).plugins.processes)
       end)
 
       :ok = :sys.resume(supervisor)
 
       await(fn ->
-        Map.keys(:sys.get_state(branch(context)).plugins.processes) == [{Brings, :b}]
+        Map.keys(:sys.get_state(thread(context)).plugins.processes) == [{Brings, :b}]
       end)
 
       assert notices() == []
       assert send_and_wait(session, "m1", "hi") == :ok
+    end
+
+    @tag :capture_log
+    test "is nobody's concern if the supervisor of the line goes before it answers", context do
+      _session = open(context, [{Brings, children: []}])
+      _state = rest(context)
+      supervisor = held_back(context)
+      thread = thread(context)
+      Process.exit(plugin(context, Brings), :kill)
+      in_question(context)
+
+      # It would end with its supervisor, maybe before it hears that nobody answers.
+      :sys.replace_state(thread, fn state ->
+        true = Process.unlink(supervisor)
+        state
+      end)
+
+      Process.exit(supervisor, :kill)
+      await(fn -> :gen_server.reqids_size(:sys.get_state(thread).asked) == 0 end)
+      assert notices() == []
+      Process.exit(thread, :kill)
     end
 
     test "waits for the supervisor of all of them", context do
@@ -485,7 +509,7 @@ defmodule Shifu.Kernel.PluginTest do
       Process.exit(plugins, :kill)
       gone(plugins)
       # Its turn comes, and there is nobody to start it.
-      Process.sleep(250)
+      Process.sleep(60)
       assert %{state: :starting} = Shifu.status(session)
       :ok = :sys.resume(supervisor)
       await(fn -> match?(%{state: :ready}, Shifu.status(session)) end)
@@ -501,10 +525,10 @@ defmodule Shifu.Kernel.PluginTest do
       in_question(context)
       two = Held.name([child, {Child, {2, &right/1, &runs/1}}])
       assert Shifu.update_plugin(session, Brings, children: two) == :ok
-      await(fn -> match?(%{telling: nil, left: []}, :sys.get_state(branch(context)).plugins) end)
+      await(fn -> match?(%{telling: nil, left: []}, :sys.get_state(thread(context)).plugins) end)
       now(session, %{Brings => :running})
       :ok = :sys.resume(supervisor)
-      await(fn -> :gen_server.reqids_size(:sys.get_state(branch(context)).asked) == 0 end)
+      await(fn -> :gen_server.reqids_size(:sys.get_state(thread(context)).asked) == 0 end)
       now(session, %{Brings => :running})
       assert length(children(context)) == 2
     end
@@ -527,14 +551,13 @@ defmodule Shifu.Kernel.PluginTest do
       assert_receive {:started, _next}
     end
 
-    # Takes the 5 seconds that are waited.
     test "doesn't wait for ever for what one that was killed has left", context do
-      session = open(context, [{Shifu.SlowToEnd, test: self()}])
+      session = open(context, [{Shifu.SlowToEnd, test: self()}], leftover_timeout: 50)
       assert_receive {:started, slow}
       now(session, %{Shifu.SlowToEnd => :running})
       Process.exit(plugin(context, Shifu.SlowToEnd), :kill)
       assert_receive {:ending, ^slow}
-      assert_receive {:started, _next}, 7_000
+      assert_receive {:started, _next}, 1_000
     end
 
     test "says nothing of a call whose task ended with the line", context do
@@ -558,7 +581,7 @@ defmodule Shifu.Kernel.PluginTest do
       end
 
       limits = %{timeout: :infinity, max_retries: 1, retry_delay: 0, max_retry_delay: 0}
-      :ok = Plugin.run(plugin, Map.merge(limits, %{id: 1, run: run}))
+      :ok = Plugin.run(plugin, Map.merge(limits, %{id: 1, run: run}), nil)
       assert_receive {:runs, task}
       Process.exit(task, :kill)
 
@@ -576,12 +599,13 @@ defmodule Shifu.Kernel.PluginTest do
       session = open(context, [{Brings, children: []}])
       now(session, %{Brings => :no_processes})
 
-      :sys.replace_state(branch(context), fn branch ->
-        asked = Closing.ask(branch.asked, {context.id, "nobody"}, {:lost, :whatever})
-        %{branch | asked: asked}
+      :sys.replace_state(thread(context), fn thread ->
+        nobody = {:session, {context.id, "nobody"}}
+        asked = Closing.ask(thread.asked, nobody, {:lost, :whatever})
+        %{thread | asked: asked}
       end)
 
-      await(fn -> :gen_server.reqids_size(:sys.get_state(branch(context)).asked) == 0 end)
+      await(fn -> :gen_server.reqids_size(:sys.get_state(thread(context)).asked) == 0 end)
       now(session, %{Brings => :no_processes})
     end
 
@@ -613,8 +637,8 @@ defmodule Shifu.Kernel.PluginTest do
     setup context do
       line = {context.id, "asked"}
       workers = start_supervised!({Task.Supervisor, name: Names.via({:workers, line})})
-      supervisor = {Task.Supervisor, name: Names.via({:branch_supervisor, line})}
-      start_supervised!(supervisor, id: :branch_supervisor)
+      supervisor = {Task.Supervisor, name: Names.via({:session, line})}
+      start_supervised!(supervisor, id: :session)
 
       arg = %{
         session_id: context.id,
@@ -725,7 +749,7 @@ defmodule Shifu.Kernel.PluginTest do
 
       asker = ask(plugin, tries(self()), %{retry_delay: 60_000})
       send(trying(), fn -> raise "oops" end)
-      :ok = Plugin.run(plugin, call)
+      :ok = Plugin.run(plugin, call, nil)
       waiting(plugin)
 
       :ok = Plugin.retry_now(plugin)
@@ -755,17 +779,44 @@ defmodule Shifu.Kernel.PluginTest do
 
     # As if the supervisor of all tasks was gone, with the one that asks.
     test "blames nobody if whoever asked for it is gone as well", context do
-      %{asked: plugin} = context
-      closing = Names.whereis({:branch_supervisor, {context.id, "asked"}})
-      :ok = :sys.suspend(closing)
+      %{asked: plugin, workers: closing} = context
       asker = ask(plugin, tries(self()))
-      Process.exit(trying(), :kill)
+      task = trying()
+      :ok = :sys.suspend(closing)
+      Process.exit(task, :kill)
       await(fn -> :gen_server.reqids_size(:sys.get_state(plugin).asked) == 1 end)
       _none = Task.shutdown(asker, :brutal_kill)
       await(fn -> idle?(plugin) end)
 
       :ok = :sys.resume(closing)
       await(fn -> :gen_server.reqids_size(:sys.get_state(plugin).asked) == 0 end)
+      refute_received {:"$gen_cast", _news}
+    end
+
+    # Whoever asks is ended with it, but may hear of that later than the callback.
+    test "blames nobody while the supervisor of all tasks ends", context do
+      %{asked: plugin, workers: workers} = context
+      test = self()
+
+      # The supervisor takes as long to end as this one.
+      {:ok, slow} =
+        Task.Supervisor.start_child(workers, fn ->
+          Process.flag(:trap_exit, true)
+          send(test, :traps)
+          receive(do: (:end -> :ok))
+        end)
+
+      assert_receive :traps
+      asker = ask(plugin, tries(test))
+      task = trying()
+      stopping = Task.async(fn -> Supervisor.stop(workers, :shutdown) end)
+      gone(task)
+      refute_receive {:"$gen_cast", _news}, 50
+
+      _none = Task.shutdown(asker, :brutal_kill)
+      await(fn -> idle?(plugin) end)
+      send(slow, :end)
+      assert Task.await(stopping) == :ok
       refute_received {:"$gen_cast", _news}
     end
 

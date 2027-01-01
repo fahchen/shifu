@@ -7,6 +7,7 @@ defmodule Shifu.Kernel.StorageTest do
   alias Shifu.FaultyTape
   alias Shifu.Kernel.Callback
   alias Shifu.Kernel.Draft
+  alias Shifu.Kernel.ModelRewind
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.State
   alias Shifu.Kernel.Storage
@@ -208,7 +209,7 @@ defmodule Shifu.Kernel.StorageTest do
     end
   end
 
-  describe "the inputs that a rewind needs to know of" do
+  describe "the last input that a rewind goes back to" do
     defp on_tape(tape, line, entries) do
       written =
         for {entry, number} <- Enum.with_index(entries, 1),
@@ -217,7 +218,14 @@ defmodule Shifu.Kernel.StorageTest do
       :ok = Storage.append(tape, line, 0, written)
     end
 
-    test "are the last one, and whether it came after the call was asked for", %{tape: tape} do
+    defp last_input(tape, line) do
+      initial = put_in(initial().session.line, line)
+      {:ok, state, steps, _last} = Storage.load(tape, initial)
+      state = Enum.reduce(steps, state, &State.record(&2, &1))
+      ModelRewind.target(%{tape: tape, initial: initial}, state, {:rewind, :last_input, "again"})
+    end
+
+    test "ignores texts that rewinds have left", %{tape: tape} do
       on_tape(tape, "main", [
         Entry.call_requested("work", %{}),
         Entry.input_received("m1", "hi"),
@@ -227,17 +235,13 @@ defmodule Shifu.Kernel.StorageTest do
         Entry.call_requested("rewind", %{}, source: {{"main", 5}, 1}),
         Entry.call_requested("rewind", %{}, source: {:app, "a"}),
         # What a rewind has left is none.
-        Entry.input_received({:rewind, {"main", 6}}, "went back")
+        Entry.input_received({:rewind, {"main", 6}}, "went back", source: "rewind")
       ])
 
-      # The model was asked before the second one came.
-      assert Storage.inputs(tape, {"main", 6}) == {:ok, {"main", 4}, true}
-      # Nothing asked for this one but the application, which has seen it.
-      assert Storage.inputs(tape, {"main", 7}) == {:ok, {"main", 4}, false}
-      assert Storage.inputs(tape, {"main", 1}) == {:ok, {"main", 4}, true}
+      assert {:ok, %{from: {"main", 4}}} = last_input(tape, "main")
     end
 
-    test "are those of its own path", %{tape: tape} do
+    test "is on its own path", %{tape: tape} do
       on_tape(tape, "main", [
         Entry.input_received("m1", "hi"),
         Entry.fork_requested(%{text: "go", from: nil}, []),
@@ -249,12 +253,12 @@ defmodule Shifu.Kernel.StorageTest do
         Entry.call_requested("rewind", %{}, [])
       ])
 
-      assert Storage.inputs(tape, {"2", 2}) == {:ok, {"main", 1}, false}
+      assert {:ok, %{from: {"main", 1}}} = last_input(tape, "2")
     end
 
     test "may be none", %{tape: tape} do
       on_tape(tape, "main", [Entry.call_requested("rewind", %{}, [])])
-      assert Storage.inputs(tape, {"main", 1}) == {:ok, nil, false}
+      assert last_input(tape, "main") == {:error, :no_input}
     end
   end
 
@@ -272,14 +276,17 @@ defmodule Shifu.Kernel.StorageTest do
       end
 
       FaultyTape.break(faults, :read, {:instead, corrupt})
-      assert Storage.inputs(tape, {"main", 2}) == error
+      assert Storage.target(tape, initial(), {"main", 2}) == error
+      FaultyTape.break(faults, :read, {:instead, corrupt})
+      assert Storage.call_state(tape, initial(), {"main", 2}) == error
       FaultyTape.break(faults, :read, {:instead, corrupt})
       assert Storage.read(tape, %{}) == error
     end
   end
 
   # An entry that is one too far.
-  defp gap(last), do: Entry.put_position(Entry.run_finished(:done), {"main", last + 2}, @at)
+  defp gap(last),
+    do: Entry.put_position(Entry.run_finished({"main", 1}, :completed), {"main", last + 2}, @at)
 
   test "a group that somebody else got ahead of isn't written", %{tape: tape, faults: faults} do
     entry = fn id -> Entry.put_position(Entry.input_received(id, "hi"), {"main", 1}, @at) end

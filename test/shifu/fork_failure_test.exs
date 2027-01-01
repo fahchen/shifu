@@ -80,15 +80,15 @@ defmodule Shifu.ForkFailureTest do
              Shifu.append(session, make_ref(), Entry.custom_recorded("note", nil), opts)
   end
 
-  defp ends(model), do: assert_receive({:DOWN, _monitor, :process, ^model, _reason}, 2_000)
+  defp ends(model), do: assert_receive({:DOWN, _monitor, :process, ^model, _reason})
 
   defp open(context),
     do: start(context, plugins: Forked.plugins(), toolbox: context.toolbox)
 
   # A fork whose model waits until the test says what to answer.
   defp running(context, session, id, opts \\ []) do
-    :ok = Shifu.fork(session, "wait #{id}", [id: id, from: {"main", 0}] ++ opts)
-    assert_receive {:waiting, ^id, model, _context}, 2_000
+    :ok = fork_and_wait(session, "wait #{id}", [id: id, from: {"main", 0}] ++ opts)
+    assert_receive {:waiting, ^id, model, _context}
     {model, name(context, id)}
   end
 
@@ -100,19 +100,19 @@ defmodule Shifu.ForkFailureTest do
       for line <- lines, do: {:ok, _owner} = Registry.register(Shifu.Registry, {part, line}, nil)
     end
 
-    # Names that are taken before the start are waited for, and the one of the branch is
+    # Names that are taken before the start are waited for, and the one of the thread is
     # looked at last. So once that is waited for, one of its processes finds its name taken.
     test = self()
 
     before =
       spawn_link(fn ->
-        take.(:branch)
+        take.(:thread)
         send(test, :taken)
         receive(do: (:give_back -> :ok))
       end)
 
     assert_receive :taken
-    :ok = Shifu.fork(session, "wait a", id: "a")
+    :ok = fork_and_wait(session, "wait a", id: "a")
     await(fn -> Process.info(before, :monitored_by) != {:monitored_by, []} end)
     take.(:plugins)
     send(before, :give_back)
@@ -129,10 +129,15 @@ defmodule Shifu.ForkFailureTest do
     {_model, outer} = running(context, session, "a")
     {_model, inner} = running(context, session, "b", line: outer)
 
-    Process.exit(Names.whereis({:branch_supervisor, {context.id, outer}}), :kill)
+    Process.exit(Names.whereis({:session, {context.id, outer}}), :kill)
     assert {:error, _reason} = await(fn -> outcome(context, "a") end)
 
-    assert Shifu.status(session, line: inner) == {:rejected, :fork_finished}
+    # While its process ends it doesn't answer.
+    status = fn -> Shifu.status(session, line: inner) end
+
+    assert await(fn -> with {:error, {:no_reply, _ended}} <- status.(), do: nil end) ==
+             {:rejected, :fork_finished}
+
     assert Map.get(Shifu.status(session), :forks, %{}) == %{}
 
     # From the Tape alone, too.
@@ -148,7 +153,7 @@ defmodule Shifu.ForkFailureTest do
     Process.monitor(model)
 
     break(context, session, [:main])
-    assert Shifu.stop(session, "s1", :run) == {:error, :rebuilding}
+    assert Shifu.stop(session, "s1", :run) == {:error, :storage_down}
     ends(model)
 
     cut(context, [])
@@ -162,7 +167,7 @@ defmodule Shifu.ForkFailureTest do
     Process.monitor(model)
 
     cut(context, [:reads])
-    process = {:branch, {context.id, line}}
+    process = {:thread, {context.id, line}}
     before = Names.whereis(process)
     Process.exit(before, :kill)
     await(fn -> Names.whereis(process) not in [nil, before] end)
@@ -176,13 +181,16 @@ defmodule Shifu.ForkFailureTest do
   test "a stop in a fork ends its calls and forks while the storage is down", context do
     session = open(context)
     {model, line} = running(context, session, "a")
-    :ok = Shifu.fork(session, "wait b", id: "b", from: {"main", 0}, line: line, background: false)
-    assert_receive {:waiting, "b", below, _context}, 2_000
+
+    :ok =
+      fork_and_wait(session, "wait b", id: "b", from: {"main", 0}, line: line, background: false)
+
+    assert_receive {:waiting, "b", below, _context}
     # The call of the fork is written, and the fork below it has its word.
     Enum.each([model, below], &Process.monitor/1)
 
     break(context, session, [:main, :fork], line: line)
-    assert Shifu.stop(session, "s1", :run, %{}, line: line) == {:error, :rebuilding}
+    assert Shifu.stop(session, "s1", :run, %{}, line: line) == {:error, :storage_down}
     ends(model)
     ends(below)
 
@@ -191,15 +199,15 @@ defmodule Shifu.ForkFailureTest do
     assert await(fn -> outcome(context, "a") end) == {:cancelled, nil}
   end
 
-  test "a fork ends what it has called before it was told what to do", context do
+  test "a fork that is stopped while a plugin says what to do doesn't do that", context do
     toolbox = Map.put(context.toolbox, "held", held(self(), "held"))
     plugins = [{Unfinished, test: self()} | Forked.plugins()]
     session = start(context, plugins: plugins, toolbox: toolbox)
     :ok = send_and_wait(session, "m1", "work")
     await(fn -> Shifu.status(session).run == nil end)
 
-    :ok = Shifu.fork(session, "go on", id: "a")
-    assert_receive {:proposing, group}, 2_000
+    :ok = fork_and_wait(session, "go on", id: "a")
+    assert_receive {:proposing, group}
     [{call, _fork}] = Map.to_list(Shifu.status(session).calls)
     :ok = Shifu.stop(session, "s1", call)
     send(group, :go_on)
@@ -207,8 +215,6 @@ defmodule Shifu.ForkFailureTest do
     assert await(fn -> outcome(context, "a") end) == {:cancelled, nil}
     entries = line(context, name(context, "a"))
     asked = for %{type: :call_requested} = entry <- entries, do: Entry.position(entry)
-    ended = for %{type: :call_finished, data: data} <- entries, do: data.call_id
-    assert [_one] = asked
-    assert asked -- ended == []
+    assert asked == []
   end
 end

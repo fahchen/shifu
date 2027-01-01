@@ -26,6 +26,10 @@ defmodule Shifu.Examples.Backup do
   end
 
   @impl Shifu.Plugin
+  # Those that were cut off with the Run have no entry of their own.
+  def apply_entry(session, %{type: type} = entry) when type in [:run_restarted, :run_finished],
+    do: entry |> lost_calls(session) |> Enum.reduce(session, &apply_entry(&2, &1))
+
   def apply_entry(session, %{type: :call_finished, data: %{call_id: id} = data}) do
     call = session.calls[id]
 

@@ -8,7 +8,11 @@ defmodule Shifu.Kernel.State do
     * `skipped` - the last crash of each plugin with `on_crash: :skip` that broke with
       every try. They are not called any more until the line is started again.
     * `forked_at` - when the line was opened, if it is a fork
-    * `ended` - how the last Run of the line ended
+    * `last_input` - the position of the last input on the path, without those that a
+      rewind has left
+    * `last_run` - how the last Run of the line ended
+    * `restarts` - how often in a row Runs of the line were cut off by a crash
+    * `closed?` - the Session was closed, and no Run has started or gone on since
     * `reported` - what a fork has concluded with, once that is on its line
   """
 
@@ -31,7 +35,10 @@ defmodule Shifu.Kernel.State do
     field :lines, Lines.t(), default: %Lines{}
     field :skipped, %{optional(Plugin.id()) => PluginCrash.t()}, default: %{}
     field :forked_at, DateTime.t()
-    field :ended, {reason :: term(), meta :: map()}
+    field :last_input, Entry.position()
+    field :last_run, {Entry.status(), reason :: term()}
+    field :restarts, non_neg_integer(), default: 0
+    field :closed?, boolean(), default: false
     field :reported, {Entry.outcome(), term()}
   end
 
@@ -59,8 +66,16 @@ defmodule Shifu.Kernel.State do
 
   def record(%__MODULE__{} = state, entry) do
     session = state.session |> Session.record(entry) |> Session.prune(entry)
-    %{note(state, entry) | lines: Lines.add(state.lines, entry), session: session}
+    %{note_on_path(state, entry) | lines: Lines.add(state.lines, entry), session: session}
   end
+
+  @doc "The same as `note/2` for an entry that is on the path of the line."
+  @spec note_on_path(t(), Entry.t()) :: t()
+  def note_on_path(%__MODULE__{} = state, %Entry{type: :input_received, data: data} = entry)
+      when data.source != "rewind",
+      do: %{note(state, entry) | last_input: Entry.position(entry)}
+
+  def note_on_path(%__MODULE__{} = state, %Entry{} = entry), do: note(state, entry)
 
   @doc "Takes note of what an entry says of the line itself, which the Session doesn't keep."
   @spec note(t(), Entry.t()) :: t()
@@ -70,11 +85,29 @@ defmodule Shifu.Kernel.State do
       ),
       do: %{state | forked_at: entry.written_at}
 
+  def note(%__MODULE__{session: %{line: line}} = state, %Entry{type: :run_started, line: line}),
+    do: %{state | closed?: false}
+
   def note(
         %__MODULE__{session: %{line: line}} = state,
         %Entry{type: :run_finished, line: line, data: data}
       ),
-      do: %{state | ended: {data.reason, data.meta}}
+      do: %{
+        state
+        | last_run: {data.status, data.reason},
+          restarts: if(data.status == :failed, do: state.restarts, else: 0)
+      }
+
+  def note(
+        %__MODULE__{session: %{line: line}} = state,
+        %Entry{type: :run_restarted, line: line, data: data}
+      ) do
+    count = if data.reason == :session_closed, do: 0, else: 1
+    %{state | restarts: state.restarts + count, closed?: false}
+  end
+
+  def note(%__MODULE__{session: %{line: line}} = state, %Entry{type: :session_closed, line: line}),
+      do: %{state | closed?: true}
 
   def note(
         %__MODULE__{session: %{line: line}} = state,

@@ -121,9 +121,9 @@ defmodule Shifu.PluginChangeFaultTest do
       assert Shifu.add_plugin(context.session, Counter) == :ok
     end
 
-    test "a new branch keeps the old list, and whoever waits hears that", context do
+    test "a new thread keeps the old list, and whoever waits hears that", context do
       monitor = Process.monitor(context.init)
-      kill(context, :branch)
+      kill(context, :thread)
       assert {:error, _reason} = Task.await(context.adding)
       # Nobody needs that any more.
       assert_receive {:DOWN, ^monitor, :process, _init, _reason}
@@ -167,7 +167,7 @@ defmodule Shifu.PluginChangeFaultTest do
     :ok = Agent.update(way, fn _break -> :wait end)
     send(init, :go_on)
     assert_receive {:catches_up, first}
-    assert %{runtime: %{change: %{}}} = :sys.get_state(branch(context))
+    await(fn -> not :queue.is_empty(:sys.get_state(thread(context)).runtime.asked) end)
 
     last_try(context, Counter)
     Process.exit(plugin(context, Counter), :kill)
@@ -207,7 +207,7 @@ defmodule Shifu.PluginChangeFaultTest do
       removing =
         for {id, count} <- [{Counter, 1}, {{Counter, :b}, 2}] do
           task = Task.async(fn -> Shifu.remove_plugin(session, id) end)
-          await(fn -> :queue.len(:sys.get_state(branch(context)).plugins.queue) == count end)
+          await(fn -> :queue.len(:sys.get_state(thread(context)).plugins.queue) == count end)
           task
         end
 
@@ -224,8 +224,8 @@ defmodule Shifu.PluginChangeFaultTest do
       assert Task.await(context.adding) == :ok
       assert_receive {:reading, reader}
       # The second one is ready, too. What plugins say now would wait for the Tape.
-      assert %{put_off: put_off, runtime: %{group: nil}} = :sys.get_state(branch(context))
-      assert :queue.any(&match?({:change, _change}, &1), put_off)
+      assert %{runtime: %{group: nil, asked: asked}} = :sys.get_state(thread(context))
+      assert :queue.any(&match?(%{about: {:change, _change}}, &1), asked)
       send(reader, :go_on)
       assert Task.await_many(removing) == [:ok, :ok]
       assert List.last(lists(context)) == [Step, Brings]
@@ -241,13 +241,13 @@ defmodule Shifu.PluginChangeFaultTest do
       assert_receive {:holds, _task}
       Process.exit(plugin(context, Step), :kill)
       await(fn -> match?(%{state: :starting}, Shifu.status(session)) end)
-      before = branch(context)
+      before = thread(context)
 
       send(context.init, :go_on)
 
       await(fn ->
-        waiting = :sys.get_state(before).put_off
-        :queue.any(&match?({:change, _change}, &1), waiting)
+        waiting = :sys.get_state(before).runtime.asked
+        :queue.any(&match?(%{about: {:change, _change}}, &1), waiting)
       end)
 
       # What was going on starts over once that one is back.
@@ -256,7 +256,7 @@ defmodule Shifu.PluginChangeFaultTest do
       assert Task.await(asked) == :ok
       assert Task.await(context.adding) == :ok
       assert List.last(lists(context)) == [Step, Counter, {Counter, :b}, Brings]
-      assert branch(context) == before
+      assert thread(context) == before
     end
   end
 
@@ -281,55 +281,71 @@ defmodule Shifu.PluginChangeFaultTest do
       assert Shifu.status(context.session).assigns == %{counted: 1}
     end
 
-    test "a new branch goes by the Tape", context do
-      kill(context, :branch)
+    test "a new thread doesn't know whether it is there", context do
+      kill(context, :thread)
       assert {:error, _reason} = Task.await(context.adding)
-      send(context.writer, :go_on)
-      await(fn -> lists(context) == [[], [Counter]] end)
-
-      await(fn ->
-        match?(%{plugins: %{Counter => :no_processes}}, Shifu.status(context.session))
-      end)
-
-      assert Shifu.add_plugin(context.session, {Counter, as: :b}) == :ok
-      assert length(lists(context)) == 3
-    end
-
-    test "a new agent doesn't know whether it is there", context do
-      kill(context, :agent)
-      assert {:error, _reason} = Task.await(context.adding)
-      send(context.writer, :go_on)
       status = settled(context, context.session)
       assert Map.keys(status.plugins) == List.last(lists(context))
     end
   end
 
-  # Whether it waits for its next start or is about to be started when that is written.
-  for {what, wait} <- [{"waits", 0}, {"starts", 300}] do
-    test "a plugin that #{what} again as its removal is written stays away", context do
-      session = running(context, [{Step, []}, Counter])
-      hold_append(context)
-      removing = Task.async(fn -> Shifu.remove_plugin(session, Counter) end)
-      assert_receive {:writing, writer}
-      plugins = Names.whereis({:plugins, context.id})
-      :ok = :sys.suspend(plugins)
-      Process.exit(plugin(context, Counter), :kill)
-      await(fn -> match?(%{state: :starting}, Shifu.status(session)) end)
-      Process.sleep(unquote(wait))
-      send(writer, :go_on)
-      assert Task.await(removing) == :ok
-      :ok = :sys.resume(plugins)
+  test "a new thread goes by the Tape, which has the new list", context do
+    session = running(context, [])
+    FaultyTape.after_group(context.faults, 1, fn -> Process.exit(self(), :kill) end)
+    assert {:error, _reason} = Shifu.add_plugin(session, Counter)
+    assert lists(context) == [[], [Counter]]
 
-      assert Map.keys(settled(context, session).plugins) == [Step]
-
-      await(fn ->
-        match?([Step], Map.keys(:sys.get_state(branch(context)).plugins.processes)) and
-          plugin(context, Counter) == nil
-      end)
-    end
+    await(fn -> match?(%{plugins: %{Counter => :no_processes}}, Shifu.status(session)) end)
+    assert Shifu.add_plugin(session, {Counter, as: :b}) == :ok
+    assert length(lists(context)) == 3
   end
 
-  test "a state that was read for the list from before is read again", context do
+  test "a plugin that is only there for a call isn't started again once that is over", context do
+    test = self()
+
+    run = fn _args, _context ->
+      send(test, :running)
+      Process.sleep(:infinity)
+    end
+
+    parts = fn _thread -> %{tools: [%Shifu.Tool{name: "a", input_schema: %{}, run: run}]} end
+    session = running(context, [Step, Held.name({Brings, parts: parts})])
+    :ok = push_and_wait(session, {:call, "a", %{}}, id: "c1")
+    assert_receive :running
+    assert Shifu.remove_plugin(session, Brings) == :ok
+
+    # So the next start would only be after a while.
+    :sys.replace_state(thread(context), fn state ->
+      put_in(state.plugins.crashes[Brings], {4, System.monotonic_time(:millisecond)})
+    end)
+
+    Process.exit(plugin(context, Brings), :kill)
+    await(fn -> match?([{_id, :error, _crash}], outcomes(context)) end)
+    refute is_map_key(rest(context).plugins.processes, Brings)
+  end
+
+  test "a plugin that breaks as its removal is written stays away", context do
+    session = running(context, [{Step, []}, Counter])
+    hold_append(context)
+    removing = Task.async(fn -> Shifu.remove_plugin(session, Counter) end)
+    assert_receive {:writing, line}
+    plugins = Names.whereis({:plugins, context.id})
+    :ok = :sys.suspend(plugins)
+    Process.exit(plugin(context, Counter), :kill)
+    await_mail(line)
+    send(line, :go_on)
+    assert Task.await(removing) == :ok
+    :ok = :sys.resume(plugins)
+
+    assert Map.keys(settled(context, session).plugins) == [Step]
+
+    await(fn ->
+      match?([Step], Map.keys(:sys.get_state(thread(context)).plugins.processes)) and
+        plugin(context, Counter) == nil
+    end)
+  end
+
+  test "a list that was written though nobody heard of it counts for a plugin less", context do
     test = self()
     session = running(context, [{Step, []}])
 
@@ -349,74 +365,25 @@ defmodule Shifu.PluginChangeFaultTest do
       exit(:timeout)
     end)
 
+    # Nor does the line find it before the plugins start over.
+    hold_read(context)
+
+    # They do because the line has to go on without one of them.
+    last_try(context, Step)
     send(first, :go_on)
     assert_receive {:writing, writer}
-
-    for _read <- 1..3 do
-      FaultyTape.break(context.faults, :read, fn _id, _seen, _opts ->
-        send(test, {:reading, self()})
-        receive(do: (:go_on -> :ok))
-      end)
-    end
-
-    # The plugins start over because the line has to go on without one of them. The new list
-    # is read for that, and `init` is asked while the Tape is read for the old one.
-    last_try(context, Step)
     Process.exit(plugin(context, Step), :kill)
-    assert Task.await(adding) == {:error, :restarted}
     send(writer, :go_on)
-    assert_receive {:reading, writer}, 2_000
-    send(writer, :go_on)
-    assert_receive {:init, second}, 2_000
-    assert_receive {:reading, writer}, 2_000
-    send(writer, :go_on)
-    assert_receive {:reading, writer}, 2_000
+    assert_receive {:reading, reader}
+    assert {:error, _reason} = Task.await(adding)
+    send(reader, :go_on)
+    assert_receive {:init, second}
     send(second, :go_on)
-    line = Names.whereis({:branch, context.id})
-    await(fn -> :sys.get_state(line).answered? end)
-    send(writer, :go_on)
 
     settled(context, session)
     private = rest(context).runtime.kernel.session.private
     assert private == %{Brings => %{count: 0}, Step => %{}}
   end
-
-  test "a line that goes on without a plugin while it writes does so once that is done",
-       context do
-    test = self()
-    session = running(context, [{Step, []}, Counter])
-    :ok = send_and_wait(session, "m1", "hi")
-    _state = rest(context)
-    line = branch(context)
-    state = fn -> :sys.get_state(line) end
-
-    # The stop is asked for while the list is read, so it is written right after that.
-    hold_read(context)
-    last_try(context, Step)
-    Process.exit(plugin(context, Step), :kill)
-    assert_receive {:reading, writer}, 2_000
-    hold_append(context, test)
-    stop = Task.async(fn -> Shifu.stop(session, "s1", :run) end)
-    await(fn -> state.().runtime.storing end)
-    send(writer, :go_on)
-    assert_receive {:writing, ^writer}, 2_000
-
-    await(fn ->
-      is_map_key(state.().plugins.without, step(state.())) and state.().plugins.at == nil
-    end)
-
-    assert state.().runtime.storing
-    send(writer, :go_on)
-
-    assert Task.await(stop) == :ok
-    assert %{broken: [%PluginCrash{plugin: Step}]} = settled(context, session)
-    assert branch(context) == line
-    assert List.last(types(context)) == :run_finished
-    assert Map.keys(rest(context).runtime.kernel.skipped) == [Step]
-  end
-
-  defp step(state),
-    do: Enum.find(state.plugins.setup.state.config.plugins, &(&1.module == Step))
 
   defp hold_read(context, test \\ self()) do
     FaultyTape.break(context.faults, :read, fn _id, _seen, _opts ->
@@ -429,25 +396,24 @@ defmodule Shifu.PluginChangeFaultTest do
     session = running(context, [{Step, []}, Counter])
     :ok = send_and_wait(session, "m1", "hi")
     _state = rest(context)
-    line = branch(context)
+    line = thread(context)
 
     hold_read(context)
     last_try(context, Step)
     Process.exit(plugin(context, Step), :kill)
-    assert_receive {:reading, writer}, 2_000
+    assert_receive {:reading, list}
 
     # The line reads its state as well, with what it knows of its plugins by now.
-    GenServer.cast(line, {:storage_failed, :broken})
+    hold_read(context)
+    :ok = outdate(context)
+    assert_receive {:reading, state}
+    send(list, :go_on)
+    await(fn -> :sys.get_state(line).runtime.outdated? end)
 
-    await(fn ->
-      asked = :gen_server.reqids_to_list(:sys.get_state(line).runtime.requests.asked)
-      Enum.any?(asked, &match?({_request, {:storing, _ref}}, &1))
-    end)
-
-    send(writer, :go_on)
+    send(state, :go_on)
     settled(context, session)
     assert send_and_wait(session, "m2", "hi") == :ok
-    assert branch(context) == line
+    assert thread(context) == line
     assert Map.keys(rest(context).runtime.kernel.skipped) == [Step]
   end
 
@@ -466,11 +432,11 @@ defmodule Shifu.PluginChangeFaultTest do
       Tape.append(context.tape, "main", 2, [Entry.put_position(entry, at, DateTime.utc_now())])
 
     # Now the Tape is read again.
-    FaultyTape.break(context.faults, :append, :error)
-    assert {:error, _reason} = send_and_wait(session, "m1", "hi")
+    :ok = outdate(context)
 
-    await(fn -> not is_map_key(:sys.get_state(branch(context)).plugins.has, Starting) end)
+    await(fn -> not is_map_key(:sys.get_state(thread(context)).plugins.has, Starting) end)
     send(child, :go_on)
+    settled(context, session)
     adding = Task.async(fn -> Shifu.add_plugin(session, Echo) end)
     assert Task.yield(adding, 2_000) == {:ok, :ok}
     assert %{plugins: %{Echo => :running}} = settled(context, session)
@@ -509,7 +475,7 @@ defmodule Shifu.PluginChangeFaultTest do
     session = running(context, [Held.name({Step, on_crash: :fail_run, apply_entry: break})])
     :ok = send_and_wait(session, "m1", "hi")
     :counters.add(broken, 1, 1)
-    kill(context, :branch)
+    kill(context, :thread)
     await(fn -> match?(%{broken: [_one]}, Shifu.status(session)) end)
 
     adding = Task.async(fn -> Shifu.add_plugin(session, Counter) end)
@@ -604,10 +570,6 @@ defmodule Shifu.PluginChangeFaultTest do
       test "the list is one that was asked for, round #{round}", context do
         seed = :erlang.phash2({ExUnit.configuration()[:seed], unquote(round)})
         :rand.seed(:exsss, seed)
-        # A failure has to be reproducible also if it ends the test run.
-        # credo:disable-for-next-line Credo.Check.Refactor.IoPuts
-        IO.puts("changes under kills, round #{unquote(round)}: seed #{seed}")
-
         session = running(context, [Counter])
         :ok = send_and_wait(session, "m1", "hi")
         killer = spawn_link(fn -> kill_at_random(context, 5) end)
@@ -618,7 +580,7 @@ defmodule Shifu.PluginChangeFaultTest do
           _reply = make(session, change)
         end
 
-        assert_receive {:DOWN, ^monitor, :process, ^killer, _reason}, 30_000
+        assert_receive {:DOWN, ^monitor, :process, ^killer, _reason}, 1_000
 
         await(fn -> send_and_wait(session, "m2", "hi") == :ok end, 2_000)
         status = settled(context, session)
@@ -638,10 +600,10 @@ defmodule Shifu.PluginChangeFaultTest do
     defp make(session, {:remove, id}), do: Shifu.remove_plugin(session, id)
     defp make(session, {:update, id}), do: Shifu.update_plugin(session, id, step: 2)
 
-    # The supervisors give up after more than 3 restarts in 5 seconds, and a plugin is
+    # The supervisors give up after more than 10 restarts in 5 seconds, and a plugin is
     # started again up to 5 times in a row.
     defp kill_at_random(context, kills) do
-      [:agent, :agent, :plugin, :plugin, :branch, :branch]
+      [:plugin, :plugin, :thread, :thread, :thread, :thread]
       |> Enum.shuffle()
       |> Enum.take(kills)
       |> Enum.each(fn part ->

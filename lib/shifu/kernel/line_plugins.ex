@@ -49,9 +49,9 @@ defmodule Shifu.Kernel.LinePlugins do
   before asks an `init` that breaks up to 5 more times.
 
   After that `:on_crash` of the plugin counts: the line goes on without it, or is given up.
-  For the main line that is the Session, see `Shifu.Kernel.Agent`, and for a fork the call
-  that opened it. A Tape that can't be read doesn't count for that: the agent knows how long
-  that goes on.
+  For the main line that is the Session, see `Shifu.Kernel.Thread`, and for a fork the call
+  that opened it. A Tape that can't be read doesn't count for that: the main line knows how
+  long that goes on.
   """
 
   use TypedStructor
@@ -69,15 +69,18 @@ defmodule Shifu.Kernel.LinePlugins do
   alias Shifu.Kernel.PluginList
   alias Shifu.Kernel.PluginState
   alias Shifu.Kernel.Plugins
-  alias Shifu.Kernel.Requests
   alias Shifu.Kernel.Runtime
   alias Shifu.Kernel.Setup
   alias Shifu.Kernel.State
+  alias Shifu.Kernel.Storage
   alias Shifu.PluginCrash
+  alias Shifu.Tape
 
   @main Lines.main()
 
-  # Until a plugin that broke is tried again, twice as long each time.
+  # Until a plugin that broke is started again, each time.
+  @restart_delay 1_000
+  # Until the Tape is read again, the first time, and twice as long each time after that.
   @first_retry 200
   # After the first time.
   @retries 5
@@ -95,8 +98,7 @@ defmodule Shifu.Kernel.LinePlugins do
   What the line has to do about it.
 
     * `{:setup, setup}` - go by this
-    * `{:not_set_up, reason}` - decide what comes of it, as the plugins of a line that never
-      worked can't be had. `retry/1` has them asked again.
+    * `{:not_set_up, reason}` - end, as the plugins of a line that never worked can't be had
     * `{:give_up, reason}` - end, as they can't be had with the last try either
     * `:over_again` - ask no plugin until the next setup. A change that was handed over
       comes to nothing.
@@ -105,7 +107,7 @@ defmodule Shifu.Kernel.LinePlugins do
       or `not_written/2`
     * `{:refused, from, reason}` - tell who waits for a change
     * `{:notice, notice}` - tell the subscribers
-    * `{:storage_failed, reason}` - tell the agent
+    * `{:storage_failed, reason}` - tell the main line
     * `{:gone, plugin, pid}` - that process broke, and whatever it ran has ended
   """
   @type event ::
@@ -161,12 +163,12 @@ defmodule Shifu.Kernel.LinePlugins do
       * `setup` - what the line has now
       * `base` - the list on the Tape when that was read
       * `worked?` - the line has had a setup, maybe with another process than this one
-      * `error` - why there is none, while the line decides about that
+      * `reading` - the task that reads the list
       * `unread?` - the Tape couldn't be read the last time
       * `tries` - how often what went wrong did: the `init` of each plugin, `:setup` for
         what they bring together, `:tape` for the Tape
       * `broke` - the plugin whose `init` broke last
-      * `given_up` - why, once the last try has failed: `{:gone, reason}`
+      * `given_up?` - the last try has failed
       * `without` - the crash of each plugin that the line goes on without
       * `change` - asked and on its way to the Tape
       * `queue` - the changes that wait
@@ -186,9 +188,12 @@ defmodule Shifu.Kernel.LinePlugins do
     field :session_id, String.t(), enforce: true
     field :line, Entry.line(), enforce: true
     field :hibernate_after, timeout(), enforce: true
+    field :plugin_restart_delay, non_neg_integer(), default: @restart_delay
+    field :leftover_timeout, non_neg_integer(), enforce: true
     field :args, (-> map())
     field :given, PluginList.given()
-    field :requests, Requests.t(), enforce: true
+    field :tape, Tape.t(), enforce: true
+    field :reading, reference()
 
     field :at,
           :supervisor | :list | {:parent, PluginList.t() | nil} | :pause,
@@ -204,11 +209,10 @@ defmodule Shifu.Kernel.LinePlugins do
     field :setup, Setup.t()
     field :base, PluginList.t()
     field :worked?, boolean(), default: false
-    field :error, {:error, term()}
     field :unread?, boolean(), default: false
     field :tries, %{optional(Shifu.Plugin.id() | :setup | :tape) => pos_integer()}, default: %{}
     field :broke, PluginConfig.t()
-    field :given_up, {:gone, term()}
+    field :given_up?, boolean(), default: false
     field :without, %{optional(PluginConfig.t()) => PluginCrash.t()}, default: %{}
     field :change, change()
     field :queue, :queue.queue({Runtime.from(), PluginList.change()}), default: :queue.new()
@@ -230,19 +234,22 @@ defmodule Shifu.Kernel.LinePlugins do
 
   @doc """
   Knows nothing yet, and waits for `supervised/1`. Takes the options of
-  `Shifu.Kernel.Branch`.
+  `Shifu.Kernel.Thread`, and whether another process of the line has had a setup.
   """
-  @spec new(keyword()) :: t()
-  def new(opts) do
+  @spec new(keyword(), boolean()) :: t()
+  def new(opts, worked?) do
     fork = opts[:fork]
 
     struct!(__MODULE__,
       session_id: opts[:id],
       line: opts[:line],
+      worked?: worked?,
       hibernate_after: Keyword.get(opts, :hibernate_after, :infinity),
+      plugin_restart_delay: Keyword.get(opts, :plugin_restart_delay, @restart_delay),
+      leftover_timeout: Keyword.fetch!(opts, :leftover_timeout),
       args: fork && fork.args,
       given: opts[:given] && opts[:given].(),
-      requests: Requests.new(opts[:id])
+      tape: opts[:tape]
     )
   end
 
@@ -265,20 +272,6 @@ defmodule Shifu.Kernel.LinePlugins do
   @spec starting?(t()) :: boolean()
   def starting?(%__MODULE__{states: states}),
     do: Enum.any?(states, &match?({_plugin, :starting}, &1))
-
-  @doc "What an agent that started again has to know, if anything."
-  @spec outcome(t()) :: {:ok, Setup.t()} | {:error, term()} | {:gone, term()} | nil
-  def outcome(%__MODULE__{given_up: {:gone, reason}}), do: {:gone, reason}
-  def outcome(%__MODULE__{setup: %Setup{} = setup}), do: {:ok, setup}
-  def outcome(%__MODULE__{error: error}), do: error
-
-  @doc "Has the plugins asked again that couldn't be had."
-  @spec retry(t()) :: t()
-  def retry(%__MODULE__{error: {:error, reason}} = plugins),
-    do: failed(%{plugins | worked?: true}, reason)
-
-  # An agent that started again has said so, too.
-  def retry(%__MODULE__{} = plugins), do: plugins
 
   @doc "Changes the list, once its turn comes. An event says what came of it."
   @spec change(t(), Runtime.from(), PluginList.change()) :: t()
@@ -429,15 +422,13 @@ defmodule Shifu.Kernel.LinePlugins do
   defp monitored?({_id, {:leaving, monitor}}, monitor), do: true
   defp monitored?(_another, _monitor), do: false
 
-  defp answer(plugins, message) do
-    case Requests.answer(plugins.requests, message) do
-      {:ok, :plugin_list, answer, requests} ->
-        {:ok, on_tape(%{plugins | requests: requests}, answer)}
-
-      :none ->
-        :none
-    end
+  defp answer(%{reading: ref} = plugins, {ref, answer}) when ref != nil do
+    Process.demonitor(ref, [:flush])
+    unread? = match?({:error, _reason}, answer)
+    {:ok, decide(%{plugins | at: nil, reading: nil, unread?: unread?}, answer)}
   end
+
+  defp answer(_plugins, _message), do: :none
 
   # What this has sent itself
   defp due(%{at: :pause} = plugins, :read_again), do: read(plugins)
@@ -468,16 +459,13 @@ defmodule Shifu.Kernel.LinePlugins do
     %{plugins | job: nil, asking: nil, change: nil} |> event(:over_again) |> read() |> publish()
   end
 
-  defp read(plugins) do
-    requests = Requests.ask(plugins.requests, {:plugin_list, plugins.line}, :plugin_list)
-    %{plugins | at: :list, error: nil, requests: requests}
+  # One that is still going on is too old by then.
+  defp read(%{tape: tape, line: line} = plugins) do
+    %Task{ref: ref} =
+      Task.async(fn -> Crash.private(fn -> Storage.plugin_list(tape, line) end) end)
+
+    %{plugins | at: :list, reading: ref}
   end
-
-  defp on_tape(%{at: :list} = plugins, answer),
-    do: decide(%{plugins | at: nil, unread?: match?({:error, _reason}, answer)}, answer)
-
-  # It was asked again since, or waits before it does.
-  defp on_tape(plugins, _late), do: plugins
 
   defp decide(plugins, {:error, reason}), do: failed(plugins, reason)
 
@@ -615,7 +603,7 @@ defmodule Shifu.Kernel.LinePlugins do
   end
 
   # A rewind waits for the forks to be done, so what they still hold doesn't count.
-  defp ends_shared?(_plugins, {_ref, _rewind}, _ids), do: false
+  defp ends_shared?(_plugins, {_from, %{}}, _ids), do: false
 
   defp ends_shared?(plugins, _from, ids) do
     held = plugins.sharers |> Map.values() |> Enum.concat()
@@ -658,7 +646,7 @@ defmodule Shifu.Kernel.LinePlugins do
        when worked? or (line != @main and (base != nil or unread?)) do
     what = what(plugins, reason)
     count = Map.get(plugins.tries, what, 0) + 1
-    plugins = %{plugins | error: nil, tries: Map.put(plugins.tries, what, count)}
+    plugins = %{plugins | tries: Map.put(plugins.tries, what, count)}
 
     # Only what went wrong this time is counted, as it may hide another one.
     plugins =
@@ -668,11 +656,11 @@ defmodule Shifu.Kernel.LinePlugins do
 
     cond do
       what == :tape ->
-        delay = min(delay(min(count, 10)), @last_retry)
+        delay = min(@first_retry * Integer.pow(2, min(count, 10) - 1), @last_retry)
         plugins |> event({:storage_failed, reason}) |> pause(delay)
 
       count <= @retries ->
-        pause(plugins, delay(count))
+        pause(plugins, plugins.plugin_restart_delay)
 
       what == :setup ->
         give_up(plugins, reason)
@@ -683,13 +671,11 @@ defmodule Shifu.Kernel.LinePlugins do
   end
 
   defp failed(plugins, reason),
-    do: event(%{plugins | error: {:error, reason}}, {:not_set_up, reason})
+    do: event(plugins, {:not_set_up, reason})
 
   defp what(%{unread?: true}, _reason), do: :tape
   defp what(_plugins, %PluginCrash{plugin: id}), do: id
   defp what(_plugins, _reason), do: :setup
-
-  defp delay(count), do: @first_retry * Integer.pow(2, count - 1)
 
   defp pause(plugins, delay) do
     later(:read_again, delay)
@@ -706,7 +692,7 @@ defmodule Shifu.Kernel.LinePlugins do
   end
 
   defp give_up(plugins, reason),
-    do: event(%{plugins | given_up: {:gone, reason}}, {:give_up, reason})
+    do: event(%{plugins | given_up?: true}, {:give_up, reason})
 
   # The `Shifu.Kernel.Plugin` of each plugin
 
@@ -719,7 +705,10 @@ defmodule Shifu.Kernel.LinePlugins do
       hibernate_after: plugins.hibernate_after
     }
 
-    put_in(plugins.processes[id], {:starting, Plugins.start_plugin(arg)})
+    put_in(
+      plugins.processes[id],
+      {:starting, Plugins.start_plugin(arg, plugins.leftover_timeout)}
+    )
   end
 
   defp started(plugins, id, {:ok, pid}) do
@@ -874,7 +863,7 @@ defmodule Shifu.Kernel.LinePlugins do
       |> put_in([Access.key(:states), crash.plugin], :starting)
       |> event(:down)
       |> publish()
-      |> start_later(crash.plugin, delay(count))
+      |> start_later(crash.plugin, plugins.plugin_restart_delay)
       |> go_on()
     else
       over(%{plugins | crashes: Map.delete(plugins.crashes, crash.plugin)}, plugin, crash)
@@ -986,7 +975,7 @@ defmodule Shifu.Kernel.LinePlugins do
   # What waits until nothing is about to change
 
   defp next(
-         %{setup: %{}, at: nil, job: nil, change: nil, left: [], telling: nil, given_up: nil} =
+         %{setup: %{}, at: nil, job: nil, change: nil, left: [], telling: nil, given_up?: false} =
            plugins
        ),
        do: plugins |> answer_forks() |> next_change()
@@ -1031,7 +1020,7 @@ defmodule Shifu.Kernel.LinePlugins do
     known = if settled?(plugins), do: plugins.keys
 
     _value =
-      Registry.update_value(Shifu.Registry, {:branch, key(plugins)}, fn _before -> known end)
+      Registry.update_value(Shifu.Registry, {:thread, key(plugins)}, fn _before -> known end)
 
     plugins
   end
@@ -1055,7 +1044,7 @@ defmodule Shifu.Kernel.LinePlugins do
   defp cast_parent(%{line: @main}, _message), do: :ok
 
   defp cast_parent(plugins, message),
-    do: GenServer.cast(Names.via({:branch, parent_key(plugins)}), message)
+    do: GenServer.cast(Names.via({:thread, parent_key(plugins)}), message)
 
   defp tell_sharers(plugins) do
     for {fork, _ids} <- plugins.sharers, do: GenServer.cast(fork, :share_again)

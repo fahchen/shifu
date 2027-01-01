@@ -103,10 +103,10 @@ defmodule Shifu.Model.EditedAnswerTest do
     session = start_with(context, [Late, Anthropic], [events])
 
     :ok = send_and_wait(session, "m1", "go")
-    await(fn -> Shifu.status(session).wait == :model_failed end)
+    await(fn -> model_failed?(context) end)
 
     assert %{outcome: :result_denied, value: %{was: :ok, reason: {:changed_after, Shifu.Model}}} =
-             List.last(entries(context)).data
+             Enum.at(entries(context), 3).data
 
     refute written(context) =~ "sk-1"
   end

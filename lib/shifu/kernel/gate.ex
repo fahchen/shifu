@@ -253,8 +253,9 @@ defmodule Shifu.Kernel.Gate do
     do: type == :call_requested and data.background
 
   # Whoever sent it gets the reason, so nobody has to find it on the Tape.
-  defp deny(_draft, %Entry{type: :call_requested, data: %{source: {:app, _id}}}, reason),
-    do: {:deny, reason}
+  defp deny(_draft, %Entry{type: :call_requested, data: %{source: {from, _id}}}, reason)
+       when from in [:app, :call],
+       do: {:deny, reason}
 
   # What was added doesn't come along: it may hold what was denied.
   defp deny(draft, %Entry{type: :call_requested} = entry, reason) do

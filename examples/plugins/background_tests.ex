@@ -30,6 +30,10 @@ defmodule Shifu.Examples.BackgroundTests do
   def apply_entry(%{plugin: me} = session, %{type: :call_requested, data: %{source: me}} = entry),
     do: session |> put_private(:id, Shifu.Entry.position(entry)) |> put_private(:needed, false)
 
+  # Those that were cut off with the Run have no entry of their own.
+  def apply_entry(session, %{type: type} = entry) when type in [:run_restarted, :run_finished],
+    do: entry |> lost_calls(session) |> Enum.reduce(session, &apply_entry(&2, &1))
+
   def apply_entry(session, %{type: :call_finished, data: %{call_id: id}}) do
     call = session.calls[id]
     mine? = id == session.private.id
@@ -64,8 +68,9 @@ defmodule Shifu.Examples.BackgroundTests do
       tests == nil ->
         {:ok, [call("run_tests")]}
 
+      # Not for long. The Run stays open, so the next ones start in it.
       tests.stopping ->
-        :pass
+        {:wait, :tests}
 
       true ->
         {:ok, [stop_call(id)]}

@@ -38,7 +38,8 @@ defmodule Shifu.InvariantsTest do
   defp tool(name, answer, index \\ 1),
     do: call_requested(name, %{}, source: {{"main", answer}, index})
 
-  defp done, do: run_finished(:done)
+  defp run(kind \\ :model), do: run_started(kind, true)
+  defp done(run, status \\ :completed), do: run_finished({"main", run}, status)
   defp stop(target, id \\ "s1"), do: stop_requested(target, id)
 
   defp answer(id, tools \\ []),
@@ -54,32 +55,51 @@ defmodule Shifu.InvariantsTest do
   defp post(text),
     do: call_requested("slack_post", %{"text" => text}, source: SlackBridge, wake: false)
 
-  test "nothing is wrong with a Run that ends by itself, or by a stop" do
+  test "nothing is wrong with Runs that end by themselves, or by a stop" do
     assert check([
+             run(),
              input(),
              ask(),
-             answer(2, ["search"]),
-             tool("search", 3),
-             ok(4),
+             answer(3, ["search"]),
+             tool("search", 4),
+             ok(5),
+             done(1),
+             run(),
              ask(),
-             answer(6),
-             done()
+             answer(9),
+             done(8)
            ]) == []
 
     assert check([
+             run(),
              input(),
              ask(),
              stop(:run),
              input("m2"),
-             cancelled(2),
-             run_finished(:stopped),
+             cancelled(3),
+             done(1, :cancelled),
+             run(),
              ask(),
-             answer(7),
-             done()
+             answer(9),
+             done(8)
            ]) == []
 
     # Without a Run there is nothing to stop, and what is stopped twice is stopped.
-    assert check([stop(:run), input(), stop(:run), stop(:run), run_finished(:stopped)]) == []
+    stopped = [stop(:run), run(), input(), stop(:run), stop(:run), done(2, :cancelled)]
+    assert check(stopped) == []
+  end
+
+  test "of the start and the end of Runs" do
+    assert "a Run starts in another one (2)" in check([run(), run()])
+    assert "a Run ends that isn't open (1)" in check([done(1)])
+    assert "a Run ends that isn't open (3)" in check([run(), done(1), done(1)])
+    assert "a Run ends that isn't open (2)" in check([run(), done(5)])
+    assert "a call without a Run (1)" in check([tool("a", 9)])
+    refute "a call without a Run (2)" in check([run(), tool("a", 9)])
+
+    problem = "a Run is stopped and not cancelled, or the other way round"
+    assert "#{problem} (3)" in check([run(), stop(:run), done(1)])
+    assert "#{problem} (2)" in check([run(), done(1, :cancelled)])
   end
 
   test "of the kernel" do
@@ -87,7 +107,7 @@ defmodule Shifu.InvariantsTest do
 
     moves = [call_deferred({"main", 1}), call_deferred({"main", 1})]
     assert "a call is moved twice (1)" in check([tool("a", 9)] ++ moves)
-    assert "a Run ends before its calls (2)" in check([tool("a", 9), done()])
+    assert "a Run ends before its calls (3)" in check([run(), tool("a", 9), done(1)])
 
     background = call_requested("a", %{}, source: {{"main", 9}, 1}, background: true)
     problem = "a call for the background is in the foreground (1)"
@@ -96,7 +116,7 @@ defmodule Shifu.InvariantsTest do
     refute problem in check([background, call_finished({"main", 1}, :denied, :no)])
 
     assert "a call starts in a Run that is being stopped (3)" in check([
-             input(),
+             run(),
              stop(:run),
              ask()
            ])
@@ -150,25 +170,73 @@ defmodule Shifu.InvariantsTest do
   end
 
   test "of the loop" do
-    assert "two model requests at once (3)" in check([input(), ask(), ask()])
-    assert "the model is asked with nothing new (1)" in check([ask()])
-    assert "a request in the background (1)" in check([ask(), call_deferred({"main", 1})])
-    assert "a Run ends with news for the model (2)" in check([input(), done()])
+    asked = [run(), input(), ask()]
+    assert "two model requests at once (4)" in check(Enum.concat(asked, [ask()]))
 
-    fails = [input(), ask(), failed(2)]
-    assert check(fails, [], status: [run: %{}]) == []
-    assert "the model is asked after a failure (4)" in check(Enum.concat(fails, [ask()]))
-    again = [DefaultLoop.retry_model(), ask()]
-    refute "the model is asked after a failure (5)" in check(Enum.concat(fails, again))
+    assert "a Run asks the model too often (1)" in check(
+             Enum.concat(asked, [answer(3), input("m2"), ask()])
+           )
 
-    kept = [input(), ask(), stop(:run), answer(2), run_finished(:stopped)]
+    assert "a Run asks the model too often (1)" in check([run(:call), input(), ask()])
+    assert "the model is asked with nothing new (2)" in check([run(), ask()])
+
+    assert "a request in the background (3)" in check(
+             Enum.concat(asked, [call_deferred({"main", 3})])
+           )
+
+    failed = Enum.concat(asked, [failed(3)])
+    assert check(Enum.concat(failed, [done(1, :failed)])) == []
+    assert "a Run goes on after a failure (3)" in check(Enum.concat(failed, [done(1)]))
+
+    kept = [run(), input(), ask(), stop(:run), answer(3), done(1, :cancelled)]
     assert check(kept) == []
 
-    asked = [input(), ask(), answer(2, ["a"])]
-    assert "a tool starts twice ({3, 1})" in check(asked ++ [tool("a", 3), tool("a", 3)])
+    tools = Enum.concat(asked, [answer(3, ["a"])])
 
-    stopped = [stop(:run), run_finished(:stopped), tool("a", 3)]
-    assert "a tool starts after a stop (6)" in check(asked ++ stopped)
+    assert "a tool starts twice ({4, 1})" in check(
+             Enum.concat(tools, [tool("a", 4), tool("a", 4)])
+           )
+
+    late = [stop(:run), done(1, :cancelled), run(), tool("a", 4)]
+    assert "a tool starts after a stop (8)" in check(tools ++ late)
+
+    assert "a tool starts in another Run (7)" in check(
+             Enum.concat(tools, [done(1), run(), tool("a", 4)])
+           )
+  end
+
+  test "of what the model has yet to see" do
+    unseen = "the model is asked with nothing new"
+    asked = [run(), input(), ask()]
+
+    # A Run that didn't get an answer takes along what it was about, but nothing newer.
+    for {status, over} <- [failed: [failed(3)], cancelled: [stop(:run), cancelled(3)]] do
+      tape = asked ++ over ++ [done(1, status), run(), ask()]
+      last = length(tape)
+      assert "#{unseen} (#{last})" in check(tape)
+
+      newer = asked ++ [input("m2") | over] ++ [done(1, status), run(), ask()]
+      refute "#{unseen} (#{last + 1})" in check(newer)
+    end
+
+    stopped = [run(), input(), stop(:run), done(1, :cancelled), run(), ask()]
+    assert "#{unseen} (6)" in check(stopped)
+    refute "#{unseen} (6)" in check([run(:call) | tl(stopped)])
+
+    # The application may have it asked again after a failure, and only then.
+    again = [DefaultLoop.retry_model(), run(), ask()]
+    refute "#{unseen} (8)" in check(asked ++ [failed(3), done(1, :failed)] ++ again)
+    assert "#{unseen} (8)" in check(asked ++ [answer(3), done(1)] ++ again)
+
+    # Nor is a result if a stop came since, or if the application has started the call.
+    call = fn opts -> call_requested("search", %{}, [source: {:app, "c1"}] ++ opts) end
+    ended = &[run(:call), call.(&1), ok(2), done(1)]
+    assert "#{unseen} (6)" in check(ended.([]) ++ [run(), ask()])
+    refute "#{unseen} (6)" in check(ended.(wake: true) ++ [run(), ask()])
+    assert "#{unseen} (7)" in check(ended.(wake: true) ++ [stop(:run), run(), ask()])
+
+    alone = asked ++ [stop({"main", 3}), cancelled(3), done(1), run(), ask()]
+    assert "#{unseen} (8)" in check(alone)
   end
 
   test "of a budget of two" do
@@ -191,7 +259,7 @@ defmodule Shifu.InvariantsTest do
   end
 
   test "of a Session at rest" do
-    status = [held: [1], calls: %{{"main", 1} => 1}, broken: [1], run: %{}]
+    status = [held: [1], calls: %{{"main", 1} => 1}, broken: [1], run: %{id: 1}]
     result = check([input()], [], status: status)
     assert "a call is held for ever (2)" in result
     assert "a call never ends (2)" in result
@@ -201,51 +269,52 @@ defmodule Shifu.InvariantsTest do
   end
 
   test "of lint and approval" do
-    edit = [input(), ask(), answer(2, ["edit_file", "deploy"]), tool("edit_file", 3), ok(4)]
-    deploy = tool("deploy", 3, 2)
+    edit = [run(), input(), ask(), answer(3, ["edit_file", "deploy"])]
+    edit = edit ++ [tool("edit_file", 4), ok(5)]
+    deploy = tool("deploy", 4, 2)
     lint = call_requested("lint", %{}, source: AutoLint)
     plugins = [Approval, AutoLint]
 
-    result = check(edit ++ [deploy, tool("edit_file", 3, 3), done()], plugins)
-    assert "a change is deployed without a lint (6)" in result
-    assert "nobody approved a deploy (6)" in result
-    assert "a file changes while it is deployed (7)" in result
+    result = check(edit ++ [deploy, tool("edit_file", 4, 3), done(1)], plugins)
+    assert "a change is deployed without a lint (7)" in result
+    assert "nobody approved a deploy (7)" in result
+    assert "a file changes while it is deployed (8)" in result
 
-    assert "a lint starts while something else runs (7)" in check(edit ++ [ask(), lint], plugins)
-    assert "a change is never linted (6)" in check(Enum.concat(edit, [done()]), plugins)
+    assert "a lint starts while something else runs (8)" in check(edit ++ [ask(), lint], plugins)
+    assert "a change is never linted (7)" in check(Enum.concat(edit, [done(1)]), plugins)
 
     fine = [
-      decision("approved", {{"main", 3}, 2}),
+      decision("approved", {{"main", 4}, 2}),
       lint,
-      call_finished({"main", 7}, :ok, []),
+      call_finished({"main", 8}, :ok, []),
       deploy
     ]
 
     assert check(edit ++ fine, plugins) -- check(edit ++ fine) == []
 
     denied = [
-      decision("approved", {{"main", 3}, 2}),
-      decision("denied", {{"main", 3}, 2}),
+      decision("approved", {{"main", 4}, 2}),
+      decision("denied", {{"main", 4}, 2}),
       deploy
     ]
 
-    assert "nobody approved a deploy (8)" in check(edit ++ denied, plugins)
+    assert "nobody approved a deploy (9)" in check(edit ++ denied, plugins)
   end
 
   test "of tests in the background" do
-    edit = [input(), ask(), answer(2, ["edit_file"]), tool("edit_file", 3)]
+    edit = [run(), input(), ask(), answer(3, ["edit_file"]), tool("edit_file", 4)]
     tests = call_requested("run_tests", %{}, source: BackgroundTests)
     plugins = [BackgroundTests]
 
-    result = check(edit ++ [tests, tests, stop({"main", 4}, nil)], plugins)
-    assert "tests start during a change (5)" in result
-    assert "tests run twice at the same time (6)" in result
-    assert "a plugin stops a call of others (7)" in result
-    assert "tests never end (5)" in result
+    result = check(edit ++ [tests, tests, stop({"main", 5}, nil)], plugins)
+    assert "tests start during a change (6)" in result
+    assert "tests run twice at the same time (7)" in result
+    assert "a plugin stops a call of others (8)" in result
+    assert "tests never end (6)" in result
 
-    stopped = [ok(4), tests, stop(:run), cancelled(6), run_finished(:stopped)]
-    again = [input("m2"), ask(), answer(11), done()]
-    assert "a change is never tested (13)" in check(edit ++ stopped ++ again, plugins)
+    stopped = [ok(5), tests, stop(:run), cancelled(7), done(1, :cancelled)]
+    again = [run(), input("m2"), ask(), answer(13), done(11)]
+    assert "a change is never tested (15)" in check(edit ++ stopped ++ again, plugins)
   end
 
   test "of the backup" do
@@ -260,8 +329,8 @@ defmodule Shifu.InvariantsTest do
     fine = asked ++ [backup, ok(4), tool("edit_file", 3)]
     assert check(fine, plugins) -- check(fine) == []
 
-    stopped = asked ++ [stop(:run), run_finished(:stopped), input("m2"), backup]
-    assert "a backup nobody needs (7)" in check(stopped, plugins)
+    stopped = asked ++ [stop(:run), done(1, :cancelled), run(), input("m2"), backup]
+    assert "a backup nobody needs (8)" in check(stopped, plugins)
   end
 
   test "of secrets" do
@@ -332,7 +401,7 @@ defmodule Shifu.InvariantsTest do
     defp posted(entries), do: check([input(), ask(), answer(2) | entries], [SlackBridge])
 
     test "each is posted" do
-      assert "an answer is never posted (3)" in posted([done()])
+      assert "an answer is never posted (3)" in posted([done(1)])
       refute "an answer is never posted (3)" in posted([stop(:run)])
       refute "an answer is never posted (3)" in posted([post("answer 2")])
     end
@@ -342,9 +411,9 @@ defmodule Shifu.InvariantsTest do
     end
 
     test "none that came after a stop" do
-      late = [input(), ask(), stop(:run), answer(2), run_finished(:stopped)]
-      result = check(Enum.concat(late, [post("answer 2")]), [SlackBridge])
-      assert "an answer that came after a stop is posted (6)" in result
+      late = [run(), input(), ask(), stop(:run), answer(3), done(1, :cancelled)]
+      result = check(Enum.concat(late, [post("answer 3")]), [SlackBridge])
+      assert "an answer that came after a stop is posted (7)" in result
     end
 
     test "each once, unless it certainly failed" do

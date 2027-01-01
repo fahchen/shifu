@@ -15,12 +15,9 @@ defmodule Shifu.Kernel.Names do
   @type line :: String.t() | {String.t(), String.t()}
 
   @type key ::
-          {:session, String.t()}
-          | {:agent, String.t()}
-          | {:tape_writer, String.t()}
-          | {:branch_supervisor, line()}
-          | {:branch, line()}
-          | {:branches, line()}
+          {:session, line()}
+          | {:thread, line()}
+          | {:forks, line()}
           | {:plugins, line()}
           | {:plugin, line(), Plugin.id()}
           | {:plugin_children, line(), Plugin.id()}

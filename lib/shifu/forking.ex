@@ -19,9 +19,8 @@ defmodule Shifu.Forking do
   tools that ran in the part that was left, because what they changed outside of
   the Session, such as files, stays.
 
-  An input that the model hasn't seen is never left behind. If one has come since
-  the model was asked for the answer with the `rewind`, the call fails with
-  `:new_input`: the model sees the input next, and can ask again.
+  What comes in meanwhile waits for the next Run, so it isn't on the Tape yet and never left
+  behind.
 
   A mark is right after the answer that made it, once all of its calls have ended.
 
@@ -56,6 +55,9 @@ defmodule Shifu.Forking do
     |> naming(data, call)
     |> place(entry)
   end
+
+  def apply_entry(session, %{type: type} = entry) when type in [:run_restarted, :run_finished],
+    do: entry |> lost_calls(session) |> Enum.reduce(session, &apply_entry(&2, &1)) |> place(entry)
 
   def apply_entry(session, entry), do: place(session, entry)
 

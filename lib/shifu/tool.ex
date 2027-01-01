@@ -63,9 +63,9 @@ defmodule Shifu.Tool do
   with that, as `{:error, {:plugin_crashed, plugin}}`.
 
   A call doesn't outlive its node, nor a crash of its line. Then nobody knows what it did,
-  and it is `:unknown` with `:lost`, unless the tool has `:resend`: then it runs again. What
-  takes longer than that goes on elsewhere: `run` starts it and returns how to find it, and
-  the news come in as an input or a custom entry.
+  and it is `:unknown` with `:lost`, unless the tool has `:resend`, or another try left by its
+  `:max_retries`: then it runs again. What takes longer than that goes on elsewhere: `run`
+  starts it and returns how to find it, and the news come in as an input or a custom entry.
 
   ## Trying again
 
@@ -125,6 +125,22 @@ defmodule Shifu.Tool do
   call is in the background if `"background"` is `true`. What the fork concludes is
   the result of the call. See `Shifu.Forking`.
 
+  ## A tool that uses another one
+
+  `call/4` runs another tool from inside of this one, and waits for how that ends:
+
+      run: fn %{"path" => path}, context ->
+        case Shifu.Tool.call(context, "read_file", %{path: path}) do
+          {:ok, {:ok, text}} -> {:ok, summary(text)}
+          other -> {:error, other}
+        end
+      end
+
+  It is a call like any other: plugins are asked, it is on the Tape, and a stop ends it. It
+  doesn't wait for the next Run, and belongs to whatever this call belongs to: it moves to the
+  background along with it, and is stopped with it. If this call ends or is tried again before
+  the other one has ended, that is stopped, too. The model doesn't see it.
+
   ## Setting values
 
   A tool can set values in `assigns` of the Session, for plugins, other tools and the
@@ -170,14 +186,14 @@ defmodule Shifu.Tool do
   These tuples may have `assigns: %{key => value}` as a third element.
 
     * `{:rewind, to, text}` - takes the Session back, as `Shifu.rewind/3` does, and
-      leaves `text` there as an input. The Run goes on. `to` is a position on the
-      path of the line, `{"main", 0}` for a blank start, or `:last_input`, which is right after the last
-      input that no rewind has left. It waits for the other calls of the Run. If it
+      leaves `text` there as an input, which opens the next Run. `to` is a position on the
+      path of the line, `{"main", 0}` for a blank start, or `:last_input`, which is right
+      after the last input that no rewind has left. It waits for the other calls of the Run. If it
       can't be done, nothing goes back and the call is an `:error`: `:busy` with a
-      call in the background, or with another such call before it,
+      call in the background, with another such call before it, or if this one was asked for
+      from inside of another,
       `:in_background` if this one is, `{:no_such_position, to}`, `:no_input`,
-      `:stopped`, `:new_input` if an input has come that whoever asked for the call
-      hasn't seen, the reason of a plugin that denies the text, or what kept a
+      `:stopped`, the reason of a plugin that denies the text, or what kept a
       plugin from starting. See `Shifu.Forking`.
   """
   @type run :: (args :: term(), Context.t() -> result())
@@ -219,5 +235,21 @@ defmodule Shifu.Tool do
     field :resend, boolean(), default: false
     field :background, boolean(), default: false
     field :internal, boolean(), default: false
+  end
+
+  @doc """
+  Runs another tool from inside of the one whose context this is, see above.
+
+  It waits until that has ended, for as long as it takes. `{:ok, {outcome, value}}` is how,
+  see `t:Shifu.Entry.outcome/0`. `{:rejected, reason}` means that a plugin denied it or that
+  it is a mistake, as with `Shifu.push/3`. The source of the call is `{:call, call_id}`.
+
+  `:meta` is a map that is written with the call.
+  """
+  @spec call(Context.t(), String.t(), term(), meta: map()) ::
+          {:ok, {Entry.outcome(), term()}} | {:rejected, term()} | {:error, term()}
+  def call(%Context{} = context, tool, args, opts \\ []) do
+    entry = Entry.call_requested(tool, args, source: {:call, context.call_id})
+    Shifu.call_now(context.thread, context.line, put_in(entry.data.meta, opts[:meta] || %{}))
   end
 end

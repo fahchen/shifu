@@ -6,6 +6,7 @@ defmodule Shifu.Kernel.Rules do
   """
 
   alias Shifu.Entry
+  alias Shifu.Plugin
   alias Shifu.Session
   alias Shifu.Session.Call
 
@@ -16,7 +17,8 @@ defmodule Shifu.Kernel.Rules do
     * `:stopping` - the Run or the call is being stopped
     * `:not_open` - there is no such call, or it is finished
     * `:in_background` - the call is in the background already
-    * `:no_run` - there is no Run to finish
+    * `:no_run` - a call is requested without a Run, or the Run that is to end isn't open
+    * `:run_open` - there is a Run already
     * `:busy` - the Run still waits for a call
   """
   @type violation ::
@@ -25,21 +27,25 @@ defmodule Shifu.Kernel.Rules do
           | :not_open
           | :in_background
           | :no_run
+          | :run_open
           | :busy
 
   @keys %{
-    input_received: [:content, :input_id, :meta],
+    run_started: [:fresh, :kind, :meta],
+    run_restarted: [:again, :kept, :meta, :reason, :run],
+    run_finished: [:meta, :reason, :run, :status],
+    input_received: [:content, :input_id, :meta, :source],
     call_requested: [:args, :background, :meta, :source, :tool],
     call_deferred: [:call_id, :meta],
     call_finished: [:call_id, :meta, :outcome, :value],
     stop_requested: [:meta, :stop_id, :target],
-    run_finished: [:meta, :reason],
     assigns_changed: [:assigns, :beside, :by, :entry_id, :meta],
     custom_recorded: [:beside, :by, :data, :entry_id, :meta, :name],
     plugins_changed: [:forks, :given, :meta, :plugins, :tools],
     fork_started: [:from, :meta],
     thread_rewound: [:from, :meta, :rewind_id],
-    fork_reported: [:fork, :meta, :outcome, :value]
+    fork_reported: [:fork, :meta, :outcome, :value],
+    session_closed: [:meta]
   }
 
   # What a plugin may rewrite. Everything else says what the entry is.
@@ -80,8 +86,21 @@ defmodule Shifu.Kernel.Rules do
       Map.drop(one.data, @content) == Map.drop(other.data, @content)
   end
 
-  defp check(%{run: %{stopped_at: stop}}, :call_requested, _data) when stop != nil,
-    do: {:error, :stopping}
+  defp check(%{run: nil}, :run_started, _data), do: :ok
+  defp check(_session, :run_started, _data), do: {:error, :run_open}
+
+  # One from inside of another call goes with that.
+  defp check(session, :call_requested, %{source: {:call, holder}} = data) do
+    case open_call(session, holder) do
+      nil -> {:error, :not_open}
+      %Call{stopping: true} -> {:error, :stopping}
+      %Call{mode: :background} -> if(data.background, do: :ok, else: {:error, :no_run})
+      %Call{} -> :ok
+    end
+  end
+
+  defp check(%{run: nil}, :call_requested, _data), do: {:error, :no_run}
+  defp check(%{run: %{stopping: true}}, :call_requested, _data), do: {:error, :stopping}
 
   defp check(session, :call_deferred, data) do
     case open_call(session, data.call_id) do
@@ -105,16 +124,14 @@ defmodule Shifu.Kernel.Rules do
     end
   end
 
-  defp check(%{run: nil}, :run_finished, _data), do: {:error, :no_run}
+  # With any other status, what is still open ends with the Run.
+  defp check(%{run: %{id: run}} = session, :run_finished, %{run: run, status: status}),
+    do: if(status == :completed and Plugin.busy?(session), do: {:error, :busy}, else: :ok)
 
-  defp check(session, :run_finished, _data) do
-    waiting? =
-      Enum.any?(session.calls, fn {_id, call} ->
-        call.mode == :foreground and call.outcome == nil
-      end)
+  defp check(%{run: %{id: run}}, :run_restarted, %{run: run}), do: :ok
 
-    if waiting?, do: {:error, :busy}, else: :ok
-  end
+  defp check(_session, type, _data) when type in [:run_finished, :run_restarted],
+    do: {:error, :no_run}
 
   defp check(_session, _type, _data), do: :ok
 

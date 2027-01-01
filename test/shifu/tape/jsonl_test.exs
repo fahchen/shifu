@@ -98,7 +98,7 @@ defmodule Shifu.Tape.JsonlTest do
     # Each way to use it, and a Session that starts with it.
     defp refused(storage, dir) do
       before = files(dir)
-      tape = Tape.new("s_1", storage)
+      tape = Tape.new("refused", storage)
 
       assert Tape.read(tape) == {:error, :unknown_format}
       assert Tape.append(tape, "main", 0, [entry(1, "a")]) == {:error, :unknown_format}
@@ -106,7 +106,7 @@ defmodule Shifu.Tape.JsonlTest do
       assert Tape.save_snapshot(tape, "main", %{number: 1}) == {:error, :unknown_format}
       assert Tape.load_snapshot(tape, "main") == {:error, :unknown_format}
 
-      opts = [id: "s_1", tape: storage, plugins: [Shifu.DefaultLoop]]
+      opts = [id: "refused", tape: storage, plugins: [Shifu.DefaultLoop]]
       assert Shifu.start_session(opts) == {:error, :unknown_format}
       assert files(dir) == before
     end
@@ -114,16 +114,16 @@ defmodule Shifu.Tape.JsonlTest do
     # Written by the code of 1a8f641, with snapshots. Its Sessions had one file.
     @tag :capture_log
     test "one from before there were lines", %{storage: storage, tmp_dir: dir} do
-      File.cp!("test/fixtures/tape_1a8f641.jsonl", Path.join(dir, "s_1.jsonl"))
+      File.cp!("test/fixtures/tape_1a8f641.jsonl", Path.join(dir, "refused.jsonl"))
       refused(storage, dir)
-      assert Map.keys(files(dir)) == ["s_1.jsonl"]
+      assert Map.keys(files(dir)) == ["refused.jsonl"]
     end
 
     @tag :capture_log
     test "one with another version in the header", context do
-      %{storage: storage, tape: tape, tmp_dir: dir} = context
-      :ok = Tape.append(tape, "main", 0, [entry(1, "a")])
-      path = Path.join([dir, "s_1", "main.jsonl"])
+      %{storage: storage, tmp_dir: dir} = context
+      :ok = Tape.append(Tape.new("refused", storage), "main", 0, [entry(1, "a")])
+      path = Path.join([dir, "refused", "main.jsonl"])
 
       for version <- [1, 3] do
         content =
@@ -148,6 +148,8 @@ defmodule Shifu.Tape.JsonlTest do
       %{tape: Tape.new("s_1", {Shifu.Tape.Jsonl, dir: dir, timeout: 100}), path: path}
     end
 
+    # Capturing logs gives the test a child of its own.
+    @tag capture_log: false
     test "is a timeout, and nothing goes on", %{tape: tape} do
       assert Tape.read(tape) == {:error, :timeout}
       assert Tape.load_snapshot(tape, "21") == {:error, :timeout}
@@ -165,6 +167,8 @@ defmodule Shifu.Tape.JsonlTest do
     end
   end
 
+  # Capturing logs gives the test a child of its own.
+  @tag capture_log: false
   test "writing that takes too long is a timeout, too", %{tape: tape, tmp_dir: dir} do
     hurried = Tape.new("s_1", {Shifu.Tape.Jsonl, dir: dir, timeout: 0})
     entries = [entry(1, "a")]

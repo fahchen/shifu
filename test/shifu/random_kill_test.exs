@@ -1,6 +1,6 @@
 defmodule Shifu.RandomKillTest do
   @moduledoc """
-  Inputs, tool calls and rewinds while the agent, the branch, the writer and a plugin are
+  Inputs, tool calls and rewinds while the thread and a plugin are
   killed at random. The seed of a failure is in its message.
   """
 
@@ -34,16 +34,9 @@ defmodule Shifu.RandomKillTest do
       inputs = session.private |> Map.get(:inputs, []) |> Enum.reverse()
       called = Map.get(session.private, :called, 0)
 
-      cond do
-        called < length(inputs) ->
-          {:ok, [Plugin.call("work", %{"for" => Enum.at(inputs, called)})]}
-
-        session.run != nil and Enum.all?(session.calls, fn {_id, call} -> call.outcome end) ->
-          {:ok, [Shifu.Entry.run_finished(:done)]}
-
-        true ->
-          :pass
-      end
+      if called < length(inputs),
+        do: {:ok, [Plugin.call("work", %{"for" => Enum.at(inputs, called)})]},
+        else: :pass
     end
   end
 
@@ -54,10 +47,6 @@ defmodule Shifu.RandomKillTest do
     test "nothing is lost or done twice, round #{round}", context do
       seed = :erlang.phash2({ExUnit.configuration()[:seed], unquote(round)})
       :rand.seed(:exsss, seed)
-      # A failure has to be reproducible also if it ends the test run.
-      # credo:disable-for-next-line Credo.Check.Refactor.IoPuts
-      IO.puts("random kills, round #{unquote(round)}: seed #{seed}")
-
       runs = start_supervised!({Agent, fn -> [] end})
 
       run = fn args, context ->
@@ -76,7 +65,7 @@ defmodule Shifu.RandomKillTest do
         if :rand.uniform(3) == 1, do: rewind_until(session, id, seed)
       end
 
-      assert_receive {:DOWN, ^monitor, :process, ^killer, _reason}, 30_000
+      assert_receive {:DOWN, ^monitor, :process, ^killer, _reason}, 1_000
       status = settle(context, session, seed)
 
       check(context, status, Agent.get(runs, & &1), seed)
@@ -89,9 +78,6 @@ defmodule Shifu.RandomKillTest do
     test "forks lose nothing and do nothing twice, round #{round}", context do
       seed = :erlang.phash2({ExUnit.configuration()[:seed], :forks, unquote(round)})
       :rand.seed(:exsss, seed)
-      # A failure has to be reproducible also if it ends the test run.
-      # credo:disable-for-next-line Credo.Check.Refactor.IoPuts
-      IO.puts("random kills with forks, round #{unquote(round)}: seed #{seed}")
 
       session =
         start(context,
@@ -104,12 +90,12 @@ defmodule Shifu.RandomKillTest do
 
       for id <- 1..@forks do
         Process.sleep(:rand.uniform(8) - 1)
-        retry(seed, "fork #{id}", fn -> Shifu.fork(session, "task #{id}", id: id) end)
+        retry(seed, "fork #{id}", fn -> fork_and_wait(session, "task #{id}", id: id) end)
         if :rand.uniform(2) == 1, do: kill_a_fork(context)
         send_until(context, session, id, seed)
       end
 
-      assert_receive {:DOWN, ^monitor, :process, ^killer, _reason}, 30_000
+      assert_receive {:DOWN, ^monitor, :process, ^killer, _reason}, 1_000
       await(fn -> Enum.all?(1..@forks, &Shifu.Forked.outcome(context, &1)) end, 2_000)
       _status = settle(context, session, seed)
       check_forks(context, seed)
@@ -121,7 +107,7 @@ defmodule Shifu.RandomKillTest do
     with [_first | _rest] = names <- open_forks(context),
          name = Enum.random(names),
          false <- Process.get({:killed, name}, false),
-         pid when pid != nil <- Names.whereis({:branch, {context.id, name}}) do
+         pid when pid != nil <- Names.whereis({:thread, {context.id, name}}) do
       Process.put({:killed, name}, true)
       Process.exit(pid, :kill)
     end
@@ -166,7 +152,7 @@ defmodule Shifu.RandomKillTest do
     # Each call of each line ends once.
     for {_name, line} <- lines do
       requested = for %{type: :call_requested} = entry <- line, do: Entry.position(entry)
-      finished = for %{type: :call_finished, data: data} <- line, do: data.call_id
+      finished = for {id, _outcome, _value} <- endings(line), do: id
       assert finished == Enum.uniq(finished), message
       assert requested -- finished == [], message
     end
@@ -177,11 +163,10 @@ defmodule Shifu.RandomKillTest do
     assert Enum.sort(inputs) == Enum.to_list(1..@forks), message
   end
 
-  # The supervisor of the Session gives up after more than 3 restarts in 5 seconds, of the
-  # agent and the writer together, and that of a line after more than 10. A plugin is
+  # The supervisor of a line gives up after more than 10 restarts in 5 seconds. A plugin is
   # started again up to 5 times in a row.
   defp kill_at_random(context, kills) do
-    [:agent, :agent, :tape_writer, :branch, :branch, :branch, :plugin, :plugin]
+    (List.duplicate(:thread, 6) ++ [:plugin, :plugin])
     |> Enum.shuffle()
     |> Enum.take(kills)
     |> Enum.each(fn part ->
@@ -234,16 +219,11 @@ defmodule Shifu.RandomKillTest do
       Enum.find_value(1..2_000, fn _try ->
         with %{state: :ready, run: nil} <- Shifu.status(session),
              _state = rest(context),
-             %{state: :ready, run: nil} = status <- Shifu.status(session) do
+             %{state: :ready, run: nil, position: position} = status <- Shifu.status(session),
+             nil <- ask_again(context, session, position) do
           status
         else
-          # The request went with the plugin that ran it, which is an outcome. So the
-          # application has the model asked again.
-          %{wait: :model_failed, position: position} ->
-            _reply = Shifu.append(session, {:again, position}, DefaultLoop.retry_model())
-            nil
-
-          _busy ->
+          _busy_or_asked ->
             Process.sleep(5) != :ok
         end
       end)
@@ -252,11 +232,18 @@ defmodule Shifu.RandomKillTest do
       flunk("seed #{seed}: never ready without a Run\n#{diagnosis(context, session)}")
   end
 
+  # A request went with the plugin that ran it, which is an outcome. So the application has
+  # the model asked again.
+  defp ask_again(context, session, position) do
+    if model_failed?(context),
+      do: {:sent, Shifu.append(session, {:again, position}, DefaultLoop.retry_model())}
+  end
+
   # What a Session that is stuck has to say for itself, so that one failure is
   # enough to find out why.
   defp diagnosis(context, session) do
     parts =
-      for part <- [:agent, :branch, :plugins, :tape_writer], into: %{} do
+      for part <- [:thread, :plugins], into: %{} do
         pid = Names.whereis({part, context.id})
         {part, pid && {Process.info(pid, [:message_queue_len, :current_stacktrace]), look(pid)}}
       end
@@ -299,7 +286,7 @@ defmodule Shifu.RandomKillTest do
     # it finished once.
     path = path(entries)
     requested = for %{type: :call_requested} = entry <- path, do: Entry.position(entry)
-    finished = for %{type: :call_finished, data: data} <- path, do: data.call_id
+    finished = for {id, _outcome, _value} <- endings(path), do: id
     assert Enum.sort(finished) == requested, message
 
     on_path = MapSet.new(path, & &1.number)

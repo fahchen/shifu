@@ -82,11 +82,27 @@ defmodule Shifu.Session do
 
   One of its own line must have the number right after the Session's. It is not checked
   against the rules for writing: that happens before an entry gets this far.
+
+  If a Run was cut off, its calls end there, but for those that the entry says go on.
   """
   @spec record(t(), Entry.t()) :: t()
   def record(%__MODULE__{} = session, %Entry{} = entry) do
     session = session |> skip(entry) |> go_on(entry)
     update(session, Entry.position(entry), entry.type, entry.data)
+  end
+
+  defp lost(call, at),
+    do: %{call | outcome: if(call.stopping, do: :cancelled, else: :unknown), lost_at: at}
+
+  # Those that the Run waits for.
+  defp each_open(session, fun) do
+    calls =
+      Map.new(session.calls, fn
+        {id, %{mode: :foreground, outcome: nil} = call} -> {id, fun.(id, call)}
+        other -> other
+      end)
+
+    %{session | calls: calls}
   end
 
   defp go_on(%{path: [{line, first, last} | earlier]} = session, %{line: line, number: number})
@@ -130,6 +146,41 @@ defmodule Shifu.Session do
       stretches -> {length(stretches), number}
     end
   end
+
+  @doc """
+  Has the open Run end, with its foreground calls. That is what a stop of the Run does.
+  """
+  @spec stop_run(t()) :: t()
+  def stop_run(%__MODULE__{run: nil} = session), do: session
+
+  def stop_run(%__MODULE__{} = session) do
+    session = each_open(session, fn _id, call -> %{call | stopping: true} end)
+    %{session | run: %{session.run | stopping: true}}
+  end
+
+  @doc """
+  Whether a request belongs to no Run: it comes from inside of a call that is in the
+  background, see `Shifu.Tool.call/3`.
+  """
+  @spec background?(t(), Entry.t()) :: boolean()
+  def background?(%__MODULE__{calls: calls}, %Entry{data: %{source: {:call, holder}}}),
+    do: match?(%{^holder => %{mode: :background, outcome: nil}}, calls)
+
+  def background?(%__MODULE__{}, %Entry{}), do: false
+
+  @doc "The open calls that a call has made from inside, with those that they have."
+  @spec inside(t(), Entry.call_id()) :: [Entry.call_id()]
+  def inside(%__MODULE__{calls: calls} = session, holder) do
+    Enum.flat_map(Enum.sort(calls), fn
+      {id, %{source: {:call, ^holder}, outcome: nil}} -> [id | inside(session, id)]
+      _other -> []
+    end)
+  end
+
+  @doc "Whether a Run or a call is open."
+  @spec open?(t()) :: boolean()
+  def open?(%__MODULE__{run: run, calls: calls}),
+    do: run != nil or Enum.any?(calls, fn {_id, call} -> call.outcome == nil end)
 
   @doc """
   Drops finished calls once every plugin has seen the entry.
@@ -205,12 +256,24 @@ defmodule Shifu.Session do
     end
   end
 
-  # The first input after a stop starts again.
-  defp update(%{run: run} = session, at, :input_received, _data) do
-    if run != nil and stopped?(session),
-      do: %{session | run: %{run | started_at: at}},
-      else: open_run(session, at)
+  defp update(session, at, :run_started, data),
+    do: %{session | run: %Run{id: at, kind: data.kind}}
+
+  # What was closed on purpose didn't fail.
+  defp update(session, at, :run_restarted, %{kept: kept, again: again, reason: reason}) do
+    count = if reason == :session_closed, do: 0, else: 1
+
+    each_open(session, fn id, call ->
+      cond do
+        call.fork or id in kept -> call
+        id in again -> %{call | interrupted: call.interrupted + count}
+        true -> lost(call, at)
+      end
+    end)
   end
+
+  defp update(session, at, :run_finished, _data),
+    do: %{each_open(session, fn _id, call -> lost(call, at) end) | run: nil}
 
   defp update(session, at, :call_requested, data) do
     call = %Call{
@@ -221,7 +284,6 @@ defmodule Shifu.Session do
       fork: data[:fork] == true
     }
 
-    session = open_run(session, at)
     %{session | calls: Map.put(session.calls, at, call)}
   end
 
@@ -231,36 +293,27 @@ defmodule Shifu.Session do
     end)
   end
 
-  defp update(session, _at, :call_finished, data),
-    do: update_call(session, data.call_id, &%{&1 | outcome: data.outcome})
-
-  # That of a rewind, which leaves nothing running: it covers the calls in the
-  # background, too.
-  defp update(session, at, :stop_requested, %{all: true}) do
-    calls = Map.new(session.calls, fn {id, call} -> {id, stop_open(call)} end)
-    run = session.run && %{session.run | stopped_at: at}
-    %{session | run: run, calls: calls}
+  # Nobody waits any more for what it has asked for from inside.
+  defp update(session, _at, :call_finished, data) do
+    session
+    |> update_call(data.call_id, &%{&1 | outcome: data.outcome})
+    |> stop_calls(inside(session, data.call_id))
   end
 
-  defp update(%{run: nil} = session, _at, :stop_requested, %{target: :run}), do: session
-
-  defp update(session, at, :stop_requested, %{target: :run} = data) do
-    calls = Map.new(session.calls, fn {id, call} -> {id, stop_foreground(call)} end)
-    failed = data[:failed] || session.run.failed
-    %{session | run: %{session.run | stopped_at: at, failed: failed}, calls: calls}
-  end
+  defp update(session, _at, :stop_requested, %{target: :run}), do: stop_run(session)
 
   defp update(session, _at, :stop_requested, %{target: call_id}),
-    do: update_call(session, call_id, &%{&1 | stopping: true})
-
-  defp update(%{run: run} = session, _at, :run_finished, _data) do
-    if run.stopped_at != nil and not stopped?(session),
-      do: %{session | run: %Run{started_at: run.started_at}},
-      else: %{session | run: nil}
-  end
+    do: stop_calls(session, [call_id | inside(session, call_id)])
 
   defp update(session, _at, type, _data)
-       when type in [:custom_recorded, :fork_started, :thread_rewound, :fork_reported],
+       when type in [
+              :input_received,
+              :custom_recorded,
+              :fork_started,
+              :thread_rewound,
+              :fork_reported,
+              :session_closed
+            ],
        do: session
 
   defp update(session, _at, :plugins_changed, data),
@@ -269,20 +322,8 @@ defmodule Shifu.Session do
   defp update(session, _at, :assigns_changed, data),
     do: %{session | assigns: Map.merge(session.assigns, data.assigns)}
 
-  # Whether nothing has come since the stop.
-  defp stopped?(%{run: %{started_at: started, stopped_at: stopped}} = session),
-    do: stopped != nil and later?(session, stopped, started)
-
-  defp open_run(%{run: nil} = session, at),
-    do: %{session | run: %Run{started_at: at}}
-
-  defp open_run(session, _at), do: session
-
-  defp stop_foreground(%Call{mode: :foreground} = call), do: stop_open(call)
-  defp stop_foreground(call), do: call
-
-  defp stop_open(%Call{outcome: nil} = call), do: %{call | stopping: true}
-  defp stop_open(call), do: call
+  defp stop_calls(session, ids),
+    do: Enum.reduce(ids, session, &update_call(&2, &1, fn call -> %{call | stopping: true} end))
 
   defp update_call(session, call_id, fun),
     do: %{session | calls: Map.update!(session.calls, call_id, fun)}

@@ -52,7 +52,7 @@ id = "approval-demo"
   )
 
 :ok = Shifu.subscribe(session)
-{:ok, ref} = Shifu.send_input(session, "deploy", "Deploy the application")
+{:ok, ref} = Shifu.push(session, {:user, "Deploy the application"})
 :ok = Shifu.await_reply(ref)
 
 request =

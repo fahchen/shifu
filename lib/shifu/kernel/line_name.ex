@@ -1,14 +1,15 @@
 defmodule Shifu.Kernel.LineName do
   @moduledoc """
-  The names of a Session as one of its lines sees them, for `:via`.
+  The names of the `Shifu.Kernel.Thread` of a line, and of the processes that plugins bring
+  along as that line sees them, for `:via`.
 
-  The agent of a fork is the agent of the Session. Under it,
-  `Shifu.Plugin.name/2` finds the process of the line itself first, and then that of
-  the line it was opened from, up to the main line, whose processes a fork shares.
+  With the name of a line `Shifu.Plugin.name/2` finds the process of the line itself first,
+  and then that of the line it was opened from, up to the main line, whose processes a fork
+  shares.
 
   It goes up only for a key that isn't of the line itself: one that is must not be
   answered for with the process of another list, also while it is gone. The
-  `Shifu.Kernel.Branch` of a fork keeps the keys that its processes have registered
+  `Shifu.Kernel.Thread` of a fork keeps the keys that its processes have registered
   beside its own name, and nothing there while not all of them are started. Without
   that the lookup finds nothing.
 
@@ -23,22 +24,26 @@ defmodule Shifu.Kernel.LineName do
 
   @main Lines.main()
 
-  @doc "The name of the agent of a Session, as a line of it sees it."
+  @doc "The name of the thread of a line."
   @spec thread(String.t(), Entry.line()) :: GenServer.name()
-  def thread(session_id, @main), do: Names.via({:agent, session_id})
+  def thread(session_id, @main), do: Names.via({:thread, session_id})
   def thread(session_id, line), do: {:via, __MODULE__, {:thread, {session_id, line}}}
 
-  @doc "The name of the agent, under which names are those of the line alone."
+  @doc "The same, but the names under it are those of the line alone."
   @spec own(String.t(), Entry.line()) :: GenServer.name()
   def own(session_id, @main), do: thread(session_id, @main)
   def own(session_id, line), do: {:via, __MODULE__, {:own, {session_id, line}}}
+
+  @doc "Which line of which Session such a name stands for."
+  @spec line(GenServer.name()) :: {String.t(), Entry.line()}
+  def line({:via, Registry, {Shifu.Registry, {:thread, session_id}}}), do: {session_id, @main}
+  def line({:via, __MODULE__, {_view, {session_id, line}}}), do: {session_id, line}
 
   # What `:via` asks of a module.
 
   @doc false
   @spec whereis_name(term()) :: pid() | :undefined
-  def whereis_name({view, {session_id, _line}}) when view in [:thread, :own],
-    do: registered({:agent, session_id})
+  def whereis_name({view, line}) when view in [:thread, :own], do: registered({:thread, line})
 
   def whereis_name({:child, {session_id, name} = line, key}) do
     case registered({:child, line, key}) do
@@ -81,7 +86,7 @@ defmodule Shifu.Kernel.LineName do
 
   # Known not to be a key of the line itself.
   defp shared?(line, key) do
-    case Names.lookup({:branch, line}) do
+    case Names.lookup({:thread, line}) do
       {_pid, %MapSet{} = own} -> not MapSet.member?(own, key)
       _not_known -> false
     end

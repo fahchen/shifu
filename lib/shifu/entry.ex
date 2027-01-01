@@ -23,21 +23,49 @@ defmodule Shifu.Entry do
 
   | type | data |
   | --- | --- |
-  | `:input_received` | `input_id`, `content` |
+  | `:run_started` | `kind`, `fresh` |
+  | `:run_restarted` | `run`, `reason`, `kept`, `again` |
+  | `:run_finished` | `run`, `status`, `reason` |
+  | `:input_received` | `input_id`, `source`, `content` |
   | `:call_requested` | `tool`, `args`, `background`, `source`, and `fork` if it opens a fork |
   | `:call_deferred` | `call_id` |
   | `:call_finished` | `call_id`, `outcome`, `value` |
   | `:stop_requested` | `stop_id`, `target` |
-  | `:run_finished` | `reason` |
   | `:assigns_changed` | `entry_id`, `by`, `assigns`, `beside` |
   | `:custom_recorded` | `entry_id`, `by`, `name`, `data`, `beside` |
   | `:plugins_changed` | `plugins`, `tools`, `forks`, `given` |
   | `:fork_started` | `from` |
   | `:thread_rewound` | `from`, `rewind_id` |
   | `:fork_reported` | `fork`, `outcome`, `value` |
+  | `:session_closed` | |
 
   The name of a type is a noun and what happened to it, and the function that builds
   such an entry has the same name.
+
+  `:run_started` and `:run_finished` are the two ends of a Run, see `Shifu.Session.Run`.
+  Its ID is the position of the first one, which is `run` in the second. `kind` is
+  `:model` for one that asks the model, and `:call` for one that only waits for calls that
+  the application or a plugin has started. `fresh` says whether the line was idle before
+  it, so those that follow from each other can be told on the Tape. `status` says how it
+  ended:
+
+  | status | reason | |
+  | --- | --- | --- |
+  | `:completed` | `nil` | nothing was left to do in it |
+  | `:cancelled` | `:stopped` | somebody stopped it |
+  | `:cancelled` | `:forked`, `:rewound` | a line goes on from the middle of it |
+  | `:failed` | `{:model_failed, reason}` | what `Shifu.DefaultLoop` says of a request that failed. Another loop may give another reason. |
+  | `:failed` | `{:plugin_crashed, plugin}` | a plugin broke with every try, see `:on_crash` in `Shifu.Plugin` |
+  | `:crashed` | `:run_crashed`, `:thread_restarted` | it kept breaking, last by that. See `:max_run_restarts` in `Shifu.start_session/1` |
+
+  A Run that is cut off goes on, and `:run_restarted` says so. `reason` is `:run_crashed` if
+  only its own process broke, `:thread_restarted` if that of the line did or the node, and
+  `:session_closed` if the Session was closed in between. `kept` are the calls that were not
+  cut off with it, because they had not started yet, or had ended already. `again` are those
+  that were, and run again. That is decided when it is written, by what their tools say then.
+
+  `:session_closed` is written when a Session is closed that has something left to do. So
+  what comes next is no crash.
 
   `:plugins_changed` says which plugins a Session has, see `Shifu.add_plugin/3`.
   `plugins` are all of them as `{module, options}`, in order. `tools` and `forks` are
@@ -53,7 +81,7 @@ defmodule Shifu.Entry do
   `:fork_reported` is what the fork of that name has concluded with. The outcome of the
   call that opened it is written after that, on the line of the call.
 
-  Only the kernel writes these four, and no plugin is asked about them.
+  Only the kernel writes these four and the two of a Run, and no plugin is asked about them.
 
   Each entry has `meta` as well, a map for what isn't part of the content, such as
   the channel an input comes from. The kernel stores it and never interprets it, and
@@ -102,6 +130,7 @@ defmodule Shifu.Entry do
   | `:error` | `{:plugin_crashed, plugin}` | the process of the plugin that brings the tool broke, and the call ended with it |
   | `:error` | `{:invalid_output, errors, returned}` | it returned something its schema doesn't allow |
   | `:unknown` | `:lost` | it was cut off by a crash or a restart, and nobody saw how it ended |
+  | `:unknown` | `:restarted` | the same, for a call in the background |
   | `:unknown` | `{:denied, reason}` | a plugin denied what the tool says about it |
   | `:unknown` | `{:plugin_crashed, plugin}` | a plugin broke on that with every try |
   | `:cancelled` | `nil` | it was stopped |
@@ -109,25 +138,38 @@ defmodule Shifu.Entry do
   | `:denied` | `{:invalid_args, errors}` | the arguments don't match the schema |
   | `:denied` | the reason of a plugin | the plugin denied the call |
   | `:result_denied` | `%{was: :ok \| :error, reason: reason}` | a plugin denied the result, which is not written. If it broke on it with every try, the reason is `{:plugin_crashed, plugin}` |
+
+  ## Calls without an outcome
+
+  A call that the Run waits for may have no `:call_finished`: nobody was there to write it
+  when the line or the node broke. Such a call ends with the next `:run_restarted`, or with
+  the `:run_finished` of its Run. It is `:unknown` then, or `:cancelled` if it was being
+  stopped. One that `:run_restarted` names in `kept` or `again` doesn't end with that, nor
+  does a fork. The Session knows all of that, see `Shifu.Plugin.lost_calls/2`, and
+  `Shifu.call_state/2` says how one call is.
   """
 
   use TypedStructor
 
   @types [
+    :run_started,
+    :run_restarted,
+    :run_finished,
     :input_received,
     :call_requested,
     :call_deferred,
     :call_finished,
     :stop_requested,
-    :run_finished,
     :assigns_changed,
     :custom_recorded,
     :plugins_changed,
     :fork_started,
     :thread_rewound,
-    :fork_reported
+    :fork_reported,
+    :session_closed
   ]
 
+  @statuses [:completed, :cancelled, :failed, :crashed]
   @outcomes [:ok, :error, :denied, :result_denied, :cancelled, :unknown]
 
   # The format of `data` for every type but `:custom_recorded`. The format of
@@ -159,18 +201,21 @@ defmodule Shifu.Entry do
   @type call_id :: position()
 
   @type type ::
-          :input_received
+          :run_started
+          | :run_restarted
+          | :run_finished
+          | :input_received
           | :call_requested
           | :call_deferred
           | :call_finished
           | :stop_requested
-          | :run_finished
           | :assigns_changed
           | :custom_recorded
           | :plugins_changed
           | :fork_started
           | :thread_rewound
           | :fork_reported
+          | :session_closed
 
   @typedoc """
   How a call ended.
@@ -184,6 +229,15 @@ defmodule Shifu.Entry do
     * `:unknown` - nobody can tell whether it was done
   """
   @type outcome :: :ok | :error | :denied | :result_denied | :cancelled | :unknown
+
+  @typedoc "What a Run is opened for: to ask the model, or only for calls."
+  @type kind :: :model | :call
+
+  @typedoc "How a Run ended, see above."
+  @type status :: :completed | :cancelled | :failed | :crashed
+
+  @typedoc "What a Run was cut off by, see above."
+  @type cut_off :: :run_crashed | :thread_restarted | :session_closed
 
   @typedoc "What a stop applies to: the open Run, or one call."
   @type target :: :run | call_id()
@@ -210,10 +264,21 @@ defmodule Shifu.Entry do
   @spec types() :: [type()]
   def types, do: @types
 
-  @doc "Something the user or another system sent to the Session."
-  @spec input_received(term(), term(), map()) :: t()
-  def input_received(input_id, content, meta \\ %{}) when is_map(meta),
-    do: new(:input_received, %{input_id: input_id, content: content, meta: meta})
+  @doc """
+  Something the user or another system sent to the Session.
+
+  ## Options
+
+    * `:source` - where it comes from, `"user"` by default, or a plugin, see
+      `t:Shifu.Plugin.id/0`
+    * `:meta` - see above
+  """
+  @spec input_received(term(), term(), source: term(), meta: map()) :: t()
+  def input_received(input_id, content, opts \\ []) do
+    opts = Keyword.validate!(opts, source: "user", meta: %{})
+    data = %{input_id: input_id, source: opts[:source], content: content, meta: opts[:meta]}
+    new(:input_received, data)
+  end
 
   @doc """
   The intent to run a call.
@@ -269,10 +334,31 @@ defmodule Shifu.Entry do
       when (target == :run or is_position(target)) and is_map(meta),
       do: new(:stop_requested, %{stop_id: stop_id, target: target, meta: meta})
 
-  @doc "The end of a Run."
-  @spec run_finished(term(), map()) :: t()
-  def run_finished(reason, meta \\ %{}) when is_map(meta),
-    do: new(:run_finished, %{reason: reason, meta: meta})
+  @doc "The start of a Run. `fresh?` says whether the line was idle before."
+  @spec run_started(kind(), boolean(), map()) :: t()
+  def run_started(kind, fresh?, meta \\ %{})
+      when kind in [:model, :call] and is_boolean(fresh?) and is_map(meta),
+      do: new(:run_started, %{kind: kind, fresh: fresh?, meta: meta})
+
+  @doc """
+  The Run that started at that position goes on after it was cut off. `kept` are the calls
+  of it that were not, and `again` those that were and run again.
+  """
+  @spec run_restarted(position(), cut_off(), [call_id()], [call_id()], map()) :: t()
+  def run_restarted(run, reason, kept \\ [], again \\ [], meta \\ %{})
+      when is_position(run) and is_list(kept) and is_list(again) and is_map(meta) and
+             reason in [:run_crashed, :thread_restarted, :session_closed],
+      do: new(:run_restarted, %{run: run, reason: reason, kept: kept, again: again, meta: meta})
+
+  @doc "The end of the Run that started at that position."
+  @spec run_finished(position(), status(), term(), map()) :: t()
+  def run_finished(run, status, reason \\ nil, meta \\ %{})
+      when is_position(run) and status in @statuses and is_map(meta),
+      do: new(:run_finished, %{run: run, status: status, reason: reason, meta: meta})
+
+  @doc "The Session was closed while something was left to do."
+  @spec session_closed(map()) :: t()
+  def session_closed(meta \\ %{}) when is_map(meta), do: new(:session_closed, %{meta: meta})
 
   @doc """
   New values for `assigns` of the Session, which the kernel puts in there.
@@ -334,22 +420,6 @@ defmodule Shifu.Entry do
   def fork_requested(args, opts) do
     call = call_requested("fork", args, opts)
     %{call | data: Map.put(call.data, :fork, true)}
-  end
-
-  @doc false
-  # The stop of a rewind, which covers the calls in the background, too.
-  @spec stop_all() :: t()
-  def stop_all do
-    stop = stop_requested(:run, nil)
-    %{stop | data: Map.put(stop.data, :all, true)}
-  end
-
-  @doc false
-  # The stop of a Run that fails because a plugin broke with every try.
-  @spec stop_failed(Shifu.Plugin.id()) :: t()
-  def stop_failed(plugin) do
-    stop = stop_requested(:run, nil)
-    %{stop | data: Map.put(stop.data, :failed, plugin)}
   end
 
   @doc false

@@ -64,7 +64,7 @@ defmodule Shifu.Examples.ResearchDemo do
 end
 
 defmodule Shifu.Examples.ResearchPrinter do
-  @moduledoc "Prints the entries of all lines until the Run of the main line ends."
+  @moduledoc "Prints the entries of all lines until the main line has nothing left to do."
 
   @spec run(String.t()) :: :ok
   def run(id) do
@@ -73,8 +73,10 @@ defmodule Shifu.Examples.ResearchPrinter do
         # Show the persisted entries to the person running the example.
         # credo:disable-for-next-line Credo.Check.Warning.IoInspect
         IO.inspect(entry.data, label: "#{entry.line} #{entry.number} #{entry.type}")
+        run(id)
 
-        if entry.type == :run_finished and entry.line == "main", do: :ok, else: run(id)
+      {:shifu, ^id, {:notice, {:idle, "main"}}} ->
+        :ok
     after
       5_000 -> raise "Session did not finish"
     end
@@ -98,7 +100,7 @@ id = "research-demo"
   )
 
 :ok = Shifu.subscribe(session)
-{:ok, ref} = Shifu.send_input(session, "research", "Research Elixir, Erlang and OTP")
+{:ok, ref} = Shifu.push(session, {:user, "Research Elixir, Erlang and OTP"})
 :ok = Shifu.await_reply(ref)
 
 :ok = ResearchPrinter.run(id)

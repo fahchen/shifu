@@ -191,22 +191,18 @@ defmodule Stress.Work do
   def apply_entry(session, _entry), do: session
 
   @impl Shifu.Plugin
-  def propose(%{private: private} = session) do
+  def propose(%{private: private}) do
     # A group that takes a moment can be killed.
     if :rand.uniform(4) == 1, do: Process.sleep(:rand.uniform(10))
 
     inputs = Enum.reverse(private.inputs)
     waiting = Enum.find(inputs, fn {id, _content} -> id not in private.called end)
 
-    cond do
-      waiting ->
-        {id, %{tool: tool, background: background}} = waiting
+    case waiting do
+      {id, %{tool: tool, background: background}} ->
         {:ok, [Plugin.call(tool, %{"for" => id}, background: background)]}
 
-      session.run != nil and not Plugin.busy?(session) ->
-        {:ok, [Plugin.run_finished()]}
-
-      true ->
+      nil ->
         :pass
     end
   end
@@ -353,7 +349,10 @@ defmodule Stress.Workload do
     id = "c#{n}"
     tool = Enum.random(@tools)
     opts = [id: id, background: Enum.random([nil, true, false])] ++ on(line)
-    until_answered(spec, {:call, id}, line, fn -> Shifu.call(session, tool, %{}, opts) end)
+
+    until_answered(spec, {:call, id}, line, fn ->
+      Stress.push_and_wait(session, {:call, tool, %{}}, opts)
+    end)
   end
 
   # A call of the line, which may be the one of a fork, or its Run.
@@ -403,7 +402,10 @@ defmodule Stress.Workload do
 
     text = work()
 
-    until_answered(spec, {:call, "f#{n}"}, line, fn -> Shifu.fork(session, text, opts) end)
+    until_answered(spec, {:call, "f#{n}"}, line, fn ->
+      {:ok, ref} = Shifu.fork(session, text, opts)
+      Shifu.await_reply(ref, 10_000)
+    end)
   end
 
   # From the end, from nothing, or from somewhere on the path of the line.
@@ -659,7 +661,7 @@ defmodule Stress.Workload do
     end
   end
 
-  # At rest: nothing open, nothing left for the plugin to do, and the agent is where
+  # At rest: nothing open, nothing left for the plugin to do, and the thread is where
   # the Tape ends. Calls that don't end by themselves are stopped.
   defp settle(spec, deadline, round) do
     Watchdog.waiting("the Session to come to rest, round #{round}")

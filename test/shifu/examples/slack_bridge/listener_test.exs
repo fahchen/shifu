@@ -58,7 +58,7 @@ defmodule Shifu.Examples.SlackBridge.ListenerTest do
     refute_received {:posted, _text}
   end
 
-  test "loses no message while the agent is gone", %{channel: channel} = context do
+  test "loses no message while the thread is gone", %{channel: channel} = context do
     for _message <- 1..2, do: FaultyTape.break(context.faults, :append, :error)
     :ok = Chat.say(channel, "m1", "hello")
     crash(context)

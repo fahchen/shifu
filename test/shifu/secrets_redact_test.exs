@@ -1,5 +1,5 @@
 defmodule Shifu.SecretsRedactTest do
-  use Shifu.SessionCase, async: true
+  use Shifu.SessionCase, async: false
 
   import ExUnit.CaptureLog
 
@@ -40,15 +40,6 @@ defmodule Shifu.SecretsRedactTest do
     use Shifu.Scripted, only: [:propose, :prepare_entry, :check_entry]
   end
 
-  # Ends a Run as soon as nothing is waited for.
-  defp finish(%{run: nil}), do: :pass
-
-  defp finish(session) do
-    if Shifu.Plugin.busy?(session),
-      do: :pass,
-      else: {:ok, [Shifu.Plugin.run_finished()]}
-  end
-
   defp secrets(opts \\ []),
     do: {Secrets, Keyword.merge([secrets: %{"github" => {:env, @env}}], opts)}
 
@@ -84,7 +75,7 @@ defmodule Shifu.SecretsRedactTest do
   end
 
   defp call(session, tool, id, opts \\ []),
-    do: :ok = Shifu.call(session, tool, %{}, [id: id] ++ opts)
+    do: :ok = push_and_wait(session, {:call, tool, %{}}, [id: id] ++ opts)
 
   defp result_of(context, id) do
     call =
@@ -155,7 +146,7 @@ defmodule Shifu.SecretsRedactTest do
       }
 
       session = session(context, toolbox, more: [{Scripted, prepare_entry: added}])
-      call(session, "hold", "c0")
+      call(session, "hold", "c0", background: true)
       assert_receive {:holding, held}
 
       for tool <- ["ok", "error", "raise"] do
@@ -163,13 +154,13 @@ defmodule Shifu.SecretsRedactTest do
         result_of(context, tool)
       end
 
-      :ok = send_and_wait(session, "m1", "the token is " <> @token, %{raw: @token})
+      :ok = say_inside(session, "m1", "the token is " <> @token, %{raw: @token})
 
       :ok =
         Shifu.append(session, "a1", Entry.custom_recorded("note", [@token], meta: %{m: @token}))
 
       :ok = Shifu.assign(session, :pasted, {@token})
-      :ok = Shifu.call(session, "ok", %{"token" => @token}, id: "args")
+      :ok = push_and_wait(session, {:call, "ok", %{"token" => @token}}, id: "args")
       result_of(context, "args")
       send(held, :go_on)
       result_of(context, "c0")
@@ -231,10 +222,10 @@ defmodule Shifu.SecretsRedactTest do
     test "of the answer of the model, which isn't refused for it", context do
       model = {Shifu.Model, provider: {Echoes, env: @env}}
       session = session(context, %{"hold" => holding(self())}, more: [model])
-      call(session, "hold", "c1")
+      call(session, "hold", "c1", background: true)
       assert_receive {:holding, held}
 
-      :ok = Shifu.call(session, "model", %{}, id: "r1")
+      :ok = push_and_wait(session, {:call, "model", %{}}, id: "r1")
 
       assert %{outcome: :ok, value: value} = result_of(context, "r1")
       assert value == %{text: "it is " <> @placeholder, tools: [], reasoning: @placeholder}
@@ -261,8 +252,8 @@ defmodule Shifu.SecretsRedactTest do
       refute inspect(messages) =~ "made up"
     end
 
-    test "takes nothing that no read of the Run got, and drops it with the Run", context do
-      loop = {Scripted, propose: &finish/1}
+    test "takes nothing that no read got, and drops it once the line is idle", context do
+      loop = {Scripted, propose: fn _session -> :pass end}
       toolbox = %{"say" => saying(@token), "use" => reading(&{:ok, &1})}
       session = session(context, toolbox, more: [loop])
 
@@ -283,8 +274,33 @@ defmodule Shifu.SecretsRedactTest do
       assert result_of(context, "after").value == @token
     end
 
+    test "goes on in the Runs that follow until the line is idle", context do
+      # The first Run reads. In the second the model says what it has got, which nobody read
+      # in that one.
+      model = fn _args, %{session: session} ->
+        tools = if session.number < 5, do: [%{name: "use", args: %{}}], else: []
+        {:ok, %{text: @token, tools: tools}}
+      end
+
+      toolbox = %{"model" => [run: model], "use" => reading(fn _value -> {:ok, "read"} end)}
+      session = session(context, toolbox, more: [Shifu.DefaultLoop])
+      :ok = send_and_wait(session, "m1", "go")
+      await_idle(context)
+
+      texts = for %{data: %{value: %{text: text}}} <- on_tape(context), do: text
+      assert texts == [@token, @placeholder]
+      fresh = for %{type: :run_started, data: %{fresh: fresh?}} <- on_tape(context), do: fresh?
+      assert fresh == [true, false]
+      await(fn -> kept(context) == %{} end)
+
+      # Between two inputs nobody keeps it, and the next Run knows nothing of the read.
+      :ok = send_and_wait(session, "m2", @token)
+      await_idle(context)
+      assert List.last(Shifu.status(session).assigns.messages).content.text == @token
+    end
+
     test "goes on for a call in the background until it has its outcome", context do
-      loop = {Scripted, propose: &finish/1}
+      loop = {Scripted, propose: fn _session -> :pass end}
       toolbox = %{"hold" => holding(self()), "say" => saying(@token)}
       session = session(context, toolbox, more: [loop])
       call(session, "hold", "c1", background: true)
@@ -306,12 +322,12 @@ defmodule Shifu.SecretsRedactTest do
     end
 
     test "also for a call that is moved there after it has read", context do
-      loop = {Scripted, propose: &finish/1}
+      loop = {Scripted, propose: fn _session -> :pass end}
       session = session(context, %{"hold" => holding(self())}, more: [loop])
       call(session, "hold", "c1")
       assert_receive {:holding, held}
 
-      :ok = Shifu.background(session, {"main", 2})
+      :ok = Shifu.background(session, {"main", 3})
       run_over(session)
       assert map_size(kept(context)) == 1
 
@@ -422,7 +438,7 @@ defmodule Shifu.SecretsRedactTest do
       assert result_of(context, "c1").value == @token
       assert kept(context) == %{}
 
-      assert [_request, _read, %{data: %{value: @placeholder}} | _rest] = on_tape(context)
+      assert [_run, _request, _read, %{data: %{value: @placeholder}} | _rest] = on_tape(context)
     end
 
     test "has to be true or false", context do
@@ -474,22 +490,21 @@ defmodule Shifu.SecretsRedactTest do
 
       send(held, :go_on)
       assert_receive {:shifu, _id, {:notice, {:plugin_crashed, %{plugin: Secrets}}}}
-      waiting = Task.async(fn -> Shifu.call(session, "say", %{}, id: "c2") end)
-      await(fn -> not :queue.is_empty(:sys.get_state(branch(context)).put_off) end)
+      {:ok, waiting} = Shifu.push(session, {:call, "say", %{}}, id: "c2")
+      assert %{queue: 1} = Shifu.status(session)
       _state = more_tries(context, 4)
-      assert Task.yield(waiting, 0) == nil
+      assert Shifu.await_reply(waiting, 0) == {:error, :timeout}
       assert on_tape(context) == before
 
       # A stop asks no plugin, and what the Run has read goes with it.
       :ok = Shifu.stop(session, "s1", :run)
-      assert Task.await(waiting) == {:error, :stopping}
-      run_over(session)
-      call(session, "say", "c3")
-      assert result_of(context, "c3").value == "fine"
+      assert_receive {:shifu, _id, {:notice, {:plugin_crashed, %{plugin: Secrets}}}}
+      _state = more_tries(context)
+      assert {:error, %Shifu.PluginCrash{plugin: Secrets}} = Shifu.await_reply(waiting)
       refute_on_tape(context, "made up")
     end
 
-    test "stops with the Session, and nothing is written any more", context do
+    test "stops with the Session and records the lost call", context do
       session = session(context, %{"hold" => holding(self())})
       call(session, "hold", "c1")
       assert_receive {:holding, held}
@@ -499,38 +514,31 @@ defmodule Shifu.SecretsRedactTest do
       :ok = Shifu.close_session(context.id)
 
       assert_receive {:DOWN, ^monitor, :process, ^held, _reason}
-      assert on_tape(context) == before
+      # The kernel only says that it was cut off.
+      assert [%{data: %{outcome: :unknown, value: :lost}}, %{type: :session_closed}] =
+               on_tape(context) -- before
+
       refute_on_tape(context, "made up")
     end
 
-    test "follows the Session again after its agent restarted", context do
-      loop = {Scripted, propose: &finish/1}
-      session = session(context, %{"hold" => holding(self())}, more: [loop])
-      call(session, "hold", "c1")
-      assert_receive {:holding, held}
-
-      crash(context)
-      send(held, :go_on)
-
-      assert result_of(context, "c1").value == @placeholder
-      await(fn -> kept(context) == %{} end)
-    end
-
-    test "gives a value once it has heard that the read is written, however late", context do
+    test "gives a value once the read is written even if the follower is late", context do
       session = session(context, %{"hold" => holding(self())})
-      call(session, "hold", "c1")
+      call(session, "hold", "c1", background: true)
       assert_receive {:holding, _held}
       %{follower: follower} = :sys.get_state(keeper(context))
       :ok = :sys.suspend(follower)
 
-      fetch = fn -> Secrets.fetch(Shifu.thread(session), Shifu.secret("github")) end
-      reading = Task.async(fetch)
-      reads = fn -> for %{data: %{value: @placeholder}} = entry <- on_tape(context), do: entry end
-      await(fn -> length(reads.()) == 2 end)
-      # The Session says by now that the read is over.
-      assert Task.yield(reading, 100) == nil
-      :ok = :sys.resume(follower)
-      assert Task.await(reading) == {:ok, @token}
+      try do
+        reading =
+          Task.async(fn -> Secrets.fetch(Shifu.thread(session), Shifu.secret("github")) end)
+
+        assert Task.await(reading) == {:ok, @token}
+
+        reads = for %{data: %{value: @placeholder}} = entry <- on_tape(context), do: entry
+        assert length(reads) == 2
+      after
+        :ok = :sys.resume(follower)
+      end
     end
 
     defp alone(context) do
@@ -563,7 +571,7 @@ defmodule Shifu.SecretsRedactTest do
       :erlang.trace(first, true, [:receive])
       assert_receive {:trace, ^first, :receive, :subscribe}
 
-      entry = written("main", 9, Entry.run_finished(:done))
+      entry = written("main", 9, Entry.run_started(:call, true))
       send(first, {:shifu, context.id, {:notice, :something}})
       send(first, {:shifu, context.id, {:entry, %{entry | number: 3}}})
       await(fn -> :sys.get_state(keeper).seen == %{"main" => 3} end)
@@ -594,15 +602,38 @@ defmodule Shifu.SecretsRedactTest do
 
       # Another fork cancels what is open where it goes on from.
       forked = Entry.call_finished({"main", 4}, :cancelled, :forked)
-      tell(keeper, "8", [Entry.fork_started({"main", 8}), forked, Entry.run_finished(:stopped)])
+      forked_run = Entry.run_started(:model, true)
+      tell(keeper, "8", [Entry.fork_started({"main", 8}), forked, forked_run])
       assert Map.keys(kept_by(keeper)) == [{"6", 7}, {"main", 5}]
 
-      tell(keeper, "main", 9, Entry.run_finished(:done))
+      tell(keeper, "main", 9, Entry.run_started(:call, true))
       assert Map.keys(kept_by(keeper)) == [{"6", 7}, {"main", 5}]
       tell(keeper, "main", 10, Entry.call_finished({"main", 4}, :ok, "done"))
       assert Map.keys(kept_by(keeper)) == [{"6", 7}]
       tell(keeper, "6", 8, Entry.call_finished({"6", 6}, :ok, "done"))
       assert kept_by(keeper) == %{}
+    end
+
+    test "drops what a line has read once that one is idle", context do
+      keeper = alone(context)
+      for id <- [{"main", 5}, {"main", 8}, {"6", 7}], do: :ok = read_at(keeper, id)
+      :ok = read_at(keeper, {"main", 6}, {"main", 4})
+      %{follower: follower} = :sys.get_state(keeper)
+      left = fn -> Map.keys(kept_by(keeper)) end
+
+      # Nothing was heard of the read at 8 yet, so it came after that.
+      note = written("main", 7, Entry.custom_recorded("note", nil))
+      send(follower, {:shifu, context.id, {:entry, note}})
+      send(follower, {:shifu, context.id, {:notice, {:idle, "main"}}})
+      await(fn -> left.() == [{"6", 7}, {"main", 6}, {"main", 8}] end)
+
+      send(follower, {:shifu, context.id, {:entry, %{note | line: "6", number: 8}}})
+      send(follower, {:shifu, context.id, {:fork, "6", {:idle, "6"}}})
+      await(fn -> left.() == [{"main", 6}, {"main", 8}] end)
+
+      # From a follower that was stopped.
+      send(keeper, {:idle, self(), "main"})
+      assert left.() == [{"main", 6}, {"main", 8}]
     end
 
     defp tell(keeper, line, entries) do
@@ -629,10 +660,10 @@ defmodule Shifu.SecretsRedactTest do
       session = session(context, %{"stream" => piece})
       call(session, "stream", "c1")
 
-      assert_receive {:shifu, _id, {:notice, {:output, {"main", 2}, "nothing read"}}}
+      assert_receive {:shifu, _id, {:notice, {:output, {"main", 3}, "nothing read"}}}
 
       assert_receive {:shifu, _id,
-                      {:notice, {:output, {"main", 2}, "line with " <> @placeholder}}}
+                      {:notice, {:output, {"main", 3}, "line with " <> @placeholder}}}
     end
 
     test "hidden_env/1 keeps the variables of secrets from a command", context do

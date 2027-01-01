@@ -11,6 +11,7 @@ defmodule Shifu.Examples.RedactorTest do
   def recall(_text), do: ["The token for deploying is sk-1."]
 
   def secrets, do: ["secret", "sk-1"]
+  def no_secrets, do: []
 
   @redactor {Redactor, secrets: {__MODULE__, :secrets, []}}
 
@@ -44,9 +45,9 @@ defmodule Shifu.Examples.RedactorTest do
       )
 
     :ok = send_and_wait(session, "m1", "go")
-    await(fn -> List.last(types(context)) == :run_finished end)
-    refute inspect(Enum.reject(entries(context), &(&1.number == 6))) =~ "a secret"
-    Enum.at(entries(context), 4)
+    await_idle(context)
+    refute inspect(Enum.reject(entries(context), &(&1.number == 7))) =~ "a secret"
+    Enum.at(entries(context), 5)
   end
 
   test "a result is written without the secrets", context do
@@ -55,9 +56,9 @@ defmodule Shifu.Examples.RedactorTest do
 
     assert %Entry{
              type: :custom_recorded,
-             data: %{name: "redacted", beside: {"main", 6}, data: %{count: 2}}
+             data: %{name: "redacted", beside: {"main", 7}, data: %{count: 2}}
            } =
-             Enum.at(entries(context), 5)
+             Enum.at(entries(context), 6)
   end
 
   test "a result that isn't as expected is kept, but without the secrets", context do
@@ -78,13 +79,13 @@ defmodule Shifu.Examples.RedactorTest do
 
     # The copy is of what was written.
     assert [
-             %{number: 7, data: %{name: "redacted", beside: {"main", 6}, by: Redactor}},
+             %{number: 8, data: %{name: "redacted", beside: {"main", 7}, by: Redactor}},
              %{
-               number: 8,
-               data: %{name: "quoted", beside: {"main", 6}, data: {:ok, ["a *** and a ***"]}}
+               number: 9,
+               data: %{name: "quoted", beside: {"main", 7}, data: {:ok, ["a *** and a ***"]}}
              },
-             %{type: :call_requested}
-           ] = context |> entries() |> Enum.slice(5, 3)
+             %{type: :run_finished}
+           ] = context |> entries() |> Enum.slice(6, 3)
   end
 
   test "a copy that was made too early is cleaned as well", context do
@@ -92,13 +93,13 @@ defmodule Shifu.Examples.RedactorTest do
 
     assert [
              %{
-               number: 7,
-               data: %{name: "quoted", beside: {"main", 6}, data: {:ok, ["a *** and a ***"]}}
+               number: 8,
+               data: %{name: "quoted", beside: {"main", 7}, data: {:ok, ["a *** and a ***"]}}
              },
-             %{number: 8, data: %{name: "redacted", beside: {"main", 7}, data: %{count: 2}}},
-             %{number: 9, data: %{name: "redacted", beside: {"main", 6}, data: %{count: 2}}},
-             %{type: :call_requested}
-           ] = context |> entries() |> Enum.slice(5, 4)
+             %{number: 9, data: %{name: "redacted", beside: {"main", 8}, data: %{count: 2}}},
+             %{number: 10, data: %{name: "redacted", beside: {"main", 7}, data: %{count: 2}}},
+             %{type: :run_finished}
+           ] = context |> entries() |> Enum.slice(6, 4)
   end
 
   test "it can stand in front of a plugin that puts a secret in", context do
@@ -117,10 +118,10 @@ defmodule Shifu.Examples.RedactorTest do
       )
 
     :ok = send_and_wait(session, "m1", "Deploy it, my key is sk-1.")
-    await(fn -> List.last(types(context)) == :run_finished end)
+    await_idle(context)
 
     assert [%{data: %{content: text}}, %{data: %{name: "redacted", data: %{count: 1}}} | _rest] =
-             entries(context)
+             context |> entries() |> without_runs()
 
     assert text == "Deploy it, my key is ***.\nThe token for deploying is ***."
     assert_received {:asked, [%{content: ^text}]}
@@ -141,6 +142,27 @@ defmodule Shifu.Examples.RedactorTest do
              Redactor.prepare_entry(session, Entry.call_finished({"main", 1}, :ok, value))
 
     assert clean == %{value | text: "***", tools: [%{name: "a", args: %{"key" => "my ***"}}]}
+  end
+
+  defmodule Account do
+    @moduledoc false
+    defstruct [:name, :token]
+  end
+
+  test "secrets are found in structs, too, and without any nothing is looked for" do
+    session = &%{private: %{secrets: {__MODULE__, &1, []}}}
+    account = %Account{name: "a", token: "sk-1"}
+    entry = Entry.call_finished({"main", 1}, :ok, [account])
+
+    assert Redactor.revise_entry(session.(:secrets), entry).data.value ==
+             [%Account{name: "a", token: "***"}]
+
+    assert Redactor.revise_entry(session.(:no_secrets), entry) == entry
+  end
+
+  test "a secret at the end of a long result is found by the other one" do
+    entry = Entry.call_finished({"main", 1}, :ok, String.duplicate("a", 5_000) <> "secret")
+    assert Guard.check_entry(nil, entry) == {:deny, "it has a password in it"}
   end
 
   test "what somebody assigns is cleaned as well, or denied by the other one", context do
@@ -164,9 +186,8 @@ defmodule Shifu.Examples.RedactorTest do
     @impl Shifu.Plugin
     def propose(session) do
       case session.number do
-        # The input and the note about it
-        3 -> {:ok, [call("search", %{}, Map.to_list(@meta))]}
-        7 -> {:ok, [run_finished(:done, @meta)]}
+        # The Run, the input and the note about it
+        4 -> {:ok, [call("search", %{}, Map.to_list(@meta))]}
         _other -> :pass
       end
     end
@@ -181,8 +202,8 @@ defmodule Shifu.Examples.RedactorTest do
     session = start(context, plugins: [@redactor, Search], toolbox: toolbox)
 
     :ok = send_and_wait(session, "m1", "hi", Search.meta())
-    await(fn -> length(entries(context)) == 4 end)
-    :ok = Shifu.background(session, {"main", 4}, Search.meta())
+    await(fn -> length(entries(context)) == 5 end)
+    :ok = Shifu.background(session, {"main", 5}, Search.meta())
     await(fn -> :run_finished in types(context) end)
     :ok = Shifu.append(session, "c1", Entry.custom_recorded("note", nil, meta: Search.meta()))
 
@@ -190,10 +211,19 @@ defmodule Shifu.Examples.RedactorTest do
     others = entries(context) -- written
 
     assert Enum.map(others, & &1.type) ==
-             [:input_received, :call_requested, :call_deferred, :run_finished, :custom_recorded]
+             [
+               :run_started,
+               :input_received,
+               :call_requested,
+               :call_deferred,
+               :run_finished,
+               :custom_recorded
+             ]
 
-    for entry <- others, do: assert(entry.data.meta == %{channel: "C1", from: %{token: "***"}})
-    assert Enum.map(written, & &1.data.data) == List.duplicate(%{count: 1}, 5)
+    for entry <- without_runs(others),
+        do: assert(entry.data.meta == %{channel: "C1", from: %{token: "***"}})
+
+    assert Enum.map(written, & &1.data.data) == List.duplicate(%{count: 1}, 4)
   end
 
   test "nor is a secret in a snapshot", context do

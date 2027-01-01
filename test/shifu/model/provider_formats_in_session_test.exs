@@ -77,8 +77,8 @@ defmodule Shifu.Model.ProviderFormatsInSessionTest do
 
     :ok = send_and_wait(session, "m1", "look up a")
 
-    assert_receive {:tool_ran, "a"}, 5_000
-    await(fn -> :run_finished in types(context) end)
+    assert_receive {:tool_ran, "a"}, 500
+    await_idle(context)
 
     assert_receive {:request, 1, %{url: ^url, body: first_body}}
     assert_receive {:request, 2, %{url: ^url, body: second_body}}

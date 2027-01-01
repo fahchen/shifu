@@ -6,8 +6,10 @@ defmodule Shifu.Secrets.Scope do
   # anybody. The process that has their values keeps them the same way, to drop
   # those that don't count any more. Both go by these rules.
   #
-  # A value belongs to the open Run, unless the call that asked for it is in the
-  # background: then it counts until that one has its outcome.
+  # A value counts until the line is idle, unless the call that asked for it is in the
+  # background: then it counts until that one has its outcome. That a line is idle isn't
+  # on the Tape. The process hears of it as it happens, and the plugin sees at the next
+  # Run that it was.
 
   alias Shifu.Entry
   alias Shifu.Session.Call
@@ -38,8 +40,10 @@ defmodule Shifu.Secrets.Scope do
   def written(reads, %Entry{type: :call_finished, data: %{call_id: id}}),
     do: Map.reject(reads, &match?({_key, %{holder: ^id, background?: true}}, &1))
 
-  def written(reads, %Entry{type: :run_finished}),
-    do: Map.filter(reads, fn {_key, read} -> read.background? end)
-
+  def written(reads, %Entry{type: :run_started, data: %{fresh: true}}), do: idle(reads)
   def written(reads, %Entry{}), do: reads
+
+  @doc "What is left of the reads of a line once it is idle."
+  @spec idle(t()) :: t()
+  def idle(reads), do: Map.filter(reads, fn {_key, read} -> read.background? end)
 end
