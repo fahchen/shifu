@@ -113,6 +113,15 @@ defmodule Shifu.Plugins.FilesTest do
     assert read.(".", []) == {:error, "not a file"}
   end
 
+  test "takes only options that make sense, and doesn't show them", %{tmp_dir: dir} do
+    for {option, wrong} <- [root: ~c"whisper", max_bytes: "whisper", max_bytes: nil, max_bytes: 0] do
+      opts = Keyword.put([root: dir], option, wrong)
+      error = assert_raise ArgumentError, fn -> Files.init(Shifu.thread("files"), opts) end
+      assert error.message =~ "#{inspect(option)} has to be"
+      refute error.message =~ "whisper"
+    end
+  end
+
   test "no link leads out of the root or to a secret", %{tmp_dir: dir} do
     root = Path.join(dir, "root")
     File.mkdir_p!(Path.join(root, "lib"))

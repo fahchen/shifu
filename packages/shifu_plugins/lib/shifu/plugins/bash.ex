@@ -107,6 +107,7 @@ defmodule Shifu.Plugins.Bash do
   @impl Shifu.Plugin
   def init(_thread, opts) do
     opts = Keyword.validate!(opts, dir: ".", command_timeout: :infinity, max_output: 30_000)
+    check!(Map.new(opts))
 
     bash = %Tool{
       name: "bash",
@@ -127,6 +128,16 @@ defmodule Shifu.Plugins.Bash do
     }
 
     %{tools: [bash]}
+  end
+
+  defp check!(%{dir: dir, command_timeout: timeout, max_output: max}) do
+    if not is_binary(dir), do: raise(ArgumentError, ":dir has to be a string")
+
+    if not (timeout == :infinity or (is_integer(timeout) and timeout > 0)),
+      do: raise(ArgumentError, ":command_timeout has to be :infinity or a positive integer")
+
+    if not (is_integer(max) and max > 0),
+      do: raise(ArgumentError, ":max_output has to be a positive integer")
   end
 
   defp run(command, dir, output, env) do

@@ -33,8 +33,15 @@ defmodule Shifu.Plugins.Files do
   @impl Shifu.Plugin
   def init(_thread, opts) do
     opts = Keyword.validate!(opts, [:root, max_bytes: 100_000])
-    root = opts |> Keyword.fetch!(:root) |> Path.expand()
+    root = Keyword.fetch!(opts, :root)
     max = opts[:max_bytes]
+
+    if not is_binary(root), do: raise(ArgumentError, ":root has to be a string")
+
+    if not (is_integer(max) and max > 0),
+      do: raise(ArgumentError, ":max_bytes has to be a positive integer")
+
+    root = Path.expand(root)
 
     %{
       tools: [
