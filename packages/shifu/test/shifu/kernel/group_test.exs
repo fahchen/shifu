@@ -1284,7 +1284,7 @@ defmodule Shifu.Kernel.GroupTest do
     end
 
     test "is dropped, or breaks the plugin, if that is neither true nor false" do
-      wrong = propose_first([call("lint", %{}, background: :yes)])
+      wrong = propose_first([put_in(call("lint").data.background, :yes)])
       assert {:write, draft} = next(state([{First, wrong}, {Second, lint()}]))
       assert [{:invalid_proposal, First, :malformed, _entry}] = draft.notices
       assert [{{"main", 2}, :call_requested, %{source: Second}}] = written(draft)

@@ -28,6 +28,8 @@ defmodule Shifu.Plugins.Model.OpenAI.Responses do
   alias Shifu.Plugins.Model.Request
   alias Shifu.Plugins.Model.SSE
 
+  @schema Request.schema!()
+
   # The model was cut off. Text is still of use, but a tool call may be incomplete.
   @cut_off ["max_output_tokens", "content_filter"]
 
@@ -35,7 +37,7 @@ defmodule Shifu.Plugins.Model.OpenAI.Responses do
   @reasoning ["response.reasoning_summary_text.delta", "response.reasoning_text.delta"]
 
   @impl Shifu.Plugins.Model.Provider
-  def init(opts), do: Request.init(opts, __MODULE__)
+  def init(opts), do: Request.init(opts, @schema)
 
   @impl Shifu.Plugins.Model.Provider
   def request(request, emit, opts) do

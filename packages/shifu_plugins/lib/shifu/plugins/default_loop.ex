@@ -28,7 +28,7 @@ defmodule Shifu.Plugins.DefaultLoop do
   ## Options
 
     * `:model_params` - a map sent as is with every model request, such as the
-      name of the model and its settings. The loop doesn't check it. It is set
+      name of the model and its settings. The loop doesn't check what is in it. It is set
       when the loop starts and stays the same for the Session. It is written to
       the Tape as the arguments of the call, so keep secrets out of it: they go
       in the options of the plugin that brings the tool `"model"`, such as
@@ -126,6 +126,7 @@ defmodule Shifu.Plugins.DefaultLoop do
   import Shifu.Entry, only: [is_from: 1, is_position: 1]
 
   alias Shifu.Entry
+  alias Shifu.Plugins.Options
   alias Shifu.Session
   alias Shifu.Session.Call
 
@@ -139,10 +140,10 @@ defmodule Shifu.Plugins.DefaultLoop do
   @retry_model "retry_model"
   @compacted "compacted"
 
-  @defaults [
-    model_params: %{},
-    max_repeats: 3
-  ]
+  @schema Options.schema!(
+            model_params: [type: {:custom, Options, :map, []}, default: %{}],
+            max_repeats: [type: :non_neg_integer, default: 3]
+          )
 
   @answer_schema %{
     type: "object",
@@ -286,7 +287,7 @@ defmodule Shifu.Plugins.DefaultLoop do
   @impl Shifu.Plugin
   def init(_thread, opts) do
     private = %{
-      opts: opts |> Keyword.validate!(@defaults) |> Map.new(),
+      opts: opts |> Options.validate!(@schema) |> Map.new(),
       todo: [],
       news: [],
       seen: @start,

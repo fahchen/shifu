@@ -10,9 +10,11 @@ defmodule Shifu.Examples.BackgroundTests do
 
   use Shifu.Plugin
 
+  @schema NimbleOptions.new!(test: [type: {:fun, 0}, redact: true])
+
   @impl Shifu.Plugin
   def init(_thread, opts) do
-    test = Keyword.get(opts, :test, fn -> {:ok, :passed} end)
+    test = Keyword.get(NimbleOptions.validate!(opts, @schema), :test, fn -> {:ok, :passed} end)
 
     tests = %Shifu.Tool{
       name: "run_tests",

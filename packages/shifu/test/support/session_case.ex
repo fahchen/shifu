@@ -71,7 +71,7 @@ defmodule Shifu.SessionCase do
   # Read past the faults, and whatever else the test has done to the storage.
   defp listed?(context) do
     {module, opts} = context.storage
-    under = if opts[:server], do: Tape.Memory, else: Keyword.get(opts, :adapter, module)
+    {under, opts} = if module == FaultyTape, do: FaultyTape.under(opts), else: {module, opts}
     {:ok, lines} = under.read(context.id, %{}, opts)
     lines |> Map.get("main", []) |> Enum.any?(&(&1.type == :plugins_changed))
   end
@@ -306,6 +306,14 @@ defmodule Shifu.SessionCase do
     :exit, _gone -> false
   end
 
+  # Plugins that break while they catch up wait on the line, not in a callback.
+  defp replay_waiting?(context) do
+    match?(
+      %{runtime: %{group: %{by: nil, timer: timer}}} when is_reference(timer),
+      :sys.get_state(thread(context))
+    )
+  end
+
   defp at_rest?(%{group: nil, advancing?: false} = runtime),
     do: Runtime.current?(runtime) or not runtime.set_up?
 
@@ -350,7 +358,14 @@ defmodule Shifu.SessionCase do
   @spec more_tries(map(), pos_integer()) :: Shifu.Kernel.Thread.t()
   def more_tries(context, count \\ 5) do
     _state = rest(context)
-    for(_try <- 1..count, do: next_try(context)) |> List.last()
+
+    # A try that is not waiting yet is left for its timer. The delays double, and
+    # the last ones are longer than the tests wait.
+    for _try <- 1..count do
+      await(fn -> retrying?(context) or replay_waiting?(context) end)
+      next_try(context)
+    end
+    |> List.last()
   end
 
   @doc """
@@ -491,10 +506,14 @@ defmodule Shifu.SessionCase do
   @doc "The same with the lists of plugins."
   @spec all_entries(map()) :: [Shifu.Entry.t()]
   def all_entries(context) do
-    {:ok, lines} = Tape.Memory.read(context.id, %{}, elem(context.storage, 1))
+    {:ok, lines} = Tape.Memory.read(context.id, %{}, memory_options(context))
     {:ok, entries} = Lines.merge(%Lines{}, lines)
     entries
   end
+
+  @doc "The options for `Shifu.Tape.Memory` to get past the faults of the storage."
+  @spec memory_options(map()) :: keyword()
+  def memory_options(%{storage: {_adapter, opts}}), do: Keyword.take(opts, [:server])
 
   @doc "The types of those entries."
   @spec types(map()) :: [atom()]

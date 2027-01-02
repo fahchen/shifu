@@ -159,7 +159,7 @@ defmodule Shifu.PluginChangeTest do
       assert Shifu.remove_plugin(session, Needs) == missing
 
       assert Shifu.update_plugin(session, Counter, as: :x) ==
-               {:error, {:invalid_option, Counter, {:as, :x}}}
+               {:error, {:invalid_option, Counter, :as}}
 
       assert lists(context) == [[Toolbox, Counter]]
       assert :ok = push_and_wait(session, {:call, "a", %{}}, id: "1")

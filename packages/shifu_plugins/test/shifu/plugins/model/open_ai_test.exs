@@ -3,6 +3,7 @@ defmodule Shifu.Plugins.Model.OpenAITest do
 
   alias Shifu.FakeService
   alias Shifu.Plugins.Model.OpenAI
+  alias Shifu.Plugins.Model.Request
 
   @key "sk-very-secret"
   @url "http://service.test/v1"
@@ -306,11 +307,25 @@ defmodule Shifu.Plugins.Model.OpenAITest do
     url = [base_url: "http://localhost:1"]
 
     for {opts, message} <- [
-          {[], "Shifu.Plugins.Model.OpenAI needs a :base_url with http:// or https://"},
-          {[key: @key] ++ url, "unknown options for Shifu.Plugins.Model.OpenAI: [:key]"},
-          {[api_key: @key] ++ url, ":api_key has to be a function that returns the key"}
-        ],
-        do: assert_raise(ArgumentError, message, fn -> OpenAI.init(opts) end)
+          {[], ~r/^required :base_url option/},
+          {[base_url: "ftp://" <> @key],
+           ~r/:base_url option: expected a URL with http:\/\/ or https:\/\/$/},
+          {[key: @key] ++ url, "unknown or repeated options [:key]"},
+          {[api_key: @key] ++ url, ~r/:api_key option/},
+          {[headers: @key] ++ url, ~r/:headers option: expected a list or a function/},
+          {[headers: [@key]] ++ url, ~r/:headers option: expected {name, value}/},
+          {[req_options: [@key]] ++ url, ~r/:req_options option/}
+        ] do
+      error = assert_raise ArgumentError, message, fn -> OpenAI.init(opts) end
+      refute error.message =~ @key
+    end
+  end
+
+  test "a provider may have options of its own beside those that all have" do
+    schema = Request.schema!(region: [type: :string, required: true])
+    url = [base_url: "http://localhost:1"]
+    assert %{region: "eu", headers: []} = Request.init([region: "eu"] ++ url, schema)
+    assert_raise ArgumentError, ~r/^required :region option/, fn -> Request.init(url, schema) end
   end
 
   defp request(request, service, opts \\ []) do
