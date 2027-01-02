@@ -608,9 +608,11 @@ defmodule Shifu do
 
       :ok = Shifu.close_fork(session, "21")
 
-  What it is at is stopped first, and whoever waits for it hears that it was `:cancelled`. `:ok`
-  says that it is on the Tape, also if the fork was closed before. From then on the fork takes
-  nothing more: anything sent to it is `{:rejected, :fork_closed}`.
+  What it is at is stopped first, and whoever waits for it hears that it was `:cancelled`. Then
+  each of them writes a `:fork_closed`, the lowest first. `:ok` says that all of that is on the
+  Tape, also if the fork was closed before. From then on the fork takes nothing more: anything
+  sent to it is `{:rejected, :fork_closed}`. If the node goes down halfway, only those that have
+  written it are closed, so close the fork again then.
 
   A fork that isn't closed stays, and goes on with whatever it is sent, see `push/3`. It is
   closed by itself if the line that it was opened from goes back to before that, see `rewind/4`,

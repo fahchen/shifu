@@ -7,6 +7,7 @@ defmodule Shifu.Examples.OptionsTest do
   alias Shifu.Examples.Budget
   alias Shifu.Examples.Builds
   alias Shifu.Examples.Compaction
+  alias Shifu.Examples.Dungeon
   alias Shifu.Examples.KeepUnclear
   alias Shifu.Examples.Memory
   alias Shifu.Examples.Redactor
@@ -20,6 +21,7 @@ defmodule Shifu.Examples.OptionsTest do
         {Budget, :max},
         {Builds, :service},
         {Compaction, :summarize},
+        {Dungeon, :language},
         {KeepUnclear, :tools},
         {Memory, :recall},
         {Redactor, :secrets},

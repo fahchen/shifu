@@ -47,6 +47,7 @@
 | [TDR-0032](calls/TDR-0032-an-unfinished-run-goes-on.md) | 没结束的 Run 接着跑，连续崩溃才放弃 | 2026-12-31 |
 | [TDR-0033](calls/TDR-0033-every-task-belongs-to-a-run.md) | 工具的 Task 属于一个 Run，后台的归常驻的 background Run | 2026-12-31 |
 | [TDR-0034](calls/TDR-0034-an-idle-fork-can-go-on.md) | fork 空闲时告诉开它的那条线，还能接着做 | 2026-12-31 |
+| [TDR-0038](calls/TDR-0038-every-line-writes-that-it-is-closed.md) | 关一个 fork 从最下面开始，每条线都写自己的 `fork_closed` | 2027-01-02 |
 
 ## 插件
 

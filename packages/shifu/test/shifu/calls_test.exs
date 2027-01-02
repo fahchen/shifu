@@ -308,10 +308,16 @@ defmodule Shifu.CallsTest do
       tool = [output_schema: %{type: "string"}, run: fn _args, _context -> {:ok, returned} end]
 
       run(context, [{"serve", []}], %{"serve" => tool})
-      entry({"main", 6})
-      assert {:ok, %{"main" => entries}} = Tape.read(context.tape, %{"main" => 4})
-      assert [%{data: %{value: value}}, _run_finished] = entries
+      # Each entry is written to the disk, which takes longer on a busy machine.
+      await(fn -> length(written(context)) == 2 end)
+      assert [%{data: %{value: value}}, _run_finished] = written(context)
       assert {:invalid_output, [_not_json], ^returned} = value
+    end
+
+    # After the request of the call.
+    defp written(context) do
+      {:ok, lines} = Tape.read(context.tape, %{"main" => 4})
+      Map.get(lines, "main", [])
     end
 
     defp problem(1), do: "#/port: value is not of type integer"
@@ -1477,6 +1483,9 @@ defmodule Shifu.CallsTest do
     _state = rest(context)
     :ok = push_and_wait(session, {:call, "a", %{}}, id: "1")
     assert_receive {:running, first, a}
+
+    # Nothing is on its way to the thread any more that would end the holding set up here.
+    _state = rest(context)
 
     # As while processes change: the next call is on the Tape and has yet to start.
     :sys.replace_state(thread(context), &put_in(&1.runtime.holding?, true))
