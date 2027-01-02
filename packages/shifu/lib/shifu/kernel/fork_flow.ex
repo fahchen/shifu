@@ -25,6 +25,7 @@ defmodule Shifu.Kernel.ForkFlow do
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.OpenCall
   alias Shifu.Kernel.Runtime
+  alias Shifu.Kernel.Storage
   alias Shifu.Session.Call
 
   @doc "The fork that a call is about."
@@ -67,12 +68,31 @@ defmodule Shifu.Kernel.ForkFlow do
   defp finished(runtime, id, {outcome, value, meta}) do
     fork = line(id, runtime.kernel.session.calls[id])
     meta = Map.put(meta, :fork, fork)
+
     # What opens it may still be written, by a storage that has given up on it.
-    never? = Lines.opening(fork) == id and Lines.how(runtime.kernel.lines, fork) == :requested
-    meta = if never?, do: Map.put(meta, :opened, false), else: meta
+    if Lines.opening(fork) == id and Lines.how(runtime.kernel.lines, fork) == :requested do
+      case on_tape(runtime, fork) do
+        {:ok, true} -> write_finished(runtime, id, outcome, value, meta)
+        {:ok, false} -> write_finished(runtime, id, outcome, value, Map.put(meta, :opened, false))
+        {:error, reason} -> Runtime.cant_read(runtime, reason)
+      end
+    else
+      write_finished(runtime, id, outcome, value, meta)
+    end
+  end
+
+  defp write_finished(runtime, id, outcome, value, meta) do
     entry = Entry.call_finished(id, outcome, value, meta)
     calls = Calls.finished(runtime.calls, runtime.calls.open[id], {entry, []})
     Runtime.advance(%{runtime | calls: calls})
+  end
+
+  defp on_tape(%{tape: tape}, fork) do
+    case Storage.after_last(tape, fork, %{}) do
+      {:ok, []} -> {:ok, false}
+      {:ok, _entries} -> {:ok, true}
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   # Forks that can't go on
@@ -115,6 +135,22 @@ defmodule Shifu.Kernel.ForkFlow do
   # It has nothing on the Tape that could be closed, so it is over with its call.
   defp close(%{kernel: %{lines: %{last: last}}} = runtime, fork, reason)
        when not is_map_key(last, fork) do
+    case on_tape(runtime, fork) do
+      {:ok, true} -> %{runtime | outdated?: true}
+      {:ok, false} -> close_unopened(runtime, fork, reason)
+      {:error, reason} -> Runtime.cant_read(runtime, reason)
+    end
+  end
+
+  defp close(runtime, fork, reason) do
+    cond do
+      not is_map_key(runtime.forks.up, fork) -> close_for_it(runtime, fork, reason)
+      is_tuple(reason) -> %{runtime | forks: LineForks.stop(runtime.forks, fork)}
+      true -> %{runtime | forks: LineForks.close(runtime.forks, fork, reason)}
+    end
+  end
+
+  defp close_unopened(runtime, fork, reason) do
     opening = Lines.opening(fork)
 
     case {reason, runtime.calls.open} do
@@ -129,14 +165,6 @@ defmodule Shifu.Kernel.ForkFlow do
 
       _over_soon ->
         runtime
-    end
-  end
-
-  defp close(runtime, fork, reason) do
-    cond do
-      not is_map_key(runtime.forks.up, fork) -> close_for_it(runtime, fork, reason)
-      is_tuple(reason) -> %{runtime | forks: LineForks.stop(runtime.forks, fork)}
-      true -> %{runtime | forks: LineForks.close(runtime.forks, fork, reason)}
     end
   end
 
