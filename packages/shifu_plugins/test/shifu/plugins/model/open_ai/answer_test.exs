@@ -73,21 +73,27 @@ defmodule Shifu.Plugins.Model.OpenAI.AnswerTest do
     assert args == %{}
   end
 
-  test "leaves out an ID that is missing or was used before" do
-    chunks = [
+  test "leaves out an ID that is missing, and refuses one that was used before" do
+    missing = [
       tool(0, %{}, %{"name" => "a"}),
       tool(1, %{"id" => "c1"}, %{"name" => "b", "arguments" => " "}),
-      tool(2, %{"id" => "c1"}, %{"name" => "c"}),
       delta(%{}, "tool_calls")
     ]
 
-    assert {[], {:ok, %{tools: tools}}} = finish(chunks)
+    assert {[], {:ok, %{tools: tools}}} = finish(missing)
 
     assert tools == [
              %{name: "a", args: %{}},
-             %{id: "c1", name: "b", args: %{}},
-             %{name: "c", args: %{}}
+             %{id: "c1", name: "b", args: %{}}
            ]
+
+    reused = [
+      tool(0, %{"id" => "c1"}, %{"name" => "b", "arguments" => "{}"}),
+      tool(1, %{"id" => "c1"}, %{"name" => "c", "arguments" => "{}"}),
+      delta(%{}, "tool_calls")
+    ]
+
+    assert {[], {:error, {:invalid_tool_call, "c", "duplicate tool id"}}} = finish(reused)
   end
 
   test "keeps what services want back" do

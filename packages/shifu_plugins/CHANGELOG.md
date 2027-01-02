@@ -29,7 +29,8 @@ The first version. Nothing is released yet.
   `:retry_delay` and `:max_retry_delay`. That is one call with one outcome, and one that is cut
   off by a crash or a restart is sent again under its call ID. A `"model"` tool of your own
   needs `:max_retries` and `:resend` for the same. A `Shifu.Plugins.Model.Provider` gets the
-  conversation as `:messages`.
+  conversation as `:messages`. A Chat Completions answer that asks for two tools under
+  the same ID is refused, as Responses and Anthropic already do.
 - **`Shifu.Plugins.Files`.** The model can read, create and change text files below a directory.
   No path and no symbolic link leads out of it, and `.env` files are off limits. `read_file`
   can return the lines from `start_line` through `end_line`, counted from 1.
