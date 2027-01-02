@@ -336,7 +336,8 @@ defmodule Shifu.CloseForkTest do
     assert_receive {:opens, inner, writer}
     :ok = :sys.suspend(thread_of(context, outer))
     send(writer, :go_on)
-    await(fn -> Forked.line(context, inner) != [] end)
+    # After that it writes nothing any more that could come in between.
+    await(fn -> match?(%{type: :fork_reported}, List.last(Forked.line(context, inner))) end)
 
     log =
       capture_log(fn ->
