@@ -1161,9 +1161,9 @@ defmodule Shifu.Kernel.Runtime do
   end
 
   @doc "Has whoever waits hear of it if the process that is to answer ends before it has."
-  @spec pass_on(t(), pid(), GenServer.from()) :: t()
-  def pass_on(%__MODULE__{} = runtime, pid, from),
-    do: put_in(runtime.passed_on[Process.monitor(pid)], from)
+  @spec pass_on(t(), reference(), GenServer.from()) :: t()
+  def pass_on(%__MODULE__{} = runtime, monitor, from),
+    do: put_in(runtime.passed_on[monitor], from)
 
   @doc """
   The same for a notice of any line, without the log. The followers are at the main line, so

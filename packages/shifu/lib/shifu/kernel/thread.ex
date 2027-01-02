@@ -303,8 +303,9 @@ defmodule Shifu.Kernel.Thread do
   # Of any line. That takes the whole Tape, so somebody else goes through it.
   def handle_call({:call_state, id}, from, %{runtime: %{tape: tape, initial: initial}} = thread) do
     fun = fn -> GenServer.reply(from, Storage.call_state(tape, initial, id)) end
-    {:ok, pid} = Task.start(fn -> Crash.private(fun) end)
-    {:noreply, update(thread, &Runtime.pass_on(&1, pid, from))}
+    # Monitored from the start, or one that has answered by then could look like a broken one.
+    {_pid, monitor} = :proc_lib.spawn_opt(fn -> Crash.private(fun) end, [:monitor])
+    {:noreply, update(thread, &Runtime.pass_on(&1, monitor, from))}
   end
 
   # With `:now` it wants of the lines that aren't in `seen` only what comes from now on.
@@ -478,15 +479,17 @@ defmodule Shifu.Kernel.Thread do
   def handle_info({:EXIT, _pid, :normal}, thread), do: {:noreply, thread}
   def handle_info({:EXIT, _pid, reason}, thread), do: {:stop, reason, thread}
 
-  # Whoever still waits for an answer of a line below, or of a task, gets none. That line may
-  # have shared plugins as well, which has a monitor of its own.
+  # Whoever still waits for an answer of a line below, or of a process that reads, gets none.
+  # That line may have shared plugins as well, which has a monitor of its own. A process that
+  # ends as usual has answered, and a second answer would stay in the mailbox of who asked.
   def handle_info(
         {:DOWN, monitor, :process, _pid, reason},
         %{runtime: %{passed_on: passed_on}} = thread
       )
       when is_map_key(passed_on, monitor) do
     {from, passed_on} = Map.pop!(passed_on, monitor)
-    :ok = Runtime.reply(from, {:error, {:no_reply, Crash.without_args(reason)}})
+    answer = {:error, {:no_reply, Crash.without_args(reason)}}
+    if reason != :normal, do: :ok = Runtime.reply(from, answer)
     {:noreply, put_in(thread.runtime.passed_on, passed_on)}
   end
 

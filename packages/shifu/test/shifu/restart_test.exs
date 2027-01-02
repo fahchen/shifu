@@ -75,6 +75,10 @@ defmodule Shifu.RestartTest do
     assert Shifu.call_state(session, {"main", 1}) == {:error, {:no_reply, :killed}}
     assert Shifu.call_state(session, {"main", 1}) == {:rejected, :not_found}
     assert_raise FunctionClauseError, fn -> Shifu.call_state(session, {"main", 0}) end
+
+    # That it has ended is no second answer.
+    await(fn -> :sys.get_state(thread(context)).runtime.passed_on == %{} end)
+    refute_received {_tag, {:error, {:no_reply, _reason}}}
   end
 
   test "with a try that is left", context do
