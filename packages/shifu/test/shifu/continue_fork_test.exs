@@ -707,20 +707,16 @@ defmodule Shifu.ContinueForkTest do
     end
 
     defp lose_answer(faults, type) do
-      append = fn id, line, expected, entries, opts ->
-        :ok = Shifu.Tape.Memory.append(id, line, expected, entries, Keyword.take(opts, [:server]))
-
-        if Enum.any?(entries, &(&1.type == type)),
-          do: {:error, :broken},
-          else: again(faults, type)
+      reported? = fn [_id, _line, _expected, entries, _opts] ->
+        Enum.any?(entries, &(&1.type == type))
       end
 
-      FaultyTape.break(faults, :append, {:instead, append})
-    end
+      append = fn id, line, expected, entries, opts ->
+        :ok = Shifu.Tape.Memory.append(id, line, expected, entries, Keyword.take(opts, [:server]))
+        {:error, :broken}
+      end
 
-    defp again(faults, type) do
-      lose_answer(faults, type)
-      :ok
+      FaultyTape.break_if(faults, :append, reported?, {:instead, append})
     end
 
     test "is also for what the application has it do", context do
@@ -767,13 +763,16 @@ defmodule Shifu.ContinueForkTest do
       FaultyTape.break(context.faults, :read, fn _id, _seen, _opts -> held(test) end)
     end
 
-    defp hold(context, line), do: hold_for(context, line, self())
+    # The next write of that line waits. A write of another line leaves this one waiting.
+    defp hold(context, line) do
+      test = self()
 
-    # Something else was written first.
-    defp hold_for(context, line, test) do
-      FaultyTape.break(context.faults, :append, fn _id, of, _last, _new, _opts ->
-        if of == line, do: held(test), else: hold_for(context, line, test)
-      end)
+      FaultyTape.break_if(
+        context.faults,
+        :append,
+        &match?([_id, ^line | _others], &1),
+        fn _id, _of, _last, _new, _opts -> held(test) end
+      )
     end
 
     defp held(test) do
@@ -856,22 +855,15 @@ defmodule Shifu.ContinueForkTest do
 
     # The first write on a line after that number. Others write at the same time.
     defp instead(context, line, after_number, fun) do
-      count = :counters.new(1, [])
+      of_line? = fn [_id, of, last, _entries, _opts] -> of == line and last >= after_number end
 
       append = fn id, of, last, entries, opts ->
-        write = fn ->
+        fun.(fn ->
           Shifu.Tape.Memory.append(id, of, last, entries, Keyword.take(opts, [:server]))
-        end
-
-        if of == line and last >= after_number and :counters.get(count, 1) == 0 do
-          :counters.add(count, 1, 1)
-          fun.(write)
-        else
-          write.()
-        end
+        end)
       end
 
-      for _write <- 1..30, do: FaultyTape.break(context.faults, :append, {:instead, append})
+      FaultyTape.break_if(context.faults, :append, of_line?, {:instead, append})
     end
 
     test "a fork is stopped while its plugins start, and never opens its line", context do
@@ -1035,16 +1027,11 @@ defmodule Shifu.ContinueForkTest do
     end
 
     defp fail_to_tell(faults) do
-      append = fn id, line, expected, entries, opts ->
-        if Enum.any?(entries, &match?(%{type: :input_received, data: %{content: "b"}}, &1)) do
-          {:error, :broken}
-        else
-          fail_to_tell(faults)
-          Shifu.Tape.Memory.append(id, line, expected, entries, Keyword.take(opts, [:server]))
-        end
+      told? = fn [_id, _line, _expected, entries, _opts] ->
+        Enum.any?(entries, &match?(%{type: :input_received, data: %{content: "b"}}, &1))
       end
 
-      FaultyTape.break(faults, :append, {:instead, append})
+      FaultyTape.break_if(faults, :append, told?, :error)
     end
 
     test "a call is stopped while its fork is at something else", context do

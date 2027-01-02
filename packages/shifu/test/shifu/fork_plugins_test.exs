@@ -334,10 +334,15 @@ defmodule Shifu.ForkPluginsTest do
 
     _state = rest(context)
     # The fork is ended once the main line has that, so until then its process goes on.
-    FaultyTape.break(context.faults, :append, fn _id, "main", _expected, _entries, _opts ->
-      send(test, {:writing, self()})
-      receive(do: (:go_on -> :ok))
-    end)
+    FaultyTape.break_if(
+      context.faults,
+      :append,
+      &match?([_id, "main" | _others], &1),
+      fn _id, _line, _expected, _entries, _opts ->
+        send(test, {:writing, self()})
+        receive(do: (:go_on -> :ok))
+      end
+    )
 
     GenServer.reply(from, :fail)
     assert_receive {:writing, writer}
@@ -431,11 +436,16 @@ defmodule Shifu.ForkPluginsTest do
     rest(context)
 
     # Quiet has said what it brings by then, and is told once the list is written.
-    FaultyTape.break(context.faults, :append, fn _id, ^first, _expected, _entries, _opts ->
-      :ok = :sys.suspend(Names.whereis({:plugin, line, Quiet}))
-      send(test, :written)
-      :ok
-    end)
+    FaultyTape.break_if(
+      context.faults,
+      :append,
+      &match?([_id, ^first | _others], &1),
+      fn _id, _line, _expected, _entries, _opts ->
+        :ok = :sys.suspend(Names.whereis({:plugin, line, Quiet}))
+        send(test, :written)
+        :ok
+      end
+    )
 
     assert Shifu.add_plugin(session, Quiet, line: first) == :ok
     assert_received :written
