@@ -37,6 +37,10 @@ The first version. Nothing is released yet.
   output while they run, without secrets taken out of it. There is no sandbox, so
   `Shifu.Plugins.default/1` leaves it out. A stop, a time limit and a crash end the command and
   what it has started.
+- **Options are checked against a schema.** Each plugin and each provider refuses an option that
+  is wrong, missing, repeated or unknown when the Session starts, and names it without its
+  value. `:root` of `Files` and `:dir` of `Bash` can't be an empty string. `:secrets` and
+  `:variables` are maps.
 - **`Shifu.Plugins.Forking`.** The tool `fork` lets the model have forks work on tasks, several at
   once, and gets what they conclude as results. `continue_fork` and `close_fork` have one go on
   or end it. The tools `mark` and `rewind` let the model leave a part of its work behind with a

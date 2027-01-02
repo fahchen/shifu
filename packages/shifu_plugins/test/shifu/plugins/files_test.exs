@@ -113,6 +113,20 @@ defmodule Shifu.Plugins.FilesTest do
     assert read.(".", []) == {:error, "not a file"}
   end
 
+  test "names an option that is wrong, missing or unknown, and shows no value", context do
+    for {opts, said} <- [
+          {[], ~r/^required :root option/},
+          {[root: ""], ~r/:root option: expected a string that isn't empty$/},
+          {[root: ~c"whisper"], ~r/:root option: expected a string that isn't empty$/},
+          {[max_bytes: 0], ~r/:max_bytes option: expected positive integer$/},
+          {[max_bytes: "whisper"], ~r/:max_bytes option: expected positive integer$/},
+          {[rot: "whisper"], ~r/^unknown or repeated options \[:rot\]$/}
+        ] do
+      opts = if opts[:max_bytes] || opts[:rot], do: [root: context.tmp_dir] ++ opts, else: opts
+      assert_raise ArgumentError, said, fn -> Files.init(Shifu.thread("files"), opts) end
+    end
+  end
+
   test "reads a range of lines, counted from 1", %{tmp_dir: dir} do
     File.write!(Path.join(dir, "a"), "one\ntwo\nthree\nfour")
 
