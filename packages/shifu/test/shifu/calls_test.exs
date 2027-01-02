@@ -1484,6 +1484,9 @@ defmodule Shifu.CallsTest do
     :ok = push_and_wait(session, {:call, "a", %{}}, id: "1")
     assert_receive {:running, first, a}
 
+    # Nothing is on its way to the thread any more that would end the holding set up here.
+    _state = rest(context)
+
     # As while processes change: the next call is on the Tape and has yet to start.
     :sys.replace_state(thread(context), &put_in(&1.runtime.holding?, true))
     :ok = push_and_wait(session, {:call, "b", %{}}, id: "2")
