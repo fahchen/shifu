@@ -395,19 +395,21 @@ defmodule Shifu.Kernel.ForksTest do
     Process.exit(thread, :kill)
     assert_receive {:DOWN, ^over, :process, ^supervisor, _reason}
 
-    # It isn't closed, and comes back to stop what it was at.
+    # It isn't closed, and comes back to stop what it was at. The stop never reached
+    # the thread that was suspended, so the open call may start again first.
     await(fn -> reported?(context, first) end)
     assert %{outcome: :cancelled, calls: [_call]} = List.last(line(context, first)).data
-    # It may have begun that again before it heard that nobody wants it.
-    for tool <- begun_again("a"), do: await(fn -> not Process.alive?(tool) end)
+    stop_waiting_again("a")
     assert input(session, first, "m1", "go on") == :ok
   end
 
-  defp begun_again(text) do
+  defp stop_waiting_again(text) do
     receive do
-      {:waiting, ^text, tool, _context} -> [tool | begun_again(text)]
+      {:waiting, ^text, tool, _context} ->
+        await(fn -> not Process.alive?(tool) end)
+        stop_waiting_again(text)
     after
-      0 -> []
+      0 -> :ok
     end
   end
 

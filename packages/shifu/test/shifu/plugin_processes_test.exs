@@ -182,6 +182,29 @@ defmodule Shifu.PluginProcessesTest do
     assert_receive {:shifu, _id, {:notice, {:plugin_processes_started, Echo}}}
   end
 
+  test "that start are no warning in the log", context do
+    plugins = [{Starting, fun: Starting.waits(self())}]
+
+    log =
+      capture_log([format: "[$level] $message\n"], fn ->
+        {:ok, session} =
+          Shifu.start_session(
+            id: context.id,
+            tape: context.storage,
+            plugins: Shifu.Held.name(plugins)
+          )
+
+        assert_receive {:starting, one}
+        assert Shifu.subscribe(session) == :ok
+        send(one, :go_on)
+        assert_receive {:shifu, _id, {:notice, {:plugin_processes_started, Starting}}}
+      end)
+
+    started = "shifu Session #{context.id}: {:plugin_processes_started, #{inspect(Starting)}}"
+    assert log =~ "[debug] #{started}"
+    refute log =~ "[warning] #{started}"
+  end
+
   test "that crash over and over only stop their plugin", context do
     session = start(context, run: :stays_open, plugins: [Echo, {Echo, as: :docs}])
     assert Shifu.subscribe(session) == :ok

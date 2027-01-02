@@ -62,7 +62,7 @@ defmodule Shifu.Plugins.MixProject do
   defp shifu_dep do
     if System.get_env("SHIFU_LOCAL") == "1",
       do: {:shifu, path: "../shifu"},
-      else: {:shifu, "~> 0.1.0"}
+      else: {:shifu, "~> 0.1"}
   end
 
   defp aliases do

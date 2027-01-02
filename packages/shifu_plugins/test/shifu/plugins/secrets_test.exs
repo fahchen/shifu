@@ -95,6 +95,18 @@ defmodule Shifu.Plugins.SecretsTest do
     end
   end
 
+  # The vault is asked once the call that reads has started. On a busy machine that
+  # takes longer than the default receive timeout.
+  defp asked do
+    await(fn ->
+      receive do
+        {:asked, asking} -> asking
+      after
+        0 -> nil
+      end
+    end)
+  end
+
   # A tool that reads, and tells the test instead of returning what it got.
   defp reads(refs) do
     test = self()
@@ -520,7 +532,7 @@ defmodule Shifu.Plugins.SecretsTest do
       change(vault, hangs(self()))
 
       task = Task.async(fn -> Bridge.fetch(Shifu.thread(session), Secrets.secret("a")) end)
-      assert_receive {:asked, asking}
+      asking = asked()
       monitor = Process.monitor(asking)
 
       :ok = Shifu.stop(session, "s1", :run)
@@ -535,7 +547,7 @@ defmodule Shifu.Plugins.SecretsTest do
       session = session(context, [secrets: %{"a" => {Vault, vault}}], [Secrets.secret("a")])
       change(vault, hangs(self()))
       open_issue(session)
-      assert_receive {:asked, asking}
+      asking = asked()
       monitor = Process.monitor(asking)
 
       :ok = Shifu.stop(session, "s1", :run)
@@ -551,7 +563,7 @@ defmodule Shifu.Plugins.SecretsTest do
       session = session(context, [secrets: %{"a" => {Vault, vault}}], [])
       change(vault, hangs(self()))
       task = Task.async(fn -> Secrets.fetch(Shifu.thread(session), Secrets.secret("a")) end)
-      assert_receive {:asked, _asking}
+      _asking = asked()
 
       :ok = Shifu.close_session(context.id)
 
@@ -595,7 +607,7 @@ defmodule Shifu.Plugins.SecretsTest do
 
       open_issue(session, "c1", background: true)
 
-      assert_receive {:asked, asking}
+      asking = asked()
       assert_receive {:shifu, _id, {:entry, %{type: :run_finished}}}
       send(asking, {:answer, {:ok, "made-up-slow"}})
       assert_receive {:fetched, [ok: "made-up-slow"]}
@@ -609,7 +621,7 @@ defmodule Shifu.Plugins.SecretsTest do
       session = session(context, [secrets: %{"a" => {Vault, vault}}], [Secrets.secret("a")])
       change(vault, hangs(self()))
       open_issue(session)
-      assert_receive {:asked, asking}
+      asking = asked()
 
       :ok = Shifu.background(session, {"main", 3})
 
@@ -644,7 +656,7 @@ defmodule Shifu.Plugins.SecretsTest do
       change(vault, hangs(test))
 
       task = Task.async(fn -> Secrets.fetch(Shifu.thread(session), Secrets.secret("a")) end)
-      assert_receive {:asked, asking}
+      asking = asked()
 
       Shifu.FaultyTape.break(context.faults, :read, fn _id, _seen, _opts ->
         send(test, {:reading, self()})

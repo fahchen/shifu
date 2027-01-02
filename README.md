@@ -15,9 +15,11 @@ mix deps.get
 mix run scripts/approval.exs
 ```
 
-The others are `pause_and_resume.exs`, `compaction.exs`, `fork.exs` and `research.exs`. `mix test` runs the scenarios and recovery tests of the examples.
+The others are `pause_and_resume.exs`, `compaction.exs`, `fork.exs` and `research.exs`. In `tic_tac_toe.exs` you play against a real model, which needs a `DEEPSEEK_API_KEY`. `mix test` runs the scenarios and recovery tests of the examples.
 
 `mise run precommit` runs all checks of all three.
+
+Each Hex package has its own [changelog](CHANGELOG.md). How a version is published is in [docs/releasing.md](docs/releasing.md).
 
 ## License
 

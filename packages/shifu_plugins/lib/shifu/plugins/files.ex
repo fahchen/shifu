@@ -4,15 +4,18 @@ defmodule Shifu.Plugins.Files do
 
       plugins: [{Shifu.Plugins.Files, root: "/srv/app"}, ...]
 
-  `read_file` returns what is in a file, `new_file` creates one, and `edit_file` replaces a
-  text that is in it exactly once. An edit is there as a whole or not at all, so whoever has
-  to know what became of one can look. Edits of one file wait for each other.
+  `read_file` returns what is in a file, or the lines from `start_line` through `end_line`.
+  Lines are counted from 1, and both ends are included. `new_file` creates a file, and
+  `edit_file` replaces a text that is in it exactly once. An edit is there as a whole or not
+  at all, so whoever has to know what became of one can look. Edits of one file wait for
+  each other.
 
   ## Options
 
     * `:root` - the directory. Required, and not an empty string.
-    * `:max_bytes` - how large a file may be to be read or edited, 100,000 by default. What is
-      read goes on the Tape and to the model.
+    * `:max_bytes` - how large a file may be to be read or edited, 100,000 by default. A range
+      of lines may be read from a larger file, as long as those lines are within the limit.
+      What is read goes on the Tape and to the model.
 
   ## What it keeps the model from
 
@@ -48,9 +51,7 @@ defmodule Shifu.Plugins.Files do
 
     %{
       tools: [
-        tool("read_file", "Returns what is in a text file.", ["path"], fn args ->
-          with {:ok, path} <- locate(root, args), do: read(path, max)
-        end),
+        read_tool(root, max),
         tool("new_file", "Creates a file. Fails if it exists.", ["path", "content"], fn args ->
           with {:ok, path} <- locate(root, args), do: new(path, args["content"])
         end),
@@ -63,6 +64,29 @@ defmodule Shifu.Plugins.Files do
           end
         )
       ]
+    }
+  end
+
+  defp read_tool(root, max) do
+    %Tool{
+      name: "read_file",
+      description:
+        "Returns what is in a text file. start_line and end_line, counted from 1 and " <>
+          "including both, return only those lines.",
+      input_schema: %{
+        type: "object",
+        properties: %{
+          "path" => %{type: "string"},
+          "start_line" => %{type: "integer", minimum: 1},
+          "end_line" => %{type: "integer", minimum: 1}
+        },
+        required: ["path"],
+        additionalProperties: false
+      },
+      output_schema: %{type: "string"},
+      run: fn args, _context ->
+        with {:ok, path} <- locate(root, args), do: read_file(path, max, args)
+      end
     }
   end
 
@@ -97,6 +121,75 @@ defmodule Shifu.Plugins.Files do
   # Some file systems take `.ENV` for the same file.
   defp secret?(path),
     do: path |> String.downcase() |> Path.split() |> Enum.any?(&String.starts_with?(&1, ".env"))
+
+  defp read_file(path, max, args) do
+    if Map.has_key?(args, "start_line") or Map.has_key?(args, "end_line") do
+      with {:ok, range} <- range(args), do: read_range(path, max, range)
+    else
+      read(path, max)
+    end
+  end
+
+  defp range(args) do
+    start = Map.get(args, "start_line", 1)
+    finish = Map.get(args, "end_line")
+
+    cond do
+      not line?(start) -> {:error, "start_line has to be a positive integer"}
+      not (is_nil(finish) or line?(finish)) -> {:error, "end_line has to be a positive integer"}
+      is_integer(finish) and start > finish -> {:error, "start_line is after end_line"}
+      true -> {:ok, {start, finish}}
+    end
+  end
+
+  defp line?(number), do: is_integer(number) and number >= 1
+
+  defp read_range(path, max, {start, finish}) do
+    with {:ok, %{type: :regular}} <- File.stat(path),
+         {:ok, content} <- File.read(path) do
+      ranged(content, start, finish, max)
+    else
+      {:ok, _other} -> {:error, "not a file"}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp ranged(content, start, finish, max) do
+    lines = lines(content)
+    last = finish || length(lines)
+    chosen = lines |> Enum.slice((start - 1)..(last - 1)//1) |> IO.iodata_to_binary()
+
+    cond do
+      chosen == "" and start > length(lines) ->
+        {:error, "the range starts past the end of the file"}
+
+      not String.valid?(chosen) ->
+        {:error, "not a text file"}
+
+      byte_size(chosen) > max ->
+        {:error, "#{byte_size(chosen)} bytes are more than #{max}"}
+
+      true ->
+        {:ok, chosen}
+    end
+  end
+
+  # Keeps the newline of each line, and a last line that has none.
+  defp lines(""), do: []
+
+  defp lines(content) do
+    parts = String.split(content, "\n")
+
+    if String.ends_with?(content, "\n"),
+      do: with_breaks(Enum.drop(parts, -1), true),
+      else: with_breaks(parts, false)
+  end
+
+  defp with_breaks([last], ends_with_break?),
+    do: [if(ends_with_break?, do: last <> "\n", else: last)]
+
+  defp with_breaks([line | rest], ends_with_break?),
+    do: [line <> "\n" | with_breaks(rest, ends_with_break?)]
 
   # Reading anything but a file, such as a pipe, may never end.
   defp read(path, max) do

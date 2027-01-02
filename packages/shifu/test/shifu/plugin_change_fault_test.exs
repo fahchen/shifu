@@ -437,7 +437,9 @@ defmodule Shifu.PluginChangeFaultTest do
     settled(context, session)
     adding = Task.async(fn -> Shifu.add_plugin(session, Echo) end)
     assert Task.yield(adding, 2_000) == {:ok, :ok}
-    assert %{plugins: %{Echo => :running}} = settled(context, session)
+    # The list is on the Tape before the processes of the new plugin are up.
+    # The Session stays :ready meanwhile, so wait for the plugin itself.
+    await(fn -> match?(%{plugins: %{Echo => :running}}, Shifu.status(session)) end)
     assert plugin(context, Starting) == nil
   end
 
