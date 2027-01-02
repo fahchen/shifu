@@ -20,7 +20,8 @@ defmodule Shifu.Examples.Dungeon do
   right about every second time one out of seven.
 
   The seed of whatever comes next is part of the hero. After a rewind the same number is rolled
-  again, so going back doesn't help to get a better one, only a better plan does.
+  again, so going back doesn't help to get a better one, only a better plan does. The roll also
+  says whether there is something to find, and the model only what that is.
 
   The model draws the scene with the tool `draw`, and is told how many pixels fit: `:width`
   and `:height`, 36 and 12 by default. `assigns.scene` has the rows, cut and filled up to
@@ -79,11 +80,19 @@ defmodule Shifu.Examples.Dungeon do
   @deep 5
   @rest 2
   @item_bonus 4
+  @find_from 18
   @bag_size 4
+
+  @schema NimbleOptions.new!(
+            language: [type: {:in, [:en, :zh]}, default: :en, redact: true],
+            width: [type: :pos_integer, default: 36, redact: true],
+            height: [type: :pos_integer, default: 12, redact: true]
+          )
 
   @impl Shifu.Plugin
   def init(_thread, opts) do
-    words = Words.get(opts[:language] || :en)
+    opts = NimbleOptions.validate!(opts, @schema)
+    words = Words.get(opts[:language])
 
     attempt = %Tool{
       name: "attempt",
@@ -119,7 +128,9 @@ defmodule Shifu.Examples.Dungeon do
           },
           find: %{
             type: "string",
-            description: "A small item that the player finds on a success. Rarely."
+            description:
+              "A small item that fits the scene. The player finds it on a success with a roll " <>
+                "of #{@find_from} or more."
           }
         },
         required: ["approach", "plan"]
@@ -127,7 +138,7 @@ defmodule Shifu.Examples.Dungeon do
       run: &attempt(&1, &2, words)
     }
 
-    %{tools: [attempt, answer(words), draw(opts[:width] || 36, opts[:height] || 12)]}
+    %{tools: [attempt, answer(words), draw(opts[:width], opts[:height])]}
   end
 
   defp answer(words) do
@@ -147,7 +158,8 @@ defmodule Shifu.Examples.Dungeon do
             description:
               "For levers all four of red, blue, green and yellow in the order of the player, " <>
                 "for doors one of left, middle and right, for the dial the number, and for the " <>
-                "lock the three digits one by one."
+                "lock the three digits one by one. Always in these English words and in " <>
+                "digits, whatever language the player writes in."
           }
         },
         required: ["answer"]
@@ -339,7 +351,7 @@ defmodule Shifu.Examples.Dungeon do
 
     hero =
       if success?,
-        do: hero |> find(args["find"]) |> weaken(if(countered?, do: 2, else: 1)),
+        do: hero |> find(args["find"], die) |> weaken(if(countered?, do: 2, else: 1)),
         else: %{hero | move: next(@moves -- [hero.move], seed)}
 
     done(hero, outcome, words)
@@ -371,10 +383,11 @@ defmodule Shifu.Examples.Dungeon do
 
   defp go_on(hero), do: enter(%{hero | hp: min(hero.hp + @rest, @hp)}, hero.room + 1)
 
-  defp find(hero, item) when is_binary(item) and length(hero.bag) < @bag_size,
-    do: %{hero | bag: Enum.concat(hero.bag, [item])}
+  defp find(hero, item, die)
+       when is_binary(item) and die >= @find_from and length(hero.bag) < @bag_size,
+       do: %{hero | bag: Enum.concat(hero.bag, [item])}
 
-  defp find(hero, _nothing), do: hero
+  defp find(hero, _nothing, _die), do: hero
 
   defp ending(:won), do: " The player got out with the treasure and has won."
   defp ending(:dead), do: " The player is dead."

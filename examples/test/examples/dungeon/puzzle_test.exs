@@ -51,6 +51,13 @@ defmodule Shifu.Examples.Dungeon.PuzzleTest do
     end
   end
 
+  test "the same numbers on the dial always go on with the same one" do
+    puzzles = for seed <- 1..1000, do: Puzzle.new(:dial, seed)
+
+    for {clues, solutions} <- Enum.group_by(puzzles, & &1.clues, & &1.solution),
+        do: assert(length(Enum.uniq(solutions)) == 1, inspect(clues))
+  end
+
   test "a wrong answer says what is right about it" do
     levers = %{kind: :levers, clues: [], solution: ["red", "blue", "green", "yellow"]}
     assert Puzzle.check(levers, [" Red", "blue", "yellow", "green"]) == {:wrong, {:places, 2}}

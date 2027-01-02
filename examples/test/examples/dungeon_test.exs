@@ -173,6 +173,13 @@ defmodule Shifu.Examples.DungeonTest do
     assert Dungeon.odds("reckless", false, 8) == {20, 4}
   end
 
+  test "only a high roll finds something, whatever the model says", context do
+    session = open_session(context, fighter(17))
+
+    assert {%{guard: 2, bag: ["torch", "rope"]}, [{:ok, _text}]} =
+             turn(context, session, "t1", [attempt("strike", "fair", %{"find" => "key"})])
+  end
+
   test "what is found goes into the bag, unless that is full", context do
     session = open_session(context, fighter(20))
     strike = attempt("strike", "fair", %{"find" => "key"})

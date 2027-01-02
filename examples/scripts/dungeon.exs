@@ -74,8 +74,10 @@ defmodule Shifu.Examples.DungeonGame do
   # Now and then a model writes the call of a tool into its answer instead of making it. Asked
   # again from before the turn it does better, and as the die falls the same way, nothing else
   # changes.
-  defp garbled?(game),
-    do: caught_up(game.session).assigns.conclusion =~ ~r/<[^>]*(invoke|parameter|tool_call)/
+  defp garbled?(game) do
+    conclusion = caught_up(game.session).assigns.conclusion
+    is_binary(conclusion) and conclusion =~ ~r/<[^>]*(invoke|parameter|tool_call)/
+  end
 
   defp go_back(game, position) do
     :ok = Shifu.rewind(game.session, make_ref(), position)
