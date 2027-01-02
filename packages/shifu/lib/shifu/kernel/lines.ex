@@ -331,7 +331,7 @@ defmodule Shifu.Kernel.Lines do
   @spec open_below(t(), Entry.line()) :: [Entry.line()]
   def open_below(%__MODULE__{last: last} = lines, line) do
     open = for fork <- open_forks(lines), below?(fork, line), is_map_key(last, fork), do: fork
-    Enum.sort_by(open, &{-length(names(&1)), &1})
+    Enum.sort(open, :desc)
   end
 
   @doc "The calls that wait for the next report of a fork and have no outcome yet."

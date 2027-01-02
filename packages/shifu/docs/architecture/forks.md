@@ -110,7 +110,7 @@ main  close_fork 21
 - **谁来说。** 模型用两个工具，`continue_fork` 带着是哪个 fork 和要说的话，`close_fork` 说不要了，见 [`Shifu.Plugins.Forking`](../../../shifu_plugins/docs/architecture/forking.md)。应用用 `push` 带 `line:`，和 `Shifu.close_fork(session, line)`。
 - **不要了，** 就停掉它在跑的，结束它开的 fork，再写 `fork_closed`，结束它的子树。在等它的调用，`close_fork` 的记 `ok`，别的记 `cancelled` 或 `error`，`:fork_closed`。
 - **从最下面开始，每条线都写自己的 `fork_closed`。** 关 `21` 时，先是 `21/3/5`，再是 `21/3`，最后是 `21`。这样只看一条线，就知道它关了没有。（已定，[TDR-0038](../tdr/calls/TDR-0038-every-line-writes-that-it-is-closed.md)）不要了和 rewind 的原因，下面的和上面的一样。上面的是反复崩溃才关的，下面的写 `:closed`，因为崩溃的不是它们。
-- **`fork_closed` 由谁写。** fork 有进程就自己写，等它开的都写了以后。没有进程，由开它的那条线的 `Thread` 写在 fork 的线上，它下面的也由这个 `Thread` 写：上面的没有进程，下面的也不会有，所以没有别人能写，也不用为了关掉它们开进程。还没写过 `fork_started` 的，没有线可以结束，它的调用记 `cancelled` 就行。
+- **`fork_closed` 由谁写。** fork 有进程就自己写，等它开的都写了以后。没有进程，由开它的那条线的 `Thread` 写在 fork 的线上，它下面的也由这个 `Thread` 写：上面的没有进程，下面的也不会有，所以没有别人能写，也不用为了关掉它们开进程。一次写一条，中间照样回答别的消息，不然下面有几百个空闲 fork 时，这条线会停住好几秒。还没写过 `fork_started` 的，没有线可以结束，它的调用记 `cancelled` 就行。
 - **关到一半断电，** 已经写了的就关了，上面的还开着。模型的 `close_fork` 和 rewind 在 Tape 上，恢复以后接着关。应用的 `Shifu.close_fork` 还没有回答，要再调一次。
 - **上面的关了，下面的就算关了，** 不管有没有读到下面那条。两条线在 Tape 上没有先后，重放时可能先读到上面的。下面的也可能没有那一条：上面的崩溃时，它的第一组还在写，等上面的都关了才写进 Tape，这时没有谁再替它写。
 - **空闲的 fork 不算在跑，** 所以不挡开它的那条线 rewind。退到分出它的位置之前，对话里已经没有它了，就写 `fork_closed`；退到之后，它照样留着。看的是开它的那个调用还在不在路径上。

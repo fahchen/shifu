@@ -140,18 +140,18 @@ defmodule Shifu.Kernel.ForkFlow do
     end
   end
 
-  # Those below it have no process either.
+  # Those below it have no process either. One is written in each turn, so that this line still
+  # answers in between.
   defp close_for_it(%{kernel: %{lines: lines}} = runtime, fork, reason) do
-    below =
-      for line <- Lines.open_below(lines, fork),
-          do: {line, Entry.fork_closed(below(reason), Lines.waiting(lines, line))}
+    case Lines.open_below(lines, fork) do
+      [lowest | _others] ->
+        entry = Entry.fork_closed(below(reason), Lines.waiting(lines, lowest))
+        Runtime.close_fork(runtime, lowest, entry)
 
-    waiting = for %{id: id} <- waiting(runtime, fork), do: id
-    closed = Enum.concat(below, [{fork, Entry.fork_closed(reason, Enum.sort(waiting))}])
-
-    Enum.reduce(closed, runtime, fn {line, entry}, runtime ->
-      Runtime.if_current(runtime, &Runtime.close_fork(&1, line, entry))
-    end)
+      [] ->
+        waiting = for %{id: id} <- waiting(runtime, fork), do: id
+        Runtime.close_fork(runtime, fork, Entry.fork_closed(reason, Enum.sort(waiting)))
+    end
   end
 
   # They didn't break, nobody is left to want them.
@@ -356,9 +356,7 @@ defmodule Shifu.Kernel.ForkFlow do
 
   # What those below it wrote last may not have come through before it ended.
   defp look_below(%{kernel: %{lines: lines}} = runtime, fork) do
-    if Lines.how(lines, fork) != :closed and Lines.open_forks(lines, fork) != [],
-      do: %{runtime | outdated?: true},
-      else: runtime
+    if Lines.open_forks(lines, fork) == [], do: runtime, else: %{runtime | outdated?: true}
   end
 
   @doc "Ends a fork that hasn't done in time what it was asked to."

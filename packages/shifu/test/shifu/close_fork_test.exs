@@ -97,6 +97,25 @@ defmodule Shifu.CloseForkTest do
     end)
   end
 
+  # The next write of that line waits until the test lets it go on.
+  defp hold(%{faults: faults}, line) do
+    test = self()
+
+    FaultyTape.break_if(faults, :append, &match?([_id, ^line | _others], &1), fn _id,
+                                                                                 _line,
+                                                                                 _last,
+                                                                                 _new,
+                                                                                 _opts ->
+      send(test, {:writes, line, self()})
+      receive(do: (:go_on -> :ok))
+    end)
+  end
+
+  defp asks?(thread, pid) do
+    {:messages, messages} = Process.info(thread, :messages)
+    Enum.any?(messages, &match?({:"$gen_call", {^pid, _tag}, _question}, &1))
+  end
+
   # As on a storage that is slow: the first entries of a line that isn't one of those are written
   # once the test calls the function that it gets, also if nobody waits for that any more.
   defp write_late(context, lines, test) do
@@ -104,8 +123,16 @@ defmodule Shifu.CloseForkTest do
 
     late = fn id, line, last, new, opts ->
       {adapter, opts} = FaultyTape.under(opts)
-      send(test, {:writes, line, fn -> adapter.append(id, line, last, new, opts) end})
-      Process.sleep(:infinity)
+      writer = self()
+
+      write = fn ->
+        written = adapter.append(id, line, last, new, opts)
+        send(writer, :too_late)
+        written
+      end
+
+      send(test, {:writes, line, write})
+      receive(do: (:too_late -> {:error, :timeout}))
     end
 
     FaultyTape.break_if(context.faults, :append, new?, {:instead, late})
@@ -136,6 +163,27 @@ defmodule Shifu.CloseForkTest do
     start_no_forks(context)
 
     assert Shifu.close_fork(session, outer) == :ok
+    assert from_the_lowest_up?(context, lines)
+  end
+
+  test "a line still answers while it writes that for many", context do
+    session = open(context)
+    lines = [outer, _middle, inner] = tree(context, session)
+    session = restart(context)
+    hold(context, inner)
+    hold(context, outer)
+
+    closing = Task.async(fn -> Shifu.close_fork(session, outer) end)
+    assert_receive {:writes, ^inner, writer}
+    asking = Task.async(fn -> Shifu.call_state(session, Lines.opening(outer)) end)
+    # Its question waits for the thread, which writes.
+    await(fn -> asks?(writer, asking.pid) end)
+    send(writer, :go_on)
+    assert_receive {:writes, ^outer, ^writer}
+    assert {:ok, {:ok, _text}} = Task.await(asking)
+
+    send(writer, :go_on)
+    assert Task.await(closing) == :ok
     assert from_the_lowest_up?(context, lines)
   end
 
