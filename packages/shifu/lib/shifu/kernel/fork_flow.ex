@@ -444,8 +444,7 @@ defmodule Shifu.Kernel.ForkFlow do
   # Nobody else would say so if it breaks before it has answered.
   defp answer_for(runtime, nil, from), do: reply(runtime, from, {:error, :restarting})
 
-  defp answer_for(runtime, pid, from),
-    do: %{runtime | passed_on: Map.put(runtime.passed_on, Process.monitor(pid), from)}
+  defp answer_for(runtime, pid, from), do: Runtime.pass_on(runtime, Process.monitor(pid), from)
 
   @doc "What is asked of a fork that is closed. What was written before is there."
   @spec closed(Runtime.t(), Entry.line(), term()) :: :ok | {:rejected, :fork_closed}

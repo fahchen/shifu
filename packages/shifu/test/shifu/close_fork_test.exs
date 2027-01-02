@@ -10,6 +10,7 @@ defmodule Shifu.CloseForkTest do
   alias Shifu.Forked
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
+  alias Shifu.Kernel.Storage
   alias Shifu.Session
   alias Shifu.SmallForking
 
@@ -201,6 +202,24 @@ defmodule Shifu.CloseForkTest do
     assert from_the_lowest_up?(context, lines)
   end
 
+  test "nothing comes after that on the line, also if it was at work", context do
+    session = open(context)
+    fork = idle(context, session, "a", "main")
+    model = works(session, fork, "on")
+
+    # As the line above does for one that it takes for dead.
+    last = length(Forked.line(context, fork))
+    closed = Entry.fork_closed(:closed, [])
+    closed = Entry.put_position(closed, {fork, last + 1}, DateTime.utc_now())
+    :ok = Storage.append(context.tape, fork, last, [closed])
+
+    # It finds out as it goes on, and is ended.
+    thread = Process.monitor(thread_of(context, fork))
+    send(model, {:say, "done"})
+    assert_receive {:DOWN, ^thread, :process, _pid, :shutdown}
+    assert List.last(Forked.line(context, fork)) == closed
+  end
+
   test "a rewind is the reason for all of them", context do
     session = open(context)
     lines = tree(context, session)
@@ -336,7 +355,8 @@ defmodule Shifu.CloseForkTest do
     assert_receive {:opens, inner, writer}
     :ok = :sys.suspend(thread_of(context, outer))
     send(writer, :go_on)
-    await(fn -> Forked.line(context, inner) != [] end)
+    # After that it writes nothing any more that could come in between.
+    await(fn -> match?(%{type: :fork_reported}, List.last(Forked.line(context, inner))) end)
 
     log =
       capture_log(fn ->
@@ -356,6 +376,11 @@ defmodule Shifu.CloseForkTest do
     write_late(context, ["main", outer, middle], self())
     :ok = fork_and_wait(session, "c", id: "c", line: middle)
     assert_receive {:writes, inner, write}
+
+    # The main line doesn't hear of that, so it has to read it before it hears that the middle
+    # one is closed. Until then nothing is to begin: that would wait for the late write.
+    :ok = :sys.suspend(thread_of(context, outer))
+    assert Shifu.assign(session, :late, 1, line: middle) == :ok
 
     Process.exit(supervisor_of(context, outer), :kill)
     await(fn -> from_the_lowest_up?(context, [outer, middle]) end)

@@ -60,10 +60,13 @@ defmodule Shifu.Plugins.FilesTest do
     context = %{context | id: context.id <> " and again"}
     edit = {"edit_file", %{"path" => "lib/a.ex", "old" => "two", "new" => "2"}}
     File.chmod!(Path.join(dir, "lib/a.ex"), 0o755)
+    File.ln!(Path.join(dir, "lib/a.ex"), Path.join(dir, "linked"))
     assert ask(context, [edit]) == [ok: "edited"]
     assert File.read!(Path.join(dir, "lib/a.ex")) == "one 2"
     # Whoever could run it still can.
     assert Bitwise.band(File.stat!(Path.join(dir, "lib/a.ex")).mode, 0o777) == 0o755
+    # It is still one file under two names.
+    assert File.read!(Path.join(dir, "linked")) == "one 2"
   end
 
   test "stays away from secrets and other directories, and needs all arguments", context do

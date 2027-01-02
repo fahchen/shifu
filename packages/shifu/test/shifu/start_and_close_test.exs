@@ -912,7 +912,7 @@ defmodule Shifu.StartAndCloseTest do
 
       # The Tape stays broken until the test says otherwise.
       up = :atomics.new(1, [])
-      FaultyTape.break(context.faults, :read, down(context.faults, up))
+      FaultyTape.break_while(context.faults, :read, fn -> :atomics.get(up, 1) == 0 end, :error)
       FaultyTape.break(context.faults, :append, :error)
       assert Shifu.stop(session, "s1", :run) == {:error, :broken}
 
@@ -925,16 +925,6 @@ defmodule Shifu.StartAndCloseTest do
       assert Task.await(input) == :ok
       await(fn -> match?(%{state: :ready}, Shifu.status(session)) end)
       assert thread(context) == pid
-    end
-
-    # A fault that stays until `up` is set.
-    defp down(faults, up) do
-      fn _id, _seen, _opts ->
-        if :atomics.get(up, 1) == 0 do
-          FaultyTape.break(faults, :read, down(faults, up))
-          raise "the Tape is down"
-        end
-      end
     end
 
     test "the Tape, while a plugin starts again: it is read without it", context do

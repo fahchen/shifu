@@ -17,8 +17,8 @@ defmodule Shifu.Kernel.SessionSupervisor do
   ended and all of them start again. So without the thread nothing goes on, and the next one
   computes the line from the Tape: forks that were at work are started again, and of a call
   that ran nobody knows what it did, unless its tool has it run again. If that happens more
-  than 10 times in 5 seconds, the line is given up, and the Session with it if that is the
-  main one.
+  than 10 times in 5 seconds, or more than twice `:max_run_restarts` if that is more, the line
+  is given up, and the Session with it if that is the main one.
 
   When this supervisor closes, it doesn't answer, which tells the thread so.
 

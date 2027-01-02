@@ -35,7 +35,7 @@ Shifu.monitor_session(id)                    # 整个 Session 停下时收到 :D
 - **从上次的位置接着读。** `from` 给出每条线读到哪里，比如 `%{"main" => 12, "21" => 3}`，没写的线从头读。同一条线上的按顺序来，不会漏；不同的线之间没有先后。（提案）
 - **就绪以前。** `status` 只有 `%{state: :starting, plugins: ...}`。推来的先排队，停止马上处理，见[启动](processes.md#启动)。读写不了 Tape 时 `state` 是 `:storage_down`。订阅的人收到 `{:plugin_processes_started, plugin}`、`{:plugin_processes_failed, plugin, reason}` 和 `{:plugin_processes_stopped, plugin}`。（已定，`:storage_down` 是提案）
 - **空闲时，** 订阅的人收到通知，见[空闲](runs.md#空闲)。（已定）
-- **一个调用怎样了，** 用 `Shifu.call_state/2` 问，不要自己从 Tape 上找 `call_finished`，因为[崩溃时可能没有写](calls.md#没有结局的)。（提案）
+- **一个调用怎样了，** 用 `Shifu.call_state/2` 问，不要自己从 Tape 上找 `call_finished`，因为[崩溃时可能没有写](calls.md#没有结局的)。（提案）它读整份 Tape，读的进程坏了，就返回 `{:error, {:no_reply, reason}}`。
 - **Session 被放弃时。** 存储坏满 1 分钟，或进程反复崩溃，整个 Session 会停下，由应用再启动。用 `Shifu.monitor_session/1` 知道它停了，见[放弃 Session](processes.md#放弃-session)。（已定）
 
 ## 用它们做什么
