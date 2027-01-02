@@ -37,12 +37,13 @@ defmodule Shifu.LinesTest do
     @behaviour Shifu.Tape
 
     @impl Shifu.Tape
-    defdelegate append(id, line, expected, entries, opts), to: Memory
+    def append(id, line, expected, entries, opts),
+      do: Memory.append(id, line, expected, entries, memory(opts))
 
     @impl Shifu.Tape
     def read(id, seen, opts) do
       :counters.add(opts[:reads], 1, 1)
-      Memory.read(id, seen, opts)
+      Memory.read(id, seen, memory(opts))
     end
 
     @impl Shifu.Tape
@@ -54,6 +55,8 @@ defmodule Shifu.LinesTest do
       early? = &(at_most == nil or &1.number <= at_most)
       {:ok, Agent.get(opts[:kept], &Enum.find(&1, early?))}
     end
+
+    defp memory(opts), do: Keyword.take(opts, [:server])
   end
 
   # Keeps each Run open.
@@ -528,6 +531,63 @@ defmodule Shifu.LinesTest do
       assert untaken?.([reported])
       refute untaken?.([ended, reported])
       refute untaken?.([reported, ended])
+    end
+
+    test "keeps a closed fork closed when its call ends after it" do
+      opened = [{{"main", 1}, fork_call()}, {{"1", 1}, Entry.fork_started({"main", 1})}]
+      closed = {{"1", 2}, Entry.fork_closed(:closed)}
+      ended = {{"main", 2}, Entry.call_finished({"main", 1}, :cancelled, nil)}
+
+      for order <- [[closed, ended], [ended, closed]] do
+        lines = [opened, order] |> Enum.concat() |> written() |> all()
+        assert Lines.how(lines, "1") == :closed
+        assert lines.forks["1"].ended == []
+        refute Lines.untaken?(lines, "main")
+      end
+    end
+
+    test "keeps what one further below reports for a call, in whatever order the lines are read" do
+      opened =
+        for {line, above, number} <- [{"1", "main", 1}, {"1/2", "1", 2}, {"1/2/2", "1/2", 2}],
+            entry <- [
+              {{above, number}, fork_call()},
+              {{line, 1}, Entry.fork_started({above, number})}
+            ],
+            do: entry
+
+      call = {"1/2", 2}
+      reported = {{"1/2/2", 2}, Entry.fork_reported("1/2/2", :ok, "a", calls: [call])}
+      ended = {{"1/2", 3}, Entry.call_finished(call, :ok, "a")}
+      closed = {{"1", 3}, Entry.fork_closed(:closed)}
+
+      [one, other] =
+        for order <- [[reported, closed, ended], [reported, ended, closed]],
+            do: [opened, order] |> Enum.concat() |> written() |> all()
+
+      assert one == other
+      assert one.forks["1/2/2"].ended == []
+    end
+
+    test "knows which below it are open, the lowest first, and the calls that wait for them" do
+      opened =
+        for {line, above, number} <- [{"1", "main", 1}, {"1/2", "1", 2}, {"1/2/2", "1/2", 2}],
+            entry <- [
+              {{above, number}, fork_call()},
+              {{line, 1}, Entry.fork_started({above, number})}
+            ],
+            do: entry
+
+      # It has nothing on the Tape yet.
+      requested = {{"1", 3}, fork_call()}
+      lines = &([opened, &1] |> Enum.concat() |> written() |> all())
+
+      assert Lines.open_below(lines.([requested]), "1") == ["1/2/2", "1/2"]
+      assert Lines.waiting(lines.([]), "1/2/2") == [{"1/2", 2}]
+
+      ended = {{"1/2", 3}, Entry.call_finished({"1/2", 2}, :cancelled, nil)}
+      assert Lines.waiting(lines.([ended]), "1/2/2") == []
+      closed = {{"1/2/2", 2}, Entry.fork_closed(:closed)}
+      assert Lines.open_below(lines.([closed]), "1") == ["1/2"]
     end
 
     test "has nothing to be taken from one below it if the one in between is closed" do

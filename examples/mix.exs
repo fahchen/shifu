@@ -42,6 +42,7 @@ defmodule Shifu.Examples.MixProject do
       # Both from here, whatever `shifu_plugins` depends on.
       {:shifu, path: "../packages/shifu", override: true},
       {:shifu_plugins, path: "../packages/shifu_plugins"},
+      {:nimble_options, "~> 1.2"},
       # Only writes code: nothing of it is there at runtime.
       {:typed_structor, "~> 0.6.1", runtime: false},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},

@@ -34,8 +34,12 @@ defmodule Shifu.Plugins.Model.Anthropic do
   alias Shifu.Plugins.Model.Native
   alias Shifu.Plugins.Model.Request
   alias Shifu.Plugins.Model.SSE
+  alias Shifu.Plugins.Options
 
-  @defaults [headers: [], anthropic_version: "2023-06-01", max_tokens: 4096]
+  @schema Request.schema!(
+            anthropic_version: [type: {:custom, Options, :text, []}, default: "2023-06-01"],
+            max_tokens: [type: :pos_integer, default: 4096]
+          )
 
   # The model was cut off or refused. Text is still of use, but its tools must not run.
   @cut_off ["max_tokens", "model_context_window_exceeded", "refusal"]
@@ -44,20 +48,7 @@ defmodule Shifu.Plugins.Model.Anthropic do
   @given_up ["schema_enforcement_failed"]
 
   @impl Shifu.Plugins.Model.Provider
-  def init(opts) do
-    opts = Request.init(opts, __MODULE__, @defaults)
-
-    cond do
-      not (is_binary(opts.anthropic_version) and opts.anthropic_version != "") ->
-        raise ArgumentError, ":anthropic_version has to be a nonempty string"
-
-      not (is_integer(opts.max_tokens) and opts.max_tokens > 0) ->
-        raise ArgumentError, ":max_tokens has to be a positive integer"
-
-      true ->
-        opts
-    end
-  end
+  def init(opts), do: Request.init(opts, @schema)
 
   @impl Shifu.Plugins.Model.Provider
   def request(request, emit, opts) do

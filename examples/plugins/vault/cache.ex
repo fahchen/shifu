@@ -20,11 +20,18 @@ defmodule Shifu.Examples.Vault.Cache do
 
   use GenServer
 
-  @ttl 60_000
+  @schema NimbleOptions.new!(
+            name: [type: :any, required: true, redact: true],
+            read: [type: :mfa, required: true, redact: true],
+            ttl: [type: :non_neg_integer, default: 60_000, redact: true],
+            clock: [type: :mfa, default: {System, :monotonic_time, [:millisecond]}, redact: true]
+          )
 
   @spec start_link(keyword()) :: GenServer.on_start()
-  def start_link(opts),
-    do: GenServer.start_link(__MODULE__, opts, name: Keyword.fetch!(opts, :name))
+  def start_link(opts) do
+    opts = NimbleOptions.validate!(opts, @schema)
+    GenServer.start_link(__MODULE__, opts, name: opts[:name])
+  end
 
   @doc "The value for the path, from the cache or the vault."
   @spec fetch(GenServer.server(), String.t()) ::
@@ -39,13 +46,7 @@ defmodule Shifu.Examples.Vault.Cache do
   def init(opts) do
     Process.flag(:sensitive, true)
 
-    {:ok,
-     %{
-       read: Keyword.fetch!(opts, :read),
-       ttl: Keyword.get(opts, :ttl, @ttl),
-       clock: Keyword.get(opts, :clock, {System, :monotonic_time, [:millisecond]}),
-       kept: %{}
-     }}
+    {:ok, %{read: opts[:read], ttl: opts[:ttl], clock: opts[:clock], kept: %{}}}
   end
 
   # ponytail: one read at a time, so a slow vault holds up all paths. Read in tasks if

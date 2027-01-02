@@ -13,9 +13,13 @@ defmodule Shifu.Examples.Builds do
 
   alias Shifu.Tool.Context
 
+  @schema NimbleOptions.new!(
+            service: [type: {:tuple, [:atom, :any]}, required: true, redact: true]
+          )
+
   @impl Shifu.Plugin
   def init(thread, opts) do
-    {module, account} = opts[:service]
+    {module, account} = service = NimbleOptions.validate!(opts, @schema)[:service]
 
     start = %Shifu.Tool{
       name: "start_build",
@@ -36,6 +40,6 @@ defmodule Shifu.Examples.Builds do
       end
     }
 
-    %{tools: [start], children: [{__MODULE__.Watcher, thread: thread, service: opts[:service]}]}
+    %{tools: [start], children: [{__MODULE__.Watcher, thread: thread, service: service}]}
   end
 end

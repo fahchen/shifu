@@ -32,11 +32,16 @@ defmodule Shifu.Examples.Budget do
 
   alias Shifu.Entry
 
+  @schema NimbleOptions.new!(
+            max: [type: :non_neg_integer, required: true, redact: true],
+            tools: [type: {:list, :string}, default: ["model"], redact: true]
+          )
+
   @impl Shifu.Plugin
   def init(_thread, opts) do
-    tools = Keyword.get(opts, :tools, ["model"])
+    opts = NimbleOptions.validate!(opts, @schema)
     # `counted` has the calls that count and have no outcome yet.
-    private = %{used: 0, max: Keyword.fetch!(opts, :max), tools: tools, counted: MapSet.new()}
+    private = %{used: 0, max: opts[:max], tools: opts[:tools], counted: MapSet.new()}
     %{private: private, whole_tape: true}
   end
 

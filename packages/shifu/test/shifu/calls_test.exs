@@ -308,10 +308,16 @@ defmodule Shifu.CallsTest do
       tool = [output_schema: %{type: "string"}, run: fn _args, _context -> {:ok, returned} end]
 
       run(context, [{"serve", []}], %{"serve" => tool})
-      entry({"main", 6})
-      assert {:ok, %{"main" => entries}} = Tape.read(context.tape, %{"main" => 4})
-      assert [%{data: %{value: value}}, _run_finished] = entries
+      # Each entry is written to the disk, which takes longer on a busy machine.
+      await(fn -> length(written(context)) == 2 end)
+      assert [%{data: %{value: value}}, _run_finished] = written(context)
       assert {:invalid_output, [_not_json], ^returned} = value
+    end
+
+    # After the request of the call.
+    defp written(context) do
+      {:ok, lines} = Tape.read(context.tape, %{"main" => 4})
+      Map.get(lines, "main", [])
     end
 
     defp problem(1), do: "#/port: value is not of type integer"
@@ -1467,35 +1473,52 @@ defmodule Shifu.CallsTest do
     assert %{type: :run_finished} = entry({"main", 9})
   end
 
-  test "a stop while a result before it is written keeps a cancelled call from starting",
-       context do
-    test = self()
-    session = start(context, toolbox: %{"a" => [run: waits()], "b" => [run: waits()]})
-    :ok = push_and_wait(session, {:call, "a", %{}}, id: "1")
-    assert_receive {:running, _first, a}
-    :ok = push_and_wait(session, {:call, "b", %{}}, id: "2")
-    assert_receive {:running, second, _b}
-    thread = thread(context)
+  test "a call that a stop covers doesn't start", context do
+    session =
+      start(context,
+        run: :stays_open,
+        toolbox: %{"a" => [run: waits()], "b" => [run: waits()]}
+      )
 
-    held = fn _id, _line, _expected, _entries, _opts ->
-      send(test, {:held, self()})
-      receive(do: (:go_on -> :ok))
+    _state = rest(context)
+    :ok = push_and_wait(session, {:call, "a", %{}}, id: "1")
+    assert_receive {:running, first, a}
+
+    # Nothing is on its way to the thread any more that would end the holding set up here.
+    _state = rest(context)
+
+    # As while processes change: the next call is on the Tape and has yet to start.
+    :sys.replace_state(thread(context), &put_in(&1.runtime.holding?, true))
+    :ok = push_and_wait(session, {:call, "b", %{}}, id: "2")
+    refute_received {:running, _id, _pid}
+
+    second =
+      session
+      |> Shifu.status()
+      |> Map.fetch!(:calls)
+      |> Map.keys()
+      |> Enum.find(&(&1 != first))
+
+    # The first call is told to stop, and stays running until its plugin hears that.
+    plugin = plugin(context, Shifu.Toolbox)
+    :ok = :sys.suspend(plugin)
+    assert Shifu.stop(session, "s1", :run) == :ok
+    assert %{calls: %{^second => %{stopping: true}}} = Shifu.status(session)
+    assert Process.alive?(a)
+
+    try do
+      :sys.replace_state(thread(context), &put_in(&1.runtime.holding?, false))
+      :ok = Shifu.append(session, "n1", Entry.custom_recorded("note", nil))
+      await(fn -> :custom_recorded in types(context) end)
+      # It has had its turn, and the stop kept it from starting.
+      assert %{^second => %{status: :requested}} =
+               :sys.get_state(thread(context)).runtime.calls.open
+    after
+      :ok = :sys.resume(plugin)
     end
 
-    # The first result can't be written. So it waits, and is seen to with the other
-    # call once the Session is computed again.
-    FaultyTape.break(context.faults, :append, :error)
-    FaultyTape.break(context.faults, :append, held)
-    send(a, {:return, :ok})
-
-    # The stop comes while that result is written, with the other call still to see to.
-    assert_receive {:held, writer}
-    stopping = Task.async(fn -> Shifu.stop(session, "s1", second) end)
-    await_mail(writer)
-    send(writer, :go_on)
-
-    assert Task.await(stopping) == :ok
     await(fn -> match?(%{calls: calls} when calls == %{}, Shifu.status(session)) end)
-    assert thread(context) == thread
+    refute_received {:running, ^second, _pid}
+    assert {^second, :cancelled, nil} = List.keyfind(outcomes(context), second, 0)
   end
 end

@@ -234,9 +234,10 @@ defmodule Shifu.Kernel.Lines do
     %{lines | reports: Enum.reject(lines.reports, &(&1.fork == fork and &1.number == number))}
   end
 
-  # Nobody is left to take what the forks below it have concluded with.
+  # Nobody is left to take what its own forks have concluded with. What is further below
+  # belongs to the lines there.
   defp note(lines, %Entry{type: :fork_closed, line: line, data: data} = entry) do
-    lines = %{lines | reports: Enum.reject(lines.reports, &below?(&1.fork, line))}
+    lines = %{lines | reports: Enum.reject(lines.reports, &(parent(&1.fork) == line))}
 
     lines =
       case data do
@@ -245,7 +246,7 @@ defmodule Shifu.Kernel.Lines do
         %{calls: calls} -> reported(lines, entry, calls, {:cancelled, nil, %{}})
       end
 
-    change(lines, line, &%{&1 | how: :closed, asked: [], ended: &1.ended -- data.calls})
+    change(lines, line, &%{&1 | how: :closed, asked: [], ended: []})
   end
 
   defp note(lines, %Entry{}), do: lines
@@ -260,6 +261,7 @@ defmodule Shifu.Kernel.Lines do
   end
 
   # The fork may have reported for it, or does so later and names it all the same.
+  # A closed fork takes no more, whatever order the two lines are read in.
   defp ended(lines, call) do
     {fork, about} = Map.pop(lines.about, call)
     lines = %{lines | about: about}
@@ -269,7 +271,7 @@ defmodule Shifu.Kernel.Lines do
         left = for report <- lines.reports, report.calls != [call], do: without(report, call)
         %{lines | reports: left}
 
-      is_map_key(lines.forks, fork) ->
+      match?(%{how: how} when how != :closed, lines.forks[fork]) ->
         change(lines, fork, &%{&1 | ended: [call | &1.ended]})
 
       true ->
@@ -323,6 +325,20 @@ defmodule Shifu.Kernel.Lines do
         line == nil or parent(fork) == line,
         how(lines, fork) != :closed,
         do: fork
+  end
+
+  @doc "The forks below a line that are on the Tape and aren't closed, each after those below it."
+  @spec open_below(t(), Entry.line()) :: [Entry.line()]
+  def open_below(%__MODULE__{last: last} = lines, line) do
+    open = for fork <- open_forks(lines), below?(fork, line), is_map_key(last, fork), do: fork
+    Enum.sort(open, :desc)
+  end
+
+  @doc "The calls that wait for the next report of a fork and have no outcome yet."
+  @spec waiting(t(), Entry.line()) :: [Entry.call_id()]
+  def waiting(%__MODULE__{forks: forks}, fork) do
+    %{asked: asked, ended: ended} = Map.get(forks, fork, @new)
+    asked -- ended
   end
 
   @doc "Whether a fork below a line has something to do."

@@ -321,9 +321,14 @@ defmodule Shifu.LimitsTest do
       assert %{behind: behind} = Shifu.status(session)
       assert behind > 0
       more_tries(context)
-
+      # more_tries only starts the next try. The stop and the end of the Run can
+      # be written in either order, so the other plugin has caught up once it has
+      # seen whichever of them came last.
       await(fn ->
-        match?(%{behind: 0, assigns: %{seen: :run_finished}}, Shifu.status(session))
+        status = Shifu.status(session)
+
+        status.behind == 0 and status.assigns[:seen] in [:stop_requested, :run_finished] and
+          Enum.any?(status.broken, &(&1.plugin == Guard))
       end)
 
       assert send_and_wait(session, "m2", "hi") == :ok

@@ -149,8 +149,10 @@ defmodule Shifu.Plugins.Model.OpenAI.Answer do
   defp tools([tool | more], done) do
     case arguments(IO.iodata_to_binary(tool.arguments)) do
       {:ok, %{} = args} when is_binary(tool.name) ->
-        finished = put_extra(%{name: tool.name, args: args}, tool.extra)
-        tools(more, [put_id(finished, tool.id, done) | done])
+        with :ok <- unique_id(tool, done) do
+          finished = put_extra(%{name: tool.name, args: args}, tool.extra)
+          tools(more, [put_id(finished, tool.id) | done])
+        end
 
       {:ok, %{}} ->
         {:error, {:invalid_tool_call, nil, "missing tool name"}}
@@ -165,9 +167,16 @@ defmodule Shifu.Plugins.Model.OpenAI.Answer do
 
   # Results refer to the ID, so it has to be the only one. Without one,
   # Shifu.Plugins.Model.Conversation makes one up.
-  defp put_id(tool, id, done) do
-    if id == nil or Enum.any?(done, &(&1[:id] == id)), do: tool, else: Map.put(tool, :id, id)
+  defp unique_id(%{id: nil}, _done), do: :ok
+
+  defp unique_id(%{id: id, name: name}, done) do
+    if Enum.any?(done, &(&1[:id] == id)),
+      do: {:error, {:invalid_tool_call, name, "duplicate tool id"}},
+      else: :ok
   end
+
+  defp put_id(tool, nil), do: tool
+  defp put_id(tool, id), do: Map.put(tool, :id, id)
 
   defp put_extra(map, extra) when extra == %{}, do: map
   defp put_extra(map, extra), do: Map.put(map, :extra, extra)

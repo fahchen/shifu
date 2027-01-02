@@ -30,6 +30,7 @@ defmodule Shifu.Kernel.LineForks do
       * `kills` - how often in a row each was killed as it started
       * `failed` - why each that kept breaking can't go on
       * `closing` - those that the application wants to have closed, and who waits for that
+      * `ending` - why the line itself is to be closed, and all its forks before it
     """
 
     field :session_id, String.t(), enforce: true
@@ -39,6 +40,7 @@ defmodule Shifu.Kernel.LineForks do
     field :kills, %{optional(Entry.line()) => pos_integer()}, default: %{}
     field :failed, %{optional(Entry.line()) => term()}, default: %{}
     field :closing, %{optional(Entry.line()) => [GenServer.from()]}, default: %{}
+    field :ending, :closed | :rewound
   end
 
   @typedoc """

@@ -46,6 +46,7 @@ defmodule Shifu.World do
 
   alias Shifu.Entry
   alias Shifu.Examples.Compaction
+  alias Shifu.FaultyTape
   alias Shifu.Held
   alias Shifu.Kernel.Names
   alias Shifu.Kernel.Runtime
@@ -588,8 +589,8 @@ defmodule Shifu.World do
 
   # Read without the faults that are meant for the Session.
   defp entries(%{tape: %{opts: opts} = tape}) do
-    adapter = Keyword.get(opts, :adapter, Tape.Memory)
-    {:ok, lines} = Tape.read(%{tape | adapter: adapter})
+    {adapter, opts} = FaultyTape.under(opts)
+    {:ok, lines} = Tape.read(%{tape | adapter: adapter, opts: opts})
     # Nothing here starts a fork.
     ["main"] = Map.keys(lines)
     lines["main"]
