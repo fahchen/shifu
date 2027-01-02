@@ -4,8 +4,8 @@ defmodule Shifu.FaultyTape do
 
   Its options are those of the adapter that does the work, `Shifu.Tape.Memory`
   or the one given as `:adapter`, and `:faults`, a process started with
-  `start_link/1`. Each fault is used once, by the next call of the callback
-  it names:
+  `start_link/1`. Each fault but that of `break_while/4` is used once, by the
+  next call of the callback it names:
 
     * `:error` - answers with an error and does nothing
     * `:exit` - exits like a timeout and does nothing
@@ -32,6 +32,11 @@ defmodule Shifu.FaultyTape do
   @spec break_if(pid(), atom(), ([term()] -> boolean()), term()) :: :ok
   def break_if(faults, callback, for?, fault),
     do: Agent.update(faults, &Enum.concat(&1, [{callback, for?, fault}]))
+
+  @doc "Adds a fault for each call of `callback` for as long as the function is true."
+  @spec break_while(pid(), atom(), (-> boolean()), term()) :: :ok
+  def break_while(faults, callback, down?, fault),
+    do: break_if(faults, callback, fn _args -> down?.() end, {:stays, fault})
 
   @doc "Runs the function in the agent, right after it has written that many groups."
   @spec after_group(pid(), pos_integer(), (-> term())) :: :ok
@@ -92,13 +97,12 @@ defmodule Shifu.FaultyTape do
 
   defp take(faults, callback, args) do
     Agent.get_and_update(faults, fn faults ->
-      case Enum.find_index(faults, &meant?(&1, callback, args)) do
-        nil ->
-          {nil, faults}
+      at = Enum.find_index(faults, &meant?(&1, callback, args))
 
-        at ->
-          {{_callback, _for, fault}, faults} = List.pop_at(faults, at)
-          {fault, faults}
+      case at && List.pop_at(faults, at) do
+        nil -> {nil, faults}
+        {{_callback, _for, {:stays, fault}}, _others} -> {fault, faults}
+        {{_callback, _for, fault}, others} -> {fault, others}
       end
     end)
   end

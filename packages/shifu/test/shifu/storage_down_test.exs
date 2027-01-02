@@ -435,21 +435,16 @@ defmodule Shifu.StorageDownTest do
   end
 
   describe "as long as the storage is down" do
-    # Until the test says that it is up again.
     defp down(context) do
       up = :atomics.new(1, [])
-      FaultyTape.break(context.faults, :read, fails(context.faults, up))
+      cut_off(context, up)
       up
     end
 
-    defp fails(faults, up) do
-      fn _id, _seen, _opts ->
-        if :atomics.get(up, 1) == 0 do
-          FaultyTape.break(faults, :read, fails(faults, up))
-          raise "the Tape is down"
-        end
-      end
-    end
+    # Until the test says that it is up again.
+    defp cut_off(context, up),
+      do:
+        FaultyTape.break_while(context.faults, :read, fn -> :atomics.get(up, 1) == 0 end, :error)
 
     test "nothing is taken, what runs goes on, and its result is written after that", context do
       {session, tool} = running(context)
@@ -492,7 +487,7 @@ defmodule Shifu.StorageDownTest do
       # From then on it can't be read, but the rewind has to look at it first.
       FaultyTape.break(context.faults, :append, fn id, line, expected, entries, opts ->
         :ok = Tape.Memory.append(id, line, expected, entries, Keyword.take(opts, [:server]))
-        FaultyTape.break(context.faults, :read, fails(context.faults, up))
+        cut_off(context, up)
         exit(:timeout)
       end)
 

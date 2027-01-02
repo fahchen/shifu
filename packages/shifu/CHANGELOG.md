@@ -122,8 +122,8 @@ The first version. Nothing is released yet.
   line crashes, which is also the one that applications talk to, the tools, forks and plugins
   of the line end, and it goes on from the Tape. For the main line that is all of the Session.
   A tool that ran is `:unknown`, a request to the model is sent again, and forks are opened
-  again. After more than 10 crashes in 5 seconds the line is given up, and if that is the main
-  one, the Session ends.
+  again. If it keeps crashing the line is given up, see "Every retry has a limit", and if that
+  is the main one, the Session ends.
 - **Storage that hangs holds up only the line that writes.** Each line writes its own part of
   the Tape and waits for that, so while the storage hangs, its status and a stop are answered
   once the adapter gives up. A long Tape is read beside that. Each adapter ends what takes too
