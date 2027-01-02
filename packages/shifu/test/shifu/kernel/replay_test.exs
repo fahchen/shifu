@@ -113,9 +113,10 @@ defmodule Shifu.Kernel.ReplayTest do
     replay = Replay.start(supervisor, state([{First, apply_entry: hangs}]), steps())
     id = replay.id
     assert_receive {:"$gen_cast", {Replay, ^id, _at} = message}
-    # One that has been killed before it got to a plugin.
+    # One that has been killed before it got to a plugin, or was gone before it was monitored.
     ref = replay.task.ref
     assert Replay.news(replay, {:DOWN, ref, :process, self(), :killed}) == :ended
+    assert Replay.news(replay, {:DOWN, ref, :process, self(), :noproc}) == :ended
 
     assert {:goes_on, replay} = Replay.news(replay, message)
     :ok = stop_supervised(Task.Supervisor)

@@ -35,8 +35,9 @@ The first version. Nothing is released yet.
   it is, and as it looks printed, encoded as JSON or put into a URL.
 - **`Shifu.Plugins.Files`.** The model can read, create and change text files below a directory.
   No path and no symbolic link leads out of it, and `.env` files are off limits. `read_file`
-  can return the lines from `start_line` through `end_line`, counted from 1. A file that is
-  read, created or edited may be at most `:max_bytes`.
+  can return the lines from `start_line` through `end_line`, counted from 1. An edit writes
+  to the file itself, so one that is cut off can leave part of it. A file that is read,
+  created or edited may be at most `:max_bytes`.
 - **`Shifu.Plugins.Bash`.** The model can run commands, and whoever follows the Session gets the
   output while they run, without secrets taken out of it. There is no sandbox, so
   `Shifu.Plugins.default/1` leaves it out. A stop, a time limit and a crash end the command and
