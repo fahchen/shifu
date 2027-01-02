@@ -92,7 +92,7 @@ defmodule Shifu.FaultyTape do
 
   defp take(faults, callback, args) do
     Agent.get_and_update(faults, fn faults ->
-      case Enum.find_index(faults, fn {name, for?, _} -> name == callback and for?.(args) end) do
+      case Enum.find_index(faults, &meant?(&1, callback, args)) do
         nil ->
           {nil, faults}
 
@@ -102,4 +102,6 @@ defmodule Shifu.FaultyTape do
       end
     end)
   end
+
+  defp meant?({name, for?, _fault}, callback, args), do: name == callback and for?.(args)
 end

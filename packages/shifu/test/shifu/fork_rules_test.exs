@@ -32,6 +32,8 @@ defmodule Shifu.ForkRulesTest do
 
     assert ["the fork 2/1 is left open"] = ForkRules.problems([outer, inner, told])
     assert ForkRules.problems([outer, inner, told, at.(fork_closed(:closed), {"2/1", 3})]) == []
+    never = at.(call_finished({"2", 1}, :cancelled, nil, %{opened: false}), {"2", 2})
+    assert ForkRules.problems([never, outer, inner, told]) == []
     # That was on its way when those above were closed.
     assert ForkRules.problems([outer, inner]) == []
   end

@@ -380,12 +380,14 @@ defmodule Stress.Check do
   defp copy?(_copy, _other), do: false
 
   # A fork is closed after all below it. Only its first group may be written later than that.
+  # One whose call says that it was never opened has no such entry, nor have those below it.
   defp left_open({line, entries}, tree) do
     told? = Enum.any?(entries, &(&1.type == :input_received))
     closed? = List.last(entries).type == :fork_closed
 
-    if told? and not closed? and closed?(tree, line),
-      do: "the fork #{line} is left open below one that is closed"
+    if told? and not closed? and closed?(tree, line) and
+         not Enum.any?(never_opened(tree), &within?(line, &1)),
+       do: "the fork #{line} is left open below one that is closed"
   end
 
   @doc "The name of the fork that a call opens."
@@ -396,13 +398,14 @@ defmodule Stress.Check do
   @doc "Whether a fork was closed, or one that it is below."
   @spec closed?(tree(), Entry.line()) :: boolean()
   def closed?(tree, line) do
-    never =
-      for {_at, %{type: :call_finished, data: %{call_id: call, meta: %{opened: false}}}} <-
-            tree.entries,
-          do: child(call)
-
     closed = for {fork, tip} <- tree.tips, tree.entries[tip].type == :fork_closed, do: fork
-    Enum.any?(closed ++ never, &within?(line, &1))
+    Enum.any?(closed ++ never_opened(tree), &within?(line, &1))
+  end
+
+  defp never_opened(tree) do
+    for {_at, %{type: :call_finished, data: %{call_id: call, meta: %{opened: false}}}} <-
+          tree.entries,
+        do: child(call)
   end
 
   @doc "Whether a line is that fork, or below it."

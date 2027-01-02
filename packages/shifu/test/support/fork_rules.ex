@@ -35,12 +35,19 @@ defmodule Shifu.ForkRules do
   # it. What it is told comes after that, and then only from a process.
   defp told?(own), do: Enum.any?(own, &(&1.type == :input_received))
 
+  # One that was never opened, as its call says, has no such entry, nor have those below it.
   defp closed_above?(lines, line) do
-    parent = Lines.parent(line)
+    {parent, _number} = opening = Lines.opening(line)
+    above = Map.get(lines, parent, [])
 
-    parent != "main" and
-      (Enum.any?(lines[parent], &(&1.type == :fork_closed)) or closed_above?(lines, parent))
+    not Enum.any?(above, &never_opens?(&1, opening)) and parent != "main" and
+      (Enum.any?(above, &(&1.type == :fork_closed)) or closed_above?(lines, parent))
   end
+
+  defp never_opens?(%{type: :call_finished, data: %{call_id: call, meta: meta}}, call),
+    do: meta[:opened] == false
+
+  defp never_opens?(_entry, _call), do: false
 
   defp closing?(type), do: type in [:fork_reported, :fork_closed]
 end
