@@ -316,8 +316,8 @@ defmodule Shifu.CallsTest do
 
     # After the request of the call.
     defp written(context) do
-      {:ok, %{"main" => entries}} = Tape.read(context.tape, %{"main" => 4})
-      entries
+      {:ok, lines} = Tape.read(context.tape, %{"main" => 4})
+      Map.get(lines, "main", [])
     end
 
     defp problem(1), do: "#/port: value is not of type integer"
