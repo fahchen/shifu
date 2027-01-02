@@ -270,7 +270,7 @@ defmodule Shifu.LineTest do
     %{number: last} = List.last(entries(context))
     elsewhere = Entry.custom_recorded("elsewhere", nil)
     entry = Entry.put_position(elsewhere, {"main", last + 1}, DateTime.utc_now())
-    :ok = Tape.Memory.append(context.id, "main", last, [entry], elem(context.storage, 1))
+    :ok = Tape.Memory.append(context.id, "main", last, [entry], memory_options(context))
   end
 
   test "what nobody told of is told once the line has read the Tape again", context do
@@ -279,7 +279,7 @@ defmodule Shifu.LineTest do
     :ok = Shifu.subscribe(session, %{"main" => 3})
     _state = rest(context)
     late = Entry.put_position(Entry.input_received("late", "hi"), {"main", 4}, DateTime.utc_now())
-    :ok = Tape.Memory.append(context.id, "main", 3, [late], elem(context.storage, 1))
+    :ok = Tape.Memory.append(context.id, "main", 3, [late], memory_options(context))
 
     :ok = outdate(context)
     assert_receive {:shifu, _id, {:entry, ^late}}
@@ -330,7 +330,7 @@ defmodule Shifu.LineTest do
     :ok = Shifu.subscribe(session, %{"main" => 3})
     _state = rest(context)
     [one, two] = for n <- 4..5, do: custom(n)
-    :ok = Tape.Memory.append(context.id, "main", 3, [one, two], elem(context.storage, 1))
+    :ok = Tape.Memory.append(context.id, "main", 3, [one, two], memory_options(context))
     thread = thread(context)
 
     # The first one is found on the Tape, and the second one with it.
@@ -363,7 +363,7 @@ defmodule Shifu.LineTest do
           ],
           do: Entry.put_position(entry, {"7", number}, DateTime.utc_now())
 
-    :ok = Tape.Memory.append(context.id, "7", 0, [one, two], elem(context.storage, 1))
+    :ok = Tape.Memory.append(context.id, "7", 0, [one, two], memory_options(context))
     hang(context, :read)
     GenServer.cast(thread(context), {:heard, %{"7" => 2}, [two]})
     assert_receive {:held, reader}

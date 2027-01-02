@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install Elixir and Erlang via mise
-        uses: jdx/mise-action@v4
+        uses: jdx/mise-action@v5
       - name: Check the links between files
         run: elixir .github/check_links.exs
 
@@ -40,10 +40,11 @@ jobs:
         working-directory: ${{ matrix.project }}
     env:
       FORCE_COLOR: 1
+      SHIFU_LOCAL: "1"
     steps:
       - uses: actions/checkout@v7
       - name: Install Elixir and Erlang via mise
-        uses: jdx/mise-action@v4
+        uses: jdx/mise-action@v5
       - name: Install Hex package manager
         run: |
           mix local.hex --force
@@ -59,6 +60,8 @@ jobs:
             ${{ runner.os }}-${{ matrix.project }}-${{ hashFiles('mise.toml') }}-
       - name: Install dependencies
         run: mix deps.get
+      - name: Check for vulnerable dependencies
+        run: mix hex.audit
       - name: Compile deps
         run: mix deps.compile
 

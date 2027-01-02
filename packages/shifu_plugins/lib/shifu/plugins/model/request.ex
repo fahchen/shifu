@@ -6,9 +6,15 @@ defmodule Shifu.Plugins.Model.Request do
   alias Shifu.Plugins.Model.HTTP
   alias Shifu.Plugins.Model.Native
   alias Shifu.Plugins.Model.SSE
+  alias Shifu.Plugins.Options
   alias Shifu.Tool
 
-  @defaults [base_url: nil, api_key: nil, headers: [], req_options: []]
+  @options [
+    base_url: [type: {:custom, __MODULE__, :base_url, []}, required: true],
+    api_key: [type: {:or, [nil, {:fun, 0}]}, default: nil],
+    headers: [type: {:custom, __MODULE__, :written_headers, []}, default: []],
+    req_options: [type: :keyword_list, default: []]
+  ]
   @max_error 2_000
   # Headers that are for a key, whatever its value.
   @auth ~w(authorization x-api-key api-key x-goog-api-key proxy-authorization cookie)
@@ -37,39 +43,48 @@ defmodule Shifu.Plugins.Model.Request do
     "context_length_exceeded"
   ]
 
-  @spec init(keyword(), module(), keyword()) :: map()
-  def init(opts, module, extra_defaults \\ []) do
-    defaults = Keyword.merge(@defaults, extra_defaults)
-    unknown = Keyword.keys(opts) -- Keyword.keys(defaults)
-    opts = defaults |> Keyword.merge(opts) |> Map.new()
+  @doc "The schema for the options of a provider: those that all have, and its own."
+  @spec schema!(keyword(keyword())) :: NimbleOptions.t()
+  def schema!(own \\ []), do: Options.schema!(@options ++ own)
 
-    cond do
-      unknown != [] ->
-        raise ArgumentError, "unknown options for #{inspect(module)}: #{inspect(unknown)}"
-
-      not (is_binary(opts.base_url) and opts.base_url =~ ~r{\Ahttps?://}) ->
-        raise ArgumentError, "#{inspect(module)} needs a :base_url with http:// or https://"
-
-      opts.api_key != nil and not is_function(opts.api_key, 0) ->
-        raise ArgumentError, ":api_key has to be a function that returns the key"
-
-      (header = written_auth(opts.headers)) != nil ->
-        raise ArgumentError,
-              "the header #{inspect(header)} may not be written in :headers: use " <>
-                "Shifu.Plugins.Secrets.secret/1 with Shifu.Plugins.Model, or a function for all headers"
-
-      true ->
-        _request = HTTP.new(opts.req_options)
-        opts
-    end
+  @spec init(keyword(), NimbleOptions.t()) :: map()
+  def init(opts, schema) do
+    opts = opts |> Options.validate!(schema) |> Map.new()
+    _request = HTTP.new(opts.req_options)
+    opts
   end
 
-  # The name of one, and never its value: the message goes to the log.
-  defp written_auth(headers) when is_function(headers), do: nil
+  @spec base_url(term()) :: {:ok, String.t()} | {:error, String.t()}
+  def base_url(url) do
+    if is_binary(url) and url =~ ~r{\Ahttps?://},
+      do: {:ok, url},
+      else: {:error, "expected a URL with http:// or https://"}
+  end
 
-  defp written_auth(headers) do
+  @spec written_headers(term()) :: {:ok, list() | (-> term())} | {:error, String.t()}
+  def written_headers(headers) when is_function(headers, 0), do: {:ok, headers}
+
+  def written_headers(headers) when is_list(headers) do
+    if Enum.all?(headers, &match?({_name, _value}, &1)),
+      do: without_auth(headers),
+      else: {:error, "expected {name, value} for each header"}
+  end
+
+  def written_headers(_other), do: {:error, "expected a list or a function without arguments"}
+
+  # The name of one, and never its value: the message goes to the log.
+  defp without_auth(headers) do
     names = for {name, _value} <- headers, do: name
-    Enum.find(names, &(String.downcase(to_string(&1)) in @auth))
+
+    case Enum.find(names, &(String.downcase(to_string(&1)) in @auth)) do
+      nil ->
+        {:ok, headers}
+
+      name ->
+        {:error,
+         "the header #{inspect(name)} may not be written here: use " <>
+           "Shifu.Plugins.Secrets.secret/1 with Shifu.Plugins.Model, or a function for all headers"}
+    end
   end
 
   @spec headers(map(), (String.t() -> {String.t(), String.t()})) ::

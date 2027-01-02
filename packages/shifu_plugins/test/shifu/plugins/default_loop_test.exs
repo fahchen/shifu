@@ -85,7 +85,12 @@ defmodule Shifu.Plugins.DefaultLoopTest do
     end
 
     test "refuses options it doesn't know" do
-      assert_raise ArgumentError, fn -> Fold.new([{DefaultLoop, modell: "large"}]) end
+      for {opts, said} <- [
+            {[modell: "large"], ~r/^unknown or repeated options \[:modell\]$/},
+            {[model_params: [model: "large"]], ~r/:model_params option: expected a map$/},
+            {[max_repeats: -1], ~r/:max_repeats option: expected non negative integer$/}
+          ],
+          do: assert_raise(ArgumentError, said, fn -> Fold.new([{DefaultLoop, opts}]) end)
     end
 
     test "goes on when an input arrived after the request", %{session: s} do

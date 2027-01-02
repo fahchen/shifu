@@ -86,8 +86,28 @@ defmodule Shifu.Plugins.ModelTest do
       error =
         assert_raise ArgumentError, fn -> Model.tool(provider: Provider, api_key: "secret") end
 
-      assert error.message == "unknown options for the model: [:api_key]"
-      assert_raise ArgumentError, "the model needs a :provider", fn -> Model.tool([]) end
+      assert error.message == "unknown or repeated options [:api_key]"
+      assert_raise ArgumentError, ~r/^required :provider option/, fn -> Model.tool([]) end
+    end
+
+    test "names an option that is wrong, but not its value" do
+      for {option, wrong} <- [
+            provider: nil,
+            provider: "whisper",
+            provider: {Provider, %{key: "whisper"}},
+            provider: {Provider, ["whisper"]},
+            system: ~c"whisper",
+            system: fn -> "whisper" end,
+            request_timeout: 0,
+            max_retries: "whisper",
+            retry_delay: -1,
+            max_retry_delay: nil
+          ] do
+        opts = Keyword.put([provider: Provider], option, wrong)
+        error = assert_raise ArgumentError, fn -> Model.tool(opts) end
+        assert error.message =~ "#{inspect(option)} option"
+        refute error.message =~ "whisper"
+      end
     end
   end
 

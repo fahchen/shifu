@@ -30,7 +30,7 @@ HTTP 用 Req。自带三个 Provider：`Shifu.Plugins.Model.OpenAI` 接 OpenAI C
 
 ## 请求
 
-- **参数原样发出。** `Shifu.Plugins.DefaultLoop` 的 `:model_params` 里写什么，每个请求就发什么，比如 `model` 和 `temperature`。Loop 不检查它。它在 Loop 启动时定下，整个 Session 都不变。它作为调用的参数写进 Tape，所以里面不能直接放密钥。密钥放在带来 `model` 工具的插件的选项里，写成引用或具名函数，因为[选项也要存](../../../shifu/docs/architecture/plugin-list.md#选项要能存)。
+- **参数原样发出。** `Shifu.Plugins.DefaultLoop` 的 `:model_params` 里写什么，每个请求就发什么，比如 `model` 和 `temperature`。Loop 只看它是不是 map，不看里面。它在 Loop 启动时定下，整个 Session 都不变。它作为调用的参数写进 Tape，所以里面不能直接放密钥。密钥放在带来 `model` 工具的插件的选项里，写成引用或具名函数，因为[选项也要存](../../../shifu/docs/architecture/plugin-list.md#选项要能存)。
 - **参数里可以写引用。** map 和列表里任意深处的[引用](secrets.md)，在每次请求时取值再发出。Tape 上的参数还是引用，值在读取的结果里。
 - **来源。** `source` 是 `"user"` 的输入照原样发。别的带上来源，比如“来自 sensor：温度 62 度”。（提案）
 - **迟到的后台结果写成一条用户消息。** 那个调用已经有了“在后台运行”的结果，不能再有第二个。插件自己发起的调用也这样写。（已定）

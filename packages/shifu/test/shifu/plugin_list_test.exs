@@ -92,7 +92,7 @@ defmodule Shifu.PluginListTest do
             {%{"a" => []}, {:invalid_fork, "a", :needs_plugins}},
             {%{"a" => [plugins: [Counter, Counter]]},
              {:invalid_fork, "a", {:duplicate_plugin, Counter}}},
-            {[a: 1], {:invalid_option, {:forks, :not_a_map}}}
+            {[a: 1], {:invalid_option, :forks}}
           ] do
         assert open(context, plugins: [], forks: forks) == {:error, reason}
       end

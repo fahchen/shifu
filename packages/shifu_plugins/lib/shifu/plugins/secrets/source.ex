@@ -47,51 +47,72 @@ defmodule Shifu.Plugins.Secrets.Source do
   @tick 50
 
   @doc false
-  # How a source is written in the options, and whether it may be missing. Only a
-  # variable may be a value. Nothing of what is refused goes into the message.
-  @spec parse!(:secret | :variable, String.t(), term()) :: {t(), optional? :: boolean()}
-  def parse!(kind, name, {:env, variable, [optional: optional?]}) when is_binary(variable),
-    do: {{:env, variable}, boolean!(kind, name, optional?)}
+  # The sources by name, from how they are written in the options, and whether each may be
+  # missing. Only a variable may be a value. Nothing of what is refused goes into the message.
+  @spec parse(term(), :secret | :variable) ::
+          {:ok, %{optional(String.t()) => {t(), optional? :: boolean()}}} | {:error, String.t()}
+  def parse(%{} = named, kind) do
+    Enum.reduce_while(named, {:ok, %{}}, fn {name, written}, {:ok, done} ->
+      case source(kind, name, written) do
+        {:ok, source} -> {:cont, {:ok, Map.put(done, name, source)}}
+        error -> {:halt, error}
+      end
+    end)
+  end
 
-  def parse!(_kind, _name, {:env, variable}) when is_binary(variable),
-    do: {{:env, variable}, false}
+  def parse(_other, _kind), do: {:error, "expected a map of names and sources"}
 
-  def parse!(kind, name, {module, key, [optional: optional?]}) when is_atom(module),
-    do: {module!(kind, name, module, key), boolean!(kind, name, optional?)}
+  defp source(kind, name, _written) when not is_binary(name),
+    do: {:error, "the name of a #{kind} has to be a string"}
 
-  def parse!(kind, name, {function, [optional: optional?]}) when is_function(function),
-    do: {function!(kind, name, function), boolean!(kind, name, optional?)}
+  defp source(kind, name, {:env, variable, [optional: optional?]}) when is_binary(variable),
+    do: optional(kind, name, {:env, variable}, optional?)
 
-  def parse!(kind, name, {module, key}) when is_atom(module),
-    do: {module!(kind, name, module, key), false}
+  defp source(_kind, _name, {:env, variable}) when is_binary(variable),
+    do: {:ok, {{:env, variable}, false}}
 
-  def parse!(kind, name, function) when is_function(function),
-    do: {function!(kind, name, function), false}
+  defp source(kind, name, {module, key, [optional: optional?]}) when is_atom(module) do
+    with {:ok, source} <- module(kind, name, module, key),
+         do: optional(kind, name, source, optional?)
+  end
 
-  def parse!(:variable, _name, value), do: {{:value, value}, false}
-  def parse!(kind, name, _other), do: refuse(kind, name, "isn't one")
+  defp source(kind, name, {function, [optional: optional?]}) when is_function(function) do
+    with {:ok, source} <- function(kind, name, function),
+         do: optional(kind, name, source, optional?)
+  end
 
-  defp module!(kind, name, module, key) do
+  defp source(kind, name, {module, key}) when is_atom(module),
+    do: source(kind, name, {module, key, [optional: false]})
+
+  defp source(kind, name, function) when is_function(function),
+    do: source(kind, name, {function, [optional: false]})
+
+  defp source(:variable, _name, value), do: {:ok, {{:value, value}, false}}
+  defp source(kind, name, _other), do: refuse(kind, name, "isn't one")
+
+  defp module(kind, name, module, key) do
     if Code.ensure_loaded?(module) and function_exported?(module, :fetch, 1),
-      do: {:module, module, key},
+      do: {:ok, {:module, module, key}},
       else: refuse(kind, name, "names a module without fetch/1")
   end
 
   # An anonymous function can't be stored.
-  defp function!(kind, name, function) do
+  defp function(kind, name, function) do
     info = Function.info(function)
 
     if info[:type] == :external and info[:arity] == 0,
-      do: {:function, function},
+      do: {:ok, {:function, function}},
       else: refuse(kind, name, "has to be a named function without arguments, &Module.name/0")
   end
 
-  defp boolean!(_kind, _name, optional?) when is_boolean(optional?), do: optional?
-  defp boolean!(kind, name, _other), do: refuse(kind, name, "has an :optional that is no boolean")
+  defp optional(_kind, _name, source, optional?) when is_boolean(optional?),
+    do: {:ok, {source, optional?}}
 
-  @spec refuse(:secret | :variable, String.t(), String.t()) :: no_return()
+  defp optional(kind, name, _source, _other),
+    do: refuse(kind, name, "has an :optional that is no boolean")
+
   defp refuse(kind, name, what),
-    do: raise(ArgumentError, "the source of the #{kind} #{inspect(name)} #{what}")
+    do: {:error, "the source of the #{kind} #{inspect(name)} #{what}"}
 
   @doc false
   # The source runs in a task of its own, so that it can be given up. Whatever it

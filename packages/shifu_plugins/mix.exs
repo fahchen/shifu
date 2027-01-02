@@ -50,6 +50,7 @@ defmodule Shifu.Plugins.MixProject do
     [
       shifu_dep(),
       {:req, "~> 0.7.5"},
+      {:nimble_options, "~> 1.2"},
       # Only writes code: nothing of it is there at runtime.
       {:typed_structor, "~> 0.6.1", runtime: false},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
@@ -62,7 +63,7 @@ defmodule Shifu.Plugins.MixProject do
   defp shifu_dep do
     if System.get_env("SHIFU_LOCAL") == "1",
       do: {:shifu, path: "../shifu"},
-      else: {:shifu, "~> 0.1.0"}
+      else: {:shifu, "~> 0.1"}
   end
 
   defp aliases do
