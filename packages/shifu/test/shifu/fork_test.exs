@@ -379,16 +379,11 @@ defmodule Shifu.ForkTest do
 
   # The text of a fork can't be written at first.
   defp fail_to_tell(faults) do
-    append = fn id, line, expected, entries, opts ->
-      if Enum.any?(entries, &match?(%{data: %{input_id: {:shifu_fork, _line}}}, &1)) do
-        {:error, :broken}
-      else
-        fail_to_tell(faults)
-        Shifu.Tape.Memory.append(id, line, expected, entries, Keyword.take(opts, [:server]))
-      end
+    told? = fn [_id, _line, _expected, entries, _opts] ->
+      Enum.any?(entries, &match?(%{data: %{input_id: {:shifu_fork, _line}}}, &1))
     end
 
-    FaultyTape.break(faults, :append, {:instead, append})
+    FaultyTape.break_if(faults, :append, told?, :error)
   end
 
   test "what comes while a fork reports has its turn after that, and is reported, too", context do
@@ -624,18 +619,19 @@ defmodule Shifu.ForkTest do
   # Has the fork wait right before it writes what it has concluded with.
   defp hold_report(context) do
     test = context.owner
-    held = :counters.new(1, [])
 
-    append = fn _id, _line, _expected, entries, _opts ->
-      if Enum.any?(entries, &(&1.type == :fork_reported)) and :counters.get(held, 1) == 0 do
-        :counters.add(held, 1, 1)
-        send(test, {:reporting, self()})
-        receive(do: (:go_on -> :ok))
-      end
+    reported? = fn [_id, _line, _expected, entries, _opts] ->
+      Enum.any?(entries, &(&1.type == :fork_reported))
     end
 
-    # The main line may write at the same time.
-    for _write <- 1..30, do: FaultyTape.break(context.faults, :append, append)
+    FaultyTape.break_if(context.faults, :append, reported?, fn _id,
+                                                               _line,
+                                                               _expected,
+                                                               _entries,
+                                                               _opts ->
+      send(test, {:reporting, self()})
+      receive(do: (:go_on -> :ok))
+    end)
   end
 
   test "what comes while a fork writes its report has its turn after that", context do

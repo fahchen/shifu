@@ -284,7 +284,13 @@ defmodule Shifu.CloseForkTest do
     session = restart(context)
     test = self()
 
-    FaultyTape.break(context.faults, :append, fn _id, "main", _last, _new, _opts -> :ok end)
+    FaultyTape.break_if(context.faults, :append, &match?([_id, "main" | _others], &1), fn _id,
+                                                                                          _line,
+                                                                                          _last,
+                                                                                          _new,
+                                                                                          _opts ->
+      :ok
+    end)
 
     FaultyTape.after_group(context.faults, 1, fn ->
       send(test, {:one_is_closed, self()})
