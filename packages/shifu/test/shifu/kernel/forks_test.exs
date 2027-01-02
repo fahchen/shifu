@@ -605,7 +605,8 @@ defmodule Shifu.Kernel.ForksTest do
     :ok = stop(session, "s1", call(context, "f1"))
     send(reader, :go_on)
     assert run_of(context, "f1") == {:cancelled, nil}
-    refute_received {:waiting, "a", _pid, _context}
+    # It is told again once it has read the Tape, and may have begun its call again by then.
+    stop_waiting_again("a")
   end
 
   test "what a fork in a fork wrote as all of them broke is told by the next ones", context do
