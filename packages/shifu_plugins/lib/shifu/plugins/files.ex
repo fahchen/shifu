@@ -12,7 +12,7 @@ defmodule Shifu.Plugins.Files do
 
   ## Options
 
-    * `:root` - the directory. Required.
+    * `:root` - the directory. Required, and not an empty string.
     * `:max_bytes` - how large a file may be to be read or edited, 100,000 by default. A range
       of lines may be read from a larger file, as long as those lines are within the limit.
       What is read goes on the Tape and to the model.
@@ -31,12 +31,19 @@ defmodule Shifu.Plugins.Files do
 
   use Shifu.Plugin
 
+  alias Shifu.Plugins.Options
   alias Shifu.Tool
+
+  # An empty root would be the directory that the node runs in.
+  @schema Options.schema!(
+            root: [type: {:custom, Options, :text, []}, required: true],
+            max_bytes: [type: :pos_integer, default: 100_000]
+          )
 
   @impl Shifu.Plugin
   def init(_thread, opts) do
-    opts = Keyword.validate!(opts, [:root, max_bytes: 100_000])
-    root = opts |> Keyword.fetch!(:root) |> Path.expand()
+    opts = Options.validate!(opts, @schema)
+    root = Path.expand(opts[:root])
     max = opts[:max_bytes]
 
     %{

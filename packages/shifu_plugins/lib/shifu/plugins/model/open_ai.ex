@@ -86,11 +86,10 @@ defmodule Shifu.Plugins.Model.OpenAI do
   alias Shifu.Plugins.Model.Request
   alias Shifu.Plugins.Model.SSE
 
-  # Only names go into the messages.
+  @schema Request.schema!()
+
   @impl Shifu.Plugins.Model.Provider
-  def init(opts) do
-    Request.init(opts, __MODULE__)
-  end
+  def init(opts), do: Request.init(opts, @schema)
 
   @impl Shifu.Plugins.Model.Provider
   def request(request, emit, opts) do

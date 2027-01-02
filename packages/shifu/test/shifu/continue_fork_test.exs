@@ -708,7 +708,7 @@ defmodule Shifu.ContinueForkTest do
 
     defp lose_answer(faults, type) do
       append = fn id, line, expected, entries, opts ->
-        :ok = Shifu.Tape.Memory.append(id, line, expected, entries, opts)
+        :ok = Shifu.Tape.Memory.append(id, line, expected, entries, Keyword.take(opts, [:server]))
 
         if Enum.any?(entries, &(&1.type == type)),
           do: {:error, :broken},
@@ -859,7 +859,9 @@ defmodule Shifu.ContinueForkTest do
       count = :counters.new(1, [])
 
       append = fn id, of, last, entries, opts ->
-        write = fn -> Shifu.Tape.Memory.append(id, of, last, entries, opts) end
+        write = fn ->
+          Shifu.Tape.Memory.append(id, of, last, entries, Keyword.take(opts, [:server]))
+        end
 
         if of == line and last >= after_number and :counters.get(count, 1) == 0 do
           :counters.add(count, 1, 1)
@@ -1038,7 +1040,7 @@ defmodule Shifu.ContinueForkTest do
           {:error, :broken}
         else
           fail_to_tell(faults)
-          Shifu.Tape.Memory.append(id, line, expected, entries, opts)
+          Shifu.Tape.Memory.append(id, line, expected, entries, Keyword.take(opts, [:server]))
         end
       end
 

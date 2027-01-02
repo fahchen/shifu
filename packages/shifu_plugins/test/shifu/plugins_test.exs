@@ -17,4 +17,10 @@ defmodule Shifu.PluginsTest do
     assert [{Plugins.Model, _model}, {Plugins.DefaultLoop, []}] =
              Plugins.default(provider: provider)
   end
+
+  test "default/1 refuses :plugins that are no list" do
+    assert_raise ArgumentError, ~r/:plugins option/, fn ->
+      Plugins.default(plugins: MyApp.Dice)
+    end
+  end
 end

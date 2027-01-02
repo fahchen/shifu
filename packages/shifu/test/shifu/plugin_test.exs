@@ -221,15 +221,20 @@ defmodule Shifu.PluginTest do
       assert Plugin.custom("a", 1, meta: %{b: 2}) == Entry.custom_recorded("a", 1, meta: %{b: 2})
       assert Plugin.custom("paused", nil) == Entry.custom_recorded("paused", nil)
 
-      assert Plugin.custom("paused", 1, version: 2, entry_id: "x") ==
+      assert Plugin.custom("paused", 1, version: 2) ==
                Entry.custom_recorded("paused", 1, version: 2)
     end
   end
 
   test "says what may be written after use Shifu.Plugin" do
-    for opts <- ["on_crash: :stop", "on_crsh: :skip"] do
+    for {opts, said} <- [
+          {"on_crash: :stop",
+           ~r/value for :on_crash option: expected one of \[:skip, :fail_run\]$/},
+          {"on_crsh: :skip", ~r/unknown or repeated options \[:on_crsh\]/},
+          {":skip", ~r/have to be a keyword list/}
+        ] do
       code = "defmodule Shifu.PluginTest.Wrong do\n  use Shifu.Plugin, #{opts}\nend"
-      assert_raise ArgumentError, ~r/takes on_crash: :skip or/, fn -> Code.eval_string(code) end
+      assert_raise ArgumentError, said, fn -> Code.eval_string(code) end
     end
   end
 end

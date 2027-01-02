@@ -123,6 +123,12 @@ defmodule Shifu.Plugins.ForkingTest do
   defp users(context),
     do: for(%{role: :user, content: content} <- messages(context), do: content)
 
+  test "takes no options" do
+    assert_raise ArgumentError, "unknown or repeated options [:max]", fn ->
+      Forking.init(Shifu.thread("forking"), max: 3)
+    end
+  end
+
   describe "without the plugin" do
     test "the model has none of the tools", context do
       session = open_session(context, [DefaultLoop])

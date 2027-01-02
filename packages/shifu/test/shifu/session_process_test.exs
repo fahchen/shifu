@@ -322,14 +322,38 @@ defmodule Shifu.SessionProcessTest do
     test "is not asked at all if the limit makes no sense", context do
       for max <- [0, "100", nil] do
         options = [id: context.id, tape: context.storage, max_proposals: max]
-        assert Shifu.start_session(options) == {:error, {:invalid_option, {:max_proposals, max}}}
+        assert Shifu.start_session(options) == {:error, {:invalid_option, :max_proposals}}
       end
+    end
+
+    test "needs options that make sense", context do
+      for {option, wrong} <- [
+            id: :a,
+            tape: "whisper",
+            plugins: Toolbox,
+            tools: [],
+            forks: [],
+            snapshot_every: 0
+          ] do
+        options = Keyword.merge([id: context.id, tape: context.storage], [{option, wrong}])
+        assert Shifu.start_session(options) == {:error, {:invalid_option, option}}
+      end
+    end
+
+    test "names an option that is missing, repeated or unknown, and shows no value" do
+      for {options, said} <- [
+            {[id: "whisper"], ~r/^required :tape option/},
+            {[tape: Tape.Memory], ~r/^required :id option/},
+            {[id: "a", id: "whisper"], ~r/^unknown or repeated options \[:id\]$/},
+            {[plugin: "whisper"], ~r/^unknown or repeated options \[:plugin\]$/}
+          ],
+          do: assert_raise(ArgumentError, said, fn -> Shifu.start_session(options) end)
     end
 
     test "rejects invalid plugin restart delays and leftover timeouts", context do
       for option <- [:plugin_restart_delay, :leftover_timeout], value <- [-1, "200", nil] do
         options = [{option, value}, id: context.id, tape: context.storage]
-        assert Shifu.start_session(options) == {:error, {:invalid_option, {option, value}}}
+        assert Shifu.start_session(options) == {:error, {:invalid_option, option}}
       end
     end
 
@@ -617,12 +641,14 @@ defmodule Shifu.SessionProcessTest do
     end
 
     test "with an entry of a newer Shifu isn't used, and nothing is written", context do
-      {_adapter, opts} = context.storage
       input = Entry.input_received("m1", "hi")
       newer = Entry.put_position(%{input | version: 3}, {"main", 1}, DateTime.utc_now())
       # Past the check in Shifu.Tape, as the newer one would. It is there once the list
       # of plugins has been read: on a Tape that has it already, nothing starts.
-      write = fn -> :ok = Tape.Memory.append(context.id, "main", 0, [newer], opts) end
+      write = fn ->
+        :ok = Tape.Memory.append(context.id, "main", 0, [newer], memory_options(context))
+      end
+
       FaultyTape.break(context.faults, :read, {:after, write})
 
       log =

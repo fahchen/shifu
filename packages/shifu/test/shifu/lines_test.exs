@@ -37,12 +37,13 @@ defmodule Shifu.LinesTest do
     @behaviour Shifu.Tape
 
     @impl Shifu.Tape
-    defdelegate append(id, line, expected, entries, opts), to: Memory
+    def append(id, line, expected, entries, opts),
+      do: Memory.append(id, line, expected, entries, memory(opts))
 
     @impl Shifu.Tape
     def read(id, seen, opts) do
       :counters.add(opts[:reads], 1, 1)
-      Memory.read(id, seen, opts)
+      Memory.read(id, seen, memory(opts))
     end
 
     @impl Shifu.Tape
@@ -54,6 +55,8 @@ defmodule Shifu.LinesTest do
       early? = &(at_most == nil or &1.number <= at_most)
       {:ok, Agent.get(opts[:kept], &Enum.find(&1, early?))}
     end
+
+    defp memory(opts), do: Keyword.take(opts, [:server])
   end
 
   # Keeps each Run open.
