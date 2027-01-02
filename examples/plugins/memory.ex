@@ -12,8 +12,11 @@ defmodule Shifu.Examples.Memory do
 
   use Shifu.Plugin
 
+  @schema NimbleOptions.new!(recall: [type: :mfa, required: true, redact: true])
+
   @impl Shifu.Plugin
-  def init(_thread, opts), do: %{private: %{recall: Keyword.fetch!(opts, :recall)}}
+  def init(_thread, opts),
+    do: %{private: %{recall: NimbleOptions.validate!(opts, @schema)[:recall]}}
 
   @impl Shifu.Plugin
   def prepare_entry(session, %{type: :input_received, data: %{content: text} = data} = entry)
