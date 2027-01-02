@@ -85,6 +85,11 @@ defmodule Shifu.Kernel.News do
   @spec heard(t(), last(), [Entry.t()]) :: {fresh(), t()}
   def heard(%__MODULE__{} = news, last, entries), do: job(news, {:heard, last, entries})
 
+  @doc "Whether something that was heard waits until what comes before it is read."
+  @spec waits?(t()) :: boolean()
+  def waits?(%__MODULE__{jobs: jobs}),
+    do: :queue.any(&match?({:heard, _last, _entries}, &1), jobs)
+
   @doc "The last number of each line in these entries."
   @spec last([Entry.t()]) :: last()
   def last(entries), do: put_last(%{}, entries)

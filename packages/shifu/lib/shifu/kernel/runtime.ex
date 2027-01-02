@@ -378,7 +378,8 @@ defmodule Shifu.Kernel.Runtime do
 
   @doc "Whether the state is what the Tape has, with all that was heard of other lines."
   @spec recorded?(t()) :: boolean()
-  def recorded?(%__MODULE__{} = runtime), do: current?(runtime) and unrecorded(runtime) == []
+  def recorded?(%__MODULE__{news: news} = runtime),
+    do: current?(runtime) and unrecorded(runtime) == [] and not News.waits?(news)
 
   @doc "Goes on with the function, unless something has to be read first."
   @spec if_current(t(), (t() -> t())) :: t()
@@ -1104,11 +1105,13 @@ defmodule Shifu.Kernel.Runtime do
   @doc """
   Writes that the Session is closed, if something is left to do, with how what is cut off
   has ended. Plugins aren't asked: they are gone by now. If it can't be written, what comes
-  next takes this for a crash.
+  next takes this for a crash. Nothing is written to a fork that is closed.
   """
   @spec close(t()) :: t()
-  def close(%__MODULE__{kernel: %State{session: session}} = runtime) do
-    if current?(runtime) and Session.open?(session),
+  def close(%__MODULE__{kernel: %State{session: session, lines: lines}} = runtime) do
+    closed? = Lines.how(lines, runtime.line) == :closed
+
+    if current?(runtime) and Session.open?(session) and not closed?,
       do:
         runtime
         |> force(Enum.concat(CallFlow.cut_off(runtime), [Entry.session_closed()]))
