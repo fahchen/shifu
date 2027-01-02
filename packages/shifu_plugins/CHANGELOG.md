@@ -30,11 +30,14 @@ The first version. Nothing is released yet.
   off by a crash or a restart is sent again under its call ID. A `"model"` tool of your own
   needs `:max_retries` and `:resend` for the same. A `Shifu.Plugins.Model.Provider` gets the
   conversation as `:messages`. A Chat Completions answer that asks for two tools under
-  the same ID is refused, as Responses and Anthropic already do.
+  the same ID is refused, as Responses and Anthropic already do. An error body of the
+  service is kept only up to 8,000 bytes. A key that the service repeats is taken out as
+  it is, and as it looks printed, encoded as JSON or put into a URL.
 - **`Shifu.Plugins.Files`.** The model can read, create and change text files below a directory.
   No path and no symbolic link leads out of it, and `.env` files are off limits. `read_file`
   can return the lines from `start_line` through `end_line`, counted from 1. An edit writes
-  to the file itself, so one that is cut off can leave part of it.
+  to the file itself, so one that is cut off can leave part of it. A file that is read,
+  created or edited may be at most `:max_bytes`.
 - **`Shifu.Plugins.Bash`.** The model can run commands, and whoever follows the Session gets the
   output while they run, without secrets taken out of it. There is no sandbox, so
   `Shifu.Plugins.default/1` leaves it out. A stop, a time limit and a crash end the command and

@@ -194,11 +194,30 @@ defmodule Shifu.Plugins.Model.Request do
   def hide(text, secrets) when is_binary(text) do
     secrets
     |> Enum.filter(&(is_binary(&1) and byte_size(&1) >= @min_secret))
+    |> Enum.flat_map(&forms/1)
+    |> Enum.uniq()
+    |> Enum.sort_by(&byte_size/1, :desc)
     |> Enum.reduce(text, &String.replace(&2, &1, "[secret]"))
     |> String.slice(0, @max_error)
   end
 
   def hide(other, _secrets), do: other
+
+  # A value, and how it looks once it is printed, encoded as JSON or put into a URL.
+  defp forms(value) do
+    printed =
+      case inspect(value, limit: :infinity, printable_limit: :infinity) do
+        <<?", quoted::binary>> -> binary_part(quoted, 0, byte_size(quoted) - 1)
+        bytes -> bytes
+      end
+
+    json =
+      if String.valid?(value),
+        do: [value |> JSON.encode!() |> String.slice(1..-2//1)],
+        else: []
+
+    Enum.uniq([value, printed, URI.encode(value), URI.encode_www_form(value) | json])
+  end
 
   defp key(key) when is_binary(key) do
     key = String.trim(key)

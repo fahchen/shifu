@@ -13,9 +13,9 @@ defmodule Shifu.Plugins.Files do
   ## Options
 
     * `:root` - the directory. Required, and not an empty string.
-    * `:max_bytes` - how large a file may be to be read or edited, 100,000 by default. A range
-      of lines may be read from a larger file, as long as those lines are within the limit.
-      What is read goes on the Tape and to the model.
+    * `:max_bytes` - how large a file may be to be read, created or edited, 100,000 by default.
+      A range of lines may be read from a larger file, as long as those lines are within the
+      limit. What is read goes on the Tape and to the model.
 
   ## What it keeps the model from
 
@@ -50,7 +50,7 @@ defmodule Shifu.Plugins.Files do
       tools: [
         read_tool(root, max),
         tool("new_file", "Creates a file. Fails if it exists.", ["path", "content"], fn args ->
-          with {:ok, path} <- locate(root, args), do: new(path, args["content"])
+          with {:ok, path} <- locate(root, args), do: new(path, args["content"], max)
         end),
         tool(
           "edit_file",
@@ -200,8 +200,9 @@ defmodule Shifu.Plugins.Files do
     end
   end
 
-  defp new(path, content) do
-    with :ok <- File.mkdir_p(Path.dirname(path)),
+  defp new(path, content, max) do
+    with :ok <- sized(content, max),
+         :ok <- File.mkdir_p(Path.dirname(path)),
          :ok <- File.write(path, content, [:exclusive]),
          do: {:ok, "created"}
   end
@@ -214,11 +215,17 @@ defmodule Shifu.Plugins.Files do
   defp replace(path, old, new, max) do
     with {:ok, content} <- read(path, max),
          [before, later] <- String.split(content, old),
+         :ok <- sized([before, new, later], max),
          :ok <- File.write(path, [before, new, later]) do
       {:ok, "edited"}
     else
       {:error, reason} -> {:error, reason}
       parts -> {:error, "the text is there #{length(parts) - 1} times"}
     end
+  end
+
+  defp sized(content, max) do
+    size = IO.iodata_length(content)
+    if size <= max, do: :ok, else: {:error, "#{size} bytes are more than #{max}"}
   end
 end

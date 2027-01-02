@@ -138,6 +138,12 @@ defmodule Shifu.Plugins.Model.HTTPTest do
       end
     end
 
+    test "keeps only the start of a long error body" do
+      body = String.duplicate("x", 9_000)
+      service = FakeService.start([[{:response, 500, []}, {:send, body}]])
+      assert post(service) == {:error, {:http_status, 500, String.duplicate("x", 8_000)}, ""}
+    end
+
     test "keeps a partial error body if the response fails" do
       service = FakeService.start([[{:response, 500, []}, {:send, "no"}, {:error, :closed}]])
       assert post(service) == {:error, {:http_status, 500, "no"}, ""}
