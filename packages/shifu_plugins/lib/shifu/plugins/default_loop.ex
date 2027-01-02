@@ -126,6 +126,7 @@ defmodule Shifu.Plugins.DefaultLoop do
   import Shifu.Entry, only: [is_from: 1, is_position: 1]
 
   alias Shifu.Entry
+  alias Shifu.Plugins.Options
   alias Shifu.Session
   alias Shifu.Session.Call
 
@@ -139,13 +140,9 @@ defmodule Shifu.Plugins.DefaultLoop do
   @retry_model "retry_model"
   @compacted "compacted"
 
-  @schema NimbleOptions.new!(
-            model_params: [
-              type: {:custom, __MODULE__, :model_params, []},
-              default: %{},
-              redact: true
-            ],
-            max_repeats: [type: :non_neg_integer, default: 3, redact: true]
+  @schema Options.schema!(
+            model_params: [type: {:custom, Options, :map, []}, default: %{}],
+            max_repeats: [type: :non_neg_integer, default: 3]
           )
 
   @answer_schema %{
@@ -289,14 +286,8 @@ defmodule Shifu.Plugins.DefaultLoop do
   #               one succeeded
   @impl Shifu.Plugin
   def init(_thread, opts) do
-    opts =
-      case NimbleOptions.validate(opts, @schema) do
-        {:ok, opts} -> Map.new(opts)
-        {:error, error} -> raise ArgumentError, Exception.message(error)
-      end
-
     private = %{
-      opts: opts,
+      opts: opts |> Options.validate!(@schema) |> Map.new(),
       todo: [],
       news: [],
       seen: @start,
@@ -308,11 +299,6 @@ defmodule Shifu.Plugins.DefaultLoop do
 
     %{private: private, required_tools: [@model]}
   end
-
-  @doc false
-  @spec model_params(term()) :: {:ok, map()} | {:error, String.t()}
-  def model_params(params) when is_map(params), do: {:ok, params}
-  def model_params(_params), do: {:error, "expected a map"}
 
   # The answer of the model has both keys, for everybody who reads it.
   @impl Shifu.Plugin

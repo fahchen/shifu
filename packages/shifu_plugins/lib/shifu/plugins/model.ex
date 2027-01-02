@@ -117,27 +117,16 @@ defmodule Shifu.Plugins.Model do
   alias Shifu.Plugins.Model.Conversation
   alias Shifu.Plugins.Model.Native
   alias Shifu.Plugins.Model.References
+  alias Shifu.Plugins.Options
   alias Shifu.Tool
 
-  @schema NimbleOptions.new!(
-            provider: [
-              required: true,
-              type: {:custom, __MODULE__, :provider, []},
-              redact: true
-            ],
-            system: [
-              type: {:or, [nil, :string, {:fun, 1}]},
-              default: nil,
-              redact: true
-            ],
-            request_timeout: [
-              type: {:or, [:pos_integer, {:in, [:infinity]}]},
-              default: :infinity,
-              redact: true
-            ],
-            max_retries: [type: :non_neg_integer, default: 3, redact: true],
-            retry_delay: [type: :non_neg_integer, default: 2_000, redact: true],
-            max_retry_delay: [type: :non_neg_integer, default: 60_000, redact: true]
+  @schema Options.schema!(
+            provider: [type: {:custom, __MODULE__, :provider, []}, required: true],
+            system: [type: {:or, [nil, :string, {:fun, 1}]}, default: nil],
+            request_timeout: [type: {:or, [:pos_integer, {:in, [:infinity]}]}, default: :infinity],
+            max_retries: [type: :non_neg_integer, default: 3],
+            retry_delay: [type: :non_neg_integer, default: 2_000],
+            max_retry_delay: [type: :non_neg_integer, default: 60_000]
           )
 
   @type option ::
@@ -186,10 +175,8 @@ defmodule Shifu.Plugins.Model do
   """
   @spec tool([option()]) :: Tool.t()
   def tool(opts) do
-    opts = check(opts)
-
-    {provider, provider_opts} =
-      with module when is_atom(module) <- opts.provider, do: {module, []}
+    opts = opts |> Options.validate!(@schema) |> Map.new()
+    {provider, provider_opts} = opts.provider
 
     # This checks the options when the Session starts. With references, the provider
     # gets them again for each request, then with the values.
@@ -225,23 +212,17 @@ defmodule Shifu.Plugins.Model do
     end
   end
 
-  # Only names go into the message. The values may be secret.
-  defp check(opts) do
-    case NimbleOptions.validate(opts, @schema) do
-      {:ok, opts} -> Map.new(opts)
-      {:error, error} -> raise ArgumentError, Exception.message(error)
-    end
+  @doc false
+  @spec provider(term()) :: {:ok, {module(), keyword()}} | {:error, String.t()}
+  def provider(module) when is_atom(module) and module != nil, do: {:ok, {module, []}}
+
+  def provider({module, opts}) when is_atom(module) and module != nil do
+    if Keyword.keyword?(opts),
+      do: {:ok, {module, opts}},
+      else: {:error, "the options of the provider have to be a keyword list"}
   end
 
-  @doc false
-  @spec provider(term()) :: {:ok, module() | {module(), keyword()}} | {:error, String.t()}
-  def provider(module) when is_atom(module) and not is_nil(module), do: {:ok, module}
-
-  def provider({module, opts})
-      when is_atom(module) and not is_nil(module) and is_list(opts),
-      do: {:ok, {module, opts}}
-
-  def provider(_provider), do: {:error, "expected a module or {module, options}"}
+  def provider(_other), do: {:error, "expected a module or {module, options}"}
 
   defp request(params, session, system) do
     %{

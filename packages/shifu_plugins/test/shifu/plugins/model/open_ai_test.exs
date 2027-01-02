@@ -3,6 +3,7 @@ defmodule Shifu.Plugins.Model.OpenAITest do
 
   alias Shifu.FakeService
   alias Shifu.Plugins.Model.OpenAI
+  alias Shifu.Plugins.Model.Request
 
   @key "sk-very-secret"
   @url "http://service.test/v1"
@@ -250,6 +251,27 @@ defmodule Shifu.Plugins.Model.OpenAITest do
       end
     end
 
+    test "is a tool call whose ID was used before" do
+      call = fn index, name ->
+        %{
+          "index" => index,
+          "id" => "c1",
+          "function" => %{"name" => name, "arguments" => "{}"}
+        }
+      end
+
+      choice = %{
+        "delta" => %{"tool_calls" => [call.(0, "search"), call.(1, "read")]},
+        "finish_reason" => "tool_calls"
+      }
+
+      event = "data: #{JSON.encode!(%{"choices" => [choice]})}\n\n"
+      service = FakeService.start([[@events, {:send, event}, {:send, @done}]])
+
+      assert request(%{}, service) ==
+               {:error, {:invalid_tool_call, "read", "duplicate tool id"}}
+    end
+
     test "leaves a placeholder for a key alone" do
       service = FakeService.start([[{:response, 404, []}, {:send, "try ollama pull"}]])
 
@@ -305,19 +327,26 @@ defmodule Shifu.Plugins.Model.OpenAITest do
   test "init/1 refuses wrong options without showing their values" do
     url = [base_url: "http://localhost:1"]
 
-    for {opts, option, hidden} <- [
-          {[], ":base_url", nil},
-          {[key: @key] ++ url, ":key", @key},
-          {[api_key: @key] ++ url, ":api_key", @key},
-          {[base_url: "ftp://localhost"], ":base_url", "ftp://localhost"},
-          {[base_url: :localhost], ":base_url", nil},
-          {[{:headers, "x-token"} | url], ":headers", "x-token"},
-          {[{:headers, fn _opts -> [] end} | url], ":headers", nil}
+    for {opts, message} <- [
+          {[], ~r/^required :base_url option/},
+          {[base_url: "ftp://" <> @key],
+           ~r/:base_url option: expected a URL with http:\/\/ or https:\/\/$/},
+          {[key: @key] ++ url, "unknown or repeated options [:key]"},
+          {[api_key: @key] ++ url, ~r/:api_key option/},
+          {[headers: @key] ++ url, ~r/:headers option: expected a list or a function/},
+          {[headers: [@key]] ++ url, ~r/:headers option: expected {name, value}/},
+          {[req_options: [@key]] ++ url, ~r/:req_options option/}
         ] do
-      error = assert_raise ArgumentError, fn -> OpenAI.init(opts) end
-      assert error.message =~ option
-      if hidden, do: refute(error.message =~ hidden)
+      error = assert_raise ArgumentError, message, fn -> OpenAI.init(opts) end
+      refute error.message =~ @key
     end
+  end
+
+  test "a provider may have options of its own beside those that all have" do
+    schema = Request.schema!(region: [type: :string, required: true])
+    url = [base_url: "http://localhost:1"]
+    assert %{region: "eu", headers: []} = Request.init([region: "eu"] ++ url, schema)
+    assert_raise ArgumentError, ~r/^required :region option/, fn -> Request.init(url, schema) end
   end
 
   defp request(request, service, opts \\ []) do

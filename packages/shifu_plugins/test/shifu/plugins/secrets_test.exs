@@ -324,7 +324,8 @@ defmodule Shifu.Plugins.SecretsTest do
 
       open_issue(session)
 
-      assert_receive {:fetched, [error: {:secret_unavailable, "slow"}]}
+      # The timeout of the source takes a good part of the default already.
+      assert_receive {:fetched, [error: {:secret_unavailable, "slow"}]}, 2_000
       assert %{outcome: :error, value: :unavailable} = finished({"main", 4})
     end
 
@@ -339,10 +340,11 @@ defmodule Shifu.Plugins.SecretsTest do
             {[secrets: %{"a" => {__MODULE__, made_up}}], "without fetch/1"},
             {[secrets: %{"a" => {:env, "A", optional: made_up}}], "no boolean"},
             {[secrets: %{a: made_up}], "has to be a string"},
-            {[secret: made_up], "invalid options"},
-            {[source_timeout: 0], ":source_timeout has to be a positive integer"},
-            {[source_timeout: made_up], ":source_timeout has to be a positive integer"},
-            {[secrets: made_up, secrets: made_up], "invalid options"}
+            {[secrets: made_up], "expected a map of names and sources"},
+            {[secret: made_up], "unknown or repeated options"},
+            {[source_timeout: 0], ":source_timeout option: expected positive integer"},
+            {[source_timeout: made_up], ":source_timeout option: expected positive integer"},
+            {[secrets: made_up, secrets: made_up], "unknown or repeated options"}
           ] do
         assert {:error, %Shifu.PluginCrash{reason: %ArgumentError{message: message}}} =
                  starts_as_written(context, opts)

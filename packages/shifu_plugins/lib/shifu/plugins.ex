@@ -14,6 +14,9 @@ defmodule Shifu.Plugins do
 
   alias Shifu.Plugins.DefaultLoop
   alias Shifu.Plugins.Model
+  alias Shifu.Plugins.Options
+
+  @schema Options.schema!(plugins: [type: {:list, :any}, default: []])
 
   @loop [:model_params, :max_repeats]
 
@@ -33,8 +36,8 @@ defmodule Shifu.Plugins do
   """
   @spec default(keyword()) :: [Shifu.Plugin.spec()]
   def default(opts) do
-    {plugins, opts} = Keyword.pop(opts, :plugins, [])
+    {own, opts} = Keyword.split(opts, [:plugins])
     {loop, model} = Keyword.split(opts, @loop)
-    plugins ++ [{Model, model}, {DefaultLoop, loop}]
+    Options.validate!(own, @schema)[:plugins] ++ [{Model, model}, {DefaultLoop, loop}]
   end
 end

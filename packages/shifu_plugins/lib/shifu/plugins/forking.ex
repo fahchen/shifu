@@ -42,12 +42,16 @@ defmodule Shifu.Plugins.Forking do
   use Shifu.Plugin
 
   alias Shifu.Entry
+  alias Shifu.Plugins.Options
   alias Shifu.Tool
 
+  @schema Options.schema!([])
   @own ["mark", "rewind"]
 
   @impl Shifu.Plugin
-  def init(_thread, _opts) do
+  def init(_thread, opts) do
+    [] = Options.validate!(opts, @schema)
+
     %{
       tools: [fork(), continue_fork(), close_fork(), mark(), rewind()],
       private: %{naming: [], ran: []}

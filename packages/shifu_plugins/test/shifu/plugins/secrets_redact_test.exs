@@ -483,7 +483,7 @@ defmodule Shifu.Plugins.SecretsRedactTest do
                  plugins: [secrets(redact: :yes)]
                )
 
-      assert message == ":redact has to be true or false"
+      assert message == "invalid value for :redact option: expected boolean"
     end
   end
 

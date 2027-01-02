@@ -18,6 +18,7 @@
 | [TDR-0026](architecture/TDR-0026-one-thread-per-line.md) | 一条线一个 Thread，协调、保存状态和写 Tape 合在一起 | 2026-12-31 |
 | [TDR-0035](architecture/TDR-0035-isolate-by-session-id.md) | Session 之间用 ID 隔离，等旧进程不占用共用的 supervisor | 2027-01-01 |
 | [TDR-0036](architecture/TDR-0036-two-packages.md) | 内核和自带的插件分成两个包 | 2027-01-01 |
+| [TDR-0037](architecture/TDR-0037-options-have-a-schema.md) | 每组选项都有 schema，用 NimbleOptions 检查 | 2027-01-02 |
 
 ## Tape
 
@@ -46,6 +47,7 @@
 | [TDR-0032](calls/TDR-0032-an-unfinished-run-goes-on.md) | 没结束的 Run 接着跑，连续崩溃才放弃 | 2026-12-31 |
 | [TDR-0033](calls/TDR-0033-every-task-belongs-to-a-run.md) | 工具的 Task 属于一个 Run，后台的归常驻的 background Run | 2026-12-31 |
 | [TDR-0034](calls/TDR-0034-an-idle-fork-can-go-on.md) | fork 空闲时告诉开它的那条线，还能接着做 | 2026-12-31 |
+| [TDR-0038](calls/TDR-0038-every-line-writes-that-it-is-closed.md) | 关一个 fork 从最下面开始，每条线都写自己的 `fork_closed` | 2027-01-02 |
 
 ## 插件
 

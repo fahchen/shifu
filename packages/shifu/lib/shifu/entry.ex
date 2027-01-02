@@ -87,10 +87,11 @@ defmodule Shifu.Entry do
   background calls lost since the fork's last Run began in `meta.lost`. The kernel marks each of these
   lost calls with `meta.restarted` in its `:call_finished` entry.
 
-  `:fork_closed` is the last entry of a fork, which can't go on after that, and nor can the
-  forks below it. `reason` is `:closed` if nobody wants it any more, `:rewound` if the line it
-  was opened from has gone back to before that, and `{:failed, reason}` if it kept breaking.
-  `calls` are those that still waited for it. A fork that was never opened has none. The
+  `:fork_closed` is the last entry of a fork, which can't go on after that. The forks below it
+  are closed before it, each with an entry of its own. `reason` is `:closed` if nobody wants it
+  any more, `:rewound` if the line it was opened from has gone back to before that, and
+  `{:failed, reason}` if it kept breaking. Those below have the same reason, or `:closed` if it
+  broke. `calls` are those that still waited for it. A fork that was never opened has none. The
   `:call_finished` of its call has `opened: false` in its `meta`, and the fork counts as closed,
   also if its `:fork_started` is written later than that.
 
@@ -165,6 +166,25 @@ defmodule Shifu.Entry do
   """
 
   use TypedStructor
+
+  alias Shifu.Kernel.Options
+
+  @meta [meta: [type: {:custom, Options, :map, []}, default: %{}]]
+  @sent [entry_id: [type: :any, default: nil]] ++ @meta
+
+  @input_schema Options.schema!([source: [type: :any, default: "user"]] ++ @meta)
+  @call_schema Options.schema!(
+                 source: [type: :any, default: nil],
+                 background: [type: {:in, [nil, true, false]}, default: nil]
+               )
+  @assigns_schema Options.schema!(@sent)
+  @custom_schema Options.schema!([version: [type: :integer, default: 1]] ++ @sent)
+  @reported_schema Options.schema!(
+                     [
+                       calls: [type: {:list, :any}, default: []],
+                       at: [type: :any, default: nil]
+                     ] ++ @meta
+                   )
 
   @types [
     :run_started,
@@ -294,7 +314,7 @@ defmodule Shifu.Entry do
   """
   @spec input_received(term(), term(), source: term(), meta: map()) :: t()
   def input_received(input_id, content, opts \\ []) do
-    opts = Keyword.validate!(opts, source: "user", meta: %{})
+    opts = Options.validate!(opts, @input_schema)
     data = %{input_id: input_id, source: opts[:source], content: content, meta: opts[:meta]}
     new(:input_received, data)
   end
@@ -323,6 +343,7 @@ defmodule Shifu.Entry do
   @spec call_requested(String.t(), term(), keyword()) :: t()
   def call_requested(tool, args, opts \\ []) when is_binary(tool) do
     {own, meta} = Keyword.split(opts, [:source, :background])
+    own = Options.validate!(own, @call_schema)
 
     new(:call_requested, %{
       tool: tool,
@@ -399,12 +420,14 @@ defmodule Shifu.Entry do
   """
   @spec assigns_changed(Enumerable.t(), keyword()) :: t()
   def assigns_changed(assigns, opts \\ []) do
+    opts = Options.validate!(opts, @assigns_schema)
+
     new(:assigns_changed, %{
       entry_id: opts[:entry_id],
       by: nil,
       assigns: Map.new(assigns),
       beside: nil,
-      meta: Keyword.get(opts, :meta, %{})
+      meta: opts[:meta]
     })
   end
 
@@ -419,6 +442,8 @@ defmodule Shifu.Entry do
   """
   @spec custom_recorded(String.t(), term(), keyword()) :: t()
   def custom_recorded(name, data, opts \\ []) when is_binary(name) do
+    opts = Options.validate!(opts, @custom_schema)
+
     entry =
       new(:custom_recorded, %{
         entry_id: opts[:entry_id],
@@ -426,10 +451,10 @@ defmodule Shifu.Entry do
         name: name,
         data: data,
         beside: nil,
-        meta: Keyword.get(opts, :meta, %{})
+        meta: opts[:meta]
       })
 
-    %{entry | version: Keyword.get(opts, :version, 1)}
+    %{entry | version: opts[:version]}
   end
 
   @doc false
@@ -462,7 +487,7 @@ defmodule Shifu.Entry do
   @spec fork_reported(line(), outcome(), term(), calls: [call_id()], at: position(), meta: map()) ::
           t()
   def fork_reported(fork, outcome, value, opts \\ []) do
-    opts = Keyword.validate!(opts, calls: [], at: nil, meta: %{})
+    opts = Options.validate!(opts, @reported_schema)
     new(:fork_reported, Map.merge(%{fork: fork, outcome: outcome, value: value}, Map.new(opts)))
   end
 

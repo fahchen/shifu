@@ -22,8 +22,11 @@ defmodule Shifu.Examples.Redactor do
 
   use Shifu.Plugin, on_crash: :fail_run
 
+  @schema NimbleOptions.new!(secrets: [type: :mfa, required: true, redact: true])
+
   @impl Shifu.Plugin
-  def init(_thread, opts), do: %{private: %{secrets: opts[:secrets]}}
+  def init(_thread, opts),
+    do: %{private: %{secrets: NimbleOptions.validate!(opts, @schema)[:secrets]}}
 
   @impl Shifu.Plugin
   def prepare_entry(session, entry) do

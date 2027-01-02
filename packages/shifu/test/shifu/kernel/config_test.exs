@@ -178,13 +178,16 @@ defmodule Shifu.Kernel.ConfigTest do
     for wrong <- [Shifu.NoSuchPlugin, "Lint"],
         do: assert(Config.new([wrong]) == {:error, {:not_a_plugin, wrong}})
 
-    for option <- [on_crash: :ignore, timeout: 0, init_timeout: nil],
-        do: assert(Config.new([{Lint, [option]}]) == {:error, {:invalid_option, Lint, option}})
+    for {name, _value} = option <- [on_crash: :ignore, timeout: 0, init_timeout: nil],
+        do: assert(Config.new([{Lint, [option]}]) == {:error, {:invalid_option, Lint, name}})
 
-    assert Config.new([{Lint, as: "docs"}]) == {:error, {:invalid_option, Lint, {:as, "docs"}}}
+    assert Config.new([{Lint, timeout: 1, timeout: 2}]) ==
+             {:error, {:invalid_option, Lint, :timeout}}
+
+    assert Config.new([{Lint, as: "docs"}]) == {:error, {:invalid_option, Lint, :as}}
 
     assert Config.new([Lint, {Lint, as: :docs, timeout: 0}]) ==
-             {:error, {:invalid_option, {Lint, :docs}, {:timeout, 0}}}
+             {:error, {:invalid_option, {Lint, :docs}, :timeout}}
   end
 
   describe "what a plugin brings" do

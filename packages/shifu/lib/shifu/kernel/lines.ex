@@ -234,9 +234,10 @@ defmodule Shifu.Kernel.Lines do
     %{lines | reports: Enum.reject(lines.reports, &(&1.fork == fork and &1.number == number))}
   end
 
-  # Nobody is left to take what the forks below it have concluded with.
+  # Nobody is left to take what its own forks have concluded with. What is further below
+  # belongs to the lines there.
   defp note(lines, %Entry{type: :fork_closed, line: line, data: data} = entry) do
-    lines = %{lines | reports: Enum.reject(lines.reports, &below?(&1.fork, line))}
+    lines = %{lines | reports: Enum.reject(lines.reports, &(parent(&1.fork) == line))}
 
     lines =
       case data do
@@ -324,6 +325,20 @@ defmodule Shifu.Kernel.Lines do
         line == nil or parent(fork) == line,
         how(lines, fork) != :closed,
         do: fork
+  end
+
+  @doc "The forks below a line that are on the Tape and aren't closed, each after those below it."
+  @spec open_below(t(), Entry.line()) :: [Entry.line()]
+  def open_below(%__MODULE__{last: last} = lines, line) do
+    open = for fork <- open_forks(lines), below?(fork, line), is_map_key(last, fork), do: fork
+    Enum.sort(open, :desc)
+  end
+
+  @doc "The calls that wait for the next report of a fork and have no outcome yet."
+  @spec waiting(t(), Entry.line()) :: [Entry.call_id()]
+  def waiting(%__MODULE__{forks: forks}, fork) do
+    %{asked: asked, ended: ended} = Map.get(forks, fork, @new)
+    asked -- ended
   end
 
   @doc "Whether a fork below a line has something to do."

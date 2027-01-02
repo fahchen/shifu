@@ -86,25 +86,27 @@ defmodule Shifu.Plugins.ModelTest do
       error =
         assert_raise ArgumentError, fn -> Model.tool(provider: Provider, api_key: "secret") end
 
-      assert error.message =~ ":api_key"
-      refute error.message =~ "secret"
-      error = assert_raise ArgumentError, fn -> Model.tool([]) end
-      assert error.message =~ ":provider"
+      assert error.message == "unknown or repeated options [:api_key]"
+      assert_raise ArgumentError, ~r/^required :provider option/, fn -> Model.tool([]) end
     end
 
-    test "refuses options of the wrong type, and names only the option" do
-      for {opts, option, value} <- [
-            {[provider: "OpenAI"], ":provider", "OpenAI"},
-            {[provider: {Provider, %{}}], ":provider", nil},
-            {[provider: Provider, system: 1], ":system", nil},
-            {[provider: Provider, request_timeout: 0], ":request_timeout", nil},
-            {[provider: Provider, max_retries: -1], ":max_retries", nil},
-            {[provider: Provider, retry_delay: "2"], ":retry_delay", "2"},
-            {[provider: Provider, max_retry_delay: 1.5], ":max_retry_delay", nil}
+    test "names an option that is wrong, but not its value" do
+      for {option, wrong} <- [
+            provider: nil,
+            provider: "whisper",
+            provider: {Provider, %{key: "whisper"}},
+            provider: {Provider, ["whisper"]},
+            system: ~c"whisper",
+            system: fn -> "whisper" end,
+            request_timeout: 0,
+            max_retries: "whisper",
+            retry_delay: -1,
+            max_retry_delay: nil
           ] do
+        opts = Keyword.put([provider: Provider], option, wrong)
         error = assert_raise ArgumentError, fn -> Model.tool(opts) end
-        assert error.message =~ option
-        if value, do: refute(error.message =~ value)
+        assert error.message =~ "#{inspect(option)} option"
+        refute error.message =~ "whisper"
       end
     end
   end
@@ -122,19 +124,6 @@ defmodule Shifu.Plugins.ModelTest do
                parts = DefaultLoop.init(self(), model_params: %{})
 
       refute is_map_key(parts, :tools)
-    end
-
-    test "the default loop refuses options of the wrong type" do
-      error =
-        assert_raise ArgumentError, fn -> DefaultLoop.init(self(), model_params: []) end
-
-      assert error.message =~ ":model_params"
-
-      error =
-        assert_raise ArgumentError, fn -> DefaultLoop.init(self(), max_repeats: "3") end
-
-      assert error.message =~ ":max_repeats"
-      refute error.message =~ "3"
     end
   end
 

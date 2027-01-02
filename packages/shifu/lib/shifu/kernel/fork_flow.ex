@@ -11,8 +11,9 @@ defmodule Shifu.Kernel.ForkFlow do
       Both are read from the Tape, so they don't get lost, and none is taken twice.
     * A fork that is at work for a call which has ended stops that.
     * A fork is closed if its call isn't on the path of this line any more, if this line has
-      taken over what it has, or what one below it has, if it kept breaking, and if nobody wants
-      it. It writes that itself. If it has no process, this line does that for it: then nobody
+      taken over what it has, or what one below it has, if it kept breaking, if nobody wants it,
+      and if this line is about to be closed. It writes that itself, after all forks below it
+      have. If it has no process, this line does that for it and for those below it: then nobody
       else can.
   """
 
@@ -98,13 +99,13 @@ defmodule Shifu.Kernel.ForkFlow do
     Map.keys(runtime.forks.closing) ++ calls
   end
 
-  defp reason(%{forks: %{failed: failed}}, fork, path, wanted) do
+  defp reason(%{forks: %{failed: failed, ending: ending}}, fork, path, wanted) do
     cond do
       is_map_key(failed, fork) -> {:failed, failed[fork]}
       not Lines.in_path?(path, Lines.opening(fork)) -> :rewound
       Enum.any?(path, &taken_over?(&1, fork)) -> :rewound
       fork in wanted -> :closed
-      true -> nil
+      true -> ending
     end
   end
 
@@ -139,10 +140,23 @@ defmodule Shifu.Kernel.ForkFlow do
     end
   end
 
-  defp close_for_it(runtime, fork, reason) do
-    waiting = for %{id: id} <- waiting(runtime, fork), do: id
-    Runtime.close_fork(runtime, fork, Entry.fork_closed(reason, Enum.sort(waiting)))
+  # Those below it have no process either. One is written in each turn, so that this line still
+  # answers in between.
+  defp close_for_it(%{kernel: %{lines: lines}} = runtime, fork, reason) do
+    case Lines.open_below(lines, fork) do
+      [lowest | _others] ->
+        entry = Entry.fork_closed(below(reason), Lines.waiting(lines, lowest))
+        Runtime.close_fork(runtime, lowest, entry)
+
+      [] ->
+        waiting = for %{id: id} <- waiting(runtime, fork), do: id
+        Runtime.close_fork(runtime, fork, Entry.fork_closed(reason, Enum.sort(waiting)))
+    end
   end
+
+  # They didn't break, nobody is left to want them.
+  defp below({:failed, _reason}), do: :closed
+  defp below(reason), do: reason
 
   # The calls that wait for what a fork reports.
   defp waiting(runtime, fork) do
@@ -328,6 +342,7 @@ defmodule Shifu.Kernel.ForkFlow do
   @spec gone(Runtime.t(), pid(), term()) :: Runtime.t()
   def gone(%Runtime{} = runtime, pid, reason) do
     fork = LineForks.find(runtime.forks, pid)
+    runtime = look_below(runtime, fork)
 
     case LineForks.gone(runtime.forks, fork) do
       {:ended, forks} ->
@@ -337,6 +352,11 @@ defmodule Shifu.Kernel.ForkFlow do
         {:error, text, []} = Execution.crashed(reason)
         Runtime.advance(%{runtime | forks: LineForks.failed(forks, fork, text)})
     end
+  end
+
+  # What those below it wrote last may not have come through before it ended.
+  defp look_below(%{kernel: %{lines: lines}} = runtime, fork) do
+    if Lines.open_forks(lines, fork) == [], do: runtime, else: %{runtime | outdated?: true}
   end
 
   @doc "Ends a fork that hasn't done in time what it was asked to."
@@ -357,6 +377,13 @@ defmodule Shifu.Kernel.ForkFlow do
         runtime
     end
   end
+
+  @doc "Has all forks of this line closed, because it is to be closed itself after that."
+  @spec close_all(Runtime.t(), :closed | :rewound) :: Runtime.t()
+  def close_all(%Runtime{forks: %{ending: nil}} = runtime, reason),
+    do: Runtime.advance(put_in(runtime.forks.ending, reason))
+
+  def close_all(%Runtime{} = runtime, _reason), do: runtime
 
   # What others want of a fork
 

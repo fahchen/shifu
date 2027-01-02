@@ -30,7 +30,7 @@ HTTP 用 Req。自带三个 Provider：`Shifu.Plugins.Model.OpenAI` 接 OpenAI C
 
 ## 请求
 
-- **参数原样发出。** `Shifu.Plugins.DefaultLoop` 的 `:model_params` 里写什么，每个请求就发什么，比如 `model` 和 `temperature`。Loop 不检查它。它在 Loop 启动时定下，整个 Session 都不变。它作为调用的参数写进 Tape，所以里面不能直接放密钥。密钥放在带来 `model` 工具的插件的选项里，写成引用或具名函数，因为[选项也要存](../../../shifu/docs/architecture/plugin-list.md#选项要能存)。
+- **参数原样发出。** `Shifu.Plugins.DefaultLoop` 的 `:model_params` 里写什么，每个请求就发什么，比如 `model` 和 `temperature`。Loop 只看它是不是 map，不看里面。它在 Loop 启动时定下，整个 Session 都不变。它作为调用的参数写进 Tape，所以里面不能直接放密钥。密钥放在带来 `model` 工具的插件的选项里，写成引用或具名函数，因为[选项也要存](../../../shifu/docs/architecture/plugin-list.md#选项要能存)。
 - **参数里可以写引用。** map 和列表里任意深处的[引用](secrets.md)，在每次请求时取值再发出。Tape 上的参数还是引用，值在读取的结果里。
 - **来源。** `source` 是 `"user"` 的输入照原样发。别的带上来源，比如“来自 sensor：温度 62 度”。（提案）
 - **迟到的后台结果写成一条用户消息。** 那个调用已经有了“在后台运行”的结果，不能再有第二个。插件自己发起的调用也这样写。（已定）
@@ -68,7 +68,7 @@ HTTP 用 Req。自带三个 Provider：`Shifu.Plugins.Model.OpenAI` 接 OpenAI C
 ## 回答
 
 - **边生成边显示。** 回答的片段用 `emit` 发出，见[流式输出](../../../shifu/docs/architecture/tools.md#流式输出)。
-- **不完整的回答算失败。** 断掉的、工具调用读不出来的，整条回答作废，再请求一次。（已定）服务自己说中断了的也一样：`finish_reason` 是 vLLM 的 `abort` 和 `error`，或 DeepSeek 的 `insufficient_system_resource` 和 `aborted`。只是文字到了长度上限的，照样留下。
+- **不完整的回答算失败。** 断掉的、工具调用读不出来的、两个调用同一个 ID 的，整条回答作废，再请求一次。（已定）服务自己说中断了的也一样：`finish_reason` 是 vLLM 的 `abort` 和 `error`，或 DeepSeek 的 `insufficient_system_resource` 和 `aborted`。只是文字到了长度上限的，照样留下。
 - **停止就断开连接。** 服务不会接着生成没人看的回答。（已定）
 - **并发。** 同一个服务默认最多同时 50 个请求，超过就排队。代理、证书和超时都通过 `:req_options` 传给 Req。（已定）
 - **原样发回。** Responses 和 Anthropic 的回答里，除了文字和工具调用，还有加密或签名的推理内容，下次请求要带上。Provider 把服务发来的每一项原样存在回答的 `:native` 里，回答没被改过就原样发回。别家的服务读不了，换了服务就只发文字和工具调用。
