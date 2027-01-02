@@ -479,15 +479,19 @@ defmodule Shifu.ContinueForkTest do
       :ok = send_and_wait(session, "m1", "go")
       model = waiting("b")
       rest(context)
-      # The answer and the end of the Run, then the report.
-      FaultyTape.after_group(context.faults, 2, fn -> :ok end)
       supervisor = Names.whereis({:session, context.id})
 
-      FaultyTape.break(
-        context.faults,
-        :append,
-        {:after, fn -> Process.exit(supervisor, :kill) end}
-      )
+      reported? = fn [_id, _line, _last, new, _opts] ->
+        Enum.any?(new, &(&1.type == :fork_reported))
+      end
+
+      # The fork ends as well, before it can tell the main line.
+      cut = fn ->
+        Process.exit(supervisor, :kill)
+        Process.exit(self(), :kill)
+      end
+
+      FaultyTape.break_if(context.faults, :append, reported?, {:after, cut})
 
       monitor = Process.monitor(supervisor)
       send(model, {:say, "did b"})

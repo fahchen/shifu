@@ -270,23 +270,14 @@ defmodule Shifu.ForkTest do
     assert_receive {:DOWN, ^monitor, :process, ^supervisor, :killed}
 
     # Lose the answer to writing the report as well: its metadata must come from the Tape.
-    FaultyTape.after_group(context.faults, 1, fn -> :ok end)
     test = self()
 
-    FaultyTape.break(
-      context.faults,
-      :append,
-      {:instead,
-       fn id, line, expected, entries, opts ->
-         assert [%{type: :fork_reported}] = entries
+    cut = fn ->
+      send(test, :report_written)
+      Process.exit(self(), :kill)
+    end
 
-         :ok =
-           Shifu.Tape.Memory.append(id, line, expected, entries, Keyword.take(opts, [:server]))
-
-         send(test, :report_written)
-         Process.exit(self(), :kill)
-       end}
-    )
+    FaultyTape.break_if(context.faults, :append, &reports?/1, {:after, cut})
 
     ^session = start_again(context, options(context))
     assert_receive :report_written
@@ -620,19 +611,16 @@ defmodule Shifu.ForkTest do
   defp hold_report(context) do
     test = context.owner
 
-    reported? = fn [_id, _line, _expected, entries, _opts] ->
-      Enum.any?(entries, &(&1.type == :fork_reported))
-    end
-
-    FaultyTape.break_if(context.faults, :append, reported?, fn _id,
-                                                               _line,
-                                                               _expected,
-                                                               _entries,
-                                                               _opts ->
+    hold = fn _id, _line, _expected, _entries, _opts ->
       send(test, {:reporting, self()})
       receive(do: (:go_on -> :ok))
-    end)
+    end
+
+    FaultyTape.break_if(context.faults, :append, &reports?/1, hold)
   end
+
+  defp reports?([_id, _line, _expected, entries, _opts]),
+    do: Enum.any?(entries, &(&1.type == :fork_reported))
 
   test "what comes while a fork writes its report has its turn after that", context do
     session = open(context)
