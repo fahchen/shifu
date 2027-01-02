@@ -68,7 +68,7 @@ HTTP 用 Req。自带三个 Provider：`Shifu.Plugins.Model.OpenAI` 接 OpenAI C
 ## 回答
 
 - **边生成边显示。** 回答的片段用 `emit` 发出，见[流式输出](../../../shifu/docs/architecture/tools.md#流式输出)。
-- **不完整的回答算失败。** 断掉的、工具调用读不出来的，整条回答作废，再请求一次。（已定）服务自己说中断了的也一样：`finish_reason` 是 vLLM 的 `abort` 和 `error`，或 DeepSeek 的 `insufficient_system_resource` 和 `aborted`。只是文字到了长度上限的，照样留下。
+- **不完整的回答算失败。** 断掉的、工具调用读不出来的、两个调用同一个 ID 的，整条回答作废，再请求一次。（已定）服务自己说中断了的也一样：`finish_reason` 是 vLLM 的 `abort` 和 `error`，或 DeepSeek 的 `insufficient_system_resource` 和 `aborted`。只是文字到了长度上限的，照样留下。
 - **停止就断开连接。** 服务不会接着生成没人看的回答。（已定）
 - **并发。** 同一个服务默认最多同时 50 个请求，超过就排队。代理、证书和超时都通过 `:req_options` 传给 Req。（已定）
 - **原样发回。** Responses 和 Anthropic 的回答里，除了文字和工具调用，还有加密或签名的推理内容，下次请求要带上。Provider 把服务发来的每一项原样存在回答的 `:native` 里，回答没被改过就原样发回。别家的服务读不了，换了服务就只发文字和工具调用。

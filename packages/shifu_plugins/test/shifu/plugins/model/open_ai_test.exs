@@ -251,6 +251,27 @@ defmodule Shifu.Plugins.Model.OpenAITest do
       end
     end
 
+    test "is a tool call whose ID was used before" do
+      call = fn index, name ->
+        %{
+          "index" => index,
+          "id" => "c1",
+          "function" => %{"name" => name, "arguments" => "{}"}
+        }
+      end
+
+      choice = %{
+        "delta" => %{"tool_calls" => [call.(0, "search"), call.(1, "read")]},
+        "finish_reason" => "tool_calls"
+      }
+
+      event = "data: #{JSON.encode!(%{"choices" => [choice]})}\n\n"
+      service = FakeService.start([[@events, {:send, event}, {:send, @done}]])
+
+      assert request(%{}, service) ==
+               {:error, {:invalid_tool_call, "read", "duplicate tool id"}}
+    end
+
     test "leaves a placeholder for a key alone" do
       service = FakeService.start([[{:response, 404, []}, {:send, "try ollama pull"}]])
 

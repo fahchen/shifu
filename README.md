@@ -15,7 +15,7 @@ mix deps.get
 mix run scripts/approval.exs
 ```
 
-The others are `pause_and_resume.exs`, `compaction.exs`, `fork.exs` and `research.exs`. In `tic_tac_toe.exs` you play against a real model, which needs a `DEEPSEEK_API_KEY`. In `dungeon.exs`, which needs it too, you can take back a turn or kill the Session in the middle of one, and play on. `mix test` runs the scenarios and recovery tests of the examples.
+The others are `pause_and_resume.exs`, `compaction.exs`, `fork.exs` and `research.exs`. In `tic_tac_toe.exs` you play against a real model, which needs a `DEEPSEEK_API_KEY`. Two more need it too: in `universes.exs` three forks answer each question, and you choose which one goes on, and in `dungeon.exs` you can take back a turn or kill the Session in the middle of one, and play on. `mix test` runs the scenarios and recovery tests of the examples.
 
 `mise run precommit` runs all checks of all three.
 
