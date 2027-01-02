@@ -115,7 +115,12 @@ defmodule Shifu.Plugins.Secrets do
   alias Shifu.Tool
   alias Shifu.Tool.Context
 
-  @options [secrets: :secret, variables: :variable]
+  @schema Options.schema!(
+            secrets: [type: {:custom, Source, :parse, [:secret]}, default: %{}],
+            variables: [type: {:custom, Source, :parse, [:variable]}, default: %{}],
+            redact: [type: :boolean, default: true],
+            source_timeout: [type: :pos_integer, default: 5_000]
+          )
   @reads ["read_secret", "read_variable"]
   # In bytes. What is shorter may well be a word of its own.
   @short 8
@@ -148,16 +153,9 @@ defmodule Shifu.Plugins.Secrets do
 
   @impl Shifu.Plugin
   def init(thread, opts) do
-    {redact?, opts} = Keyword.pop(opts, :redact, true)
-    {timeout, opts} = Keyword.pop(opts, :source_timeout, 5_000)
-
-    if not is_boolean(redact?),
-      do: raise(ArgumentError, ":redact has to be true or false")
-
-    if not (is_integer(timeout) and timeout > 0),
-      do: raise(ArgumentError, ":source_timeout has to be a positive integer")
-
-    named = parse!(opts)
+    opts = Options.validate!(opts, @schema)
+    {redact?, timeout} = {opts[:redact], opts[:source_timeout]}
+    named = %{secret: opts[:secrets], variable: opts[:variables]}
     check!(named, redact?, timeout)
     env = for {_name, {{:env, variable}, _optional?}} <- named.secret, do: variable
 
@@ -401,21 +399,7 @@ defmodule Shifu.Plugins.Secrets do
   defp result(_kind, _name, {:error, :absent}), do: {:error, :not_found}
   defp result(_kind, _name, error), do: error
 
-  # The options and the check at the start
-
-  defp parse!(opts) do
-    _opts = Options.validate!(opts, @options)
-
-    Map.new(@options, fn {option, kind} ->
-      {kind, Map.new(Keyword.get(opts, option, %{}), &named!(kind, &1))}
-    end)
-  end
-
-  defp named!(kind, {name, source}) when is_binary(name),
-    do: {name, Source.parse!(kind, name, source)}
-
-  defp named!(kind, {_name, _source}),
-    do: raise(ArgumentError, "the name of a #{kind} has to be a string")
+  # The check at the start
 
   defp check!(named, redact?, timeout) do
     all = for {kind, entries} <- named, {name, entry} <- entries, do: {kind, name, entry}

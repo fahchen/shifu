@@ -34,20 +34,17 @@ defmodule Shifu.Plugins.Files do
   alias Shifu.Plugins.Options
   alias Shifu.Tool
 
+  # An empty root would be the directory that the node runs in.
+  @schema Options.schema!(
+            root: [type: {:custom, Options, :text, []}, required: true],
+            max_bytes: [type: :pos_integer, default: 100_000]
+          )
+
   @impl Shifu.Plugin
   def init(_thread, opts) do
-    opts = Options.validate!(opts, [:root, max_bytes: 100_000])
-    root = Options.fetch!(opts, :root)
+    opts = Options.validate!(opts, @schema)
+    root = Path.expand(opts[:root])
     max = opts[:max_bytes]
-
-    # An empty one would be the directory that the node runs in.
-    if not is_binary(root) or root == "",
-      do: raise(ArgumentError, ":root has to be a string that isn't empty")
-
-    if not (is_integer(max) and max > 0),
-      do: raise(ArgumentError, ":max_bytes has to be a positive integer")
-
-    root = Path.expand(root)
 
     %{
       tools: [

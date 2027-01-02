@@ -113,27 +113,18 @@ defmodule Shifu.Plugins.FilesTest do
     assert read.(".", []) == {:error, "not a file"}
   end
 
-  test "takes only options that make sense, and doesn't show them", %{tmp_dir: dir} do
-    for {option, wrong} <- [
-          root: ~c"whisper",
-          root: "",
-          max_bytes: "whisper",
-          max_bytes: nil,
-          max_bytes: 0
-        ] do
-      opts = Keyword.put([root: dir], option, wrong)
-      error = assert_raise ArgumentError, fn -> Files.init(Shifu.thread("files"), opts) end
-      assert error.message =~ "#{inspect(option)} has to be"
-      refute error.message =~ "whisper"
-    end
-  end
-
-  test "names an option it doesn't know, or that is missing, and shows no value" do
+  test "names an option that is wrong, missing or unknown, and shows no value", context do
     for {opts, said} <- [
-          {[root: "whisper", rot: "whisper"], "unknown or repeated options [:rot]"},
-          {[max_bytes: 4711], "the option :root is missing"}
-        ],
-        do: assert_raise(ArgumentError, said, fn -> Files.init(Shifu.thread("files"), opts) end)
+          {[], ~r/^required :root option/},
+          {[root: ""], ~r/:root option: expected a string that isn't empty$/},
+          {[root: ~c"whisper"], ~r/:root option: expected a string that isn't empty$/},
+          {[max_bytes: 0], ~r/:max_bytes option: expected positive integer$/},
+          {[max_bytes: "whisper"], ~r/:max_bytes option: expected positive integer$/},
+          {[rot: "whisper"], ~r/^unknown or repeated options \[:rot\]$/}
+        ] do
+      opts = if opts[:max_bytes] || opts[:rot], do: [root: context.tmp_dir] ++ opts, else: opts
+      assert_raise ArgumentError, said, fn -> Files.init(Shifu.thread("files"), opts) end
+    end
   end
 
   test "leaves no copy behind if it can't take the place of the file", %{tmp_dir: dir} do

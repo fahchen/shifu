@@ -60,6 +60,12 @@ defmodule Shifu.Plugins.Bash do
   alias Shifu.Plugins.Secrets
   alias Shifu.Tool
 
+  @schema Options.schema!(
+            dir: [type: {:custom, Options, :text, []}, default: "."],
+            command_timeout: [type: {:or, [:pos_integer, {:in, [:infinity]}]}, default: :infinity],
+            max_output: [type: :pos_integer, default: 30_000]
+          )
+
   # The port closes stdin once the process that has opened it is gone, however that ended, so
   # somebody has to wait for that. With `-m` the command has a process group of its own.
   @script """
@@ -107,8 +113,7 @@ defmodule Shifu.Plugins.Bash do
 
   @impl Shifu.Plugin
   def init(_thread, opts) do
-    opts = Options.validate!(opts, dir: ".", command_timeout: :infinity, max_output: 30_000)
-    check!(Map.new(opts))
+    opts = Options.validate!(opts, @schema)
 
     bash = %Tool{
       name: "bash",
@@ -129,16 +134,6 @@ defmodule Shifu.Plugins.Bash do
     }
 
     %{tools: [bash]}
-  end
-
-  defp check!(%{dir: dir, command_timeout: timeout, max_output: max}) do
-    if not is_binary(dir), do: raise(ArgumentError, ":dir has to be a string")
-
-    if not (timeout == :infinity or (is_integer(timeout) and timeout > 0)),
-      do: raise(ArgumentError, ":command_timeout has to be :infinity or a positive integer")
-
-    if not (is_integer(max) and max > 0),
-      do: raise(ArgumentError, ":max_output has to be a positive integer")
   end
 
   defp run(command, dir, output, env) do

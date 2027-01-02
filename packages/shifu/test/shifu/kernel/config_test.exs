@@ -182,6 +182,9 @@ defmodule Shifu.Kernel.ConfigTest do
     for {name, _value} = option <- [on_crash: :ignore, timeout: 0, init_timeout: nil],
         do: assert(Config.new([{Lint, [option]}]) == {:error, {:invalid_option, Lint, name}})
 
+    assert Config.new([{Lint, timeout: 1, timeout: 2}]) ==
+             {:error, {:invalid_option, Lint, :timeout}}
+
     assert Config.new([{Lint, as: "docs"}]) == {:error, {:invalid_option, Lint, :as}}
 
     assert Config.new([Lint, {Lint, as: :docs, timeout: 0}]) ==

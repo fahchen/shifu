@@ -205,6 +205,11 @@ defmodule Shifu.Plugin do
   alias Shifu.Session
   alias Shifu.Tool
 
+  @meta [meta: [type: {:custom, Options, :map, []}, default: %{}]]
+  @use_schema Options.schema!(on_crash: [type: {:in, [:skip, :fail_run]}])
+  @call_now_schema Options.schema!([line: [type: {:or, [nil, :string]}, default: nil]] ++ @meta)
+  @custom_schema Options.schema!([version: [type: :integer, default: 1]] ++ @meta)
+
   @typedoc "How a plugin is configured."
   @type spec :: module() | {module(), keyword()}
 
@@ -411,7 +416,7 @@ defmodule Shifu.Plugin do
 
   @doc false
   defmacro __using__(opts) do
-    mark = mark!(opts)
+    mark = Options.validate!(opts, @use_schema)[:on_crash]
 
     quote do
       @behaviour Shifu.Plugin
@@ -422,12 +427,6 @@ defmodule Shifu.Plugin do
       def __on_crash__, do: unquote(mark)
     end
   end
-
-  defp mark!([]), do: nil
-  defp mark!(on_crash: mark) when mark in [:skip, :fail_run], do: mark
-
-  defp mark!(_other),
-    do: raise(ArgumentError, "use Shifu.Plugin takes on_crash: :skip or on_crash: :fail_run")
 
   @doc false
   # What a loaded module says of itself, `nil` if nothing.
@@ -555,7 +554,7 @@ defmodule Shifu.Plugin do
   @spec call_now(Shifu.thread(), String.t(), term(), meta: map(), line: Entry.line()) ::
           {:ok, {Entry.outcome(), term()}} | {:rejected, term()} | {:error, term()}
   def call_now(thread, tool, args, opts \\ []) do
-    opts = Options.validate!(opts, meta: %{}, line: nil)
+    opts = Options.validate!(opts, @call_now_schema)
     source = {:app, Base.url_encode64(:crypto.strong_rand_bytes(12))}
     meta = Map.put_new(opts[:meta], :message, false)
     entry = Entry.call_requested(tool, args, source: source)
@@ -628,5 +627,5 @@ defmodule Shifu.Plugin do
   """
   @spec custom(String.t(), term(), [{:version, pos_integer()} | {:meta, map()}]) :: Entry.t()
   def custom(name, data, opts \\ []),
-    do: Entry.custom_recorded(name, data, Keyword.take(opts, [:version, :meta]))
+    do: Entry.custom_recorded(name, data, Options.validate!(opts, @custom_schema))
 end

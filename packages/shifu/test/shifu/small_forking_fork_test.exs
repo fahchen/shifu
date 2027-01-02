@@ -205,7 +205,7 @@ defmodule Shifu.SmallForkingForkTest do
 
     # As if the node had gone down right after the call was written.
     {:ok, %{"main" => entries}} =
-      Shifu.Tape.Memory.read(context.id, %{}, elem(context.storage, 1))
+      Shifu.Tape.Memory.read(context.id, %{}, memory_options(context))
 
     {before, [call | _later]} =
       Enum.split_while(entries, &(not match?(%{data: %{fork: true}}, &1)))

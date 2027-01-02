@@ -12,12 +12,23 @@ defmodule Shifu.Kernel.Config do
 
   use TypedStructor
 
+  alias Shifu.Kernel.Options
   alias Shifu.Kernel.PluginConfig
   alias Shifu.Kernel.Schema
   alias Shifu.Plugin
   alias Shifu.PluginCrash
   alias Shifu.Session.Call
   alias Shifu.Tool
+
+  # What each plugin may have besides its own options.
+  @own [:as, :on_crash, :timeout, :init_timeout]
+  @limit {:or, [:pos_integer, {:in, [:infinity]}]}
+  @as Options.schema!(as: [type: :atom])
+  @rest Options.schema!(
+          on_crash: [type: {:in, [:skip, :fail_run]}],
+          timeout: [type: @limit],
+          init_timeout: [type: @limit]
+        )
 
   typed_structor do
     field :plugins, [PluginConfig.t()], enforce: true
@@ -82,17 +93,13 @@ defmodule Shifu.Kernel.Config do
     do: with(:error <- plugin(spec), do: {:error, {:not_a_plugin, {:at, number}}})
 
   defp plugin({module, opts}) when is_atom(module) and is_list(opts) do
-    {own, opts} = Keyword.split(opts, [:as, :on_crash, :timeout, :init_timeout])
-    loaded? = Code.ensure_loaded?(module)
-    mark = Plugin.mark(module) || :skip
-    plugin = struct!(%PluginConfig{module: module, opts: opts, on_crash: mark}, own)
+    {own, opts} = Keyword.split(opts, @own)
+    plugin = %PluginConfig{module: module, opts: opts}
 
     cond do
-      not loaded? -> {:error, {:not_a_plugin, module}}
+      not Code.ensure_loaded?(module) -> {:error, {:not_a_plugin, module}}
       not Enum.any?(Plugin.callbacks(), &has?(plugin, &1)) -> {:error, {:no_callbacks, module}}
-      not is_atom(plugin.as) -> {:error, {:invalid_option, module, :as}}
-      wrong = wrong_option(plugin) -> {:error, {:invalid_option, PluginConfig.id(plugin), wrong}}
-      true -> {:ok, plugin}
+      true -> with_own(plugin, Keyword.put_new(own, :on_crash, Plugin.mark(module) || :skip))
     end
   end
 
@@ -100,13 +107,17 @@ defmodule Shifu.Kernel.Config do
   defp plugin({module, _opts}) when is_atom(module), do: {:error, {:options_not_a_list, module}}
   defp plugin(_other), do: :error
 
-  defp wrong_option(plugin) do
-    cond do
-      plugin.on_crash not in [:skip, :fail_run] -> :on_crash
-      not timeout?(plugin.timeout) -> :timeout
-      not timeout?(plugin.init_timeout) -> :init_timeout
-      true -> nil
-    end
+  # With the alias first, as the error for the others names it.
+  defp with_own(plugin, own) do
+    with {:ok, as} <- own(plugin, Keyword.take(own, [:as]), @as),
+         plugin = struct!(plugin, as),
+         {:ok, rest} <- own(plugin, Keyword.delete(own, :as), @rest),
+         do: {:ok, struct!(plugin, rest)}
+  end
+
+  defp own(plugin, opts, schema) do
+    with {:error, %{key: key}} <- Options.validate(opts, schema),
+         do: {:error, {:invalid_option, PluginConfig.id(plugin), key |> List.wrap() |> hd()}}
   end
 
   # Only once the module is loaded.

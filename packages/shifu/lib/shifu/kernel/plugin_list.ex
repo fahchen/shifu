@@ -57,7 +57,7 @@ defmodule Shifu.Kernel.PluginList do
   defp spec(module) when is_atom(module), do: {module, []}
   defp spec(other), do: other
 
-  defp forks(%{} = forks) do
+  defp forks(forks) do
     Enum.reduce_while(forks, {:ok, %{}}, fn {name, fork}, {:ok, done} ->
       case fork(name, fork) do
         {:ok, plugins} -> {:cont, {:ok, Map.put(done, name, plugins: plugins)}}
@@ -65,8 +65,6 @@ defmodule Shifu.Kernel.PluginList do
       end
     end)
   end
-
-  defp forks(_other), do: {:error, {:invalid_option, :forks}}
 
   defp fork(name, _fork) when not is_binary(name), do: {:error, :name_not_a_string}
 

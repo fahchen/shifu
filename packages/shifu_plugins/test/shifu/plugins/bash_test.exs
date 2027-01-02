@@ -36,18 +36,18 @@ defmodule Shifu.Plugins.BashTest do
     assert {:ok, %{output: "a\uFFFD"}} = run(context, session, "printf 'a\\xff'")
   end
 
-  test "takes only options that make sense, and doesn't show them" do
+  test "names an option that is wrong, and shows no value" do
     for {option, wrong} <- [
+          dir: "",
           dir: ~c"whisper",
-          command_timeout: "whisper",
           command_timeout: 0,
-          max_output: "whisper",
+          command_timeout: "whisper",
           max_output: nil
         ] do
       error =
         assert_raise ArgumentError, fn -> Bash.init(Shifu.thread("bash"), [{option, wrong}]) end
 
-      assert error.message =~ "#{inspect(option)} has to be"
+      assert error.message =~ "#{inspect(option)} option"
       refute error.message =~ "whisper"
     end
   end

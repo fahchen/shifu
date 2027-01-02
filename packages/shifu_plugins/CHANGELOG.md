@@ -31,15 +31,17 @@ The first version. Nothing is released yet.
   needs `:max_retries` and `:resend` for the same. A `Shifu.Plugins.Model.Provider` gets the
   conversation as `:messages`.
 - **`Shifu.Plugins.Files`.** The model can read, create and change text files below a directory.
-  No path and no symbolic link leads out of it, and `.env` files are off limits. `:root` can't be
-  an empty string. `read_file` can return the lines from `start_line` through `end_line`, counted
-  from 1. An edit takes effect as a whole or not at all, and leaves no copy behind.
+  No path and no symbolic link leads out of it, and `.env` files are off limits. `read_file`
+  can return the lines from `start_line` through `end_line`, counted from 1. An edit takes
+  effect as a whole or not at all, and leaves no copy behind.
 - **`Shifu.Plugins.Bash`.** The model can run commands, and whoever follows the Session gets the
   output while they run, without secrets taken out of it. There is no sandbox, so
   `Shifu.Plugins.default/1` leaves it out. A stop, a time limit and a crash end the command and
   what it has started.
-- **Options are checked at the start.** One of `Files` or `Bash` that makes no sense, and one that
-  a plugin doesn't know, is an error that names it without its value.
+- **Options are checked against a schema.** Each plugin and each provider refuses an option that
+  is wrong, missing, repeated or unknown when the Session starts, and names it without its
+  value. `:root` of `Files` and `:dir` of `Bash` can't be an empty string. `:secrets` and
+  `:variables` are maps.
 - **`Shifu.Plugins.Forking`.** The tool `fork` lets the model have forks work on tasks, several at
   once, and gets what they conclude as results. `continue_fork` and `close_fork` have one go on
   or end it. The tools `mark` and `rewind` let the model leave a part of its work behind with a

@@ -37,7 +37,7 @@ defmodule Shifu.Forked do
   @doc "All of the Tape, in one order."
   @spec tape(map()) :: [Entry.t()]
   def tape(context) do
-    {:ok, lines} = Tape.Memory.read(context.id, %{}, elem(context.storage, 1))
+    {:ok, lines} = Tape.Memory.read(context.id, %{}, Shifu.SessionCase.memory_options(context))
     {:ok, entries} = Lines.merge(%Lines{}, lines)
     entries
   end

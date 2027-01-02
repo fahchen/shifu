@@ -49,13 +49,18 @@ defmodule Shifu.FaultyTape do
   @impl Shifu.Tape
   def load_snapshot(id, line, at_most, opts), do: run(:load_snapshot, [id, line, at_most, opts])
 
+  @doc "The adapter that does the work, with its own options."
+  @spec under(keyword()) :: {module(), keyword()}
+  def under(opts),
+    do: {Keyword.get(opts, :adapter, Memory), Keyword.drop(opts, [:adapter, :faults])}
+
   defp run(callback, args) do
     opts = List.last(args)
-    adapter = Keyword.get(opts, :adapter, Memory)
+    {adapter, under} = under(opts)
 
     case opts |> Keyword.fetch!(:faults) |> take(callback) do
       nil ->
-        apply(adapter, callback, args)
+        apply(adapter, callback, List.replace_at(args, -1, under))
 
       :error ->
         {:error, :broken}
@@ -64,11 +69,11 @@ defmodule Shifu.FaultyTape do
         exit(:timeout)
 
       :lost_answer ->
-        apply(adapter, callback, args)
+        apply(adapter, callback, List.replace_at(args, -1, under))
         exit(:timeout)
 
       {:after, fun} ->
-        result = apply(adapter, callback, args)
+        result = apply(adapter, callback, List.replace_at(args, -1, under))
         fun.()
         result
 
@@ -77,7 +82,7 @@ defmodule Shifu.FaultyTape do
 
       fun ->
         apply(fun, args)
-        apply(adapter, callback, args)
+        apply(adapter, callback, List.replace_at(args, -1, under))
     end
   end
 

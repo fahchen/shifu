@@ -112,9 +112,14 @@ defmodule Shifu.AppCallTest do
         push_and_wait(session, {:call, "deploy", %{env: "prod"}}, id: 1, wake: false)
       end
 
-      assert_raise ArgumentError, ~r/:background has to be true or false$/, fn ->
-        push_and_wait(session, {:call, "deploy", %{env: "prod"}}, id: 1, background: "yes")
-      end
+      assert_raise ArgumentError,
+                   ~r/value for :background option: expected one of \[nil, true, false\]$/,
+                   fn ->
+                     push_and_wait(session, {:call, "deploy", %{env: "prod"}},
+                       id: 1,
+                       background: "yes"
+                     )
+                   end
 
       assert entries(context) == []
     end
