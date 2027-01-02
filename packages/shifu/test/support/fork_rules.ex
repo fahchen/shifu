@@ -6,8 +6,8 @@ defmodule Shifu.ForkRules do
 
   @doc """
   What has to hold for forks, on a Tape with any number of lines: a fork is closed at most once,
-  nothing comes after that on its line, all below it are closed before it, and each report is
-  for calls that no other one is for.
+  nothing comes after that on its line, all below it that have begun are closed too, and each
+  report is for calls that no other one is for.
   """
   @spec problems([Entry.t()]) :: [String.t()]
   def problems(entries) do
@@ -23,29 +23,23 @@ defmodule Shifu.ForkRules do
         found = [
           {length(closed) > 1, "something comes after the fork #{line} was closed"},
           {calls != Enum.uniq(calls), "the fork #{line} answers a call twice"},
-          {closed == [] and closed_above?(lines, line), "the fork #{line} is left open"}
+          {closed == [] and told?(own) and closed_above?(lines, line),
+           "the fork #{line} is left open"}
         ]
 
         problems ++ for({true, problem} <- found, do: problem)
     end
   end
 
-  # One that was never opened counts as closed, also if it begins later.
+  # Its first group may be written late, when those above are closed and nobody is left to close
+  # it. What it is told comes after that, and then only from a process.
+  defp told?(own), do: Enum.any?(own, &(&1.type == :input_received))
+
   defp closed_above?(lines, line) do
-    {parent, _number} = opening = Lines.opening(line)
+    parent = Lines.parent(line)
 
-    cond do
-      parent == "main" or never_opened?(lines[parent], opening) -> false
-      Enum.any?(lines[parent], &(&1.type == :fork_closed)) -> true
-      true -> closed_above?(lines, parent)
-    end
-  end
-
-  defp never_opened?(entries, call) do
-    Enum.any?(
-      entries,
-      &match?(%{type: :call_finished, data: %{call_id: ^call, meta: %{opened: false}}}, &1)
-    )
+    parent != "main" and
+      (Enum.any?(lines[parent], &(&1.type == :fork_closed)) or closed_above?(lines, parent))
   end
 
   defp closing?(type), do: type in [:fork_reported, :fork_closed]

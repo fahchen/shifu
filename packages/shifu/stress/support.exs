@@ -317,9 +317,10 @@ defmodule Stress.Check do
   @spec problem(Stress.tape()) :: String.t() | nil
   def problem(tape) do
     entries = tape |> Map.values() |> Enum.concat()
+    tree = tree(tape)
 
     Enum.find_value(tape, &numbers/1) || twice(entries) || Enum.find_value(tape, &fork/1) ||
-      copies(entries) || lines(tree(tape)) || left_open(tree(tape))
+      copies(entries) || lines(tree) || Enum.find_value(tape, &left_open(&1, tree))
   end
 
   defp numbers({line, entries}) do
@@ -378,15 +379,13 @@ defmodule Stress.Check do
 
   defp copy?(_copy, _other), do: false
 
-  # A fork is closed after all below it. One that was never opened may begin later.
-  defp left_open(tree) do
-    never = never_opened(tree)
+  # A fork is closed after all below it. Only its first group may be written later than that.
+  defp left_open({line, entries}, tree) do
+    told? = Enum.any?(entries, &(&1.type == :input_received))
+    closed? = List.last(entries).type == :fork_closed
 
-    Enum.find_value(tree.tips, fn {line, tip} ->
-      if closed?(tree, line) and tree.entries[tip].type != :fork_closed and
-           not Enum.any?(never, &within?(line, &1)),
-         do: "the fork #{line} is left open below one that is closed"
-    end)
+    if told? and not closed? and closed?(tree, line),
+      do: "the fork #{line} is left open below one that is closed"
   end
 
   @doc "The name of the fork that a call opens."
@@ -397,14 +396,13 @@ defmodule Stress.Check do
   @doc "Whether a fork was closed, or one that it is below."
   @spec closed?(tree(), Entry.line()) :: boolean()
   def closed?(tree, line) do
-    closed = for {fork, tip} <- tree.tips, tree.entries[tip].type == :fork_closed, do: fork
-    Enum.any?(closed ++ never_opened(tree), &within?(line, &1))
-  end
+    never =
+      for {_at, %{type: :call_finished, data: %{call_id: call, meta: %{opened: false}}}} <-
+            tree.entries,
+          do: child(call)
 
-  defp never_opened(tree) do
-    for {_at, %{type: :call_finished, data: %{call_id: call, meta: %{opened: false}}}} <-
-          tree.entries,
-        do: child(call)
+    closed = for {fork, tip} <- tree.tips, tree.entries[tip].type == :fork_closed, do: fork
+    Enum.any?(closed ++ never, &within?(line, &1))
   end
 
   @doc "Whether a line is that fork, or below it."

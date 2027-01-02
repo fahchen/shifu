@@ -28,11 +28,11 @@ defmodule Shifu.ForkRulesTest do
     at = &put_position(&1, &2, DateTime.utc_now())
     outer = at.(fork_closed(:closed), {"2", 3})
     inner = at.(fork_started({"2", 1}), {"2/1", 1})
+    told = at.(input_received(:user, "a"), {"2/1", 2})
 
-    assert ["the fork 2/1 is left open"] = ForkRules.problems([outer, inner])
-    assert ForkRules.problems([outer, inner, at.(fork_closed(:closed), {"2/1", 2})]) == []
-
-    never = at.(call_finished({"2", 1}, :cancelled, nil, %{opened: false}), {"2", 2})
-    assert ForkRules.problems([never, outer, inner]) == []
+    assert ["the fork 2/1 is left open"] = ForkRules.problems([outer, inner, told])
+    assert ForkRules.problems([outer, inner, told, at.(fork_closed(:closed), {"2/1", 3})]) == []
+    # That was on its way when those above were closed.
+    assert ForkRules.problems([outer, inner]) == []
   end
 end

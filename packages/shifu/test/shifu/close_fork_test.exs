@@ -5,10 +5,12 @@ defmodule Shifu.CloseForkTest do
 
   import ExUnit.CaptureLog
 
+  alias Shifu.Entry
   alias Shifu.FaultyTape
   alias Shifu.Forked
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
+  alias Shifu.Session
   alias Shifu.SmallForking
 
   setup context do
@@ -28,13 +30,20 @@ defmodule Shifu.CloseForkTest do
   defp idle(context, session, id, line) do
     :ok = fork_and_wait(session, id, id: id, line: line, meta: %{wake: false})
     assert {:ok, _text} = await(fn -> Forked.outcome(context, id) end)
-    at_rest(session, line)
+    at_rest(context)
     Forked.name(context, id)
   end
 
-  defp at_rest(session, line) do
+  # Each thread knows all that is on the Tape, and no line has anything to do.
+  defp at_rest(context) do
     await(fn ->
-      match?(%{run: nil, calls: calls} when calls == %{}, Shifu.status(session, line: line))
+      tips = Map.new(Forked.tape(context), &Entry.position/1)
+      threads = for {line, _last} <- tips, pid = thread_of(context, line), do: pid
+
+      Enum.all?(threads, fn thread ->
+        %{runtime: %{kernel: %{lines: lines, session: session}}} = :sys.get_state(thread)
+        lines.last == tips and not Lines.running?(lines, "main") and not Session.open?(session)
+      end)
     end)
   end
 
@@ -80,14 +89,26 @@ defmodule Shifu.CloseForkTest do
 
   # The first entries of a line that isn't one of those wait until the test lets them be written.
   defp hold_new(context, lines, test) do
-    FaultyTape.break(context.faults, :append, fn _id, line, _last, _new, _opts ->
-      if line in lines do
-        hold_new(context, lines, test)
-      else
-        send(test, {:opens, line, self()})
-        receive(do: (:go_on -> :ok))
-      end
+    new? = fn [_id, line, _last, _new, _opts] -> line not in lines end
+
+    FaultyTape.break_if(context.faults, :append, new?, fn _id, line, _last, _new, _opts ->
+      send(test, {:opens, line, self()})
+      receive(do: (:go_on -> :ok))
     end)
+  end
+
+  # As on a storage that is slow: the first entries of a line that isn't one of those are written
+  # once the test calls the function that it gets, also if nobody waits for that any more.
+  defp write_late(context, lines, test) do
+    new? = fn [_id, line, _last, _new, _opts] -> line not in lines end
+
+    late = fn id, line, last, new, opts ->
+      {adapter, opts} = FaultyTape.under(opts)
+      send(test, {:writes, line, fn -> adapter.append(id, line, last, new, opts) end})
+      Process.sleep(:infinity)
+    end
+
+    FaultyTape.break_if(context.faults, :append, new?, {:instead, late})
   end
 
   # As it would be without room for more processes.
@@ -124,7 +145,7 @@ defmodule Shifu.CloseForkTest do
     session = restart(context)
     {:ok, ref} = Shifu.push(session, {:user, "hi"}, id: "m1", line: outer)
     assert Shifu.await_reply(ref) == :ok
-    at_rest(session, outer)
+    at_rest(context)
     assert thread_of(context, outer) != nil
     assert thread_of(context, middle) == nil
 
@@ -241,21 +262,18 @@ defmodule Shifu.CloseForkTest do
     session = start_again(context, options)
     test = self()
 
-    hold = fn _id, line, _last, _new, _opts ->
-      if line == middle do
-        send(test, {:one_is_closed, self()})
-        Process.sleep(:infinity)
-      end
-    end
+    of_middle? = fn [_id, line, _last, _new, _opts] -> line == middle end
 
-    # More than are written before the one that it is for.
-    for _group <- 1..10, do: FaultyTape.break(context.faults, :append, hold)
+    FaultyTape.break_if(context.faults, :append, of_middle?, fn _id, _line, _last, _new, _opts ->
+      send(test, {:one_is_closed, self()})
+      Process.sleep(:infinity)
+    end)
+
     {:ok, _ref} = Shifu.push(session, {:call, "close_fork", %{"line" => outer}}, id: "c1")
 
     assert_receive {:one_is_closed, writer}
     assert [_one] = closed(context, inner)
     cut(context, writer)
-    :ok = Agent.update(context.faults, fn _rest -> [] end)
 
     _session = start_again(context, options)
     await(fn -> from_the_lowest_up?(context, lines) end)
@@ -278,6 +296,26 @@ defmodule Shifu.CloseForkTest do
         await(fn -> from_the_lowest_up?(context, [outer, inner]) end)
       end)
 
-    refute log =~ "can't write to the Tape"
+    # Other tests log at the same time.
+    refute log =~ "can't write to the Tape of #{context.id}"
+  end
+
+  test "one that was about to begin as the one above it broke stays closed if it begins",
+       context do
+    session = open(context)
+    outer = idle(context, session, "a", "main")
+    middle = idle(context, session, "b", outer)
+    write_late(context, ["main", outer, middle], self())
+    :ok = fork_and_wait(session, "c", id: "c", line: middle)
+    assert_receive {:writes, inner, write}
+
+    Process.exit(supervisor_of(context, outer), :kill)
+    await(fn -> from_the_lowest_up?(context, [outer, middle]) end)
+    assert write.() == :ok
+    assert [%{type: :fork_started} | _others] = Forked.line(context, inner)
+
+    session = restart(context)
+    refute is_map_key(Shifu.status(session), :forks)
+    assert Shifu.rewind(session, "r1", {"main", 0}) == :ok
   end
 end

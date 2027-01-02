@@ -47,9 +47,9 @@ defmodule Shifu.Kernel.Thread do
   Once it is idle and has no open call, it writes what it has concluded with as
   `:fork_reported`, and keeps its processes. The line that opened it reads that on the Tape,
   like everything else of other lines. A fork that gets more to do goes on and reports again.
-  Asked to stop, it stops what it has open and reports then. Asked to end for good, it has its own
-  forks closed after that, writes `:fork_closed`, and takes nothing more. What the line above does about its forks is
-  decided in `Shifu.Kernel.ForkFlow`.
+  Asked to stop, it stops what it has open and reports then. Asked to end for good, it has its
+  own forks closed after that, writes `:fork_closed`, and takes nothing more. What the line
+  above does about its forks is decided in `Shifu.Kernel.ForkFlow`.
 
   ## The other lines, and the application
 
