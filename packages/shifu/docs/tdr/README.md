@@ -18,6 +18,7 @@
 | [TDR-0026](architecture/TDR-0026-one-thread-per-line.md) | 一条线一个 Thread，协调、保存状态和写 Tape 合在一起 | 2026-12-31 |
 | [TDR-0035](architecture/TDR-0035-isolate-by-session-id.md) | Session 之间用 ID 隔离，等旧进程不占用共用的 supervisor | 2027-01-01 |
 | [TDR-0036](architecture/TDR-0036-two-packages.md) | 内核和自带的插件分成两个包 | 2027-01-01 |
+| [TDR-0037](architecture/TDR-0037-options-have-a-schema.md) | 每组选项都有 schema，用 NimbleOptions 检查 | 2027-01-02 |
 
 ## Tape
 

@@ -179,7 +179,10 @@ defmodule Shifu.Tool do
   use TypedStructor
 
   alias Shifu.Entry
+  alias Shifu.Kernel.Options
   alias Shifu.Tool.Context
+
+  @call_schema Options.schema!(meta: [type: {:custom, Options, :map, []}, default: %{}])
 
   @typedoc """
   Runs a call.
@@ -254,7 +257,8 @@ defmodule Shifu.Tool do
   @spec call(Context.t(), String.t(), term(), meta: map()) ::
           {:ok, {Entry.outcome(), term()}} | {:rejected, term()} | {:error, term()}
   def call(%Context{} = context, tool, args, opts \\ []) do
+    opts = Options.validate!(opts, @call_schema)
     entry = Entry.call_requested(tool, args, source: {:call, context.call_id})
-    Shifu.call_now(context.thread, context.line, put_in(entry.data.meta, opts[:meta] || %{}))
+    Shifu.call_now(context.thread, context.line, put_in(entry.data.meta, opts[:meta]))
   end
 end

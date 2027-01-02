@@ -279,7 +279,10 @@ defmodule Shifu.ForkTest do
       {:instead,
        fn id, line, expected, entries, opts ->
          assert [%{type: :fork_reported}] = entries
-         :ok = Shifu.Tape.Memory.append(id, line, expected, entries, opts)
+
+         :ok =
+           Shifu.Tape.Memory.append(id, line, expected, entries, Keyword.take(opts, [:server]))
+
          send(test, :report_written)
          Process.exit(self(), :kill)
        end}
@@ -381,7 +384,7 @@ defmodule Shifu.ForkTest do
         {:error, :broken}
       else
         fail_to_tell(faults)
-        Shifu.Tape.Memory.append(id, line, expected, entries, opts)
+        Shifu.Tape.Memory.append(id, line, expected, entries, Keyword.take(opts, [:server]))
       end
     end
 
