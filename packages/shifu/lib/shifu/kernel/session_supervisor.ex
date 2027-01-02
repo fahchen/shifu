@@ -36,21 +36,26 @@ defmodule Shifu.Kernel.SessionSupervisor do
 
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
+  alias Shifu.Kernel.Options
   alias Shifu.Kernel.PluginList
   alias Shifu.Kernel.Plugins
   alias Shifu.Kernel.Thread
   alias Shifu.Kernel.Waiter
   alias Shifu.Tape
 
-  @defaults [
-    snapshot_every: 100,
-    max_proposals: 100,
-    max_run_restarts: 5,
-    plugin_restart_delay: 1_000,
-    leftover_timeout: 5_000
-  ]
-  @required [:id, :tape]
-  # Without a default, because it matters whether they are given.
+  @schema Options.schema!(
+            id: [type: :string, required: true],
+            tape: [type: {:or, [:atom, {:tuple, [:atom, :keyword_list]}]}, required: true],
+            # Without a default, because it matters whether they are given.
+            plugins: [type: {:or, [nil, {:list, :any}]}],
+            tools: [type: {:custom, Options, :map, []}],
+            forks: [type: {:custom, Options, :map, []}],
+            snapshot_every: [type: :pos_integer, default: 100],
+            max_proposals: [type: {:or, [:pos_integer, {:in, [:infinity]}]}, default: 100],
+            max_run_restarts: [type: :non_neg_integer, default: 5],
+            plugin_restart_delay: [type: :non_neg_integer, default: 1_000],
+            leftover_timeout: [type: :non_neg_integer, default: 5_000]
+          )
   @list [:plugins, :tools, :forks]
 
   # In milliseconds. What a Session has handled stays in the memory of a process until
@@ -64,31 +69,20 @@ defmodule Shifu.Kernel.SessionSupervisor do
   """
   @spec prepare(keyword()) :: {:ok, prepared()} | {:error, term()}
   def prepare(opts) do
-    opts = Keyword.validate!(opts, @required ++ @list ++ @defaults)
-    _id = Keyword.fetch!(opts, :id)
-    _tape = Keyword.fetch!(opts, :tape)
-
-    with :ok <- max_proposals(opts[:max_proposals]),
-         :ok <- max_run_restarts(opts[:max_run_restarts]),
-         :ok <- plugin_restart_delay(opts[:plugin_restart_delay]),
-         :ok <- leftover_timeout(opts[:leftover_timeout]),
+    with {:ok, opts} <- validate(opts),
          {:ok, given} <- PluginList.given(opts),
          do: {:ok, {:prepared, given, Keyword.drop(opts, @list)}}
   end
 
-  defp max_proposals(max) when max == :infinity or (is_integer(max) and max > 0), do: :ok
-  defp max_proposals(other), do: {:error, {:invalid_option, {:max_proposals, other}}}
-
-  defp max_run_restarts(max) when is_integer(max) and max >= 0, do: :ok
-  defp max_run_restarts(other), do: {:error, {:invalid_option, {:max_run_restarts, other}}}
-
-  defp plugin_restart_delay(delay) when is_integer(delay) and delay >= 0, do: :ok
-
-  defp plugin_restart_delay(other),
-    do: {:error, {:invalid_option, {:plugin_restart_delay, other}}}
-
-  defp leftover_timeout(timeout) when is_integer(timeout) and timeout >= 0, do: :ok
-  defp leftover_timeout(other), do: {:error, {:invalid_option, {:leftover_timeout, other}}}
+  # A wrong value may come from a configuration, and the application can deal with that. An
+  # option that is missing or unknown is a mistake in its code.
+  defp validate(opts) do
+    with {:error, %{key: key} = error} <- Options.validate(opts, @schema) do
+      if is_atom(key) and Keyword.has_key?(opts, key),
+        do: {:error, {:invalid_option, key}},
+        else: raise(ArgumentError, Exception.message(error))
+    end
+  end
 
   @doc """
   Starts a Session under `Shifu.Sessions`, and waits until its plugins have said what

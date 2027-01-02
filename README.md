@@ -19,6 +19,8 @@ The others are `pause_and_resume.exs`, `compaction.exs`, `fork.exs` and `researc
 
 `mise run precommit` runs all checks of all three.
 
+Each Hex package has its own [changelog](CHANGELOG.md). How a version is published is in [docs/releasing.md](docs/releasing.md).
+
 ## License
 
 Apache License 2.0, see [LICENSE](LICENSE).

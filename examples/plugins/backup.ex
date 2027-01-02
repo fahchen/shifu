@@ -11,9 +11,11 @@ defmodule Shifu.Examples.Backup do
 
   use Shifu.Plugin, on_crash: :fail_run
 
+  @schema NimbleOptions.new!(save: [type: {:fun, 0}, redact: true])
+
   @impl Shifu.Plugin
   def init(_thread, opts) do
-    save = Keyword.get(opts, :save, fn -> {:ok, :saved} end)
+    save = Keyword.get(NimbleOptions.validate!(opts, @schema), :save, fn -> {:ok, :saved} end)
 
     backup = %Shifu.Tool{
       name: "backup",

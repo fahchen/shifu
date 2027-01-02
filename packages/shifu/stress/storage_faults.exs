@@ -31,7 +31,7 @@ defmodule Stress.Store do
   @impl Shifu.Tape
   def append(id, line, expected, entries, opts) do
     if opts[:stuck], do: Process.sleep(:infinity)
-    write = fn -> Memory.append(id, line, expected, entries, opts) end
+    write = fn -> Memory.append(id, line, expected, entries, memory(opts)) end
 
     case fault(id, opts, [:late]) do
       :late -> late(opts, write)
@@ -41,17 +41,25 @@ defmodule Stress.Store do
 
   @impl Shifu.Tape
   def read(id, seen, opts),
-    do: go(fault(id, opts, []), opts, fn -> Memory.read(id, seen, opts) end)
+    do: go(fault(id, opts, []), opts, fn -> Memory.read(id, seen, memory(opts)) end)
 
   @impl Shifu.Tape
   def save_snapshot(id, line, snapshot, opts),
-    do: go(fault(id, opts, []), opts, fn -> Memory.save_snapshot(id, line, snapshot, opts) end)
+    do:
+      go(fault(id, opts, []), opts, fn ->
+        Memory.save_snapshot(id, line, snapshot, memory(opts))
+      end)
 
   @impl Shifu.Tape
   def load_snapshot(id, line, at_most, opts),
-    do: go(fault(id, opts, []), opts, fn -> Memory.load_snapshot(id, line, at_most, opts) end)
+    do:
+      go(fault(id, opts, []), opts, fn ->
+        Memory.load_snapshot(id, line, at_most, memory(opts))
+      end)
 
   # The same numbers for the same seed, though the writer starts again and again.
+  defp memory(opts), do: Keyword.take(opts, [:server, :timeout])
+
   defp fault(id, opts, more) do
     call = :atomics.add_get(opts[:counters], 2, 1)
     number = :erlang.phash2({opts[:seed], id, call}, 1_000_000)

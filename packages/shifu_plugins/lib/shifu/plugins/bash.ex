@@ -56,8 +56,15 @@ defmodule Shifu.Plugins.Bash do
   use Shifu.Plugin
 
   alias Shifu.Plugins.Bash.Output
+  alias Shifu.Plugins.Options
   alias Shifu.Plugins.Secrets
   alias Shifu.Tool
+
+  @schema Options.schema!(
+            dir: [type: {:custom, Options, :text, []}, default: "."],
+            command_timeout: [type: {:or, [:pos_integer, {:in, [:infinity]}]}, default: :infinity],
+            max_output: [type: :pos_integer, default: 30_000]
+          )
 
   # The port closes stdin once the process that has opened it is gone, however that ended, so
   # somebody has to wait for that. With `-m` the command has a process group of its own.
@@ -106,7 +113,7 @@ defmodule Shifu.Plugins.Bash do
 
   @impl Shifu.Plugin
   def init(_thread, opts) do
-    opts = Keyword.validate!(opts, dir: ".", command_timeout: :infinity, max_output: 30_000)
+    opts = Options.validate!(opts, @schema)
 
     bash = %Tool{
       name: "bash",

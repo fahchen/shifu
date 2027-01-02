@@ -18,9 +18,14 @@ defmodule Shifu.Examples.SlackBridge do
 
   @max_tries 3
 
+  @schema NimbleOptions.new!(
+            slack: [type: :atom, required: true, redact: true],
+            channel: [type: :any, required: true, redact: true]
+          )
+
   @impl Shifu.Plugin
   def init(thread, opts) do
-    %{slack: slack, channel: channel} = Map.new(opts)
+    %{slack: slack, channel: channel} = opts |> NimbleOptions.validate!(@schema) |> Map.new()
 
     post = %Shifu.Tool{
       name: "slack_post",

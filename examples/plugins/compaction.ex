@@ -59,6 +59,13 @@ defmodule Shifu.Examples.Compaction do
   still to do, and names, paths and numbers word for word. Answer with the summary only.\
   """
 
+  @schema NimbleOptions.new!(
+            summarize: [type: {:fun, 1}, required: true, redact: true],
+            max_tokens: [type: :pos_integer, default: 100_000, redact: true],
+            keep: [type: :non_neg_integer, default: 10, redact: true],
+            prompt: [type: :string, default: @prompt, redact: true]
+          )
+
   @doc "An entry that asks for a summary now, however short the conversation is."
   @spec compact() :: Entry.t()
   def compact, do: custom(@tool, nil)
@@ -73,8 +80,8 @@ defmodule Shifu.Examples.Compaction do
   #   :asked   whether the application asked for a summary
   @impl Shifu.Plugin
   def init(_thread, opts) do
-    summarize = Keyword.fetch!(opts, :summarize)
-    ask = %{role: :user, content: Keyword.get(opts, :prompt, @prompt)}
+    opts = opts |> NimbleOptions.validate!(@schema) |> Map.new()
+    ask = %{role: :user, content: opts.prompt}
 
     tool = %Shifu.Tool{
       name: @tool,
@@ -82,20 +89,15 @@ defmodule Shifu.Examples.Compaction do
       output_schema: %{type: "string", minLength: 1},
       run: fn %{upto: upto}, %{session: session} ->
         {old, _rest} = DefaultLoop.split_messages(session, upto)
-        summarize.(Enum.concat(old, [ask]))
+        opts.summarize.(Enum.concat(old, [ask]))
       end,
       internal: true
-    }
-
-    opts = %{
-      max_tokens: Keyword.get(opts, :max_tokens, 100_000),
-      keep: Keyword.get(opts, :keep, 10)
     }
 
     %{
       tools: [tool],
       private: %{
-        opts: opts,
+        opts: Map.take(opts, [:max_tokens, :keep]),
         seen: @start,
         from: @start,
         upto: @start,

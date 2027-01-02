@@ -65,6 +65,19 @@ model.
 **Good:** `"the option :api_key has to be a function"`
 **Bad:** `"the option :api_key has to be a function, not \"sk-made-up\""`
 
+## Give each list of options a schema
+
+**Rule:** Describe the options of a function or a plugin in a `NimbleOptions` schema, with the
+type, the default and whether it is required, and check them where they come in. In the packages
+use the `Options` module of the package for that, elsewhere set `redact: true` for each option.
+Write a check by hand only for a rule between options.
+
+**Why:** A schema has all rules for an option in one place, and one that nobody checks fails
+later, where it is used.
+
+**Good:** `@schema Options.schema!(max: [type: :pos_integer, default: 100])`
+**Bad:** `max = Keyword.get(opts, :max, 100)`
+
 ## Change all that describes a behaviour together
 
 **Rule:** When you add or change something that users see, change the code, its checks, its
