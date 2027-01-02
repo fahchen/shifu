@@ -68,7 +68,10 @@ defmodule Shifu.Kernel.ForkFlow do
     fork = line(id, runtime.kernel.session.calls[id])
     meta = Map.put(meta, :fork, fork)
     # What opens it may still be written, by a storage that has given up on it.
-    never? = Lines.opening(fork) == id and Lines.how(runtime.kernel.lines, fork) == :requested
+    never? =
+      Lines.opening(fork) == id and Lines.how(runtime.kernel.lines, fork) == :requested and
+        not Runtime.heard_of?(runtime, fork)
+
     meta = if never?, do: Map.put(meta, :opened, false), else: meta
     entry = Entry.call_finished(id, outcome, value, meta)
     calls = Calls.finished(runtime.calls, runtime.calls.open[id], {entry, []})

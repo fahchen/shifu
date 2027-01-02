@@ -85,10 +85,15 @@ defmodule Shifu.Kernel.News do
   @spec heard(t(), last(), [Entry.t()]) :: {fresh(), t()}
   def heard(%__MODULE__{} = news, last, entries), do: job(news, {:heard, last, entries})
 
-  @doc "Whether something that was heard waits until what comes before it is read."
-  @spec waits?(t()) :: boolean()
-  def waits?(%__MODULE__{jobs: jobs}),
-    do: :queue.any(&match?({:heard, _last, _entries}, &1), jobs)
+  @doc "How far lines are, as was heard, if that still waits until something is read."
+  @spec waiting(t()) :: [{Entry.line(), non_neg_integer()}]
+  def waiting(%__MODULE__{jobs: jobs}),
+    do: for({:heard, last, _entries} <- :queue.to_list(jobs), line <- last, do: line)
+
+  @doc "Whether a line has written something, also if that still waits."
+  @spec heard_of?(t(), Entry.line()) :: boolean()
+  def heard_of?(%__MODULE__{last: last} = news, line),
+    do: is_map_key(last, line) or List.keymember?(waiting(news), line, 0)
 
   @doc "The last number of each line in these entries."
   @spec last([Entry.t()]) :: last()

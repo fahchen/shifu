@@ -40,6 +40,17 @@ defmodule Shifu.Kernel.NewsTest do
     assert {[^one, ^two, ^three], %{reading: nil}} = have_read(news)
   end
 
+  test "what waits is heard of already", %{tape: tape} do
+    {[], news} = News.start(News.new(tape), %{"main" => 1})
+    refute News.heard_of?(news, "3")
+    {[], waits} = News.heard(news, %{"3" => 2}, [entry("3", 2)])
+    assert News.waiting(waits) == [{"3", 2}]
+    assert News.heard_of?(waits, "3")
+    {[_one], taken} = told(news, [entry("3", 1)])
+    assert News.waiting(taken) == []
+    assert News.heard_of?(taken, "3")
+  end
+
   test "only who has to know where the lines are waits for that", %{tape: tape} do
     [{pid, start}, {pid, now}] = [from(), from()]
     {[], news} = News.subscribe(News.new(tape), self(), %{}, :start, {self(), start})
