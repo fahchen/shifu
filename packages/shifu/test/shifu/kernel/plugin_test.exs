@@ -453,6 +453,15 @@ defmodule Shifu.Kernel.PluginTest do
       supervisor
     end
 
+    defp waits_for_turn(context) do
+      await(fn ->
+        case :sys.get_state(thread(context)).plugins.processes do
+          %{Brings => {:waiting, turn}} -> turn
+          _starting -> nil
+        end
+      end)
+    end
+
     defp in_question(context),
       do: await(fn -> :gen_server.reqids_size(:sys.get_state(thread(context)).asked) > 0 end)
 
@@ -502,14 +511,17 @@ defmodule Shifu.Kernel.PluginTest do
     test "waits for the supervisor of all of them", context do
       session = open(context, [{Brings, children: []}])
       _state = rest(context)
+      # So that it can't start again before they are gone.
+      plugins = Names.whereis({:plugins, context.id})
+      :ok = :sys.suspend(plugins)
       Process.exit(plugin(context, Brings), :kill)
       await(fn -> match?(%{state: :starting}, Shifu.status(session)) end)
       supervisor = held_back(context)
-      plugins = Names.whereis({:plugins, context.id})
       Process.exit(plugins, :kill)
       gone(plugins)
-      # Its turn comes, and there is nobody to start it.
-      Process.sleep(60)
+      # Its turn comes, and there is nobody to start it, so it waits for another one.
+      turn = waits_for_turn(context)
+      await(fn -> waits_for_turn(context) != turn end)
       assert %{state: :starting} = Shifu.status(session)
       :ok = :sys.resume(supervisor)
       await(fn -> match?(%{state: :ready}, Shifu.status(session)) end)

@@ -98,7 +98,9 @@ defmodule Shifu.BackgroundCallTest do
 
       monitor = Process.monitor(worker)
       Process.exit(old, unquote(reason))
-      assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}
+      assert_receive {:DOWN, ^monitor, :process, ^worker, reason}
+      # The latter if it is killed before it has looked at the request for the monitor.
+      assert reason in [:killed, :noproc]
       await(fn -> Shifu.call_state(session, background_id) == {:ok, {:unknown, :lost}} end)
       new_background(context, old)
       assert Process.alive?(foreground)
