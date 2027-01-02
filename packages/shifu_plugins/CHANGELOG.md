@@ -34,7 +34,7 @@ The first version. Nothing is released yet.
 - **`Shifu.Plugins.Files`.** The model can read, create and change text files below a directory.
   No path and no symbolic link leads out of it, and `.env` files are off limits. `read_file`
   can return the lines from `start_line` through `end_line`, counted from 1. An edit takes
-  effect as a whole or not at all, and leaves no copy behind.
+  effect as a whole or not at all.
 - **`Shifu.Plugins.Bash`.** The model can run commands, and whoever follows the Session gets the
   output while they run, without secrets taken out of it. There is no sandbox, so
   `Shifu.Plugins.default/1` leaves it out. A stop, a time limit and a crash end the command and
