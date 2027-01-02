@@ -103,7 +103,7 @@ defmodule Shifu.NeverOpenedTest do
 
   test "of one that is closed before it has begun, once the Tape can be read", context do
     fork = unopened(context)
-    FaultyTape.break(context.faults, :read, :error)
+    fail_to_look(context)
     closing = Task.async(fn -> Shifu.close_fork(context.session, fork) end)
     end_in_vain(context, fork)
 
@@ -116,7 +116,7 @@ defmodule Shifu.NeverOpenedTest do
   test "of one that is stopped before it has begun, once the Tape can be read", context do
     fork = unopened(context)
     assert Shifu.stop(context.session, "s1", Lines.opening(fork)) == :ok
-    FaultyTape.break(context.faults, :read, :error)
+    fail_to_look(context)
     end_in_vain(context, fork)
 
     # Nothing is noted without that, so the fork starts again and is stopped again.
@@ -128,6 +128,11 @@ defmodule Shifu.NeverOpenedTest do
     assert Forked.line(context, fork) == []
     assert never_opened?(context)
   end
+
+  # The fork itself has nothing of the Tape yet, and may read it at the same time.
+  defp fail_to_look(context),
+    do:
+      FaultyTape.break_if(context.faults, :read, fn [_id, seen, _opts] -> seen != %{} end, :error)
 
   # As if it had been asked to stop long ago.
   defp end_in_vain(context, fork) do
