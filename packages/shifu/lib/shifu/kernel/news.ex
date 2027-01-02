@@ -90,6 +90,11 @@ defmodule Shifu.Kernel.News do
   def waiting(%__MODULE__{jobs: jobs}),
     do: for({:heard, last, _entries} <- :queue.to_list(jobs), line <- last, do: line)
 
+  @doc "Whether a line has written something, also if that still waits."
+  @spec heard_of?(t(), Entry.line()) :: boolean()
+  def heard_of?(%__MODULE__{last: last} = news, line),
+    do: is_map_key(last, line) or List.keymember?(waiting(news), line, 0)
+
   @doc "The last number of each line in these entries."
   @spec last([Entry.t()]) :: last()
   def last(entries), do: put_last(%{}, entries)

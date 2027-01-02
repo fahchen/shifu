@@ -75,8 +75,6 @@ The first version. Nothing is released yet.
     `{:rewind, to, text}`. So a plugin can let a model do all of this.
   - Idle forks hold up neither a rewind nor a change of plugins. They take the processes that
     are there when they go on.
-  - A fork is noted as never opened only if its line has nothing on the Tape. If the line
-    that opened it hasn't heard of it yet, it reads the Tape again before it decides.
 - **Each line answers for itself.** What an application sends for a line goes to the process of
   that line. While a fork has none, because it is about to start or has just broken, the answer
   is `{:error, :restarting}`: send it again. `Shifu.thread/2` is the name of that process, for

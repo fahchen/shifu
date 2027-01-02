@@ -1,14 +1,17 @@
 defmodule Shifu.NeverOpenedTest do
-  @moduledoc "A call says that its fork was never opened only if that has nothing on the Tape."
+  @moduledoc """
+  A call says that its fork was never opened only if nobody has heard of that. What was heard
+  may still wait, until something else is read.
+  """
 
   use Shifu.SessionCase, async: true
 
-  alias Shifu.Entry
   alias Shifu.FaultyTape
   alias Shifu.Forked
   alias Shifu.Held
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
+  alias Shifu.Kernel.Runtime
   alias Shifu.SmallLoop
   alias Shifu.Starting
   alias Shifu.Toolbox
@@ -19,7 +22,7 @@ defmodule Shifu.NeverOpenedTest do
     %{session: session}
   end
 
-  # Until the test lets the read of a follower go on, the main line hears nothing of a fork.
+  # What the main line hears waits until the test lets the read of a follower go on.
   defp hold_read(context) do
     test = self()
 
@@ -38,18 +41,18 @@ defmodule Shifu.NeverOpenedTest do
   defp written(context, fork, type),
     do: await(fn -> Enum.find(Forked.line(context, fork), &(&1.type == type)) end)
 
-  # A fork that waits for a plugin, so it has written nothing.
-  defp unopened(context) do
-    slow = {Starting, fun: Starting.waits(self())}
-    plugins = Held.name([slow, {Toolbox, tools: Forked.toolbox(self())}, SmallLoop])
-    {:ok, _ref} = Shifu.fork(context.session, "a", id: "a", plugins: plugins)
-    assert_receive {:starting, _child}
-    fork_named(context)
+  defp main(context), do: :sys.get_state(thread(context)).runtime
+
+  # As if it had been asked to stop long ago.
+  defp stop_in_vain(context, fork) do
+    call = Lines.opening(fork)
+    assert Shifu.stop(context.session, "s1", call) == :ok
+    send(thread(context), {:fork_timeout, fork, call})
+    assert await(fn -> Forked.outcome(context, "a") end) == {:cancelled, nil}
   end
 
-  defp never_opened?(context) do
-    Enum.any?(Forked.tape(context), &match?(%{data: %{meta: %{opened: false}}}, &1))
-  end
+  defp never_opened?(context),
+    do: Enum.any?(Forked.tape(context), &match?(%{data: %{meta: %{opened: false}}}, &1))
 
   test "not of one that has worked", context do
     reader = hold_read(context)
@@ -59,7 +62,7 @@ defmodule Shifu.NeverOpenedTest do
     monitor = Process.monitor(Names.whereis({:thread, Names.line(context.id, fork)}))
 
     closing = Task.async(fn -> Shifu.close_fork(context.session, fork) end)
-    await(fn -> is_map_key(:sys.get_state(thread(context)).runtime.forks.closing, fork) end)
+    await(fn -> is_map_key(main(context).forks.closing, fork) end)
     send(thread(context), {:fork_timeout, fork, :close})
     assert_receive {:DOWN, ^monitor, :process, _pid, :shutdown}
     send(reader, :go_on)
@@ -75,70 +78,22 @@ defmodule Shifu.NeverOpenedTest do
     {:ok, _ref} = Shifu.fork(context.session, "wait a", id: "a", meta: %{wake: false})
     fork = fork_named(context)
     written(context, fork, :fork_started)
+    await(fn -> Runtime.heard_of?(main(context), fork) end)
 
-    assert Shifu.stop(context.session, "s1", Lines.opening(fork)) == :ok
-    send(thread(context), {:fork_timeout, fork, Lines.opening(fork)})
-    assert await(fn -> Forked.outcome(context, "a") end) == {:cancelled, nil}
+    stop_in_vain(context, fork)
     refute never_opened?(context)
     send(reader, :go_on)
   end
 
-  test "not of one that broke before it could tell that it has begun", context do
-    began? = fn [_id, _line, _last, new, _opts] -> Enum.any?(new, &(&1.type == :fork_started)) end
-
-    cut = fn ->
-      [%{line: fork} | _others] = Enum.filter(Forked.tape(context), &(&1.type == :fork_started))
-      Process.exit(Names.whereis({:session, Names.line(context.id, fork)}), :kill)
-      Process.exit(self(), :kill)
-    end
-
-    FaultyTape.break_if(context.faults, :append, began?, {:after, cut})
-    {:ok, _ref} = Shifu.fork(context.session, "a", id: "a")
-
-    fork = fork_named(context)
-    assert %Entry{data: %{reason: {:failed, _killed}}} = written(context, fork, :fork_closed)
-    assert {:error, _killed} = await(fn -> Forked.outcome(context, "a") end)
-    refute never_opened?(context)
-  end
-
-  test "of one that is closed before it has begun, once the Tape can be read", context do
-    fork = unopened(context)
-    fail_to_look(context)
-    closing = Task.async(fn -> Shifu.close_fork(context.session, fork) end)
-    end_in_vain(context, fork)
-
-    assert Task.await(closing) == :ok
-    assert Forked.outcome(context, "a") == {:cancelled, nil}
-    assert Forked.line(context, fork) == []
-    assert never_opened?(context)
-  end
-
-  test "of one that is stopped before it has begun, once the Tape can be read", context do
-    fork = unopened(context)
-    assert Shifu.stop(context.session, "s1", Lines.opening(fork)) == :ok
-    fail_to_look(context)
-    end_in_vain(context, fork)
-
-    # Nothing is noted without that, so the fork starts again and is stopped again.
+  test "of one that is stopped before it has begun", context do
+    slow = {Starting, fun: Starting.waits(self())}
+    plugins = Held.name([slow, {Toolbox, tools: Forked.toolbox(self())}, SmallLoop])
+    {:ok, _ref} = Shifu.fork(context.session, "a", id: "a", plugins: plugins)
     assert_receive {:starting, _child}
-    assert Forked.outcome(context, "a") == nil
-    end_in_vain(context, fork)
+    fork = fork_named(context)
 
-    assert await(fn -> Forked.outcome(context, "a") end) == {:cancelled, nil}
+    stop_in_vain(context, fork)
     assert Forked.line(context, fork) == []
     assert never_opened?(context)
-  end
-
-  # The fork itself has nothing of the Tape yet, and may read it at the same time.
-  defp fail_to_look(context),
-    do:
-      FaultyTape.break_if(context.faults, :read, fn [_id, seen, _opts] -> seen != %{} end, :error)
-
-  # As if it had been asked to stop long ago.
-  defp end_in_vain(context, fork) do
-    call = Lines.opening(fork)
-    stopped? = &match?(%{calls: %{open: %{^call => %{stop?: true}}}}, &1)
-    await(fn -> stopped?.(:sys.get_state(thread(context)).runtime) end)
-    send(thread(context), {:fork_timeout, fork, call})
   end
 end

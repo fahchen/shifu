@@ -385,6 +385,10 @@ defmodule Shifu.Kernel.Runtime do
   defp behind?(%{news: news, kernel: %{lines: known}}),
     do: Enum.any?(News.waiting(news), fn {line, last} -> last > Lines.last(known, line) end)
 
+  @doc "Whether a line has written something, also if this one hasn't recorded that yet."
+  @spec heard_of?(t(), Entry.line()) :: boolean()
+  def heard_of?(%__MODULE__{news: news}, line), do: News.heard_of?(news, line)
+
   @doc "Goes on with the function, unless something has to be read first."
   @spec if_current(t(), (t() -> t())) :: t()
   def if_current(%__MODULE__{} = runtime, fun),
