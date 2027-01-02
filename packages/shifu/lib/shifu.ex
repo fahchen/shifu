@@ -857,7 +857,7 @@ defmodule Shifu do
     unless Enum.all?(seen, &last_number?/1) do
       raise ArgumentError,
             "expected the last number that is known of each line, such as " <>
-              "%{\"main\" => 12}"
+              "%{\"main\" => 12}, got: #{inspect(seen)}"
     end
 
     {id, _line} = target(session, nil)

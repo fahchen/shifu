@@ -170,10 +170,6 @@ The first version. Nothing is released yet.
   plugin}}`, those in the background too. The sixth time in a row the plugin is skipped, or the
   Session ends, as `:on_crash` says. A child spec that is wrong stops only that plugin, with
   `{:plugin_processes_failed, plugin, reason}`.
-- **Errors and logs name what is wrong and don't show it.** A callback that returned what it may
-  not breaks with `:invalid_answer`. Of an exception only the message is shown, also if it comes
-  from a storage or from a process that a plugin calls. Of what was thrown, or is the reason of
-  an exit, only the atoms are, such as `{:bad, ...}`, on the Tape too.
 - **Options are checked against a schema.** That goes for every function that takes some, for
   `use Shifu.Plugin` and for the Tapes. An error names the option and never shows its value:
   `{:invalid_option, option}` or `{:invalid_option, plugin, option}` from

@@ -1249,15 +1249,8 @@ defmodule Shifu.Kernel.Runtime do
 
     Logger.error(fn ->
       "#{inspect(crash.plugin)}#{what} broke in the Session #{session_id(runtime)}: " <>
-        broken(crash.reason) <> "\n" <> Exception.format_stacktrace(stacktrace(crash))
+        inspect(crash.reason) <> "\n" <> Exception.format_stacktrace(crash.stacktrace)
     end)
-  end
-
-  defp log(runtime, {:plugin_processes_failed, plugin, reason}) do
-    Logger.warning(
-      "shifu Session #{session_id(runtime)}: {:plugin_processes_failed, #{inspect(plugin)}, " <>
-        Crash.shown(reason) <> "}\n" <> Exception.format_stacktrace(Crash.stacktrace(reason))
-    )
   end
 
   # The entry may hold anything.
@@ -1274,15 +1267,8 @@ defmodule Shifu.Kernel.Runtime do
   defp log(runtime, notice),
     do: Logger.warning("shifu Session #{session_id(runtime)}: #{inspect(notice)}")
 
-  defp broken({kind, reason}) when kind in [:exit, :throw], do: Crash.text(kind, reason)
-  defp broken(reason), do: Crash.shown(reason)
-
-  # A process that ended has it in the reason.
-  defp stacktrace(%{stacktrace: [], reason: reason}), do: Crash.stacktrace(reason)
-  defp stacktrace(%{stacktrace: stacktrace}), do: stacktrace
-
   defp warn(runtime, what, reason),
-    do: Logger.warning("shifu #{what} of #{session_id(runtime)}: #{Crash.shown(reason)}")
+    do: Logger.warning("shifu #{what} of #{session_id(runtime)}: #{inspect(reason)}")
 
   defp number(runtime), do: runtime.kernel.session.number
 end

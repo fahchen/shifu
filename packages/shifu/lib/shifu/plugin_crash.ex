@@ -6,8 +6,7 @@ defmodule Shifu.PluginCrash do
       `nil` if it was the process that Shifu runs the plugin's code from.
     * `about` - the type of the entry it was asked about, and for a call its tool. `nil` for
       `init` and `propose`.
-    * `reason` - the exception, or `:invalid_answer` if the callback returned what it may not.
-      What that was isn't in here, as it may hold anything.
+    * `reason` - the exception, or what was wrong with the answer
     * `stacktrace` - without arguments, and empty if the callback returned, but
       with a wrong answer
   """

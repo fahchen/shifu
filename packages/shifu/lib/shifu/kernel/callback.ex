@@ -104,7 +104,7 @@ defmodule Shifu.Kernel.Callback do
   catch
     kind, reason ->
       reason = normalize(kind, reason, __STACKTRACE__)
-      {:crash, %{crash | reason: reason, stacktrace: Crash.calls(__STACKTRACE__)}}
+      {:crash, %{crash | reason: reason, stacktrace: Crash.without_args(__STACKTRACE__)}}
   end
 
   defp normalize(:error, reason, stacktrace), do: Exception.normalize(:error, reason, stacktrace)

@@ -146,7 +146,7 @@ defmodule Shifu.Kernel.Group do
   defp proposal({:wait, reason, [after: ms]}) when is_integer(ms),
     do: {:ok, {:wait, reason, max(ms, 1)}}
 
-  defp proposal(_other), do: {:error, :invalid_answer}
+  defp proposal(other), do: {:error, {:invalid_answer, other}}
 
   defp propose(draft, plugin, later, entries) do
     call = Enum.find(entries, &match?(%Entry{type: :call_requested}, &1))

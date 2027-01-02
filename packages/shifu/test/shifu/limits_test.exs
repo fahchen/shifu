@@ -471,31 +471,8 @@ defmodule Shifu.LimitsTest do
       :sys.replace_state(thread(context), &update_in(&1.runtime.news.down, down))
     end
 
-    defp keep_breaking(context, callback, fault \\ :error),
-      do: for(_time <- 1..200, do: FaultyTape.break(context.faults, callback, fault))
-
-    test "with an exception shows only its message in the log", context do
-      session = start(context)
-      :ok = Shifu.subscribe(session)
-
-      raises = fn _id, _line, _expected, _entries, _opts ->
-        raise Shifu.Whisper, seen: "whisper of a storage"
-      end
-
-      log =
-        capture_log(fn ->
-          keep_breaking(context, :append, raises)
-          assert {:error, _broken} = send_and_wait(session, "m1", "hi")
-          _down = earlier(context, 60_000)
-          await(fn -> send_and_wait(session, "m1", "hi") not in [{:error, :storage_down}] end)
-          assert_receive {:shifu, _id, {:notice, {:session_failed, {:storage, _reason}}}}
-        end)
-
-      broke = "{:error, ** (Shifu.Whisper) it broke}"
-      assert log =~ "can't write to the Tape of #{context.id}: #{broke}"
-      assert log =~ "#{context.id} is given up: {:storage, #{broke}}"
-      refute log =~ "whisper of a storage"
-    end
+    defp keep_breaking(context, callback),
+      do: for(_time <- 1..200, do: FaultyTape.break(context.faults, callback, :error))
 
     test "for a minute ends the Session, and whoever follows it hears why", context do
       session = start(context)

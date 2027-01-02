@@ -11,7 +11,6 @@ defmodule Shifu.SessionProcessTest do
   alias Shifu.Kernel.Subscribers
   alias Shifu.PluginCrash
   alias Shifu.Tape
-  alias Shifu.Whisper
 
   defmodule First do
     use Shifu.Scripted
@@ -318,34 +317,6 @@ defmodule Shifu.SessionProcessTest do
 
       assert Shifu.stop(session, "s1", :run) == :ok
       await(fn -> List.last(types(context)) == :run_finished end)
-    end
-
-    test "has neither its answer nor the fields of its exception in the log", context do
-      whisper = "whisper of a plugin"
-
-      for {step, said} <- [
-            {fn _session -> {:ok, whisper} end, ":invalid_answer"},
-            {fn _session -> raise Whisper, seen: whisper end, "it broke"},
-            # As from a call to a process of its own that raises.
-            {fn _session ->
-               exit({{%Whisper{seen: whisper}, []}, {GenServer, :call, [self(), whisper, 5_000]}})
-             end, "exited in GenServer.call/3: ** (#{inspect(Whisper)}) it broke"},
-            {fn _session -> throw({:bad, whisper}) end, "** (throw) {:bad, ...}"}
-          ] do
-        context = %{context | id: "#{context.id} #{said}"}
-
-        log =
-          capture_log(fn ->
-            session = start(context, plugins: [])
-            :ok = Shifu.subscribe(session)
-            :ok = Shifu.add_plugin(session, Shifu.Held.name({First, propose: step}))
-            assert_receive {:shifu, _id, {:notice, {:plugin_crashed, _crash}}}
-            :ok = Shifu.close_session(session)
-          end)
-
-        assert log =~ said
-        refute log =~ whisper
-      end
     end
 
     test "is not asked at all if the limit makes no sense", context do

@@ -42,8 +42,7 @@ defmodule Shifu.Kernel.Config do
   @type tool :: {Tool.t(), Schema.t(), Schema.t()}
 
   @type error ::
-          {:not_a_plugin, module() | {:at, pos_integer()}}
-          | {:options_not_a_list, module()}
+          {:not_a_plugin, term()}
           | {:no_callbacks, module()}
           | {:duplicate_plugin, Plugin.id()}
           | {:invalid_option, Plugin.id(), atom()}
@@ -56,7 +55,7 @@ defmodule Shifu.Kernel.Config do
   @doc "Checks how the plugins are configured. They have no tools yet."
   @spec new([Plugin.spec()]) :: {:ok, t()} | {:error, error()}
   def new(plugins) do
-    with {:ok, plugins} <- plugins |> Enum.with_index(1) |> map_ok(&numbered/1),
+    with {:ok, plugins} <- map_ok(plugins, &plugin/1),
          :ok <- unique(plugins),
          do: {:ok, %__MODULE__{plugins: plugins, pipeline: pipeline(plugins)}}
   end
@@ -88,10 +87,6 @@ defmodule Shifu.Kernel.Config do
     end
   end
 
-  # What is no plugin may hold anything, so only its place is named.
-  defp numbered({spec, number}),
-    do: with(:error <- plugin(spec), do: {:error, {:not_a_plugin, {:at, number}}})
-
   defp plugin({module, opts}) when is_atom(module) and is_list(opts) do
     {own, opts} = Keyword.split(opts, @own)
     plugin = %PluginConfig{module: module, opts: opts}
@@ -104,8 +99,7 @@ defmodule Shifu.Kernel.Config do
   end
 
   defp plugin(module) when is_atom(module), do: plugin({module, []})
-  defp plugin({module, _opts}) when is_atom(module), do: {:error, {:options_not_a_list, module}}
-  defp plugin(_other), do: :error
+  defp plugin(other), do: {:error, {:not_a_plugin, other}}
 
   # With the alias first, as the error for the others names it.
   defp with_own(plugin, own) do
@@ -188,7 +182,7 @@ defmodule Shifu.Kernel.Config do
     end
   end
 
-  defp tool({plugin, _other}), do: {:error, {:invalid_tool, plugin, :not_a_tool}}
+  defp tool({plugin, other}), do: {:error, {:invalid_tool, plugin, other}}
 
   # A model has to know what the arguments are. `%{}` says that anything is fine.
   defp schema(%{internal: false, input_schema: nil} = tool, :input_schema),

@@ -605,12 +605,8 @@ defmodule Shifu.Kernel.Plugin do
 
   defp check(specs) do
     with {:error, reason} <- :supervisor.check_childspecs(specs, :never),
-         do: {:error, {:invalid_children, kind(reason)}}
+         do: {:error, {:invalid_children, reason}}
   end
-
-  # The rest is a part of the child specification, which has the options of the process.
-  defp kind(reason) when is_tuple(reason), do: elem(reason, 0)
-  defp kind(reason), do: reason
 
   defp start([], _supervisor), do: :ok
 

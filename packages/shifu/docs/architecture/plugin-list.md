@@ -33,7 +33,7 @@ Shifu.start_session(id: "s_1", tape: tape)
 - **匿名函数、pid 和 `make_ref/0` 给的引用不能写。** 匿名函数重新编译后就失效。写了，启动失败，原因是 `{:unstorable_option, plugin, option}`，说出是哪个插件的哪个选项，不说值。端口也一样。所以 `api_key: fn -> ... end` 要改成具名函数。（已定）
 - **密钥只写名字或取它的函数，不写值。** 名字怎么起，见[密钥和变量](../../../shifu_plugins/docs/architecture/secrets.md)。直接写了值，Shifu 认不出来，会存进 Tape，订阅的人也看得到。
 - **模块后来改名或删了。** 重开时报错，原因是 `{:not_a_plugin, module}`，应用写一份新的列表就能打开。
-- **不对就报错，不带值。** 每组选项都有 schema。`start_session` 里值不对是 `{:invalid_option, option}`，插件的 `as`、`on_crash`、`timeout`、`init_timeout` 不对是 `{:invalid_option, plugin, option}`，只说是哪个。插件自己的选项由它的 `init` 检查。连模块都不是的，说它排第几：`{:not_a_plugin, {:at, 2}}`。（已定，[TDR-0037](../tdr/architecture/TDR-0037-options-have-a-schema.md)）
+- **不对就报错，不带值。** 每组选项都有 schema。`start_session` 里值不对是 `{:invalid_option, option}`，插件的 `as`、`on_crash`、`timeout`、`init_timeout` 不对是 `{:invalid_option, plugin, option}`，只说是哪个。插件自己的选项由它的 `init` 检查。（已定，[TDR-0037](../tdr/architecture/TDR-0037-options-have-a-schema.md)）
 
 ## 运行时改
 

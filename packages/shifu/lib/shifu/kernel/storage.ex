@@ -60,8 +60,7 @@ defmodule Shifu.Kernel.Storage do
   end
 
   defp warn_unusable(tape, reason),
-    do:
-      Logger.warning("shifu can't use the snapshot of #{tape.session_id}: #{Crash.shown(reason)}")
+    do: Logger.warning("shifu can't use the snapshot of #{tape.session_id}: #{inspect(reason)}")
 
   # Up to which number of the main line the first snapshot to look at may go. A fork has
   # nothing of the main line after the call that it is from.
@@ -291,7 +290,7 @@ defmodule Shifu.Kernel.Storage do
   catch
     # Without the arguments of a call: they are what is written.
     kind, reason ->
-      trace = Crash.calls(__STACKTRACE__)
+      trace = Crash.without_args(__STACKTRACE__)
       text = Crash.text(kind, reason, trace) <> "\n" <> Exception.format_stacktrace(trace)
       Logger.error("the storage of #{tape.session_id} broke: #{text}")
       {:error, {kind, Crash.without_args(reason)}}
