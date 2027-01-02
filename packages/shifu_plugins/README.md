@@ -147,7 +147,8 @@ These go into `:plugins` like your own:
 ]
 ```
 
-`Shifu.Plugins.Files` stays below its root, also when there are symbolic links.
+`Shifu.Plugins.Files` stays below its root, also when there are symbolic links. `read_file`
+can take `start_line` and `end_line` to return only those lines.
 `Shifu.Plugins.Bash` doesn't: a command can do whatever the system user can that runs your
 node. That is why `Shifu.Plugins.default/1` leaves it out. Run the node in a container, or have
 each command approved, as [`Approval`](https://github.com/fahchen/shifu/blob/main/examples/plugins/approval.ex) does.

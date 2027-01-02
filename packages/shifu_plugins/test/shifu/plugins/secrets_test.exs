@@ -339,10 +339,11 @@ defmodule Shifu.Plugins.SecretsTest do
             {[secrets: %{"a" => {__MODULE__, made_up}}], "without fetch/1"},
             {[secrets: %{"a" => {:env, "A", optional: made_up}}], "no boolean"},
             {[secrets: %{a: made_up}], "has to be a string"},
-            {[secret: made_up], "invalid options"},
-            {[source_timeout: 0], ":source_timeout has to be a positive integer"},
-            {[source_timeout: made_up], ":source_timeout has to be a positive integer"},
-            {[secrets: made_up, secrets: made_up], "invalid options"}
+            {[secrets: made_up], "expected a map of names and sources"},
+            {[secret: made_up], "unknown or repeated options"},
+            {[source_timeout: 0], ":source_timeout option: expected positive integer"},
+            {[source_timeout: made_up], ":source_timeout option: expected positive integer"},
+            {[secrets: made_up, secrets: made_up], "unknown or repeated options"}
           ] do
         assert {:error, %Shifu.PluginCrash{reason: %ArgumentError{message: message}}} =
                  starts_as_written(context, opts)

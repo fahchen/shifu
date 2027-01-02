@@ -16,9 +16,11 @@ defmodule Shifu.Examples.AutoLint do
 
   alias Shifu.Entry
 
+  @schema NimbleOptions.new!(lint: [type: {:fun, 0}, redact: true])
+
   @impl Shifu.Plugin
   def init(_thread, opts) do
-    find_problems = Keyword.get(opts, :lint, fn -> [] end)
+    find_problems = Keyword.get(NimbleOptions.validate!(opts, @schema), :lint, fn -> [] end)
 
     lint = %Shifu.Tool{
       name: "lint",

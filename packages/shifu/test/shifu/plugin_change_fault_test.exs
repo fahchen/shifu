@@ -359,7 +359,7 @@ defmodule Shifu.PluginChangeFaultTest do
     FaultyTape.break(context.faults, :append, fn id, line, expected, entries, opts ->
       send(test, {:writing, self()})
       receive(do: (:go_on -> :ok))
-      :ok = Tape.Memory.append(id, line, expected, entries, opts)
+      :ok = Tape.Memory.append(id, line, expected, entries, Keyword.take(opts, [:server]))
       exit(:timeout)
     end)
 

@@ -29,13 +29,19 @@ The first version. Nothing is released yet.
   `:retry_delay` and `:max_retry_delay`. That is one call with one outcome, and one that is cut
   off by a crash or a restart is sent again under its call ID. A `"model"` tool of your own
   needs `:max_retries` and `:resend` for the same. A `Shifu.Plugins.Model.Provider` gets the
-  conversation as `:messages`.
+  conversation as `:messages`. A Chat Completions answer that asks for two tools under
+  the same ID is refused, as Responses and Anthropic already do.
 - **`Shifu.Plugins.Files`.** The model can read, create and change text files below a directory.
-  No path and no symbolic link leads out of it, and `.env` files are off limits.
+  No path and no symbolic link leads out of it, and `.env` files are off limits. `read_file`
+  can return the lines from `start_line` through `end_line`, counted from 1.
 - **`Shifu.Plugins.Bash`.** The model can run commands, and whoever follows the Session gets the
   output while they run, without secrets taken out of it. There is no sandbox, so
   `Shifu.Plugins.default/1` leaves it out. A stop, a time limit and a crash end the command and
   what it has started.
+- **Options are checked against a schema.** Each plugin and each provider refuses an option that
+  is wrong, missing, repeated or unknown when the Session starts, and names it without its
+  value. `:root` of `Files` and `:dir` of `Bash` can't be an empty string. `:secrets` and
+  `:variables` are maps.
 - **`Shifu.Plugins.Forking`.** The tool `fork` lets the model have forks work on tasks, several at
   once, and gets what they conclude as results. `continue_fork` and `close_fork` have one go on
   or end it. The tools `mark` and `rewind` let the model leave a part of its work behind with a

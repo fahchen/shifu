@@ -170,6 +170,12 @@ The first version. Nothing is released yet.
   plugin}}`, those in the background too. The sixth time in a row the plugin is skipped, or the
   Session ends, as `:on_crash` says. A child spec that is wrong stops only that plugin, with
   `{:plugin_processes_failed, plugin, reason}`.
+- **Options are checked against a schema.** That goes for every function that takes some, for
+  `use Shifu.Plugin` and for the Tapes. An error names the option and never shows its value:
+  `{:invalid_option, option}` or `{:invalid_option, plugin, option}` from
+  `Shifu.start_session/1`, and an `ArgumentError` elsewhere or for an option that is missing,
+  repeated or unknown. A Tape that wraps `Shifu.Tape.Memory` or `Shifu.Tape.Jsonl` has to pass
+  on only the options that these know.
 - **Tools.** A `Shifu.Tool` is a function with a JSON Schema for its arguments and results,
   which the kernel checks. It can show output while it runs, and set values in `assigns`. One
   that crashes takes along what it was linked to. Its `idempotency_key` has the line and the

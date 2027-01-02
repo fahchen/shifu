@@ -22,18 +22,26 @@ defmodule Shifu.ForkFailureTest do
     def append(id, line, expected, entries, opts) do
       if cut?(opts, if(line == "main", do: :main, else: :fork)),
         do: {:error, :broken},
-        else: Tape.Memory.append(id, line, expected, entries, opts)
+        else: Tape.Memory.append(id, line, expected, entries, memory(opts))
     end
 
     @impl Shifu.Tape
     def read(id, seen, opts),
-      do: if(cut?(opts, :reads), do: {:error, :broken}, else: Tape.Memory.read(id, seen, opts))
+      do:
+        if(cut?(opts, :reads),
+          do: {:error, :broken},
+          else: Tape.Memory.read(id, seen, memory(opts))
+        )
 
     @impl Shifu.Tape
-    defdelegate save_snapshot(id, line, snapshot, opts), to: Tape.Memory
+    def save_snapshot(id, line, snapshot, opts),
+      do: Tape.Memory.save_snapshot(id, line, snapshot, memory(opts))
 
     @impl Shifu.Tape
-    defdelegate load_snapshot(id, line, at_most, opts), to: Tape.Memory
+    def load_snapshot(id, line, at_most, opts),
+      do: Tape.Memory.load_snapshot(id, line, at_most, memory(opts))
+
+    defp memory(opts), do: Keyword.take(opts, [:server])
 
     defp cut?(opts, part), do: Agent.get(Keyword.fetch!(opts, :cut), &(part in &1))
   end

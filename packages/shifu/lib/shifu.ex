@@ -47,9 +47,41 @@ defmodule Shifu do
   alias Shifu.Kernel.LineName
   alias Shifu.Kernel.Lines
   alias Shifu.Kernel.Names
+  alias Shifu.Kernel.Options
   alias Shifu.Kernel.SessionSupervisor
 
   @main Lines.main()
+
+  @line [line: [type: {:or, [nil, :string]}, default: nil]]
+  @meta [meta: [type: {:custom, Options, :map, []}, default: %{}]]
+  @pushed [id: [type: :any, default: nil]] ++ @meta ++ @line
+
+  @line_schema Options.schema!(@line)
+  @add_schema Options.schema!(
+                [
+                  before: [
+                    type: {:or, [:atom, {:tuple, [:atom, :atom]}]},
+                    default: nil
+                  ]
+                ] ++ @line
+              )
+  @input_schema Options.schema!(@pushed)
+  @call_schema Options.schema!(
+                 [background: [type: {:in, [nil, true, false]}, default: nil]] ++ @pushed
+               )
+  @fork_schema Options.schema!(
+                 [
+                   id: [type: {:custom, Options, :not_nil, []}, required: true],
+                   from: [
+                     type: {:or, [nil, {:in, [{"main", 0}]}, {:tuple, [:string, :pos_integer]}]},
+                     default: nil
+                   ],
+                   background: [type: :boolean, default: true],
+                   timeout: [type: {:or, [nil, :pos_integer]}, default: nil],
+                   config: [type: {:or, [nil, :string]}, default: nil],
+                   plugins: [type: {:or, [nil, {:list, :any}]}, default: nil]
+                 ] ++ @meta ++ @line
+               )
 
   @typedoc """
   Which Session: its ID, which `start_session/1` returns. It stays good while the
@@ -133,6 +165,10 @@ defmodule Shifu do
   anywhere inside them. A named function such as `&MyApp.key/0` is fine. Otherwise it
   is `{:error, {:unstorable_option, plugin, option}}`. A secret that is written into an
   option is on the Tape, so give its name, see `Shifu.Plugins.Secrets`.
+
+  An option with a wrong value is `{:error, {:invalid_option, option}}`, without the value, or
+  `{:error, {:invalid_option, plugin, option}}` for those that each plugin has. One that is
+  missing or unknown raises an `ArgumentError`.
 
   This returns once `init` of each plugin has answered, or with what one of them did
   wrong. The processes that plugins bring start after that. Until they have, `status/1`
@@ -245,7 +281,7 @@ defmodule Shifu do
           {:before, Shifu.Plugin.id()} | {:line, Entry.line()}
         ]) :: reply()
   def add_plugin(session, plugin, opts \\ []) do
-    opts = Keyword.validate!(opts, before: nil, line: nil)
+    opts = Options.validate!(opts, @add_schema)
     configure(session, {:add, plugin, opts[:before]}, line: opts[:line])
   end
 
@@ -387,22 +423,15 @@ defmodule Shifu do
   def push(session, what, opts \\ [])
 
   def push(session, {:call, tool, args}, opts) when is_binary(tool) do
-    opts = Keyword.validate!(opts, id: nil, meta: %{}, line: nil, background: nil)
-    %{meta: %{} = meta, background: background} = Map.new(opts)
-
-    if background not in [nil, true, false] do
-      raise ArgumentError, ":background has to be true or false, got: #{inspect(background)}"
-    end
-
+    opts = Options.validate!(opts, @call_schema)
     source = {:app, opts[:id] || generate_id()}
-    entry = Entry.call_requested(tool, args, source: source, background: background)
-    {:ok, send_push(session, opts[:line], put_in(entry.data.meta, meta))}
+    entry = Entry.call_requested(tool, args, source: source, background: opts[:background])
+    {:ok, send_push(session, opts[:line], put_in(entry.data.meta, opts[:meta]))}
   end
 
   def push(session, {source, content}, opts)
       when is_atom(source) and source not in [nil, :call] do
-    opts = Keyword.validate!(opts, id: nil, meta: %{}, line: nil)
-    %{} = opts[:meta]
+    opts = Options.validate!(opts, @input_schema)
     said = [source: Atom.to_string(source), meta: opts[:meta]]
     entry = Entry.input_received(opts[:id] || generate_id(), content, said)
     {:ok, send_push(session, opts[:line], entry)}
@@ -560,12 +589,10 @@ defmodule Shifu do
           | {:plugins, [Shifu.Plugin.spec()] | nil}
         ]) :: {:ok, ref()}
   def fork(session, text, opts) do
-    defaults =
-      [id: nil, from: nil, line: nil, background: true, timeout: nil, meta: %{}] ++
-        [config: nil, plugins: nil]
+    opts = opts |> Options.validate!(@fork_schema) |> Map.new()
 
-    opts = opts |> Keyword.validate!(defaults) |> Map.new()
-    check_fork!(opts)
+    if opts.config != nil and opts.plugins != nil,
+      do: raise(ArgumentError, "a fork takes :config or :plugins, not both")
 
     args = %{text: text, from: opts.from}
     extra = Map.take(opts, [:timeout, :config, :plugins])
@@ -574,26 +601,6 @@ defmodule Shifu do
     entry = Entry.fork_requested(args, call_opts)
 
     {:ok, send_push(session, opts.line, put_in(entry.data.meta, opts.meta))}
-  end
-
-  defp check_fork!(%{id: nil}),
-    do: raise(ArgumentError, "a fork needs an :id, to be sent again safely")
-
-  defp check_fork!(%{config: config, plugins: plugins})
-       when config != nil and plugins != nil,
-       do: raise(ArgumentError, "a fork takes :config or :plugins, not both")
-
-  defp check_fork!(%{from: from, timeout: timeout, background: background, meta: meta}) do
-    if not (is_nil(from) or is_from(from)),
-      do: raise(ArgumentError, ":from has to be a position, got: #{inspect(from)}")
-
-    if not (is_nil(timeout) or (is_integer(timeout) and timeout > 0)),
-      do: raise(ArgumentError, ":timeout has to be milliseconds, got: #{inspect(timeout)}")
-
-    if not is_boolean(background),
-      do: raise(ArgumentError, ":background has to be true or false")
-
-    if not is_map(meta), do: raise(ArgumentError, ":meta has to be a map")
   end
 
   @doc """
@@ -857,7 +864,7 @@ defmodule Shifu do
   defp last_number?({line, number}),
     do: is_binary(line) and is_integer(number) and number >= 0
 
-  defp line(opts), do: Keyword.validate!(opts, line: nil)[:line]
+  defp line(opts), do: Options.validate!(opts, @line_schema)[:line]
 
   # Without a line it is the one that the name stands for.
   defp target(id, line) when is_binary(id), do: {id, line || @main}

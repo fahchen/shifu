@@ -71,7 +71,7 @@ defmodule Shifu.SessionCase do
   # Read past the faults, and whatever else the test has done to the storage.
   defp listed?(context) do
     {module, opts} = context.storage
-    under = if opts[:server], do: Tape.Memory, else: Keyword.get(opts, :adapter, module)
+    {under, opts} = if module == FaultyTape, do: FaultyTape.under(opts), else: {module, opts}
     {:ok, lines} = under.read(context.id, %{}, opts)
     lines |> Map.get("main", []) |> Enum.any?(&(&1.type == :plugins_changed))
   end
@@ -506,10 +506,14 @@ defmodule Shifu.SessionCase do
   @doc "The same with the lists of plugins."
   @spec all_entries(map()) :: [Shifu.Entry.t()]
   def all_entries(context) do
-    {:ok, lines} = Tape.Memory.read(context.id, %{}, elem(context.storage, 1))
+    {:ok, lines} = Tape.Memory.read(context.id, %{}, memory_options(context))
     {:ok, entries} = Lines.merge(%Lines{}, lines)
     entries
   end
+
+  @doc "The options for `Shifu.Tape.Memory` to get past the faults of the storage."
+  @spec memory_options(map()) :: keyword()
+  def memory_options(%{storage: {_adapter, opts}}), do: Keyword.take(opts, [:server])
 
   @doc "The types of those entries."
   @spec types(map()) :: [atom()]

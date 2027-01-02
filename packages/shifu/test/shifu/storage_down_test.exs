@@ -24,17 +24,23 @@ defmodule Shifu.StorageDownTest do
       Agent.update(opts[:log], &[:in | &1])
       # Long enough for another one to come in, if anything let it.
       Process.sleep(2)
-      result = Memory.append(id, line, expected, entries, opts)
+      result = Memory.append(id, line, expected, entries, memory(opts))
       Agent.update(opts[:log], &[:out | &1])
       result
     end
 
     @impl Shifu.Tape
-    defdelegate read(id, seen, opts), to: Memory
+    def read(id, seen, opts), do: Memory.read(id, seen, memory(opts))
+
     @impl Shifu.Tape
-    defdelegate save_snapshot(id, line, snapshot, opts), to: Memory
+    def save_snapshot(id, line, snapshot, opts),
+      do: Memory.save_snapshot(id, line, snapshot, memory(opts))
+
     @impl Shifu.Tape
-    defdelegate load_snapshot(id, line, at_most, opts), to: Memory
+    def load_snapshot(id, line, at_most, opts),
+      do: Memory.load_snapshot(id, line, at_most, memory(opts))
+
+    defp memory(opts), do: Keyword.take(opts, [:server])
   end
 
   # The next call of the callback waits until the test says what becomes of it.
@@ -49,9 +55,14 @@ defmodule Shifu.StorageDownTest do
     send(test, {:held, self()})
 
     receive do
-      :go_on -> apply(Tape.Memory, callback, args)
-      :time_out -> {:error, :timeout}
-      :fail -> raise "the Tape is down"
+      :go_on ->
+        apply(Tape.Memory, callback, List.update_at(args, -1, &Keyword.take(&1, [:server])))
+
+      :time_out ->
+        {:error, :timeout}
+
+      :fail ->
+        raise "the Tape is down"
     end
   end
 
@@ -146,7 +157,17 @@ defmodule Shifu.StorageDownTest do
       late = fn id, line, expected, entries, opts ->
         other =
           spawn(fn ->
-            receive(do: (:go_on -> :ok = Tape.Memory.append(id, line, expected, entries, opts)))
+            receive(
+              do: (:go_on ->
+                     :ok =
+                       Tape.Memory.append(
+                         id,
+                         line,
+                         expected,
+                         entries,
+                         Keyword.take(opts, [:server])
+                       ))
+            )
           end)
 
         send(test, {:late, other})
@@ -401,7 +422,7 @@ defmodule Shifu.StorageDownTest do
       other = Entry.put_position(note("other"), {"main", 5}, DateTime.utc_now())
 
       FaultyTape.break(context.faults, :append, fn id, line, expected, _entries, opts ->
-        :ok = Tape.Memory.append(id, line, expected, [other], opts)
+        :ok = Tape.Memory.append(id, line, expected, [other], Keyword.take(opts, [:server]))
       end)
 
       assert Shifu.append(session, "a1", note(1)) == {:error, :conflict}
@@ -470,7 +491,7 @@ defmodule Shifu.StorageDownTest do
 
       # From then on it can't be read, but the rewind has to look at it first.
       FaultyTape.break(context.faults, :append, fn id, line, expected, entries, opts ->
-        :ok = Tape.Memory.append(id, line, expected, entries, opts)
+        :ok = Tape.Memory.append(id, line, expected, entries, Keyword.take(opts, [:server]))
         FaultyTape.break(context.faults, :read, fails(context.faults, up))
         exit(:timeout)
       end)

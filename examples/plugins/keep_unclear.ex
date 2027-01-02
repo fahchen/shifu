@@ -10,8 +10,13 @@ defmodule Shifu.Examples.KeepUnclear do
 
   use Shifu.Plugin
 
+  @schema NimbleOptions.new!(tools: [type: {:list, :string}, required: true, redact: true])
+
   @impl Shifu.Plugin
-  def init(_thread, opts), do: %{private: %{tools: opts[:tools], unclear: []}}
+  def init(_thread, opts) do
+    opts = NimbleOptions.validate!(opts, @schema)
+    %{private: %{tools: opts[:tools], unclear: []}}
+  end
 
   @impl Shifu.Plugin
   # Those that were cut off with the Run have no entry of their own.
