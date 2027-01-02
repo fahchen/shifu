@@ -21,13 +21,19 @@ defmodule Shifu.Examples.Universes do
   The source of the call that stands for a fork is `{:app, {id, style}}`, and its number is the
   name of the fork. The Session has to be `:ready`, and
   the main line idle. Returns the position that the forks go on from.
+
+  If a fork can't be opened, it is why not, for the first of them. The others may be open then.
   """
   @spec split(Shifu.session(), term(), String.t(), [String.t()]) ::
-          {:ok, Shifu.Entry.from()}
+          {:ok, Shifu.Entry.from()} | {:error, term()} | {:rejected, term()}
   def split(session, id, text, styles) do
     # Without it, each fork would have the ones before it in its conversation.
-    from = Shifu.status(session).position
+    with {:ok, from} <- position(session, []),
+         :ok <- open(session, id, text, styles, from),
+         do: {:ok, from}
+  end
 
+  defp open(session, id, text, styles, from) do
     refs =
       for style <- styles do
         {:ok, ref} =
@@ -36,8 +42,7 @@ defmodule Shifu.Examples.Universes do
         ref
       end
 
-    Enum.each(refs, &(:ok = Shifu.await_reply(&1)))
-    {:ok, from}
+    refs |> Enum.map(&Shifu.await_reply/1) |> Enum.find(:ok, &(&1 != :ok))
   end
 
   @doc """
@@ -46,9 +51,19 @@ defmodule Shifu.Examples.Universes do
   The fork ends with that. So do the others of its `split/4`, as they were opened after the
   position that the main line goes back to.
   """
-  @spec adopt(Shifu.session(), Shifu.Entry.line()) :: :ok | {:error, term()}
+  @spec adopt(Shifu.session(), Shifu.Entry.line()) ::
+          :ok | {:error, term()} | {:rejected, term()}
   def adopt(session, line) do
-    %{position: position} = Shifu.status(session, line: line)
-    Shifu.rewind(session, {:adopt, line}, position)
+    with {:ok, position} <- position(session, line: line),
+         do: Shifu.rewind(session, {:adopt, line}, position)
+  end
+
+  # There is none until the Session has read the Tape.
+  defp position(session, opts) do
+    case Shifu.status(session, opts) do
+      %{position: position} -> {:ok, position}
+      %{state: state} -> {:error, state}
+      refused -> refused
+    end
   end
 end

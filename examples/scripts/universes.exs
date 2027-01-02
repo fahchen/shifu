@@ -23,6 +23,7 @@ defmodule Shifu.Examples.UniversesChat do
       broke: "This universe broke: ",
       pick: "\nGo on in a, b or c, or in none (n)? ",
       none: "As if you had never asked.",
+      failed: "That didn't work: ",
       bye: "\nBye."
     },
     "2" => %{
@@ -33,6 +34,7 @@ defmodule Shifu.Examples.UniversesChat do
       broke: "这个宇宙坏掉了：",
       pick: "\n接着走哪个：a、b、c，还是都不要（n）？",
       none: "就当你没问过。",
+      failed: "没成功：",
       bye: "\n再见。"
     }
   }
@@ -45,6 +47,7 @@ defmodule Shifu.Examples.UniversesChat do
           broke: String.t(),
           pick: String.t(),
           none: String.t(),
+          failed: String.t(),
           bye: String.t()
         }
 
@@ -77,39 +80,61 @@ defmodule Shifu.Examples.UniversesChat do
 
       text ->
         say(words.thinking)
-        {:ok, from} = Universes.split(session, round, text, Map.values(words.styles))
 
-        session
-        |> answers(round, map_size(words.styles), %{}, %{})
-        |> choose(session, words, from)
-
-        ask(session, words, round + 1)
+        case one_round(session, words, round, text) do
+          :ok -> ask(session, words, round + 1)
+          {_refused, reason} -> say("#{words.failed}#{inspect(reason)}")
+        end
     end
   end
 
-  # `lines` has the style of each fork by its name, and `answers` has the forks that are done,
-  # by their style.
-  defp answers(_session, _round, count, _lines, answers) when map_size(answers) == count,
+  defp one_round(session, words, round, text) do
+    with {:ok, from} <- Universes.split(session, round, text, Map.values(words.styles)) do
+      session
+      |> answers(round, map_size(words.styles), %{}, %{})
+      |> choose(session, words, from)
+    end
+  end
+
+  # `forks` has the style of each fork by the number of its call, and `answers` has the forks
+  # that are done, by their style.
+  defp answers(_session, _round, count, _forks, answers) when map_size(answers) == count,
     do: answers
 
-  defp answers(id, round, count, lines, answers) do
+  defp answers(id, round, count, forks, answers) do
     receive do
-      {:shifu, ^id, {:entry, %{line: "main", type: :call_requested} = entry}} ->
-        {:app, {^round, style}} = entry.data.source
-        answers(id, round, count, Map.put(lines, "#{entry.number}", style), answers)
-
-      {:shifu, ^id, {:entry, %{line: "main", type: :call_finished, data: data}}} ->
-        {"main", number} = data.call_id
-        line = "#{number}"
-        answer = {line, data.outcome, data.value}
-        answers(id, round, count, lines, Map.put(answers, lines[line], answer))
+      {:shifu, ^id, {:entry, %{line: "main"} = entry}} ->
+        {forks, answers} = note(entry, round, forks, answers)
+        answers(id, round, count, forks, answers)
 
       {:shifu, ^id, _other} ->
-        answers(id, round, count, lines, answers)
+        answers(id, round, count, forks, answers)
     after
       180_000 -> raise "The model did not answer"
     end
   end
+
+  # Entries of anything else than the forks of this round change nothing.
+  defp note(%{type: :call_requested} = entry, round, forks, answers) do
+    case entry.data.source do
+      {:app, {^round, style}} -> {Map.put(forks, entry.number, style), answers}
+      _other -> {forks, answers}
+    end
+  end
+
+  defp note(%{type: :call_finished, data: data}, _round, forks, answers) do
+    {line, number} = data.call_id
+
+    case forks do
+      %{^number => style} when line == "main" ->
+        {forks, Map.put(answers, style, {"#{number}", data.outcome, data.value})}
+
+      _other ->
+        {forks, answers}
+    end
+  end
+
+  defp note(_entry, _round, forks, answers), do: {forks, answers}
 
   defp choose(answers, session, words, from) do
     for {key, style} <- words.styles,
@@ -122,14 +147,18 @@ defmodule Shifu.Examples.UniversesChat do
   defp text({_line, _outcome, reason}, words), do: "#{words.broke}#{inspect(reason)}"
 
   defp pick(answers, session, words, from) do
-    case answers[words.styles[read(words.pick)]] do
-      {line, :ok, _answer} ->
-        :ok = Universes.adopt(session, line)
+    key = read(words.pick)
 
-      _none ->
-        :ok = Shifu.rewind(session, {:none, from}, from)
-        say(words.none)
+    case answers[words.styles[key]] do
+      {line, :ok, _answer} -> Universes.adopt(session, line)
+      # `read/1` says `q` at the end of the input.
+      nil when key in ["n", "q"] -> forget(session, words, from)
+      _typo_or_broken -> pick(answers, session, words, from)
     end
+  end
+
+  defp forget(session, words, from) do
+    with :ok <- Shifu.rewind(session, {:none, from}, from), do: say(words.none)
   end
 
   defp read(prompt) do

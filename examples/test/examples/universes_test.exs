@@ -69,6 +69,13 @@ defmodule Shifu.Examples.UniversesTest do
     :ok = await_idle(context)
     assert messages(context) == []
 
-    for {_style, {line, _answer}} <- answers, do: await_closed(context, line)
+    for {_style, {line, _answer}} <- answers do
+      await_closed(context, line)
+      assert Universes.adopt(context.session, line) == {:rejected, :fork_closed}
+    end
+  end
+
+  test "says so if there is no Session to ask" do
+    assert {:error, _reason} = Universes.split("universes-nobody-started", "q1", "Name it", ["a"])
   end
 end
