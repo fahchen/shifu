@@ -60,10 +60,13 @@ defmodule Shifu.Plugins.FilesTest do
     context = %{context | id: context.id <> " and again"}
     edit = {"edit_file", %{"path" => "lib/a.ex", "old" => "two", "new" => "2"}}
     File.chmod!(Path.join(dir, "lib/a.ex"), 0o755)
+    File.ln!(Path.join(dir, "lib/a.ex"), Path.join(dir, "linked"))
     assert ask(context, [edit]) == [ok: "edited"]
     assert File.read!(Path.join(dir, "lib/a.ex")) == "one 2"
     # Whoever could run it still can.
     assert Bitwise.band(File.stat!(Path.join(dir, "lib/a.ex")).mode, 0o777) == 0o755
+    # It is still one file under two names.
+    assert File.read!(Path.join(dir, "linked")) == "one 2"
   end
 
   test "stays away from secrets and other directories, and needs all arguments", context do
@@ -126,27 +129,6 @@ defmodule Shifu.Plugins.FilesTest do
       assert_raise ArgumentError, said, fn -> Files.init(Shifu.thread("files"), opts) end
     end
   end
-
-  test "leaves no copy behind if it can't take the place of the file", %{tmp_dir: dir} do
-    path = Path.join(dir, "a")
-    size = 50_000_000
-    File.write!(path, ["one", String.duplicate("a", size)])
-    args = %{"path" => "a", "old" => "one", "new" => "two"}
-    edit = Task.async(fn -> use_tool(dir, "edit_file", args, max_bytes: 2 * size) end)
-
-    # Held back while it writes the copy, until there is a directory in the place of the file.
-    :ok = copied(dir)
-    true = :erlang.suspend_process(edit.pid)
-    File.rm!(path)
-    File.mkdir!(path)
-    true = :erlang.resume_process(edit.pid)
-
-    assert Task.await(edit) == {:error, :eisdir}
-    assert File.ls!(dir) == ["a"]
-  end
-
-  # Without a pause, as the copy is soon complete.
-  defp copied(dir), do: if(length(File.ls!(dir)) == 2, do: :ok, else: copied(dir))
 
   test "reads a range of lines, counted from 1", %{tmp_dir: dir} do
     File.write!(Path.join(dir, "a"), "one\ntwo\nthree\nfour")

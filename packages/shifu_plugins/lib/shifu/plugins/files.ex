@@ -6,9 +6,9 @@ defmodule Shifu.Plugins.Files do
 
   `read_file` returns what is in a file, or the lines from `start_line` through `end_line`.
   Lines are counted from 1, and both ends are included. `new_file` creates a file, and
-  `edit_file` replaces a text that is in it exactly once. An edit is there as a whole or not
-  at all, so whoever has to know what became of one can look. Edits of one file wait for
-  each other.
+  `edit_file` replaces a text that is in it exactly once. Edits of one file wait for each other.
+  An edit writes to the file itself, so its mode and its links stay as they are, and one that is
+  cut off, by a stop or a full disk, can leave part of the file.
 
   ## Options
 
@@ -213,28 +213,12 @@ defmodule Shifu.Plugins.Files do
 
   defp replace(path, old, new, max) do
     with {:ok, content} <- read(path, max),
-         {:ok, %{mode: mode}} <- File.stat(path),
          [before, later] <- String.split(content, old),
-         :ok <- swap(path, [before, new, later], mode) do
+         :ok <- File.write(path, [before, new, later]) do
       {:ok, "edited"}
     else
       {:error, reason} -> {:error, reason}
       parts -> {:error, "the text is there #{length(parts) - 1} times"}
-    end
-  end
-
-  # Writes a copy first, so there is never half a file.
-  defp swap(path, content, mode) do
-    copy = "#{path}.#{Base.encode16(:crypto.strong_rand_bytes(4))}.new"
-
-    with :ok <- File.write(copy, content, [:exclusive]),
-         :ok <- File.chmod(copy, mode),
-         :ok <- File.rename(copy, path) do
-      :ok
-    else
-      error ->
-        _gone = File.rm(copy)
-        error
     end
   end
 end
