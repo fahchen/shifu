@@ -308,10 +308,16 @@ defmodule Shifu.CallsTest do
       tool = [output_schema: %{type: "string"}, run: fn _args, _context -> {:ok, returned} end]
 
       run(context, [{"serve", []}], %{"serve" => tool})
-      entry({"main", 6})
-      assert {:ok, %{"main" => entries}} = Tape.read(context.tape, %{"main" => 4})
-      assert [%{data: %{value: value}}, _run_finished] = entries
+      # Each entry is written to the disk, which takes longer on a busy machine.
+      await(fn -> length(written(context)) == 2 end)
+      assert [%{data: %{value: value}}, _run_finished] = written(context)
       assert {:invalid_output, [_not_json], ^returned} = value
+    end
+
+    # After the request of the call.
+    defp written(context) do
+      {:ok, %{"main" => entries}} = Tape.read(context.tape, %{"main" => 4})
+      entries
     end
 
     defp problem(1), do: "#/port: value is not of type integer"
