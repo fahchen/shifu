@@ -324,7 +324,8 @@ defmodule Shifu.Plugins.SecretsTest do
 
       open_issue(session)
 
-      assert_receive {:fetched, [error: {:secret_unavailable, "slow"}]}
+      # The timeout of the source takes a good part of the default already.
+      assert_receive {:fetched, [error: {:secret_unavailable, "slow"}]}, 2_000
       assert %{outcome: :error, value: :unavailable} = finished({"main", 4})
     end
 

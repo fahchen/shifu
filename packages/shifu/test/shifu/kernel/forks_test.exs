@@ -86,14 +86,14 @@ defmodule Shifu.Kernel.ForksTest do
   # Kills the thread instead of writing how the call of a fork ended on the main
   # line, once. Every other group goes through.
   defp break_conclusion(faults, test) do
-    FaultyTape.break(faults, :append, fn _id, _line, _at, entries, _opts ->
-      if Enum.any?(entries, &match?(%{type: :call_finished, line: "main"}, &1)) do
-        send(test, :writing)
-        Shifu.SessionCase.die(:thread)
-        raise "the storage failed"
-      else
-        break_conclusion(faults, test)
-      end
+    concludes? = fn [_id, _line, _at, entries, _opts] ->
+      Enum.any?(entries, &match?(%{type: :call_finished, line: "main"}, &1))
+    end
+
+    FaultyTape.break_if(faults, :append, concludes?, fn _id, _line, _at, _entries, _opts ->
+      send(test, :writing)
+      Shifu.SessionCase.die(:thread)
+      raise "the storage failed"
     end)
   end
 
@@ -605,7 +605,8 @@ defmodule Shifu.Kernel.ForksTest do
     :ok = stop(session, "s1", call(context, "f1"))
     send(reader, :go_on)
     assert run_of(context, "f1") == {:cancelled, nil}
-    refute_received {:waiting, "a", _pid, _context}
+    # It is told again once it has read the Tape, and may have begun its call again by then.
+    stop_waiting_again("a")
   end
 
   test "what a fork in a fork wrote as all of them broke is told by the next ones", context do

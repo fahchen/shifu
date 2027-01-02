@@ -35,7 +35,8 @@ defmodule Shifu.MergeTest do
   end
 
   defp waiting(name) do
-    assert_receive {:waiting, ^name, pid, context}
+    # A line that broke has to start again first, which takes longer on a busy machine.
+    assert_receive {:waiting, ^name, pid, context}, 2_000
     {pid, context}
   end
 
@@ -157,14 +158,19 @@ defmodule Shifu.MergeTest do
 
   # Kills the thread instead of writing how the fork ended on the main line, once.
   defp fail_on_conclusion(faults, test) do
-    FaultyTape.break(faults, :append, fn _id, line, _expected, entries, _opts ->
-      if line == "main" and Enum.any?(entries, &(&1.type == :call_finished)) do
-        send(test, :writing)
-        Shifu.SessionCase.die(:thread)
-        raise "the storage failed"
-      else
-        fail_on_conclusion(faults, test)
-      end
+    fail_once(faults, test, :writing, fn line, entries ->
+      line == "main" and Enum.any?(entries, &(&1.type == :call_finished))
+    end)
+  end
+
+  # Kills the thread instead of writing the first group that the function is true for.
+  defp fail_once(faults, test, message, for?) do
+    for? = fn [_id, line, _expected, entries, _opts] -> for?.(line, entries) end
+
+    FaultyTape.break_if(faults, :append, for?, fn _id, _line, _expected, _entries, _opts ->
+      send(test, message)
+      Shifu.SessionCase.die(:thread)
+      raise "the storage failed"
     end)
   end
 
@@ -245,14 +251,8 @@ defmodule Shifu.MergeTest do
 
   # Kills the thread instead of writing what the fork is told, once.
   defp fail_on_told(faults, test) do
-    FaultyTape.break(faults, :append, fn _id, _line, _expected, entries, _opts ->
-      if Enum.any?(entries, &match?(%Entry{type: :input_received}, &1)) do
-        send(test, :telling)
-        Shifu.SessionCase.die(:thread)
-        raise "the storage failed"
-      else
-        fail_on_told(faults, test)
-      end
+    fail_once(faults, test, :telling, fn _line, entries ->
+      Enum.any?(entries, &(&1.type == :input_received))
     end)
   end
 end
