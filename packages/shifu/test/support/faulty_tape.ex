@@ -26,8 +26,12 @@ defmodule Shifu.FaultyTape do
 
   @doc "Adds a fault for the next call of `callback`."
   @spec break(pid(), atom(), term()) :: :ok
-  def break(faults, callback, fault),
-    do: Agent.update(faults, &Enum.concat(&1, [{callback, fault}]))
+  def break(faults, callback, fault), do: break_if(faults, callback, fn _args -> true end, fault)
+
+  @doc "Adds a fault for the next call of `callback` with arguments that the function is true for."
+  @spec break_if(pid(), atom(), ([term()] -> boolean()), term()) :: :ok
+  def break_if(faults, callback, for?, fault),
+    do: Agent.update(faults, &Enum.concat(&1, [{callback, for?, fault}]))
 
   @doc "Runs the function in the agent, right after it has written that many groups."
   @spec after_group(pid(), pos_integer(), (-> term())) :: :ok
@@ -58,7 +62,7 @@ defmodule Shifu.FaultyTape do
     opts = List.last(args)
     {adapter, under} = under(opts)
 
-    case opts |> Keyword.fetch!(:faults) |> take(callback) do
+    case opts |> Keyword.fetch!(:faults) |> take(callback, args) do
       nil ->
         apply(adapter, callback, List.replace_at(args, -1, under))
 
@@ -86,11 +90,15 @@ defmodule Shifu.FaultyTape do
     end
   end
 
-  defp take(faults, callback) do
+  defp take(faults, callback, args) do
     Agent.get_and_update(faults, fn faults ->
-      case List.keytake(faults, callback, 0) do
-        nil -> {nil, faults}
-        {{_callback, fault}, faults} -> {fault, faults}
+      case Enum.find_index(faults, fn {name, for?, _} -> name == callback and for?.(args) end) do
+        nil ->
+          {nil, faults}
+
+        at ->
+          {{_callback, _for, fault}, faults} = List.pop_at(faults, at)
+          {fault, faults}
       end
     end)
   end
