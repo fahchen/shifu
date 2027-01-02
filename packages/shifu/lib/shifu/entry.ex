@@ -87,10 +87,11 @@ defmodule Shifu.Entry do
   background calls lost since the fork's last Run began in `meta.lost`. The kernel marks each of these
   lost calls with `meta.restarted` in its `:call_finished` entry.
 
-  `:fork_closed` is the last entry of a fork, which can't go on after that, and nor can the
-  forks below it. `reason` is `:closed` if nobody wants it any more, `:rewound` if the line it
-  was opened from has gone back to before that, and `{:failed, reason}` if it kept breaking.
-  `calls` are those that still waited for it. A fork that was never opened has none. The
+  `:fork_closed` is the last entry of a fork, which can't go on after that. The forks below it
+  are closed before it, each with an entry of its own. `reason` is `:closed` if nobody wants it
+  any more, `:rewound` if the line it was opened from has gone back to before that, and
+  `{:failed, reason}` if it kept breaking. Those below have the same reason, or `:closed` if it
+  broke. `calls` are those that still waited for it. A fork that was never opened has none. The
   `:call_finished` of its call has `opened: false` in its `meta`, and the fork counts as closed,
   also if its `:fork_started` is written later than that.
 

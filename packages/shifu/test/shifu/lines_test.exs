@@ -546,6 +546,50 @@ defmodule Shifu.LinesTest do
       end
     end
 
+    test "keeps what one further below reports for a call, in whatever order the lines are read" do
+      opened =
+        for {line, above, number} <- [{"1", "main", 1}, {"1/2", "1", 2}, {"1/2/2", "1/2", 2}],
+            entry <- [
+              {{above, number}, fork_call()},
+              {{line, 1}, Entry.fork_started({above, number})}
+            ],
+            do: entry
+
+      call = {"1/2", 2}
+      reported = {{"1/2/2", 2}, Entry.fork_reported("1/2/2", :ok, "a", calls: [call])}
+      ended = {{"1/2", 3}, Entry.call_finished(call, :ok, "a")}
+      closed = {{"1", 3}, Entry.fork_closed(:closed)}
+
+      [one, other] =
+        for order <- [[reported, closed, ended], [reported, ended, closed]],
+            do: [opened, order] |> Enum.concat() |> written() |> all()
+
+      assert one == other
+      assert one.forks["1/2/2"].ended == []
+    end
+
+    test "knows which below it are open, the lowest first, and the calls that wait for them" do
+      opened =
+        for {line, above, number} <- [{"1", "main", 1}, {"1/2", "1", 2}, {"1/2/2", "1/2", 2}],
+            entry <- [
+              {{above, number}, fork_call()},
+              {{line, 1}, Entry.fork_started({above, number})}
+            ],
+            do: entry
+
+      # It has nothing on the Tape yet.
+      requested = {{"1", 3}, fork_call()}
+      lines = &([opened, &1] |> Enum.concat() |> written() |> all())
+
+      assert Lines.open_below(lines.([requested]), "1") == ["1/2/2", "1/2"]
+      assert Lines.waiting(lines.([]), "1/2/2") == [{"1/2", 2}]
+
+      ended = {{"1/2", 3}, Entry.call_finished({"1/2", 2}, :cancelled, nil)}
+      assert Lines.waiting(lines.([ended]), "1/2/2") == []
+      closed = {{"1/2/2", 2}, Entry.fork_closed(:closed)}
+      assert Lines.open_below(lines.([closed]), "1") == ["1/2"]
+    end
+
     test "has nothing to be taken from one below it if the one in between is closed" do
       opened =
         for {line, above} <- [{"1", "main"}, {"1/2", "1"}, {"1/2/2", "1/2"}],

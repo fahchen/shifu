@@ -47,8 +47,8 @@ defmodule Shifu.Kernel.Thread do
   Once it is idle and has no open call, it writes what it has concluded with as
   `:fork_reported`, and keeps its processes. The line that opened it reads that on the Tape,
   like everything else of other lines. A fork that gets more to do goes on and reports again.
-  Asked to stop, it stops what it has open and reports then. Asked to end for good, it writes
-  `:fork_closed` after that, and takes nothing more. What the line above does about its forks is
+  Asked to stop, it stops what it has open and reports then. Asked to end for good, it has its own
+  forks closed after that, writes `:fork_closed`, and takes nothing more. What the line above does about its forks is
   decided in `Shifu.Kernel.ForkFlow`.
 
   ## The other lines, and the application
@@ -787,20 +787,24 @@ defmodule Shifu.Kernel.Thread do
   end
 
   # What the line that opened it has stopped, or its time limit, or what nobody wants any more.
-  defp wind_down(%{word: word, close: close} = thread) do
+  defp wind_down(%{close: close} = thread) do
     left = uncovered(thread.runtime.kernel.session)
-
-    reports =
-      if how(thread) == :running, do: [report(thread, word || {:cancelled, nil})], else: []
-
-    closed = if close, do: [Entry.fork_closed(close)], else: []
+    last_words = last_words(thread)
 
     cond do
       left != [] -> stop_all(thread, left)
       open?(thread) -> stop_forks(thread)
-      reports ++ closed == [] -> settle(%{thread | word: nil})
-      true -> write_last(thread, reports ++ closed)
+      close != nil and own_forks?(thread) -> update(thread, &ForkFlow.close_all(&1, close))
+      last_words == [] -> settle(%{thread | word: nil})
+      true -> write_last(thread, last_words)
     end
+  end
+
+  defp last_words(%{word: word, close: close} = thread) do
+    reports =
+      if how(thread) == :running, do: [report(thread, word || {:cancelled, nil})], else: []
+
+    if close, do: Enum.concat(reports, [Entry.fork_closed(close)]), else: reports
   end
 
   # Those that no call waits for. The others were stopped with their calls.
@@ -812,6 +816,10 @@ defmodule Shifu.Kernel.Thread do
           do: (runtime -> %{runtime | forks: LineForks.stop_work(runtime.forks, fork, :all)})
     end)
   end
+
+  # Whether it has forks that aren't closed.
+  defp own_forks?(%{runtime: %{kernel: %{lines: lines}, line: line}}),
+    do: Lines.open_forks(lines, line) != []
 
   # Whether something goes on. A fork of its own that is idle doesn't count.
   defp open?(%{runtime: %{kernel: %{session: session, lines: lines}, line: line}}),

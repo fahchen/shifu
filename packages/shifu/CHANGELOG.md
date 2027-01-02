@@ -68,9 +68,9 @@ The first version. Nothing is released yet.
   next request. After a restart an idle fork is started once somebody needs it. A stop or the
   time limit of a call ends what the fork is at, and not the fork.
   - `Shifu.close_fork/2` closes a fork with all below it. So does a rewind to before it was
-    opened, or one that takes over what it has, and it is closed if it keeps breaking. Its last
-    entry is a `:fork_closed` with the reason, and whatever is sent to it then is
-    `{:rejected, :fork_closed}`.
+    opened, or one that takes over what it has, and it is closed if it keeps breaking. The last
+    entry of each of them is a `:fork_closed` with the reason, and the lowest writes it first.
+    Whatever is sent to one of them then is `{:rejected, :fork_closed}`.
   - The `:run` of a tool may be `:fork`, `:continue` or `:close`, and a tool may return
     `{:rewind, to, text}`. So a plugin can let a model do all of this.
   - Idle forks hold up neither a rewind nor a change of plugins. They take the processes that
