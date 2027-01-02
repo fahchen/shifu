@@ -87,12 +87,9 @@ defmodule Shifu.Kernel.ForkFlow do
     Runtime.advance(%{runtime | calls: calls})
   end
 
-  defp on_tape(%{tape: tape}, fork) do
-    case Storage.after_last(tape, fork, %{}) do
-      {:ok, []} -> {:ok, false}
-      {:ok, _entries} -> {:ok, true}
-      {:error, reason} -> {:error, reason}
-    end
+  # Only what this line lacks is read, as it waits for that.
+  defp on_tape(%{tape: tape, kernel: %{lines: %{last: last}}}, fork) do
+    with {:ok, entries} <- Storage.after_last(tape, fork, last), do: {:ok, entries != []}
   end
 
   # Forks that can't go on

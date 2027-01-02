@@ -378,8 +378,12 @@ defmodule Shifu.Kernel.Runtime do
 
   @doc "Whether the state is what the Tape has, with all that was heard of other lines."
   @spec recorded?(t()) :: boolean()
-  def recorded?(%__MODULE__{news: news} = runtime),
-    do: current?(runtime) and unrecorded(runtime) == [] and not News.waits?(news)
+  def recorded?(%__MODULE__{} = runtime),
+    do: current?(runtime) and unrecorded(runtime) == [] and not behind?(runtime)
+
+  # Reading may take long, so what this line has written itself doesn't wait for that.
+  defp behind?(%{news: news, kernel: %{lines: known}}),
+    do: Enum.any?(News.waiting(news), fn {line, last} -> last > Lines.last(known, line) end)
 
   @doc "Goes on with the function, unless something has to be read first."
   @spec if_current(t(), (t() -> t())) :: t()
