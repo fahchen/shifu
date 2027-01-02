@@ -304,7 +304,7 @@ defmodule Shifu.Kernel.Thread do
   def handle_call({:call_state, id}, from, %{runtime: %{tape: tape, initial: initial}} = thread) do
     fun = fn -> GenServer.reply(from, Storage.call_state(tape, initial, id)) end
     # Monitored from the start, or one that has answered by then could look like a broken one.
-    {_pid, monitor} = :proc_lib.spawn_opt(fn -> Crash.private(fun) end, [:monitor])
+    {_pid, monitor} = spawn_monitor(fn -> Crash.private(fun) end)
     {:noreply, update(thread, &Runtime.pass_on(&1, monitor, from))}
   end
 
